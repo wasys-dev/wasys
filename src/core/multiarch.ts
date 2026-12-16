@@ -65,7 +65,7 @@ export class WasysMultiArchRuntime {
 	async executeProgram(
 		program: MultiArchCompiledProgram,
 		opts: {
-			compileBlock?: (pc: bigint) => Promise<Uint8Array>;
+			compileBlock?: (pc: bigint) => Promise<Uint8Array | WebAssembly.Module>;
 			onStdout?: (chunk: Uint8Array) => void;
 			onStderr?: (chunk: Uint8Array) => void;
 			argv?: string[];
@@ -345,8 +345,10 @@ export class WasysMultiArchRuntime {
 				}
 			}
 			if (opts.compileBlock) {
-				const blockWasm = await opts.compileBlock(nextPc);
-				const bMod = await WebAssembly.compile(blockWasm as BufferSource);
+				const blockModOrBytes = await opts.compileBlock(nextPc);
+				const bMod = blockModOrBytes instanceof WebAssembly.Module
+					? blockModOrBytes
+					: await WebAssembly.compile(blockModOrBytes as BufferSource);
 				const bInst = await WebAssembly.instantiate(bMod, imports);
 				registerExports(bInst.exports);
 				if (!pcToSlot.has(nextPc) && typeof bInst.exports.run === "function") {

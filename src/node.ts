@@ -1,6 +1,7 @@
 import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -238,6 +239,42 @@ function decodeSparseSegments(buf: Uint8Array): SparseMemorySegment[] {
 	return segs;
 }
 
+interface MultiArchNapiBinding {
+	compileElf(elfBytes: Uint8Array): {
+		handleId: number;
+		meta: MultiArchCompiledProgram["meta"];
+		wasmBytes: Uint8Array;
+		sparseSegments: SparseMemorySegment[];
+	};
+	compileRegion(handleId: number, pc: bigint): Uint8Array;
+	releaseHandle(handleId: number): void;
+}
+
+const napiCache = new Map<string, MultiArchNapiBinding | null>();
+
+function tryLoadMultiArchNapi(binPath: string): MultiArchNapiBinding | null {
+	const candidate =
+		process.env.WAFEX_MULTIARCH_NAPI ??
+		path.join(path.dirname(binPath), "wafex_multiarch.node");
+	if (napiCache.has(candidate)) return napiCache.get(candidate)!;
+	if (!fs.existsSync(candidate)) {
+		napiCache.set(candidate, null);
+		return null;
+	}
+	try {
+		const req = createRequire(import.meta.url);
+		const loaded = req(candidate) as MultiArchNapiBinding;
+		if (typeof loaded?.compileElf === "function") {
+			napiCache.set(candidate, loaded);
+			return loaded;
+		}
+	} catch {
+		// Fall back to --server subprocess
+	}
+	napiCache.set(candidate, null);
+	return null;
+}
+
 interface CachedElfArtifact {
 	mtimeMs: number;
 	size: number;
@@ -245,7 +282,9 @@ interface CachedElfArtifact {
 	wasmModule: WebAssembly.Module;
 	sparseSegments?: SparseMemorySegment[];
 	memBytes?: Uint8Array;
-	regionModules: Map<bigint, Uint8Array>;
+	regionModules: Map<bigint, WebAssembly.Module>;
+	napiHandleId?: number;
+	napi?: MultiArchNapiBinding | null;
 }
 
 const elfArtifactCache = new Map<string, CachedElfArtifact>();
@@ -259,6 +298,7 @@ async function execHostElfNode(
 ): Promise<ExecResult<Uint8Array>> {
 	const bin = findMultiArchCompiler(opts);
 	const useServer = opts?.server !== false;
+	const napi = useServer ? tryLoadMultiArchNapi(bin) : null;
 
 	if (typeof elfPathOrBytes === "string" && useServer) {
 		const st = await fsp.stat(elfPathOrBytes);
@@ -277,6 +317,12 @@ async function execHostElfNode(
 					compileBlock: async (pc: bigint) => {
 						const hit = cached.regionModules.get(pc);
 						if (hit) return hit;
+						if (cached.napi && cached.napiHandleId !== undefined) {
+							const bytes = cached.napi.compileRegion(cached.napiHandleId, pc);
+							const mod = await WebAssembly.compile(bytes as BufferSource);
+							cached.regionModules.set(pc, mod);
+							return mod;
+						}
 						const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "wasys-reg-"));
 						try {
 							const regWasmPath = path.join(tmpDir, `r_${pc.toString(16)}.wasm`);
@@ -288,14 +334,64 @@ async function execHostElfNode(
 								throw new Error(`wafex-multiarch REGION failed: ${resp}`);
 							}
 							const bytes = new Uint8Array(await fsp.readFile(regWasmPath));
-							cached.regionModules.set(pc, bytes);
-							return bytes;
+							const mod = await WebAssembly.compile(bytes as BufferSource);
+							cached.regionModules.set(pc, mod);
+							return mod;
 						} finally {
 							await fsp.rm(tmpDir, { recursive: true, force: true });
 						}
 					},
 				},
 			);
+		}
+	}
+
+	if (napi) {
+		const elfBytes = typeof elfPathOrBytes === "string"
+			? new Uint8Array(await fsp.readFile(elfPathOrBytes))
+			: elfPathOrBytes;
+		const compiledNapi = napi.compileElf(elfBytes);
+		const wasmModule = await WebAssembly.compile(compiledNapi.wasmBytes as BufferSource);
+		const regionModules = new Map<bigint, WebAssembly.Module>();
+		let keepHandle = false;
+		if (typeof elfPathOrBytes === "string") {
+			const st = await fsp.stat(elfPathOrBytes);
+			elfArtifactCache.set(elfPathOrBytes, {
+				mtimeMs: st.mtimeMs,
+				size: st.size,
+				meta: compiledNapi.meta,
+				wasmModule,
+				sparseSegments: compiledNapi.sparseSegments,
+				regionModules,
+				napiHandleId: compiledNapi.handleId,
+				napi,
+			});
+			keepHandle = true;
+		}
+		try {
+			const runtime = new WasysMultiArchRuntime(compiledNapi.meta.arch ?? arch);
+			return await runtime.executeProgram(
+				{
+					meta: compiledNapi.meta,
+					wasmModule,
+					sparseSegments: compiledNapi.sparseSegments,
+					guestMemSize: compiledNapi.meta.guestMemSize,
+				},
+				{
+					compileBlock: async (pc: bigint) => {
+						const hit = regionModules.get(pc);
+						if (hit) return hit;
+						const bytes = napi.compileRegion(compiledNapi.handleId, pc);
+						const mod = await WebAssembly.compile(bytes as BufferSource);
+						regionModules.set(pc, mod);
+						return mod;
+					},
+				},
+			);
+		} finally {
+			if (!keepHandle) {
+				napi.releaseHandle(compiledNapi.handleId);
+			}
 		}
 	}
 
@@ -329,7 +425,7 @@ async function execHostElfNode(
 		const sparseSegments = useServer ? decodeSparseSegments(rawMem) : undefined;
 		const memBytes = useServer ? undefined : rawMem;
 
-		let regionModules = new Map<bigint, Uint8Array>();
+		let regionModules = new Map<bigint, WebAssembly.Module>();
 		if (typeof elfPathOrBytes === "string" && useServer) {
 			const st = await fsp.stat(elfPathOrBytes);
 			elfArtifactCache.set(elfPathOrBytes, {
@@ -373,8 +469,9 @@ async function execHostElfNode(
 					);
 				}
 				const bytes = new Uint8Array(await fsp.readFile(regWasmPath));
-				regionModules.set(pc, bytes);
-				return bytes;
+				const mod = await WebAssembly.compile(bytes as BufferSource);
+				regionModules.set(pc, mod);
+				return mod;
 			},
 		});
 	} finally {
