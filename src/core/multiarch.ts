@@ -292,14 +292,16 @@ export class WasysMultiArchRuntime {
 		}
 
 		// Execute with trampoline support if resolve_block encounters uncompiled PCs
+		let curFn: (statePtr: bigint) => number = runLoop;
 		while (!exited) {
-			const rc = runLoop(BigInt(statePtr));
+			const rc = curFn(BigInt(statePtr));
 			if (exited || rc === 1) break;
 			const nextPc = dv.getBigUint64(statePtr + MULTIARCH_STATE_OFFSETS.PC, true);
-			if (pcToSlot.has(nextPc)) {
-				const fn = table.get(pcToSlot.get(nextPc)!) as ((s: bigint) => number) | undefined;
+			const cachedSlot = pcToSlot.get(nextPc);
+			if (cachedSlot !== undefined) {
+				const fn = table.get(cachedSlot) as ((s: bigint) => number) | undefined;
 				if (fn) {
-					fn(BigInt(statePtr));
+					curFn = fn;
 					continue;
 				}
 			}
@@ -308,8 +310,13 @@ export class WasysMultiArchRuntime {
 				const bMod = await WebAssembly.compile(blockWasm as BufferSource);
 				const bInst = await WebAssembly.instantiate(bMod, imports);
 				registerExports(bInst.exports);
-				if (pcToSlot.has(nextPc)) {
-					continue;
+				const newSlot = pcToSlot.get(nextPc);
+				if (newSlot !== undefined) {
+					const fn = table.get(newSlot) as ((s: bigint) => number) | undefined;
+					if (fn) {
+						curFn = fn;
+						continue;
+					}
 				}
 			}
 			break;
