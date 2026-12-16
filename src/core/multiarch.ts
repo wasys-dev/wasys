@@ -1,5 +1,8 @@
 import type { ExecResult, GuestArch, JitStats, MultiArchOption } from "./types.ts";
 
+const textDecoder = new TextDecoder();
+const textEncoder = new TextEncoder();
+
 export const MULTIARCH_STATE_OFFSETS = {
 	GPR: 0,
 	PC: 256,
@@ -105,7 +108,10 @@ export class WasysMultiArchRuntime {
 				? process.hrtime.bigint
 				: null;
 
-		const openFds = new Map<number, { kind: "null" | "zero" | "pipe-r" | "pipe-w"; pipe?: { chunks: Uint8Array[]; pos: number } }>();
+		const openFds = new Map<
+			number,
+			{ kind: "null" | "zero" | "pipe-r" | "pipe-w"; pipe?: { buf: Uint8Array; rpos: number; wpos: number; len: number } }
+		>();
 		let nextFd = 10;
 
 		dv.setBigUint64(statePtr + MULTIARCH_STATE_OFFSETS.PC, entryPC, true);
@@ -228,8 +234,17 @@ export class WasysMultiArchRuntime {
 							if (f?.kind === "null" || f?.kind === "zero") {
 								ret = BigInt(len);
 							} else if (f?.kind === "pipe-w" && f.pipe) {
-								f.pipe.chunks.push(new Uint8Array(u8.subarray(off, off + len)));
-								ret = BigInt(len);
+								const p = f.pipe;
+								const cap = p.buf.byteLength;
+								const avail = cap - p.len;
+								const n = Math.min(len, avail);
+								const first = Math.min(n, cap - p.wpos);
+								if (first > 0) p.buf.set(u8.subarray(off, off + first), p.wpos);
+								const second = n - first;
+								if (second > 0) p.buf.set(u8.subarray(off + first, off + n), 0);
+								p.wpos = (p.wpos + n) % cap;
+								p.len += n;
+								ret = BigInt(n);
 							} else {
 								ret = -9n; // -EBADF
 							}
@@ -245,20 +260,16 @@ export class WasysMultiArchRuntime {
 							u8.fill(0, off, off + len);
 							ret = BigInt(len);
 						} else if (f?.kind === "pipe-r" && f.pipe) {
-							let copied = 0;
-							while (copied < len && f.pipe.chunks.length > 0) {
-								const head = f.pipe.chunks[0];
-								const avail = head.byteLength - f.pipe.pos;
-								const take = Math.min(len - copied, avail);
-								u8.set(head.subarray(f.pipe.pos, f.pipe.pos + take), off + copied);
-								copied += take;
-								f.pipe.pos += take;
-								if (f.pipe.pos >= head.byteLength) {
-									f.pipe.chunks.shift();
-									f.pipe.pos = 0;
-								}
-							}
-							ret = BigInt(copied);
+							const p = f.pipe;
+							const cap = p.buf.byteLength;
+							const n = Math.min(len, p.len);
+							const first = Math.min(n, cap - p.rpos);
+							if (first > 0) u8.set(p.buf.subarray(p.rpos, p.rpos + first), off);
+							const second = n - first;
+							if (second > 0) u8.set(p.buf.subarray(0, second), off + first);
+							p.rpos = (p.rpos + n) % cap;
+							p.len -= n;
+							ret = BigInt(n);
 						} else {
 							ret = -9n;
 						}
@@ -266,7 +277,7 @@ export class WasysMultiArchRuntime {
 						const pathOff = toOffset(a1);
 						let end = pathOff;
 						while (u8[end] !== 0 && end - pathOff < 256) end++;
-						const pathStr = new TextDecoder().decode(u8.subarray(pathOff, end));
+						const pathStr = textDecoder.decode(u8.subarray(pathOff, end));
 						if (pathStr === "/dev/null") {
 							const fd = nextFd++;
 							openFds.set(fd, { kind: "null" });
@@ -286,7 +297,7 @@ export class WasysMultiArchRuntime {
 						const pipefdOff = toOffset(a0);
 						const rfd = nextFd++;
 						const wfd = nextFd++;
-						const pipe = { chunks: [] as Uint8Array[], pos: 0 };
+						const pipe = { buf: new Uint8Array(65536), rpos: 0, wpos: 0, len: 0 };
 						openFds.set(rfd, { kind: "pipe-r", pipe });
 						openFds.set(wfd, { kind: "pipe-w", pipe });
 						dv.setInt32(pipefdOff, rfd, true);
@@ -360,7 +371,7 @@ export class WasysMultiArchRuntime {
 					} else if (nr === unameNr) {
 						const off = toOffset(a0);
 						const writeStr = (fieldIdx: number, s: string) => {
-							const bytes = new TextEncoder().encode(s);
+							const bytes = textEncoder.encode(s);
 							const dst = off + fieldIdx * 65;
 							u8.fill(0, dst, dst + 65);
 							u8.set(bytes.subarray(0, 64), dst);
@@ -390,7 +401,7 @@ export class WasysMultiArchRuntime {
 					dv.setBigInt64(ptr + MULTIARCH_STATE_OFFSETS.SYSCALL_RET, ret, true);
 					return 0;
 				},
-				resolve_block: (pc: bigint) => {
+				resolve_block: (_statePtr: bigint, pc: bigint) => {
 					this.stats.indirectMisses++;
 					const cached = pcToSlot.get(pc);
 					if (cached !== undefined) {

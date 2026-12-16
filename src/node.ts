@@ -295,7 +295,11 @@ async function execHostElfNode(
 	_argv: string[],
 	_env: string[],
 	opts?: MultiArchOption,
+	onStats?: (stats: { blocksCompiled: number; compileMs: number; indirectMisses: number; directHits: number; syscalls: number }) => void,
 ): Promise<ExecResult<Uint8Array>> {
+	const emitStats = (rt: WasysMultiArchRuntime) => {
+		onStats?.({ ...rt.stats, syscalls: rt.syscallCount });
+	};
 	const bin = findMultiArchCompiler(opts);
 	const useServer = opts?.server !== false;
 	const napi = useServer ? tryLoadMultiArchNapi(bin) : null;
@@ -305,7 +309,7 @@ async function execHostElfNode(
 		const cached = elfArtifactCache.get(elfPathOrBytes);
 		if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
 			const runtime = new WasysMultiArchRuntime(cached.meta.arch ?? arch);
-			return await runtime.executeProgram(
+			const res = await runtime.executeProgram(
 				{
 					meta: cached.meta,
 					wasmModule: cached.wasmModule,
@@ -343,6 +347,8 @@ async function execHostElfNode(
 					},
 				},
 			);
+			emitStats(runtime);
+			return res;
 		}
 	}
 
@@ -370,7 +376,7 @@ async function execHostElfNode(
 		}
 		try {
 			const runtime = new WasysMultiArchRuntime(compiledNapi.meta.arch ?? arch);
-			return await runtime.executeProgram(
+			const res = await runtime.executeProgram(
 				{
 					meta: compiledNapi.meta,
 					wasmModule,
@@ -388,6 +394,8 @@ async function execHostElfNode(
 					},
 				},
 			);
+			emitStats(runtime);
+			return res;
 		} finally {
 			if (!keepHandle) {
 				napi.releaseHandle(compiledNapi.handleId);
@@ -448,7 +456,7 @@ async function execHostElfNode(
 		};
 
 		const runtime = new WasysMultiArchRuntime(meta.arch ?? arch);
-		return await runtime.executeProgram(compiled, {
+		const res = await runtime.executeProgram(compiled, {
 			compileBlock: async (pc: bigint) => {
 				const cachedHit = regionModules.get(pc);
 				if (cachedHit) return cachedHit;
@@ -474,6 +482,8 @@ async function execHostElfNode(
 				return mod;
 			},
 		});
+		emitStats(runtime);
+		return res;
 	} finally {
 		await fsp.rm(tmpDir, { recursive: true, force: true });
 	}

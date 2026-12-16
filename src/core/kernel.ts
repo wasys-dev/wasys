@@ -43,9 +43,13 @@ class WasysKernelInstance implements KernelInstance {
 	private streamController?: ReadableStreamDefaultController<Uint8Array>;
 	private resolveExited!: (res: ExitResult) => void;
 	private readonly startTime = performance.now();
-	private readonly compileMs: number;
+	private compileMs: number;
 	private stopped = false;
 	private syscalls = 0;
+	private jitBlocksCompiled = 0;
+	private jitExecutions = 0;
+	private jitIndirectMisses = 0;
+	private jitDirectHits = 0;
 	private stdoutBytes = 0;
 	private stderrBytes = 0;
 
@@ -152,21 +156,33 @@ class WasysKernelInstance implements KernelInstance {
 			cpus: this.opts.cpus ?? 1,
 			compileMs: this.compileMs,
 			syscalls: this.syscalls,
-			jitBlocksCompiled: 0,
-			jitExecutions: 0,
+			jitBlocksCompiled: this.jitBlocksCompiled,
+			jitExecutions: this.jitExecutions,
 			stdoutBytes: this.stdoutBytes,
 			stderrBytes: this.stderrBytes,
 			block: { reads: 0, writes: 0, bytesRead: 0, bytesWritten: 0 },
-			jit: { blocksCompiled: 0, compileMs: this.compileMs, indirectMisses: 0, directHits: 0 },
+			jit: {
+				blocksCompiled: this.jitBlocksCompiled,
+				compileMs: this.compileMs,
+				indirectMisses: this.jitIndirectMisses,
+				directHits: this.jitDirectHits,
+			},
 		};
 	}
 
 	async exec(file: string, args?: readonly string[], opts?: ExecOptions & { encoding?: "utf8" }): Promise<ExecResult<string>>;
 	async exec(file: string, args: readonly string[] | undefined, opts: ExecOptions & { encoding: "buffer" }): Promise<ExecResult<Uint8Array>>;
 	async exec(file: string, args: readonly string[] = [], opts: ExecOptions = {}): Promise<ExecResult<string> | ExecResult<Uint8Array>> {
+		const recordStats = (s: { blocksCompiled: number; compileMs: number; indirectMisses: number; directHits: number; syscalls: number }) => {
+			this.jitExecutions++;
+			this.jitBlocksCompiled += s.blocksCompiled;
+			this.compileMs += s.compileMs;
+			this.jitIndirectMisses += s.indirectMisses;
+			this.jitDirectHits += s.directHits;
+			this.syscalls += s.syscalls;
+		};
 		if (this.arch !== "wasm" && this.platform.execHostElf) {
-			const res = await this.platform.execHostElf(this.arch, file, [file, ...args], [], this.opts.multiArch);
-			this.syscalls++;
+			const res = await this.platform.execHostElf(this.arch, file, [file, ...args], [], this.opts.multiArch, recordStats);
 			this.stdoutBytes += res.stdout.byteLength;
 			this.stderrBytes += res.stderr.byteLength;
 			if (res.stdout.byteLength > 0) this.emitOutput(res.stdout);
@@ -185,7 +201,7 @@ class WasysKernelInstance implements KernelInstance {
 		const resolved = this.mountMgr.resolve(file);
 		if (resolved && this.arch !== "wasm" && this.platform.execHostElf) {
 			const bytes = await resolved.fs.readFile(resolved.relPath);
-			const res = await this.platform.execHostElf(this.arch, bytes, [file, ...args], [], this.opts.multiArch);
+			const res = await this.platform.execHostElf(this.arch, bytes, [file, ...args], [], this.opts.multiArch, recordStats);
 			if (opts.encoding === "buffer") return res;
 			const dec = new TextDecoder();
 			return { code: res.code, stdout: dec.decode(res.stdout), stderr: dec.decode(res.stderr) };

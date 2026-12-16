@@ -371,5 +371,6 @@ export interface Platform {
 		argv: string[],
 		env: string[],
 		opts?: MultiArchOption,
+		onStats?: (stats: JitStats & { syscalls: number }) => void,
 	) => Promise<ExecResult<Uint8Array>>;
 }
