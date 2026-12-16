@@ -1,0 +1,375 @@
+/**
+ * Core types for the `wasys` SDK — designed for drop-in compatibility with
+ * `unkernel` while exposing optional `wasys` extensions (multi-arch Wasm JIT,
+ * `@wasys-dev/code-arena`, and `@wasys-dev/web-devices`).
+ */
+
+export type GuestArch = "arm64" | "arm32" | "riscv64" | "riscv32" | "x86_64" | "x86_32";
+export type KernelArch = GuestArch | "wasm";
+
+export type KernelSource =
+	| string
+	| URL
+	| Uint8Array
+	| ArrayBuffer
+	| WebAssembly.Module
+	| Response
+	| Promise<Response>;
+
+export type BytesSource =
+	| string
+	| URL
+	| Uint8Array
+	| ArrayBuffer
+	| Response
+	| Promise<Response>;
+
+export type BootFailStage =
+	| "download"
+	| "compile"
+	| "instantiate"
+	| "initrd"
+	| "disk"
+	| "net"
+	| "mount"
+	| "support"
+	| "aborted"
+	| "boot";
+
+export interface DownloadProgress {
+	loaded: number;
+	total?: number;
+}
+
+export interface BootProgress {
+	stage: "download" | "compile" | "boot";
+	loaded?: number;
+	total?: number;
+}
+
+export interface LoadOptions {
+	readFile?: (src: URL | string) => Promise<Uint8Array | undefined> | undefined;
+	onProgress?: (p: DownloadProgress) => void;
+	signal?: AbortSignal;
+	smp?: boolean;
+}
+
+export type ExitKind = "halt" | "poweroff" | "restart" | "panic" | "trap" | "fatal" | "stopped" | "exit";
+
+export interface ExitResult {
+	kind: ExitKind;
+	code: number;
+	reason?: string;
+}
+
+export interface KernelStats {
+	syscalls: number;
+	jitBlocksCompiled: number;
+	jitExecutions: number;
+	stdoutBytes: number;
+	stderrBytes: number;
+}
+
+export interface BlockStats {
+	reads: number;
+	writes: number;
+	bytesRead: number;
+	bytesWritten: number;
+}
+
+export interface NetStats {
+	rxPackets: number;
+	txPackets: number;
+	rxBytes: number;
+	txBytes: number;
+}
+
+export interface JitStats {
+	blocksCompiled: number;
+	compileMs: number;
+	indirectMisses: number;
+	directHits: number;
+}
+
+export interface DisplayMode {
+	width: number;
+	height: number;
+	format: "xrgb8888" | "argb8888";
+}
+
+export interface DisplaySize {
+	width: number;
+	height: number;
+}
+
+export type DisplayOption = boolean | DisplaySize | (() => DisplaySize);
+
+export interface DisplayFrame {
+	width: number;
+	height: number;
+	data: Uint8ClampedArray;
+}
+
+export interface InputState {
+	keyboardOpen: boolean;
+	mouseOpen: boolean;
+}
+
+export interface Evdev {
+	key(code: number, pressed: boolean): void;
+	mouseMove(dx: number, dy: number): void;
+	mouseButton(button: number, pressed: boolean): void;
+	wheel(delta: number): void;
+}
+
+export interface SoundState {
+	rate: number;
+	channels: number;
+	format: "s16le" | "u8";
+}
+
+export interface SoundSink {
+	onChunk(pcm: Uint8Array, state: SoundState): void;
+	onState?(playing: boolean, state: SoundState): void;
+}
+
+export type SoundOption = boolean | SoundSink;
+
+export interface BlockDevice {
+	readonly sectorSize: number;
+	readonly sizeBytes: number;
+	readonly readOnly?: boolean;
+	read(offset: number, length: number): Promise<Uint8Array> | Uint8Array;
+	write?(offset: number, data: Uint8Array): Promise<void> | void;
+	flush?(): Promise<void> | void;
+	close?(): Promise<void> | void;
+}
+
+export type DiskSpec =
+	| { kind: "file"; path: string; readOnly?: boolean }
+	| { kind: "http"; url: string; readOnly?: boolean }
+	| { kind: "memory"; data?: Uint8Array; sizeBytes?: number; readOnly?: boolean }
+	| { kind: "opfs"; name: string; sizeBytes?: number };
+
+export interface NetConnection {
+	write(data: Uint8Array): void;
+	close(): void;
+	onData(cb: (data: Uint8Array) => void): void;
+	onClose(cb: () => void): void;
+}
+
+export interface NetBackend {
+	readonly kind: string;
+	sendFrame?(frame: Uint8Array): void;
+	onFrame?(cb: (frame: Uint8Array) => void): void;
+	close?(): Promise<void> | void;
+}
+
+export type NetSpec =
+	| { kind: "net"; backend: { kind: "direct" } | { kind: "wisp"; servers: string[] } }
+	| { kind: "wisp"; servers: string[] };
+
+export interface FileStat {
+	type: "file" | "dir" | "symlink";
+	size: number;
+	mode: number;
+	mtimeMs: number;
+}
+
+export interface HostFs {
+	readFile(path: string): Promise<Uint8Array> | Uint8Array;
+	writeFile(path: string, data: Uint8Array): Promise<void> | void;
+	mkdir(path: string, opts?: { recursive?: boolean }): Promise<void> | void;
+	readdir(path: string): Promise<string[]> | string[];
+	stat(path: string): Promise<FileStat> | FileStat;
+	unlink(path: string): Promise<void> | void;
+	rename?(oldPath: string, newPath: string): Promise<void> | void;
+}
+
+export interface MountOptions {
+	readOnly?: boolean;
+}
+
+export interface MountSpec {
+	path: string;
+	fs: HostFs;
+	readOnly?: boolean;
+}
+
+export interface ExecOptions {
+	env?: Record<string, string>;
+	cwd?: string;
+	input?: string | Uint8Array;
+	encoding?: "utf8" | "buffer";
+	signal?: AbortSignal;
+}
+
+export interface ExecResult<T extends string | Uint8Array = string> {
+	code: number;
+	stdout: T;
+	stderr: T;
+}
+
+export interface SpawnOptions {
+	env?: Record<string, string>;
+	cwd?: string;
+	cols?: number;
+	rows?: number;
+	pty?: boolean;
+}
+
+export interface Pty {
+	readonly exited: Promise<number>;
+	write(data: string | Uint8Array): void;
+	resize(cols: number, rows: number): void;
+	kill(signal?: string | number): void;
+	onData(cb: (data: Uint8Array) => void): () => void;
+}
+
+export interface Subprocess {
+	readonly exited: Promise<number>;
+	write(data: string | Uint8Array): void;
+	closeStdin(): void;
+	kill(signal?: string | number): void;
+	onStdout(cb: (data: Uint8Array) => void): () => void;
+	onStderr(cb: (data: Uint8Array) => void): () => void;
+}
+
+export interface MultiArchOption {
+	/** Compiler binary path (default: `wafex-multiarch` or `WAFEX_MULTIARCH_BIN`). */
+	compilerPath?: string;
+	/** Persistent compiler server mode (default: true). */
+	server?: boolean;
+	/** Pre-loaded ELF binary to execute immediately when using multiarch mode. */
+	elf?: Uint8Array | string | URL;
+	/** Arguments for `elf` (default: `[file]`). */
+	argv?: string[];
+	/** Environment variables for `elf`. */
+	env?: string[];
+}
+
+export interface CodeArenaOption {
+	/** Enable `@wasys-dev/code-arena` JIT code cache integration. */
+	enabled?: boolean;
+	/** Persistent cache key / namespace. */
+	cacheKey?: string;
+}
+
+export interface WebDevicesOption {
+	/** Optional `@wasys-dev/web-devices` bridge config. */
+	enabled?: boolean;
+}
+
+export type DistroSource = string | URL | DiskSpec | BlockDevice;
+
+export interface CreateKernelOptions {
+	/** Kernel wasm source (`vmlinux.wasm`) or `"multiarch"` virtual runtime. */
+	kernel?: KernelSource;
+	/** Target guest architecture. `"wasm"` boots `vmlinux.wasm`; `"arm64"`/`"arm32"`/`"riscv64"`/`"riscv32"`/`"x86_64"`/`"x86_32"` uses the Wasm JIT multi-arch runner. */
+	arch?: KernelArch;
+	initrd?: BytesSource;
+	cmdline?: string;
+	memoryMiB?: number;
+	memory64?: boolean;
+	disks?: Array<BlockDevice | DiskSpec>;
+	distro?: DistroSource;
+	net?: NetBackend | NetSpec;
+	jit?: boolean;
+	aslr?: boolean;
+	cpus?: number;
+	display?: DisplayOption;
+	onDisplay?: (mode: DisplayMode | null) => void;
+	onInput?: (state: InputState) => void;
+	sound?: SoundOption;
+	vsock?: boolean;
+	consoleSize?: { cols: number; rows: number };
+	onOutput?: (bytes: Uint8Array) => void;
+	log?: (msg: string) => void;
+	onProgress?: (p: BootProgress) => void;
+	signal?: AbortSignal;
+	mounts?: Record<string, HostFs> | MountSpec[];
+	/** `wasys` extension: multi-arch Wasm JIT runner options. */
+	multiArch?: MultiArchOption;
+	/** `wasys` extension: `@wasys-dev/code-arena` options. */
+	codeArena?: boolean | CodeArenaOption;
+	/** `wasys` extension: `@wasys-dev/web-devices` options. */
+	webDevices?: boolean | WebDevicesOption;
+}
+
+export interface WorkerOption {
+	worker?: boolean;
+	compileInWorker?: boolean;
+	shared?: boolean;
+}
+
+export interface InstanceStats extends KernelStats {
+	uptimeMs: number;
+	cpus: number;
+	compileMs: number;
+	block: BlockStats;
+	net?: NetStats;
+	jit: JitStats;
+}
+
+export interface DistroInfo {
+	name: string;
+	source: string;
+}
+
+export interface KernelHandle {
+	readonly cmdline: string;
+	readonly distro: DistroInfo | undefined;
+	readonly exited: Promise<ExitResult>;
+	readonly output: ReadableStream<Uint8Array>;
+	readonly memoryMiB: number;
+	readonly memory64: boolean;
+	readonly arch: KernelArch;
+	readonly display: { readonly mode: DisplayMode | null } | undefined;
+	readonly evdev: Evdev | undefined;
+	readonly sound: { readonly state: SoundState; readonly playing: boolean } | undefined;
+
+	onOutput(listener: (bytes: Uint8Array) => void): () => void;
+	write(data: string | Uint8Array): void;
+	resize(cols: number, rows: number): void;
+	updateDisplaySize(size?: DisplaySize): void;
+	frame(out?: Uint8ClampedArray): DisplayFrame | null;
+	stop(): Promise<ExitResult>;
+	stats(): InstanceStats;
+
+	exec(file: string, args?: readonly string[], opts?: ExecOptions & { encoding?: "utf8" }): Promise<ExecResult<string>>;
+	exec(file: string, args: readonly string[] | undefined, opts: ExecOptions & { encoding: "buffer" }): Promise<ExecResult<Uint8Array>>;
+	exec(file: string, args?: readonly string[], opts?: ExecOptions): Promise<ExecResult<string> | ExecResult<Uint8Array>>;
+
+	spawn(file: string | undefined, args: readonly string[] | undefined, opts: SpawnOptions & { pty: false }): Promise<Subprocess>;
+	spawn(file?: string, args?: readonly string[], opts?: SpawnOptions): Promise<Pty>;
+
+	mount(path: string, fs: HostFs, opts?: MountOptions): Promise<void>;
+	umount(path: string): Promise<void>;
+}
+
+export interface KernelInstance extends KernelHandle {
+	readonly mounts: ReadonlyMap<string, { fs: HostFs; readOnly: boolean }>;
+}
+
+export interface SupportReport {
+	wasm: boolean;
+	sharedArrayBuffer: boolean;
+	memory64: boolean;
+	simd: boolean;
+	tailCall: boolean;
+	atomicsWaitAsync: boolean;
+}
+
+export interface Platform {
+	readonly name: "node" | "web";
+	defaultKernel?(): KernelSource | undefined;
+	readFile?: (src: URL | string) => Promise<Uint8Array | undefined> | undefined;
+	defaultMemoryMiB?: () => number;
+	execHostElf?: (
+		arch: GuestArch,
+		elfPathOrBytes: string | Uint8Array,
+		argv: string[],
+		env: string[],
+		opts?: MultiArchOption,
+	) => Promise<ExecResult<Uint8Array>>;
+}

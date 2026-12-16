@@ -1,0 +1,71 @@
+{
+  "name": "wasys",
+  "version": "0.1.0",
+  "description": "Linux on WebAssembly SDK: Unkernel-compatible TypeScript API for booting vmlinux.wasm and running multi-arch (arm64, arm32, riscv64, riscv32, x86_64) Linux ELF binaries in Node and browsers",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wasys-dev/wasys.git"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "node": {
+        "types": "./dist/node.d.ts",
+        "default": "./dist/node.js"
+      },
+      "default": {
+        "types": "./dist/web.d.ts",
+        "default": "./dist/web.js"
+      }
+    },
+    "./node": {
+      "types": "./dist/node.d.ts",
+      "default": "./dist/node.js"
+    },
+    "./web": {
+      "types": "./dist/web.d.ts",
+      "default": "./dist/web.js"
+    },
+    "./multiarch": {
+      "types": "./dist/core/multiarch.d.ts",
+      "default": "./dist/core/multiarch.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "types": "./dist/node.d.ts",
+  "files": [
+    "dist",
+    "LICENSE",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.ts"
+  },
+  "peerDependencies": {
+    "@wasys-dev/kernel": "*",
+    "@wasys-dev/web-devices": "*",
+    "@wasys-dev/code-arena": "*"
+  },
+  "peerDependenciesMeta": {
+    "@wasys-dev/kernel": {
+      "optional": true
+    },
+    "@wasys-dev/web-devices": {
+      "optional": true
+    },
+    "@wasys-dev/code-arena": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^24",
+    "typescript": "^7"
+  }
+}
