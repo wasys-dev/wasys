@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>wasys — Linux on WebAssembly Demo</title>
+</head>
+<body>
+  <h1>wasys Browser Demo</h1>
+  <pre id="out">Checking WebAssembly capabilities...</pre>
+  <canvas id="display" width="640" height="480" style="border:1px solid #333"></canvas>
+  <script type="module">
+    import { checkSupport, createKernel, MemFs } from "../dist/web.js";
+
+    const out = document.getElementById("out");
+    const support = checkSupport();
+    out.textContent = JSON.stringify(support, null, 2);
+
+    // Wire a MemFs + VirtIO Display/Input/Sound config (provide wasmBytes / kernelModule in your app)
+    window.bootWasys = async (wasmBytes) => {
+      const mem = new MemFs();
+      const vm = await createKernel({
+        wasmBytes,
+        display: { width: 640, height: 480 },
+        evdev: true,
+        sound: true,
+      });
+      await vm.mount("/mnt", mem);
+      const res = await vm.exec("/bin/uname", ["-a"]);
+      out.textContent += "\n" + res.stdout;
+      return vm;
+    };
+  </script>
+</body>
+</html>

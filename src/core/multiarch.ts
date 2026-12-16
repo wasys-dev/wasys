@@ -83,7 +83,8 @@ export class WasysMultiArchRuntime {
 			address: "i64",
 		} as unknown as WebAssembly.MemoryDescriptor);
 
-		const u8 = new Uint8Array(memory.buffer);
+		let u8 = new Uint8Array(memory.buffer);
+		let dv = new DataView(memory.buffer);
 		if (sparseSegments) {
 			for (const seg of sparseSegments) {
 				u8.set(seg.bytes, seg.offset);
@@ -93,12 +94,19 @@ export class WasysMultiArchRuntime {
 		}
 
 		const statePtr = memSize;
-		const dv = new DataView(memory.buffer);
 		const baseVAddr = BigInt(meta.guestMemBaseVAddr);
 		let currentBrk = BigInt(meta.brkBase);
-		let mmapCursor = currentBrk + 0x200000n;
-		const entryPC = BigInt(meta.entryPC);
 		const stackPtr = BigInt(meta.stackPointer);
+		const brkLimit = stackPtr > 0x100000n ? stackPtr - 0x100000n : currentBrk;
+		let mmapCursor = baseVAddr + BigInt(memSize + 131072);
+		const entryPC = BigInt(meta.entryPC);
+		const hrtimeBigInt =
+			typeof process !== "undefined" && typeof process.hrtime?.bigint === "function"
+				? process.hrtime.bigint
+				: null;
+
+		const openFds = new Map<number, { kind: "null" | "zero" | "pipe-r" | "pipe-w"; pipe?: { chunks: Uint8Array[]; pos: number } }>();
+		let nextFd = 10;
 
 		dv.setBigUint64(statePtr + MULTIARCH_STATE_OFFSETS.PC, entryPC, true);
 		if (meta.arch === "arm64") {
@@ -133,7 +141,17 @@ export class WasysMultiArchRuntime {
 			const curPages = Math.floor(memory.buffer.byteLength / 65536);
 			if (neededPages > curPages) {
 				(memory.grow as unknown as (delta: bigint) => number)(BigInt(neededPages - curPages));
+				u8 = new Uint8Array(memory.buffer);
+				dv = new DataView(memory.buffer);
 			}
+		};
+
+		const populateInlineCache = (pc: bigint, slot: number) => {
+			const idx = Number(((pc >> 2n) ^ (pc >> 14n)) & 4095n);
+			const entryOff = statePtr + 1024 + (idx << 4);
+			dv.setBigUint64(entryOff, pc, true);
+			dv.setUint32(entryOff + 8, slot, true);
+			dv.setUint32(entryOff + 12, 1, true);
 		};
 
 		const registerBlock = (pc: bigint, fn: WebAssembly.ExportValue) => {
@@ -142,12 +160,7 @@ export class WasysMultiArchRuntime {
 				table.set(slot, fn);
 				pcToSlot.set(pc, slot);
 				this.stats.blocksCompiled++;
-				// Populate in-Wasm direct-mapped indirect branch cache at statePtr + 1024
-				const idx = Number((pc >> 2n) & 1023n);
-				const entryOff = statePtr + 1024 + (idx << 4);
-				dv.setBigUint64(entryOff, pc, true);
-				dv.setUint32(entryOff + 8, slot, true);
-				dv.setUint32(entryOff + 12, 1, true);
+				populateInlineCache(pc, slot);
 			}
 		};
 
@@ -175,7 +188,11 @@ export class WasysMultiArchRuntime {
 
 					let ret = -38n; // -ENOSYS
 					const isRv32OrArm32 = meta.arch === "riscv32" || meta.arch === "arm32";
+					const readNr = meta.arch === "arm32" ? 3 : 63;
 					const writeNr = meta.arch === "arm32" ? 4 : 64;
+					const openatNr = meta.arch === "arm32" ? 322 : 56;
+					const closeNr = meta.arch === "arm32" ? 6 : 57;
+					const pipe2Nr = meta.arch === "arm32" ? 359 : 59;
 					const writevNr = meta.arch === "arm32" ? 146 : 66;
 					const exitNr = meta.arch === "arm32" ? 1 : 93;
 					const exitGroupNr = meta.arch === "arm32" ? 248 : 94;
@@ -196,15 +213,85 @@ export class WasysMultiArchRuntime {
 						const fd = Number(a0);
 						const off = toOffset(a1);
 						const len = Number(a2);
-						const copy = new Uint8Array(new Uint8Array(memory.buffer).subarray(off, off + len));
-						if (fd === 1) {
-							stdoutChunks.push(copy);
-							opts.onStdout?.(copy);
-						} else if (fd === 2) {
-							stderrChunks.push(copy);
-							opts.onStderr?.(copy);
+						if (fd === 1 || fd === 2) {
+							const copy = new Uint8Array(u8.subarray(off, off + len));
+							if (fd === 1) {
+								stdoutChunks.push(copy);
+								opts.onStdout?.(copy);
+							} else {
+								stderrChunks.push(copy);
+								opts.onStderr?.(copy);
+							}
+							ret = BigInt(len);
+						} else {
+							const f = openFds.get(fd);
+							if (f?.kind === "null" || f?.kind === "zero") {
+								ret = BigInt(len);
+							} else if (f?.kind === "pipe-w" && f.pipe) {
+								f.pipe.chunks.push(new Uint8Array(u8.subarray(off, off + len)));
+								ret = BigInt(len);
+							} else {
+								ret = -9n; // -EBADF
+							}
 						}
-						ret = BigInt(len);
+					} else if (nr === readNr) {
+						const fd = Number(a0);
+						const off = toOffset(a1);
+						const len = Number(a2);
+						const f = openFds.get(fd);
+						if (f?.kind === "null") {
+							ret = 0n;
+						} else if (f?.kind === "zero") {
+							u8.fill(0, off, off + len);
+							ret = BigInt(len);
+						} else if (f?.kind === "pipe-r" && f.pipe) {
+							let copied = 0;
+							while (copied < len && f.pipe.chunks.length > 0) {
+								const head = f.pipe.chunks[0];
+								const avail = head.byteLength - f.pipe.pos;
+								const take = Math.min(len - copied, avail);
+								u8.set(head.subarray(f.pipe.pos, f.pipe.pos + take), off + copied);
+								copied += take;
+								f.pipe.pos += take;
+								if (f.pipe.pos >= head.byteLength) {
+									f.pipe.chunks.shift();
+									f.pipe.pos = 0;
+								}
+							}
+							ret = BigInt(copied);
+						} else {
+							ret = -9n;
+						}
+					} else if (nr === openatNr) {
+						const pathOff = toOffset(a1);
+						let end = pathOff;
+						while (u8[end] !== 0 && end - pathOff < 256) end++;
+						const pathStr = new TextDecoder().decode(u8.subarray(pathOff, end));
+						if (pathStr === "/dev/null") {
+							const fd = nextFd++;
+							openFds.set(fd, { kind: "null" });
+							ret = BigInt(fd);
+						} else if (pathStr === "/dev/zero") {
+							const fd = nextFd++;
+							openFds.set(fd, { kind: "zero" });
+							ret = BigInt(fd);
+						} else {
+							ret = -2n; // -ENOENT
+						}
+					} else if (nr === closeNr) {
+						const fd = Number(a0);
+						openFds.delete(fd);
+						ret = 0n;
+					} else if (nr === pipe2Nr) {
+						const pipefdOff = toOffset(a0);
+						const rfd = nextFd++;
+						const wfd = nextFd++;
+						const pipe = { chunks: [] as Uint8Array[], pos: 0 };
+						openFds.set(rfd, { kind: "pipe-r", pipe });
+						openFds.set(wfd, { kind: "pipe-w", pipe });
+						dv.setInt32(pipefdOff, rfd, true);
+						dv.setInt32(pipefdOff + 4, wfd, true);
+						ret = 0n;
 					} else if (nr === writevNr) {
 						const fd = Number(a0);
 						const iovOff = toOffset(a1);
@@ -220,7 +307,7 @@ export class WasysMultiArchRuntime {
 								: Number(dv.getBigUint64(iovOff + i * stride + 8, true));
 							if (len > 0) {
 								const off = toOffset(base);
-								const copy = new Uint8Array(new Uint8Array(memory.buffer).subarray(off, off + len));
+								const copy = new Uint8Array(u8.subarray(off, off + len));
 								if (fd === 1) {
 									stdoutChunks.push(copy);
 									opts.onStdout?.(copy);
@@ -237,7 +324,7 @@ export class WasysMultiArchRuntime {
 						exitCode = Number(BigInt.asIntN(32, a0));
 						return 1;
 					} else if (nr === brkNr) {
-						if (a0 === 0n || a0 < currentBrk) {
+						if (a0 === 0n || a0 < currentBrk || a0 > brkLimit) {
 							ret = currentBrk;
 						} else {
 							ensureCapacity(toOffset(a0));
@@ -259,7 +346,7 @@ export class WasysMultiArchRuntime {
 						ret = 0n;
 					} else if (nr === clockGettimeNr) {
 						const tpOff = toOffset(a1);
-						const ns = BigInt(Math.floor(performance.now() * 1e6));
+						const ns = hrtimeBigInt ? hrtimeBigInt() : BigInt(Math.floor(performance.now() * 1e6));
 						const sec = ns / 1_000_000_000n;
 						const rem = ns % 1_000_000_000n;
 						if (isRv32OrArm32) {
@@ -275,8 +362,8 @@ export class WasysMultiArchRuntime {
 						const writeStr = (fieldIdx: number, s: string) => {
 							const bytes = new TextEncoder().encode(s);
 							const dst = off + fieldIdx * 65;
-							new Uint8Array(memory.buffer).fill(0, dst, dst + 65);
-							new Uint8Array(memory.buffer).set(bytes.subarray(0, 64), dst);
+							u8.fill(0, dst, dst + 65);
+							u8.set(bytes.subarray(0, 64), dst);
 						};
 						writeStr(0, "Linux");
 						writeStr(1, "wasys");
@@ -290,7 +377,7 @@ export class WasysMultiArchRuntime {
 							const off = toOffset(a0);
 							const len = Number(a1);
 							for (let i = 0; i < len; i++) {
-								new Uint8Array(memory.buffer)[off + i] = (i * 37 + 13) & 0xff;
+								u8[off + i] = (i * 37 + 13) & 0xff;
 							}
 							ret = BigInt(len);
 						} else if (nr === 173) {
@@ -308,6 +395,7 @@ export class WasysMultiArchRuntime {
 					const cached = pcToSlot.get(pc);
 					if (cached !== undefined) {
 						this.stats.directHits++;
+						populateInlineCache(pc, cached);
 						return cached;
 					}
 					return -1;

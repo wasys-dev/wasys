@@ -71,3 +71,13 @@ if (support.wasm && support.memory64 && support.tailCall) {
   });
 }
 ```
+
+## Examples
+
+- [examples/node-basic.mjs](examples/node-basic.mjs) — `createKernel`, `MemFs`, `vm.mount`, `vm.stats`, `vm.stop`
+- [examples/node-multiarch.mjs](examples/node-multiarch.mjs) — Run `arm64`, `arm32`, `riscv64`, or `riscv32` Linux ELFs on Wasm64 JIT
+- [examples/browser-demo.html](examples/browser-demo.html) — Browser `wasys/web` + VirtIO Display/Input/Sound integration
+
+## License
+
+MIT — see [LICENSE](LICENSE).
