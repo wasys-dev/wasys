@@ -115,17 +115,17 @@ export class WasysMultiArchRuntime {
 		let nextFd = 10;
 
 		dv.setBigUint64(statePtr + MULTIARCH_STATE_OFFSETS.PC, entryPC, true);
+		// Enable state-backed fast syscalls (getpid/getppid/gettid/get*id) across all 4 MultiArch guests
+		dv.setUint32(statePtr + 960, 1, true);
+		dv.setBigUint64(statePtr + 968, 1000n, true); // Pid
+		dv.setBigUint64(statePtr + 976, 1n, true);    // Ppid
+		dv.setBigUint64(statePtr + 984, 1000n, true); // Tid
+		dv.setBigUint64(statePtr + 992, 0n, true);    // Uid
+		dv.setBigUint64(statePtr + 1000, 0n, true);   // Euid
+		dv.setBigUint64(statePtr + 1008, 0n, true);   // Gid
+		dv.setBigUint64(statePtr + 1016, 0n, true);   // Egid
 		if (meta.arch === "arm64") {
 			dv.setBigUint64(statePtr + MULTIARCH_STATE_OFFSETS.GPR + 31 * 8, stackPtr, true);
-			// Enable state-backed fast syscalls (getpid/getppid/gettid/get*id)
-			dv.setUint32(statePtr + 960, 1, true);
-			dv.setBigUint64(statePtr + 968, 1000n, true); // Pid
-			dv.setBigUint64(statePtr + 976, 1n, true);    // Ppid
-			dv.setBigUint64(statePtr + 984, 1000n, true); // Tid
-			dv.setBigUint64(statePtr + 992, 0n, true);    // Uid
-			dv.setBigUint64(statePtr + 1000, 0n, true);   // Euid
-			dv.setBigUint64(statePtr + 1008, 0n, true);   // Gid
-			dv.setBigUint64(statePtr + 1016, 0n, true);   // Egid
 		} else if (meta.arch === "riscv64" || meta.arch === "riscv32") {
 			dv.setBigUint64(statePtr + MULTIARCH_STATE_OFFSETS.GPR + 2 * 8, stackPtr, true);
 		} else if (meta.arch === "arm32") {
