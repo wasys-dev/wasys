@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import { createKernelOn } from "./core/kernel.ts";
 import { loadBytes as coreLoadBytes, loadKernelModule as coreLoadKernelModule } from "./core/load.ts";
-import { WasysMultiArchRuntime, type MultiArchCompiledProgram } from "./core/multiarch.ts";
+import { WasysMultiArchRuntime, type MultiArchCompiledProgram, type SparseMemorySegment } from "./core/multiarch.ts";
 import type {
 	BlockDevice,
 	BytesSource,
@@ -142,6 +142,114 @@ function findMultiArchCompiler(opts?: MultiArchOption): string {
 	return "wafex-multiarch";
 }
 
+class MultiArchServerClient {
+	private proc: ChildProcessWithoutNullStreams | null = null;
+	private buf = "";
+	private pending: Array<{ resolve: (line: string) => void; reject: (err: Error) => void }> = [];
+	private readonly bin: string;
+
+	constructor(bin: string) {
+		this.bin = bin;
+	}
+
+	private ensureStarted(): ChildProcessWithoutNullStreams {
+		if (this.proc && !this.proc.killed && this.proc.exitCode === null) {
+			return this.proc;
+		}
+		const p = spawn(this.bin, ["--server"], { stdio: ["pipe", "pipe", "pipe"] });
+		p.unref();
+		p.stdout.setEncoding("utf8");
+		p.stdout.on("data", (chunk: string) => {
+			this.buf += chunk;
+			while (true) {
+				const nl = this.buf.indexOf("\n");
+				if (nl < 0) break;
+				const line = this.buf.slice(0, nl).trim();
+				this.buf = this.buf.slice(nl + 1);
+				const next = this.pending.shift();
+				if (this.pending.length === 0) {
+					this.proc?.unref();
+				}
+				next?.resolve(line);
+			}
+		});
+		p.on("exit", (code) => {
+			while (this.pending.length > 0) {
+				this.pending.shift()?.reject(new Error(`wafex-multiarch --server exited (${code})`));
+			}
+			this.proc = null;
+		});
+		this.proc = p;
+		return p;
+	}
+
+	request(cmd: string): Promise<string> {
+		const p = this.ensureStarted();
+		p.ref();
+		return new Promise<string>((resolve, reject) => {
+			this.pending.push({ resolve, reject });
+			p.stdin.write(cmd + "\n");
+		});
+	}
+
+	close(): void {
+		if (this.proc && !this.proc.killed) {
+			try {
+				this.proc.stdin.end("QUIT\n");
+			} catch {
+				// ignore
+			}
+			this.proc.kill();
+			this.proc = null;
+		}
+	}
+}
+
+const serverClients = new Map<string, MultiArchServerClient>();
+
+export function shutdownMultiArchServers(): void {
+	for (const client of serverClients.values()) {
+		client.close();
+	}
+	serverClients.clear();
+}
+
+function getServerClient(bin: string): MultiArchServerClient {
+	let client = serverClients.get(bin);
+	if (!client) {
+		client = new MultiArchServerClient(bin);
+		serverClients.set(bin, client);
+	}
+	return client;
+}
+
+function decodeSparseSegments(buf: Uint8Array): SparseMemorySegment[] {
+	const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+	const count = dv.getUint32(0, true);
+	const segs: SparseMemorySegment[] = [];
+	let pos = 4;
+	for (let i = 0; i < count; i++) {
+		const offset = Number(dv.getBigUint64(pos, true));
+		const len = dv.getUint32(pos + 8, true);
+		pos += 12;
+		segs.push({ offset, bytes: buf.subarray(pos, pos + len) });
+		pos += len;
+	}
+	return segs;
+}
+
+interface CachedElfArtifact {
+	mtimeMs: number;
+	size: number;
+	meta: MultiArchCompiledProgram["meta"];
+	wasmModule: WebAssembly.Module;
+	sparseSegments?: SparseMemorySegment[];
+	memBytes?: Uint8Array;
+	regionModules: Map<bigint, Uint8Array>;
+}
+
+const elfArtifactCache = new Map<string, CachedElfArtifact>();
+
 async function execHostElfNode(
 	arch: GuestArch,
 	elfPathOrBytes: string | Uint8Array,
@@ -150,6 +258,47 @@ async function execHostElfNode(
 	opts?: MultiArchOption,
 ): Promise<ExecResult<Uint8Array>> {
 	const bin = findMultiArchCompiler(opts);
+	const useServer = opts?.server !== false;
+
+	if (typeof elfPathOrBytes === "string" && useServer) {
+		const st = await fsp.stat(elfPathOrBytes);
+		const cached = elfArtifactCache.get(elfPathOrBytes);
+		if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+			const runtime = new WasysMultiArchRuntime(cached.meta.arch ?? arch);
+			return await runtime.executeProgram(
+				{
+					meta: cached.meta,
+					wasmModule: cached.wasmModule,
+					sparseSegments: cached.sparseSegments,
+					memBytes: cached.memBytes,
+					guestMemSize: cached.meta.guestMemSize,
+				},
+				{
+					compileBlock: async (pc: bigint) => {
+						const hit = cached.regionModules.get(pc);
+						if (hit) return hit;
+						const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "wasys-reg-"));
+						try {
+							const regWasmPath = path.join(tmpDir, `r_${pc.toString(16)}.wasm`);
+							const client = getServerClient(bin);
+							const resp = await client.request(
+								`REGION ${cached.meta.arch ?? arch} ${elfPathOrBytes}.sseg ${cached.meta.guestMemBaseVAddr} 0x${pc.toString(16)} ${regWasmPath}`,
+							);
+							if (!resp.startsWith("OK")) {
+								throw new Error(`wafex-multiarch REGION failed: ${resp}`);
+							}
+							const bytes = new Uint8Array(await fsp.readFile(regWasmPath));
+							cached.regionModules.set(pc, bytes);
+							return bytes;
+						} finally {
+							await fsp.rm(tmpDir, { recursive: true, force: true });
+						}
+					},
+				},
+			);
+		}
+	}
+
 	const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "wasys-ma-"));
 	try {
 		const elfPath =
@@ -160,24 +309,72 @@ async function execHostElfNode(
 			await fsp.writeFile(elfPath, elfPathOrBytes);
 		}
 		const wasmPath = path.join(tmpDir, "prog.wasm");
-		const memPath = path.join(tmpDir, "prog.mem");
+		const memPath = path.join(tmpDir, useServer ? "prog.sseg" : "prog.mem");
 		const metaPath = path.join(tmpDir, "prog.meta.json");
 
-		execFileSync(bin, ["--compile-elf", elfPath, wasmPath, memPath, metaPath], { stdio: "pipe" });
+		if (useServer) {
+			const client = getServerClient(bin);
+			const resp = await client.request(`ELF_SPARSE ${elfPath} ${wasmPath} ${memPath} ${metaPath}`);
+			if (!resp.startsWith("OK")) {
+				throw new Error(`wafex-multiarch ELF_SPARSE failed: ${resp}`);
+			}
+		} else {
+			execFileSync(bin, ["--compile-elf", elfPath, wasmPath, memPath, metaPath], { stdio: "pipe" });
+		}
 
 		const meta = JSON.parse(await fsp.readFile(metaPath, "utf8"));
 		const wasmBytes = new Uint8Array(await fsp.readFile(wasmPath));
-		const memBytes = new Uint8Array(await fsp.readFile(memPath));
-		const compiled: MultiArchCompiledProgram = { meta, wasmBytes, memBytes };
+		const wasmModule = await WebAssembly.compile(wasmBytes as BufferSource);
+		const rawMem = new Uint8Array(await fsp.readFile(memPath));
+		const sparseSegments = useServer ? decodeSparseSegments(rawMem) : undefined;
+		const memBytes = useServer ? undefined : rawMem;
+
+		let regionModules = new Map<bigint, Uint8Array>();
+		if (typeof elfPathOrBytes === "string" && useServer) {
+			const st = await fsp.stat(elfPathOrBytes);
+			elfArtifactCache.set(elfPathOrBytes, {
+				mtimeMs: st.mtimeMs,
+				size: st.size,
+				meta,
+				wasmModule,
+				sparseSegments,
+				memBytes,
+				regionModules,
+			});
+		}
+
+		const compiled: MultiArchCompiledProgram = {
+			meta,
+			wasmModule,
+			sparseSegments,
+			memBytes,
+			guestMemSize: meta.guestMemSize,
+		};
 
 		const runtime = new WasysMultiArchRuntime(meta.arch ?? arch);
 		return await runtime.executeProgram(compiled, {
 			compileBlock: async (pc: bigint) => {
-				const blkWasmPath = path.join(tmpDir, `b_${pc.toString(16)}.wasm`);
-				execFileSync(bin, ["--compile-block", elfPath, `0x${pc.toString(16)}`, blkWasmPath], {
-					stdio: "pipe",
-				});
-				return new Uint8Array(await fsp.readFile(blkWasmPath));
+				const cachedHit = regionModules.get(pc);
+				if (cachedHit) return cachedHit;
+				const regWasmPath = path.join(tmpDir, `r_${pc.toString(16)}.wasm`);
+				if (useServer) {
+					const client = getServerClient(bin);
+					const resp = await client.request(
+						`REGION ${meta.arch ?? arch} ${memPath} ${meta.guestMemBaseVAddr} 0x${pc.toString(16)} ${regWasmPath}`,
+					);
+					if (!resp.startsWith("OK")) {
+						throw new Error(`wafex-multiarch REGION failed: ${resp}`);
+					}
+				} else {
+					execFileSync(
+						bin,
+						["--compile-region", meta.arch ?? arch, memPath, meta.guestMemBaseVAddr, `0x${pc.toString(16)}`, regWasmPath],
+						{ stdio: "pipe" },
+					);
+				}
+				const bytes = new Uint8Array(await fsp.readFile(regWasmPath));
+				regionModules.set(pc, bytes);
+				return bytes;
 			},
 		});
 	} finally {

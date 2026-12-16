@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createKernel } from "../dist/node.js";
+import { createKernel, shutdownMultiArchServers } from "../dist/node.js";
 
 test("wasys executes a real ARM64 Linux ELF on Wasm64 JIT", async (t) => {
 	const wafexBin = path.resolve(process.cwd(), "..", "fex-wasm-jit", "build-host", "wafex-multiarch");
@@ -49,6 +49,7 @@ void _start(void) {
 		assert.equal(res.code, 42);
 		assert.equal(res.stdout, "hello-from-wasys-arm64\n");
 		await vm.stop();
+		shutdownMultiArchServers();
 	} finally {
 		fs.rmSync(tmpDir, { recursive: true, force: true });
 	}

@@ -23,10 +23,18 @@ export interface MultiArchMeta {
 	blocksCompiled?: number;
 }
 
+export interface SparseMemorySegment {
+	offset: number;
+	bytes: Uint8Array;
+}
+
 export interface MultiArchCompiledProgram {
 	meta: MultiArchMeta;
-	wasmBytes: Uint8Array;
-	memBytes: Uint8Array;
+	wasmBytes?: Uint8Array;
+	wasmModule?: WebAssembly.Module;
+	memBytes?: Uint8Array;
+	sparseSegments?: SparseMemorySegment[];
+	guestMemSize?: number;
 }
 
 export interface MultiArchCompilerBackend {
@@ -64,8 +72,9 @@ export class WasysMultiArchRuntime {
 		} = {},
 	): Promise<ExecResult<Uint8Array>> {
 		const t0 = performance.now();
-		const { meta, wasmBytes, memBytes } = program;
-		const guestPages = Math.ceil(memBytes.length / 65536);
+		const { meta, wasmBytes, wasmModule, memBytes, sparseSegments } = program;
+		const memSize = program.guestMemSize ?? memBytes?.length ?? meta.guestMemSize;
+		const guestPages = Math.ceil(memSize / 65536);
 		const totalPages = BigInt(guestPages + 64);
 		const memory = new WebAssembly.Memory({
 			initial: totalPages,
@@ -75,9 +84,15 @@ export class WasysMultiArchRuntime {
 		} as unknown as WebAssembly.MemoryDescriptor);
 
 		const u8 = new Uint8Array(memory.buffer);
-		u8.set(memBytes, 0);
+		if (sparseSegments) {
+			for (const seg of sparseSegments) {
+				u8.set(seg.bytes, seg.offset);
+			}
+		} else if (memBytes) {
+			u8.set(memBytes, 0);
+		}
 
-		const statePtr = memBytes.length;
+		const statePtr = memSize;
 		const dv = new DataView(memory.buffer);
 		const baseVAddr = BigInt(meta.guestMemBaseVAddr);
 		let currentBrk = BigInt(meta.brkBase);
@@ -88,6 +103,15 @@ export class WasysMultiArchRuntime {
 		dv.setBigUint64(statePtr + MULTIARCH_STATE_OFFSETS.PC, entryPC, true);
 		if (meta.arch === "arm64") {
 			dv.setBigUint64(statePtr + MULTIARCH_STATE_OFFSETS.GPR + 31 * 8, stackPtr, true);
+			// Enable state-backed fast syscalls (getpid/getppid/gettid/get*id)
+			dv.setUint32(statePtr + 960, 1, true);
+			dv.setBigUint64(statePtr + 968, 1000n, true); // Pid
+			dv.setBigUint64(statePtr + 976, 1n, true);    // Ppid
+			dv.setBigUint64(statePtr + 984, 1000n, true); // Tid
+			dv.setBigUint64(statePtr + 992, 0n, true);    // Uid
+			dv.setBigUint64(statePtr + 1000, 0n, true);   // Euid
+			dv.setBigUint64(statePtr + 1008, 0n, true);   // Gid
+			dv.setBigUint64(statePtr + 1016, 0n, true);   // Egid
 		} else if (meta.arch === "riscv64" || meta.arch === "riscv32") {
 			dv.setBigUint64(statePtr + MULTIARCH_STATE_OFFSETS.GPR + 2 * 8, stackPtr, true);
 		} else if (meta.arch === "arm32") {
@@ -112,16 +136,26 @@ export class WasysMultiArchRuntime {
 			}
 		};
 
+		const registerBlock = (pc: bigint, fn: WebAssembly.ExportValue) => {
+			if (!pcToSlot.has(pc) && typeof fn === "function") {
+				const slot = nextSlot++;
+				table.set(slot, fn);
+				pcToSlot.set(pc, slot);
+				this.stats.blocksCompiled++;
+				// Populate in-Wasm direct-mapped indirect branch cache at statePtr + 1024
+				const idx = Number((pc >> 2n) & 1023n);
+				const entryOff = statePtr + 1024 + (idx << 4);
+				dv.setBigUint64(entryOff, pc, true);
+				dv.setUint32(entryOff + 8, slot, true);
+				dv.setUint32(entryOff + 12, 1, true);
+			}
+		};
+
 		const registerExports = (exports: WebAssembly.Exports) => {
 			for (const [name, val] of Object.entries(exports)) {
 				if (name.startsWith("b_") && typeof val === "function") {
 					const pc = BigInt("0x" + name.slice(2));
-					if (!pcToSlot.has(pc)) {
-						const slot = nextSlot++;
-						table.set(slot, val);
-						pcToSlot.set(pc, slot);
-						this.stats.blocksCompiled++;
-					}
+					registerBlock(pc, val);
 				}
 			}
 		};
@@ -281,7 +315,7 @@ export class WasysMultiArchRuntime {
 			},
 		};
 
-		const mod = await WebAssembly.compile(wasmBytes as BufferSource);
+		const mod = wasmModule ?? await WebAssembly.compile(wasmBytes as BufferSource);
 		const inst = await WebAssembly.instantiate(mod, imports);
 		registerExports(inst.exports);
 		this.stats.compileMs += performance.now() - t0;
@@ -292,10 +326,15 @@ export class WasysMultiArchRuntime {
 		}
 
 		// Execute with trampoline support if resolve_block encounters uncompiled PCs
-		let curFn: (statePtr: bigint) => number = runLoop;
+		let curFn: (statePtr: bigint) => number | bigint = runLoop;
 		while (!exited) {
-			const rc = curFn(BigInt(statePtr));
-			if (exited || rc === 1) break;
+			const rc = Number(curFn(BigInt(statePtr)));
+			if (exited || rc === 3) break;
+			if (rc === 4 || rc === 6) {
+				const trapPc = dv.getBigUint64(statePtr + MULTIARCH_STATE_OFFSETS.TRAP_PC, true);
+				const trapInsn = dv.getUint32(statePtr + MULTIARCH_STATE_OFFSETS.TRAP_INSN, true);
+				throw new Error(`Guest trap/unimplemented (rc=${rc}) at 0x${trapPc.toString(16)} insn=0x${trapInsn.toString(16)}`);
+			}
 			const nextPc = dv.getBigUint64(statePtr + MULTIARCH_STATE_OFFSETS.PC, true);
 			const cachedSlot = pcToSlot.get(nextPc);
 			if (cachedSlot !== undefined) {
@@ -310,6 +349,9 @@ export class WasysMultiArchRuntime {
 				const bMod = await WebAssembly.compile(blockWasm as BufferSource);
 				const bInst = await WebAssembly.instantiate(bMod, imports);
 				registerExports(bInst.exports);
+				if (!pcToSlot.has(nextPc) && typeof bInst.exports.run === "function") {
+					registerBlock(nextPc, bInst.exports.run);
+				}
 				const newSlot = pcToSlot.get(nextPc);
 				if (newSlot !== undefined) {
 					const fn = table.get(newSlot) as ((s: bigint) => number) | undefined;
