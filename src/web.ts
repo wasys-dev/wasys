@@ -1,6 +1,7 @@
 import { MemoryOverlayStore, type OverlayStore } from "./core/disk.ts";
 import { createKernelOn } from "./core/kernel.ts";
 import { loadBytes as coreLoadBytes, loadKernelModule as coreLoadKernelModule } from "./core/load.ts";
+import type { WorkerKernelTransport, WorkerRpcMessage, WorkerRpcRequest } from "./core/worker-kernel.ts";
 import type {
 	BytesSource,
 	CreateKernelOptions,
@@ -113,6 +114,38 @@ export function loadKernelModule(src: KernelSource, opts: LoadOptions = {}): Pro
 
 export function loadBytes(src: BytesSource, opts: LoadOptions = {}): Promise<Uint8Array> {
 	return coreLoadBytes(src, opts);
+}
+
+export interface WebWorkerLike {
+	postMessage(message: unknown): void;
+	addEventListener(type: "message", listener: (event: { data: unknown }) => void): void;
+	removeEventListener(type: "message", listener: (event: { data: unknown }) => void): void;
+	terminate(): void;
+}
+
+export function createWebWorkerTransport(worker: WebWorkerLike): WorkerKernelTransport {
+	const listeners = new Set<(msg: WorkerRpcMessage) => void>();
+	const onWorkerMessage = (event: { data: unknown }) => {
+		const msg = event.data as WorkerRpcMessage;
+		for (const cb of listeners) cb(msg);
+	};
+	worker.addEventListener("message", onWorkerMessage);
+	return {
+		postMessage(msg: WorkerRpcRequest): void {
+			worker.postMessage(msg);
+		},
+		onMessage(handler: (msg: WorkerRpcMessage) => void): () => void {
+			listeners.add(handler);
+			return () => {
+				listeners.delete(handler);
+			};
+		},
+		terminate(): void {
+			worker.removeEventListener("message", onWorkerMessage);
+			listeners.clear();
+			worker.terminate();
+		},
+	};
 }
 
 export function createKernel(opts: CreateKernelOptions = {}): Promise<KernelInstance> {

@@ -7,6 +7,7 @@ import test from "node:test";
 import { createCodeArenaBridge, MountManager, bootWithRuntime } from "../src/core/index.ts";
 import type { KernelRuntimeModule } from "../src/core/index.ts";
 import { createNodeHostFs, nodeFs } from "../src/node.ts";
+import { createWebWorkerTransport, type WebWorkerLike } from "../src/web.ts";
 
 test("createNodeHostFs / nodeFs CRUD, traversal rejection, and readOnly enforcement", async () => {
 	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "wasys-nodefs-"));
@@ -92,4 +93,41 @@ test("bootWithRuntime forwards onWorkerMessage and captures code_cache_stats on 
 	assert.equal(received[0]?.provider, "code-arena");
 	assert.deepEqual(codeArena.stats, { hits: 12, misses: 3 });
 	handle.close();
+});
+
+test("createWebWorkerTransport relays WorkerRpcRequest/WorkerRpcMessage and terminates cleanly", () => {
+	const posted: unknown[] = [];
+	const listeners = new Set<(ev: { data: unknown }) => void>();
+	let terminated = false;
+	const mockWorker: WebWorkerLike = {
+		postMessage(msg) {
+			posted.push(msg);
+		},
+		addEventListener(_type, fn) {
+			listeners.add(fn);
+		},
+		removeEventListener(_type, fn) {
+			listeners.delete(fn);
+		},
+		terminate() {
+			terminated = true;
+		},
+	};
+
+	const transport = createWebWorkerTransport(mockWorker);
+	const received: unknown[] = [];
+	const unsub = transport.onMessage((msg) => received.push(msg));
+
+	transport.postMessage({ id: 1, op: "stats" });
+	assert.deepEqual(posted, [{ id: 1, op: "stats" }]);
+
+	for (const fn of listeners) {
+		fn({ data: { type: "reply", id: 1, ok: true, result: { cpus: 1 } } });
+	}
+	assert.equal(received.length, 1);
+
+	unsub();
+	transport.terminate();
+	assert.equal(terminated, true);
+	assert.equal(listeners.size, 0);
 });
