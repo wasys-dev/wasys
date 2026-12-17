@@ -1,0 +1,198 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+	MemFs,
+	createKernel,
+	extractTarLayerToFs,
+	parseOciImageConfig,
+	parseOciManifest,
+	planBinaryExecution,
+	planOciContainerBoot,
+	selectOciPlatformDescriptor,
+	type KernelRuntimeModule,
+} from "../src/node.ts";
+
+function makeUstarTar(entries: Array<{ name: string; type?: string; content?: Uint8Array }>): Uint8Array {
+	const blocks: Uint8Array[] = [];
+	const enc = new TextEncoder();
+
+	for (const entry of entries) {
+		const hdr = new Uint8Array(512);
+		const nameBytes = enc.encode(entry.name);
+		hdr.set(nameBytes.subarray(0, 100), 0);
+		hdr.set(enc.encode("0000755\0"), 100);
+		hdr.set(enc.encode("0000000\0"), 108);
+		hdr.set(enc.encode("0000000\0"), 116);
+		const data = entry.content ?? new Uint8Array(0);
+		const sizeOct = data.byteLength.toString(8).padStart(11, "0") + "\0";
+		hdr.set(enc.encode(sizeOct), 124);
+		hdr.set(enc.encode("00000000000\0"), 136);
+		hdr.set(enc.encode("        "), 148);
+		hdr[156] = (entry.type ?? "0").charCodeAt(0);
+		hdr.set(enc.encode("ustar\0"), 257);
+		hdr.set(enc.encode("00"), 263);
+
+		let sum = 0;
+		for (let i = 0; i < 512; i++) sum += hdr[i]!;
+		hdr.set(enc.encode(sum.toString(8).padStart(6, "0") + "\0 "), 148);
+		blocks.push(hdr);
+
+		if (data.byteLength > 0) {
+			const padded = new Uint8Array(Math.ceil(data.byteLength / 512) * 512);
+			padded.set(data);
+			blocks.push(padded);
+		}
+	}
+	blocks.push(new Uint8Array(1024));
+	const total = blocks.reduce((acc, b) => acc + b.byteLength, 0);
+	const out = new Uint8Array(total);
+	let off = 0;
+	for (const b of blocks) {
+		out.set(b, off);
+		off += b.byteLength;
+	}
+	return out;
+}
+
+test("Stage C: createKernel attaches @wasys-dev/kernel-compatible runtime adapter", async () => {
+	const receivedInput: Uint8Array[] = [];
+	const bootLogs: string[] = [];
+	let resolveClosed!: () => void;
+	const closedPromise = new Promise<void>((r) => {
+		resolveClosed = r;
+	});
+	const outputChunks: string[] = [];
+	const dec = new TextDecoder();
+
+	const mockRuntime: KernelRuntimeModule = {
+		consoleDevice(opts) {
+			return {
+				plugin: { kind: "console" },
+				write(bytes) {
+					receivedInput.push(new Uint8Array(bytes));
+					opts?.onOutput?.(new TextEncoder().encode(`echo:${dec.decode(bytes)}`));
+				},
+			};
+		},
+		entropyDevice() {
+			return { kind: "entropy" };
+		},
+		async boot(options) {
+			bootLogs.push(`cpus=${options.cpus}`);
+			return {
+				memory: new WebAssembly.Memory({ initial: 1 }),
+				bootConsole: new ReadableStream<Uint8Array>({
+					start(controller) {
+						controller.enqueue(new TextEncoder().encode("Linux-Wasm booting\n"));
+						controller.close();
+					},
+				}),
+				closed: closedPromise,
+				close() {
+					resolveClosed();
+				},
+			};
+		},
+	};
+
+	const vm = await createKernel({
+		runtime: mockRuntime,
+		cpus: 2,
+		cmdline: "console=hvc0 quiet",
+		initcpio: new Uint8Array([1, 2, 3, 4]),
+		onOutput: (bytes) => outputChunks.push(dec.decode(bytes)),
+	});
+
+	assert.deepEqual(bootLogs, ["cpus=2"]);
+	vm.write("uname -a\n");
+	assert.equal(receivedInput.length, 1);
+	assert.equal(dec.decode(receivedInput[0]), "uname -a\n");
+
+	const exit = await vm.stop();
+	assert.equal(exit.kind, "stopped");
+	assert.equal(exit.code, 0);
+	assert.ok(outputChunks.join("").includes("Linux-Wasm booting"));
+	assert.ok(outputChunks.join("").includes("echo:uname -a"));
+});
+
+test("Stage C: OCI manifest/config parsing, multi-arch selection, and tar whiteouts", () => {
+	const manifest = parseOciManifest(
+		JSON.stringify({
+			schemaVersion: 2,
+			config: { mediaType: "application/vnd.oci.image.config.v1+json", digest: "sha256:abc", size: 120 },
+			layers: [{ mediaType: "application/vnd.oci.image.layer.v1.tar+gzip", digest: "sha256:def", size: 4096 }],
+		}),
+	);
+	assert.equal(manifest.layers.length, 1);
+
+	const picked = selectOciPlatformDescriptor(
+		{
+			schemaVersion: 2,
+			manifests: [
+				{ mediaType: "m", digest: "sha256:1", size: 1, platform: { os: "linux", architecture: "amd64" } },
+				{ mediaType: "m", digest: "sha256:2", size: 1, platform: { os: "linux", architecture: "arm64" } },
+			],
+		},
+		"arm64",
+	);
+	assert.equal(picked?.digest, "sha256:2");
+
+	const cfg = parseOciImageConfig(
+		JSON.stringify({
+			architecture: "arm64",
+			os: "linux",
+			config: {
+				Entrypoint: ["/bin/sh", "-c"],
+				Cmd: ["echo hi"],
+				Env: ["PATH=/usr/bin:/bin", "FOO=bar"],
+				WorkingDir: "/app",
+			},
+		}),
+	);
+	const bootPlan = planOciContainerBoot(cfg);
+	assert.equal(bootPlan.guestArch, "arm64");
+	assert.deepEqual(bootPlan.argv, ["/bin/sh", "-c", "echo hi"]);
+	assert.equal(bootPlan.env["FOO"], "bar");
+	assert.equal(bootPlan.workdir, "/app");
+
+	const fs = new MemFs({
+		"/etc/old.conf": "old",
+		"/var/cache/a.txt": "a",
+		"/var/cache/b.txt": "b",
+	});
+	const enc = new TextEncoder();
+	const tar = makeUstarTar([
+		{ name: "etc/.wh.old.conf", content: new Uint8Array(0) },
+		{ name: "etc/new.conf", content: enc.encode("new=1\n") },
+		{ name: "var/cache/.wh..wh..opq", content: new Uint8Array(0) },
+		{ name: "var/cache/c.txt", content: enc.encode("c") },
+	]);
+	const res = extractTarLayerToFs(tar, fs);
+	assert.equal(res.whiteoutsApplied, 2);
+	assert.throws(() => fs.stat("/etc/old.conf"));
+	assert.equal(new TextDecoder().decode(fs.readFile("/etc/new.conf")), "new=1\n");
+	assert.throws(() => fs.stat("/var/cache/a.txt"));
+	assert.throws(() => fs.stat("/var/cache/b.txt"));
+	assert.equal(new TextDecoder().decode(fs.readFile("/var/cache/c.txt")), "c");
+});
+
+test("Stage C: Rosetta-style planBinaryExecution routes Wasm vs cross-arch ELF", () => {
+	const wasmBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+	const wasmPlan = planBinaryExecution(wasmBytes, "/bin/hello.wasm", ["--flag"]);
+	assert.equal(wasmPlan.format, "wasm");
+	assert.equal(wasmPlan.needsEmulation, false);
+	assert.deepEqual(wasmPlan.argv, ["/bin/hello.wasm", "--flag"]);
+
+	const arm64Elf = new Uint8Array(24);
+	arm64Elf.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0], 0);
+	arm64Elf[18] = 183; // EM_AARCH64
+	const arm64Plan = planBinaryExecution(arm64Elf, "/bin/bench_arm64", ["42"]);
+	assert.equal(arm64Plan.format, "arm64");
+	assert.equal(arm64Plan.needsEmulation, true);
+	assert.deepEqual(arm64Plan.argv, ["/FEX", "--", "/bin/bench_arm64", "42"]);
+
+	const binfmtPlan = planBinaryExecution(arm64Elf, "/bin/bench_arm64", ["42"], { binfmtMisc: true });
+	assert.equal(binfmtPlan.needsEmulation, true);
+	assert.deepEqual(binfmtPlan.argv, ["/bin/bench_arm64", "42"]);
+});

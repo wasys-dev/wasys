@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>wasys Browser Quickstart</title>
+</head>
+<body>
+  <pre id="console">Booting wasys...</pre>
+  <script type="module">
+    import { createKernel, MemFs, checkSupport } from "../dist/web.js";
+
+    const out = document.getElementById("console");
+    const support = checkSupport();
+    out.textContent = `Support: ${JSON.stringify(support)}\n`;
+
+    const vm = await createKernel({
+      mounts: { "/workspace": new MemFs({ "hello.txt": "hello from wasys\n" }) },
+      onOutput: (bytes) => {
+        out.textContent += new TextDecoder().decode(bytes);
+      },
+    });
+    vm.write("echo ready\n");
+    await vm.stop();
+  </script>
+</body>
+</html>

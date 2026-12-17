@@ -5,6 +5,7 @@
  */
 
 import type { DistroArch } from "./binary.ts";
+import type { KernelRuntimeModule } from "./runtime-adapter.ts";
 
 export type { BinaryArch, DistroArch, GuestArch } from "./binary.ts";
 
@@ -288,7 +289,10 @@ export type DistroSource = string | URL | DiskSpec | BlockDevice | DistroImage;
 export interface CreateKernelOptions {
 	/** Kernel wasm source (`vmlinux.wasm`). */
 	kernel?: KernelSource;
+	/** Optional `@wasys-dev/kernel`-compatible runtime module for live booting. */
+	runtime?: KernelRuntimeModule;
 	initrd?: BytesSource;
+	initcpio?: ArrayBufferView | ArrayBuffer | PromiseLike<ArrayBufferView>;
 	cmdline?: string;
 	memoryMiB?: number;
 	memory64?: boolean;

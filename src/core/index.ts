@@ -49,4 +49,30 @@ export {
 	createWorkerKernel,
 } from "./worker-kernel.ts";
 export type { InProcessWorkerOptions, WorkerKernelTransport, WorkerRpcMessage, WorkerRpcRequest } from "./worker-kernel.ts";
+export {
+	bootWithRuntime,
+} from "./runtime-adapter.ts";
+export type {
+	AttachedRuntimeHandle,
+	BootMachineLikeOptions,
+	KernelRuntimeModule,
+	RuntimeConsoleDevice,
+	RuntimeMachine,
+} from "./runtime-adapter.ts";
+export {
+	extractTarLayerToFs,
+	parseOciImageConfig,
+	parseOciManifest,
+	planOciContainerBoot,
+	selectOciPlatformDescriptor,
+} from "./oci.ts";
+export type {
+	OciBootPlan,
+	OciDescriptor,
+	OciImageConfig,
+	OciImageIndex,
+	OciManifest,
+} from "./oci.ts";
+export { planBinaryExecution, runBinaryOnKernel } from "./runner.ts";
+export type { BinaryExecutionPlan, RunBinaryOptions } from "./runner.ts";
 export { createKernelOn } from "./kernel.ts";

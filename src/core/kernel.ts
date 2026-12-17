@@ -1,6 +1,7 @@
 import { DisplayHost, GpuHost, InputHost, SoundHost, VkHost, createCodeArenaBridge, type CodeArenaBridge } from "./devices.ts";
 import { MemFs, MountManager } from "./fs.ts";
 import { BootError, loadKernelModule } from "./load.ts";
+import { bootWithRuntime, type AttachedRuntimeHandle } from "./runtime-adapter.ts";
 import { VsockHost } from "./vsock.ts";
 import type {
 	CreateKernelOptions,
@@ -61,6 +62,7 @@ class WasysKernelInstance implements KernelInstance {
 	private readonly outputListeners = new Set<(bytes: Uint8Array) => void>();
 	private readonly displayHost?: DisplayHost;
 	private readonly soundHost?: SoundHost;
+	private runtimeHandle?: AttachedRuntimeHandle;
 	private streamController?: ReadableStreamDefaultController<Uint8Array>;
 	private resolveExited!: (res: ExitResult) => void;
 	private readonly startTime = performance.now();
@@ -150,7 +152,27 @@ class WasysKernelInstance implements KernelInstance {
 
 	write(data: string | Uint8Array): void {
 		const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
+		if (this.runtimeHandle) {
+			this.runtimeHandle.write(bytes);
+			return;
+		}
 		this.emitOutput(bytes);
+	}
+
+	attachRuntime(handle: AttachedRuntimeHandle): void {
+		this.runtimeHandle = handle;
+	}
+
+	finishWithExit(res: ExitResult): void {
+		if (!this.stopped) {
+			this.stopped = true;
+			try {
+				this.streamController?.close();
+			} catch {
+				// ignore
+			}
+			this.resolveExited(res);
+		}
 	}
 
 	resize(_cols: number, _rows: number): void {}
@@ -164,6 +186,10 @@ class WasysKernelInstance implements KernelInstance {
 	}
 
 	async stop(): Promise<ExitResult> {
+		if (this.runtimeHandle) {
+			this.runtimeHandle.close();
+			return this.exited;
+		}
 		if (!this.stopped) {
 			this.stopped = true;
 			try {
@@ -281,7 +307,23 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 	}
 
 	const compileMs = performance.now() - t0;
-	return new WasysKernelInstance(platform, opts, compileMs);
+	const vm = new WasysKernelInstance(platform, opts, compileMs);
+	if (opts.runtime) {
+		const mountMgr = new MountManager();
+		for (const [p, entry] of vm.mounts) {
+			mountMgr.mount(p, entry.fs, { readOnly: entry.readOnly });
+		}
+		const handle = await bootWithRuntime(
+			opts.runtime,
+			opts,
+			mountMgr,
+			vm.codeArena,
+			(bytes) => vm.emitOutput(bytes),
+			(res) => vm.finishWithExit(res),
+		);
+		vm.attachRuntime(handle);
+	}
+	return vm;
 }
 
 export { MemFs, MountManager };
