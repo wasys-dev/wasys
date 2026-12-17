@@ -87,6 +87,12 @@ export type {
 	ParsedImageReference,
 	PulledOciImage,
 } from "./oci.ts";
-export { planBinaryExecution, runBinaryOnKernel } from "./runner.ts";
-export type { BinaryExecutionPlan, RunBinaryOptions } from "./runner.ts";
+export {
+	buildAllBinfmtMiscRules,
+	buildBinfmtMiscRule,
+	formatBinfmtMiscInitScript,
+	planBinaryExecution,
+	runBinaryOnKernel,
+} from "./runner.ts";
+export type { BinfmtMiscOptions, BinfmtMiscRule, BinaryExecutionPlan, RunBinaryOptions } from "./runner.ts";
 export { createKernelOn } from "./kernel.ts";

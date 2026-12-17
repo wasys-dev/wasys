@@ -694,3 +694,28 @@ test("Stage C: KernelInstance.exec and spawn route over vsockDevice TTY_PORT", a
 
 	await vm.stop();
 });
+
+test("Stage C: binfmt_misc registration helpers cover all 6 guest ELF architectures", async () => {
+	const wasys = await import("../src/core/index.ts");
+	const rules = wasys.buildAllBinfmtMiscRules({ fexPath: "/usr/bin/wafex", flags: "OCF" });
+	assert.equal(rules.length, 6);
+	const arm64 = wasys.buildBinfmtMiscRule("arm64");
+	assert.equal(arm64.name, "wafex-arm64");
+	assert.ok(arm64.magic.startsWith("\\x7fELF\\x02\\x01"));
+	assert.ok(arm64.magic.endsWith("\\x02\\x00\\xb7\\x00"));
+	assert.ok(arm64.mask.endsWith("\\xfe\\xff\\xff\\xff"));
+	assert.equal(arm64.registration, `:wafex-arm64:M:0:${arm64.magic}:${arm64.mask}:/FEX:OCF`);
+
+	const rv64 = wasys.buildBinfmtMiscRule("riscv64");
+	const rv32 = wasys.buildBinfmtMiscRule("riscv32");
+	assert.ok(rv64.magic.startsWith("\\x7fELF\\x02\\x01"));
+	assert.ok(rv32.magic.startsWith("\\x7fELF\\x01\\x01"));
+	assert.ok(rv64.magic.endsWith("\\xf3\\x00"));
+	assert.ok(rv32.magic.endsWith("\\xf3\\x00"));
+
+	const script = wasys.formatBinfmtMiscInitScript();
+	assert.match(script, /mount -t binfmt_misc/);
+	assert.match(script, /:wafex-x86_64:M:0:/);
+	assert.match(script, /:wafex-arm32:M:0:/);
+	assert.match(script, /\/proc\/sys\/fs\/binfmt_misc\/register/);
+});
