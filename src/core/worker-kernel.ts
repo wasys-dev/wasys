@@ -1,4 +1,5 @@
 import { BootError } from "./load.ts";
+import { DisplayHost, type InputEvent } from "./devices.ts";
 import { MemoryOverlayStore, type OverlayStore } from "./disk.ts";
 import { MemFs } from "./fs.ts";
 import { HostFsBridge, type HostFsRequest, type HostFsResponse } from "./host-fs.ts";
@@ -63,12 +64,16 @@ export type WorkerRpcRequest =
 	| { id: number; op: "mount"; path: string; readOnly?: boolean; initialFiles?: Record<string, Uint8Array> }
 	| { id: number; op: "umount"; path: string }
 	| { id: number; op: "fs"; req: HostFsRequest }
+	| { id: number; op: "updateDisplaySize"; size?: DisplaySize }
+	| { id: number; op: "evdev"; event: InputEvent }
 	| { id: number; op: "restart"; opts: SerializableCreateKernelOptions };
 
 export type WorkerRpcMessage =
 	| { type: "reply"; id: number; ok: true; result?: unknown }
 	| { type: "reply"; id: number; ok: false; error: string }
 	| { type: "output"; bytes: Uint8Array }
+	| { type: "displayFrame"; frame: DisplayFrame }
+	| { type: "displayMode"; mode: DisplayMode | null }
 	| { type: "exit"; result: ExitResult };
 
 export interface WorkerKernelTransport {
@@ -94,6 +99,7 @@ export function createInProcessWorkerTransport(
 	const hostFs = transportOpts.hostFs ?? new HostFsBridge();
 	let kernel: KernelHandle | undefined;
 	let unsubOutput: (() => void) | undefined;
+	let unsubDisplayFrame: (() => void) | undefined;
 	let suppressExitEvent = false;
 
 	const emit = (msg: WorkerRpcMessage) => {
@@ -106,9 +112,16 @@ export function createInProcessWorkerTransport(
 		kernel = await factory({
 			...opts,
 			onOutput: (bytes) => emit({ type: "output", bytes }),
+			onDisplay: (mode) => emit({ type: "displayMode", mode }),
 		});
 		unsubOutput?.();
 		unsubOutput = kernel.onOutput((bytes) => emit({ type: "output", bytes }));
+		unsubDisplayFrame?.();
+		const displayObj = kernel.display as { onFrame?: (cb: (frame: DisplayFrame) => void) => () => void; mode: DisplayMode | null } | undefined;
+		unsubDisplayFrame = displayObj?.onFrame?.((frame) => emit({ type: "displayFrame", frame }));
+		if (displayObj?.mode) {
+			emit({ type: "displayMode", mode: displayObj.mode });
+		}
 		const currentKernel = kernel;
 		void currentKernel.exited.then((result) => {
 			if (!suppressExitEvent && kernel === currentKernel) {
@@ -203,6 +216,22 @@ export function createInProcessWorkerTransport(
 						emit({ type: "reply", id: req.id, ok: true, result: res });
 						break;
 					}
+					case "updateDisplaySize": {
+						kernel?.updateDisplaySize(req.size);
+						emit({ type: "reply", id: req.id, ok: true });
+						break;
+					}
+					case "evdev": {
+						const ev = req.event;
+						if (kernel?.evdev) {
+							if (ev.kind === "key") kernel.evdev.key(ev.args[0] ?? 0, Boolean(ev.args[1]));
+							else if (ev.kind === "mouseMove") kernel.evdev.mouseMove(ev.args[0] ?? 0, ev.args[1] ?? 0);
+							else if (ev.kind === "mouseButton") kernel.evdev.mouseButton(ev.args[0] ?? 0, Boolean(ev.args[1]));
+							else if (ev.kind === "wheel") kernel.evdev.wheel(ev.args[0] ?? 0);
+						}
+						emit({ type: "reply", id: req.id, ok: true });
+						break;
+					}
 					}
 				} catch (err) {
 					emit({ type: "reply", id: req.id, ok: false, error: err instanceof Error ? err.message : String(err) });
@@ -215,6 +244,7 @@ export function createInProcessWorkerTransport(
 		},
 		async terminate() {
 			unsubOutput?.();
+			unsubDisplayFrame?.();
 			if (kernel) await kernel.stop();
 			listeners.clear();
 		},
@@ -249,7 +279,8 @@ export class WorkerKernel implements KernelHandle {
 	memory64 = true;
 	readonly exited: Promise<ExitResult>;
 	readonly output: ReadableStream<Uint8Array>;
-	readonly display: { readonly mode: DisplayMode | null } | undefined = undefined;
+	private displayHost?: DisplayHost;
+	readonly display: DisplayHost | undefined = undefined;
 	readonly evdev: Evdev | undefined = undefined;
 	readonly sound: { readonly state: SoundState; readonly playing: boolean } | undefined = undefined;
 	readonly gpu: { stats(): GpuStats } | undefined = undefined;
@@ -258,6 +289,24 @@ export class WorkerKernel implements KernelHandle {
 	constructor(transport: WorkerKernelTransport, opts: CreateKernelOptions = {}) {
 		this.transport = transport;
 		this.bootedOpts = opts;
+		if (opts.display) {
+			this.displayHost = new DisplayHost(opts.display, opts.onDisplay);
+			this.display = this.displayHost;
+		}
+		this.evdev = {
+			key: (code, pressed) => {
+				void this.call<void>({ op: "evdev", event: { kind: "key", args: [code, pressed ? 1 : 0] } } as Omit<WorkerRpcRequest, "id">);
+			},
+			mouseMove: (dx, dy) => {
+				void this.call<void>({ op: "evdev", event: { kind: "mouseMove", args: [dx, dy] } } as Omit<WorkerRpcRequest, "id">);
+			},
+			mouseButton: (button, pressed) => {
+				void this.call<void>({ op: "evdev", event: { kind: "mouseButton", args: [button, pressed ? 1 : 0] } } as Omit<WorkerRpcRequest, "id">);
+			},
+			wheel: (delta) => {
+				void this.call<void>({ op: "evdev", event: { kind: "wheel", args: [delta] } } as Omit<WorkerRpcRequest, "id">);
+			},
+		};
 		this.exited = new Promise<ExitResult>((resolve) => {
 			this.exitedResolve = resolve;
 		});
@@ -274,6 +323,19 @@ export class WorkerKernel implements KernelHandle {
 				this.cachedStats.stdoutBytes += msg.bytes.byteLength;
 				this.streamController?.enqueue(msg.bytes);
 				for (const cb of this.outputListeners) cb(msg.bytes);
+			} else if (msg.type === "displayFrame") {
+				this.displayHost?.pushFrame(msg.frame);
+			} else if (msg.type === "displayMode") {
+				if (msg.mode) {
+					if (!this.displayHost) {
+						this.displayHost = new DisplayHost({ width: msg.mode.width, height: msg.mode.height }, this.bootedOpts.onDisplay);
+						(this as { display: DisplayHost | undefined }).display = this.displayHost;
+					} else {
+						this.displayHost.updateSize({ width: msg.mode.width, height: msg.mode.height });
+					}
+				} else {
+					this.bootedOpts.onDisplay?.(null);
+				}
 			} else if (msg.type === "exit") {
 				this.exitedResolve(msg.result);
 			} else if (msg.type === "reply") {
@@ -324,10 +386,13 @@ export class WorkerKernel implements KernelHandle {
 		void this.call<void>({ op: "resize", cols, rows } as Omit<WorkerRpcRequest, "id">);
 	}
 
-	updateDisplaySize(_size?: DisplaySize): void {}
+	updateDisplaySize(size?: DisplaySize): void {
+		this.displayHost?.updateSize(size);
+		void this.call<void>({ op: "updateDisplaySize", size } as Omit<WorkerRpcRequest, "id">);
+	}
 
-	frame(_out?: Uint8ClampedArray): DisplayFrame | null {
-		return null;
+	frame(out?: Uint8ClampedArray): DisplayFrame | null {
+		return this.displayHost ? this.displayHost.frame(out) : null;
 	}
 
 	async stop(): Promise<ExitResult> {
