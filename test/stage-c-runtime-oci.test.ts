@@ -643,3 +643,54 @@ test("Stage C: runtime-adapter creates ethernetNetwork for ethernetDevice and cl
 	await vm.stop();
 	assert.equal(netClosed, true);
 });
+
+test("Stage C: KernelInstance.exec and spawn route over vsockDevice TTY_PORT", async () => {
+	let resolveClosed!: () => void;
+	const closed = new Promise<void>((r) => {
+		resolveClosed = r;
+	});
+	const mockRuntime: KernelRuntimeModule = {
+		vsockDevice() {
+			return {
+				async connect(port: number) {
+					let sent = false;
+					return {
+						async read() {
+							if (sent) return new Uint8Array(0);
+							sent = true;
+							return new TextEncoder().encode(`tty:${port}`);
+						},
+						async write() {},
+						close() {},
+					};
+				},
+				listen() {
+					return { async accept() { return null; }, close() {} };
+				},
+				close() {},
+			};
+		},
+		async bootMachine() {
+			return {
+				memory: new WebAssembly.Memory({ initial: 1 }),
+				bootConsole: new ReadableStream({ start(c) { c.close(); } }),
+				closed,
+				close: resolveClosed,
+			};
+		},
+	};
+
+	const vm = await createKernel({ runtime: mockRuntime, vsock: true });
+	const res = await vm.exec("/bin/uname", ["-a"]);
+	assert.equal(res.code, 0);
+	assert.equal(res.stdout, "tty:2000");
+
+	const pty = await vm.spawn("/bin/sh");
+	const chunks: string[] = [];
+	pty.onData((d) => chunks.push(new TextDecoder().decode(d)));
+	const code = await pty.exited;
+	assert.equal(code, 0);
+	assert.equal(chunks.join(""), "tty:2000");
+
+	await vm.stop();
+});

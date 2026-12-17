@@ -3,7 +3,7 @@ import { MemFs, MountManager } from "./fs.ts";
 import { BootError, loadKernelModule } from "./load.ts";
 import { pullOciImage } from "./oci.ts";
 import { bootWithRuntime, type AttachedRuntimeHandle } from "./runtime-adapter.ts";
-import { VsockHost } from "./vsock.ts";
+import { VsockHost, execSubprocess, spawnPty } from "./vsock.ts";
 import type {
 	CreateKernelOptions,
 	DisplayFrame,
@@ -227,13 +227,40 @@ class WasysKernelInstance implements KernelInstance {
 
 	async exec(file: string, args?: readonly string[], opts?: ExecOptions & { encoding?: "utf8" }): Promise<ExecResult<string>>;
 	async exec(file: string, args: readonly string[] | undefined, opts: ExecOptions & { encoding: "buffer" }): Promise<ExecResult<Uint8Array>>;
-	async exec(file: string, _args: readonly string[] = [], _opts: ExecOptions = {}): Promise<ExecResult<string> | ExecResult<Uint8Array>> {
-		throw new BootError("boot", `exec(${file}) requires a booted vmlinux.wasm kernel instance`);
+	async exec(file: string, args: readonly string[] = [], opts: ExecOptions = {}): Promise<ExecResult<string> | ExecResult<Uint8Array>> {
+		if (!this.vsock) {
+			throw new BootError("boot", `exec(${file}) requires a booted vmlinux.wasm kernel instance with vsock`);
+		}
+		const sub = await execSubprocess(this.vsock, file, args, opts);
+		const chunks: Uint8Array[] = [];
+		let total = 0;
+		const unsub = sub.onStdout((chunk) => {
+			chunks.push(chunk);
+			total += chunk.byteLength;
+		});
+		const code = await sub.exited;
+		unsub();
+		const stdoutBuf = new Uint8Array(total);
+		let off = 0;
+		for (const c of chunks) {
+			stdoutBuf.set(c, off);
+			off += c.byteLength;
+		}
+		if (opts.encoding === "buffer") {
+			return { code, stdout: stdoutBuf, stderr: new Uint8Array(0) };
+		}
+		return { code, stdout: new TextDecoder().decode(stdoutBuf), stderr: "" };
 	}
 
 	async spawn(file: string | undefined, args: readonly string[] | undefined, opts: SpawnOptions & { pty: false }): Promise<Subprocess>;
 	async spawn(file?: string, args?: readonly string[], opts?: SpawnOptions): Promise<Pty>;
 	async spawn(file?: string, args: readonly string[] = [], opts: SpawnOptions = {}): Promise<Pty | Subprocess> {
+		if (this.vsock) {
+			if (opts.pty === false) {
+				return execSubprocess(this.vsock, file ?? "/bin/sh", args, opts);
+			}
+			return spawnPty(this.vsock, file ?? "/bin/sh", args, opts);
+		}
 		const dataListeners = new Set<(d: Uint8Array) => void>();
 		const stdoutListeners = new Set<(d: Uint8Array) => void>();
 		const stderrListeners = new Set<(d: Uint8Array) => void>();
