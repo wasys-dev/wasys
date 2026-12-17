@@ -10,6 +10,8 @@ import {
 	parseOciManifest,
 	planBinaryExecution,
 	planOciContainerBoot,
+	prepareOciKernelOptions,
+	pullAndPrepareOci,
 	pullOciImage,
 	selectOciPlatformDescriptor,
 	type KernelRuntimeModule,
@@ -304,4 +306,20 @@ test("Stage C: parseImageReference & pullOciImage handle 401 Bearer, multi-arch 
 	assert.ok(stages.includes("auth"));
 	assert.ok(stages.includes("layer"));
 	assert.ok(seenUrls.some((u) => u.includes("/manifests/sha256:arm64")));
+
+	const prepared = prepareOciKernelOptions(pulled, { cpus: 2 });
+	assert.equal(prepared.cpus, 2);
+	assert.equal(prepared.cmdline, "console=hvc0 quiet");
+	assert.ok(prepared.mounts && !Array.isArray(prepared.mounts) && prepared.mounts["/"] === pulled.fs);
+
+	const { pulled: pulled2, kernelOptions } = await pullAndPrepareOci("alpine:3.21", {
+		arch: "arm64",
+		fetch: mockFetch,
+		kernelOptions: { cpus: 2, memoryMiB: 512 },
+	});
+	assert.equal(kernelOptions.memoryMiB, 512);
+	assert.equal(new TextDecoder().decode(pulled2.fs.readFile("/etc/os-release")), "ID=alpine\n");
+	const vm = await createKernel(kernelOptions);
+	assert.equal(vm.stats().cpus, 2);
+	await vm.stop();
 });

@@ -1,5 +1,5 @@
 import { MemFs } from "./fs.ts";
-import type { GuestArch } from "./types.ts";
+import type { CreateKernelOptions, GuestArch, HostFs } from "./types.ts";
 
 export interface OciDescriptor {
 	mediaType: string;
@@ -499,4 +499,34 @@ export async function pullOciImage(ref: string, opts: OciPullOptions = {}): Prom
 		fs,
 		layersPulled: manifest.layers.length,
 	};
+}
+
+export function prepareOciKernelOptions(
+	pulled: PulledOciImage,
+	baseOpts: CreateKernelOptions = {},
+): CreateKernelOptions {
+	let mergedMounts: CreateKernelOptions["mounts"];
+	if (Array.isArray(baseOpts.mounts)) {
+		mergedMounts = [{ path: "/", fs: pulled.fs }, ...baseOpts.mounts];
+	} else {
+		const record: Record<string, HostFs> = { "/": pulled.fs };
+		if (baseOpts.mounts) {
+			Object.assign(record, baseOpts.mounts);
+		}
+		mergedMounts = record;
+	}
+	return {
+		...baseOpts,
+		cmdline: baseOpts.cmdline ?? pulled.plan.cmdline,
+		mounts: mergedMounts,
+	};
+}
+
+export async function pullAndPrepareOci(
+	ref: string,
+	opts: OciPullOptions & { kernelOptions?: CreateKernelOptions } = {},
+): Promise<{ pulled: PulledOciImage; kernelOptions: CreateKernelOptions }> {
+	const pulled = await pullOciImage(ref, opts);
+	const kernelOptions = prepareOciKernelOptions(pulled, opts.kernelOptions);
+	return { pulled, kernelOptions };
 }

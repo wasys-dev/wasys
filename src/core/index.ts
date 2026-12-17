@@ -65,6 +65,8 @@ export {
 	parseOciImageConfig,
 	parseOciManifest,
 	planOciContainerBoot,
+	prepareOciKernelOptions,
+	pullAndPrepareOci,
 	pullOciImage,
 	selectOciPlatformDescriptor,
 } from "./oci.ts";
