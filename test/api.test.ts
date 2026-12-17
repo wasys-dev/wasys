@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { BootError, checkSupport, createCodeArenaBridge, createKernel, directBackend, wispBackend } from "../dist/node.js";
+import { BootError, DisplayHost, InputHost, checkSupport, createCodeArenaBridge, createKernel, directBackend, wispBackend } from "../dist/node.js";
 
 test("checkSupport reports Wasm capabilities on Node", () => {
 	const report = checkSupport();
@@ -58,4 +58,27 @@ test("BootError captures stage and message", () => {
 	const err = new BootError("compile", "invalid module");
 	assert.equal(err.stage, "compile");
 	assert.equal(err.name, "BootError");
+});
+
+test("DisplayHost and InputHost support frame streaming and event draining", () => {
+	const display = new DisplayHost({ width: 2, height: 2 });
+	const frames: number[] = [];
+	const unsubFrame = display.onFrame((f) => frames.push(f.data[0]));
+	display.pushFrame({ width: 2, height: 2, data: new Uint8ClampedArray(16).fill(42) });
+	assert.deepEqual(frames, [42]);
+	assert.equal(display.frame()?.data[0], 42);
+	unsubFrame();
+
+	const input = new InputHost();
+	const seen: string[] = [];
+	const unsubEv = input.onEvent((ev) => seen.push(ev.kind));
+	input.key(30, true);
+	input.mouseMove(5, -3);
+	unsubEv();
+	assert.deepEqual(seen, ["key", "mouseMove"]);
+	assert.equal(input.state.keyboardOpen, true);
+	assert.equal(input.state.mouseOpen, true);
+	const drained = input.drainEvents();
+	assert.equal(drained.length, 2);
+	assert.equal(input.drainEvents().length, 0);
 });

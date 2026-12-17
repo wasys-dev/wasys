@@ -21,6 +21,7 @@ export class DisplayHost {
 	private currentSize: DisplaySize;
 	private fb: Uint8ClampedArray | null = null;
 	private readonly onDisplay?: (mode: DisplayMode | null) => void;
+	private readonly frameListeners = new Set<(frame: DisplayFrame) => void>();
 
 	constructor(opt?: DisplayOption, onDisplay?: (mode: DisplayMode | null) => void) {
 		this.onDisplay = onDisplay;
@@ -51,6 +52,30 @@ export class DisplayHost {
 		}
 	}
 
+	pushFrame(frame: DisplayFrame): void {
+		if (this.mode && (this.mode.width !== frame.width || this.mode.height !== frame.height)) {
+			this.updateSize({ width: frame.width, height: frame.height });
+		}
+		if (!this.fb || this.fb.length !== frame.data.length) {
+			this.fb = new Uint8ClampedArray(frame.data.length);
+		}
+		this.fb.set(frame.data);
+		if (!this.mode) {
+			this.mode = { width: frame.width, height: frame.height, format: "xrgb8888" };
+			this.onDisplay?.(this.mode);
+		}
+		for (const listener of this.frameListeners) {
+			listener(frame);
+		}
+	}
+
+	onFrame(listener: (frame: DisplayFrame) => void): () => void {
+		this.frameListeners.add(listener);
+		return () => {
+			this.frameListeners.delete(listener);
+		};
+	}
+
 	frame(out?: Uint8ClampedArray): DisplayFrame | null {
 		if (!this.mode || !this.fb) return null;
 		const data = out ?? new Uint8ClampedArray(this.fb.length);
@@ -59,21 +84,50 @@ export class DisplayHost {
 	}
 }
 
+export interface InputEvent {
+	kind: "key" | "mouseMove" | "mouseButton" | "wheel";
+	args: number[];
+}
+
 export class InputHost implements Evdev {
 	readonly state: InputState = { keyboardOpen: false, mouseOpen: false };
-	readonly events: Array<{ kind: string; args: number[] }> = [];
+	readonly events: InputEvent[] = [];
+	private readonly listeners = new Set<(event: InputEvent) => void>();
+
+	private emit(event: InputEvent): void {
+		this.events.push(event);
+		for (const listener of this.listeners) {
+			listener(event);
+		}
+	}
+
+	onEvent(listener: (event: InputEvent) => void): () => void {
+		this.listeners.add(listener);
+		return () => {
+			this.listeners.delete(listener);
+		};
+	}
+
+	drainEvents(): InputEvent[] {
+		if (this.events.length === 0) return [];
+		return this.events.splice(0, this.events.length);
+	}
 
 	key(code: number, pressed: boolean): void {
-		this.events.push({ kind: "key", args: [code, pressed ? 1 : 0] });
+		this.state.keyboardOpen = true;
+		this.emit({ kind: "key", args: [code, pressed ? 1 : 0] });
 	}
 	mouseMove(dx: number, dy: number): void {
-		this.events.push({ kind: "mouseMove", args: [dx, dy] });
+		this.state.mouseOpen = true;
+		this.emit({ kind: "mouseMove", args: [dx, dy] });
 	}
 	mouseButton(button: number, pressed: boolean): void {
-		this.events.push({ kind: "mouseButton", args: [button, pressed ? 1 : 0] });
+		this.state.mouseOpen = true;
+		this.emit({ kind: "mouseButton", args: [button, pressed ? 1 : 0] });
 	}
 	wheel(delta: number): void {
-		this.events.push({ kind: "wheel", args: [delta] });
+		this.state.mouseOpen = true;
+		this.emit({ kind: "wheel", args: [delta] });
 	}
 }
 
