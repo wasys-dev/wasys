@@ -1,0 +1,345 @@
+import { BootError } from "./load.ts";
+import { MemFs } from "./fs.ts";
+import { createSnapshot, restoreSnapshot, type VmSnapshot } from "./snapshot.ts";
+import type {
+	CreateKernelOptions,
+	DisplayFrame,
+	DisplayMode,
+	DisplaySize,
+	DistroInfo,
+	Evdev,
+	ExecOptions,
+	ExecResult,
+	ExitResult,
+	HostFs,
+	InstanceStats,
+	KernelHandle,
+	MountOptions,
+	Pty,
+	SoundState,
+	SpawnOptions,
+	Subprocess,
+	VkStats,
+	GpuStats,
+} from "./types.ts";
+
+export type WorkerRpcRequest =
+	| { id: number; op: "boot"; opts: Omit<CreateKernelOptions, "signal" | "onOutput" | "onDisplay" | "onInput" | "onProgress" | "log" | "mounts"> }
+	| { id: number; op: "write"; data: Uint8Array }
+	| { id: number; op: "resize"; cols: number; rows: number }
+	| { id: number; op: "exec"; file: string; args: readonly string[]; opts: ExecOptions }
+	| { id: number; op: "stop" }
+	| { id: number; op: "stats" }
+	| { id: number; op: "saveSnapshot" }
+	| { id: number; op: "restoreSnapshot"; snapshot: VmSnapshot };
+
+export type WorkerRpcMessage =
+	| { type: "reply"; id: number; ok: true; result?: unknown }
+	| { type: "reply"; id: number; ok: false; error: string }
+	| { type: "output"; bytes: Uint8Array }
+	| { type: "exit"; result: ExitResult };
+
+export interface WorkerKernelTransport {
+	postMessage(msg: WorkerRpcRequest): void;
+	onMessage(handler: (msg: WorkerRpcMessage) => void): () => void;
+	terminate(): Promise<void> | void;
+}
+
+/**
+ * In-process worker transport adapter for Node/Browser unit testing or single-thread fallback.
+ */
+export function createInProcessWorkerTransport(
+	factory: (opts: CreateKernelOptions) => Promise<KernelHandle>
+): WorkerKernelTransport {
+	const listeners = new Set<(msg: WorkerRpcMessage) => void>();
+	let kernel: KernelHandle | undefined;
+	let unsubOutput: (() => void) | undefined;
+
+	const emit = (msg: WorkerRpcMessage) => {
+		for (const cb of listeners) cb(msg);
+	};
+
+	return {
+		postMessage(req: WorkerRpcRequest) {
+			void (async () => {
+				try {
+					switch (req.op) {
+					case "boot": {
+						kernel = await factory({
+							...req.opts,
+							onOutput: (bytes) => emit({ type: "output", bytes }),
+						});
+						unsubOutput?.();
+						unsubOutput = kernel.onOutput((bytes) => emit({ type: "output", bytes }));
+						void kernel.exited.then((result) => emit({ type: "exit", result }));
+						emit({
+							type: "reply",
+							id: req.id,
+							ok: true,
+							result: {
+								cmdline: kernel.cmdline,
+								distro: kernel.distro,
+								memoryMiB: kernel.memoryMiB,
+								memory64: kernel.memory64,
+							},
+						});
+						break;
+					}
+					case "write":
+						kernel?.write(req.data);
+						emit({ type: "reply", id: req.id, ok: true });
+						break;
+					case "resize":
+						kernel?.resize(req.cols, req.rows);
+						emit({ type: "reply", id: req.id, ok: true });
+						break;
+					case "exec": {
+						if (!kernel) throw new BootError("boot", "Worker kernel not booted");
+						const res = await kernel.exec(req.file, req.args, req.opts);
+						emit({ type: "reply", id: req.id, ok: true, result: res });
+						break;
+					}
+					case "stop": {
+						const res = kernel ? await kernel.stop() : { kind: "stopped" as const, code: 0 };
+						emit({ type: "reply", id: req.id, ok: true, result: res });
+						break;
+					}
+					case "stats": {
+						if (!kernel) throw new BootError("boot", "Worker kernel not booted");
+						emit({ type: "reply", id: req.id, ok: true, result: kernel.stats() });
+						break;
+					}
+					case "saveSnapshot": {
+						const snap = await createSnapshot({
+							arch: kernel?.distro?.arch ?? "x86_64",
+							memoryMiB: kernel?.memoryMiB ?? 256,
+							cmdline: kernel?.cmdline ?? "",
+						});
+						emit({ type: "reply", id: req.id, ok: true, result: snap });
+						break;
+					}
+					case "restoreSnapshot": {
+						const dummyOverlay = { getChunk: () => undefined, setChunk: () => {}, clear: () => {} };
+						await restoreSnapshot(req.snapshot, dummyOverlay);
+						emit({ type: "reply", id: req.id, ok: true });
+						break;
+					}
+					}
+				} catch (err) {
+					emit({ type: "reply", id: req.id, ok: false, error: err instanceof Error ? err.message : String(err) });
+				}
+			})();
+		},
+		onMessage(handler) {
+			listeners.add(handler);
+			return () => listeners.delete(handler);
+		},
+		async terminate() {
+			unsubOutput?.();
+			if (kernel) await kernel.stop();
+			listeners.clear();
+		},
+	};
+}
+
+export class WorkerKernel implements KernelHandle {
+	private readonly transport: WorkerKernelTransport;
+	private readonly outputListeners = new Set<(bytes: Uint8Array) => void>();
+	private readonly pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+	private readonly mountsMap = new Map<string, { fs: HostFs; readOnly: boolean }>();
+	private nextId = 1;
+	private bootedOpts: CreateKernelOptions;
+	private exitedResolve!: (res: ExitResult) => void;
+	private streamController?: ReadableStreamDefaultController<Uint8Array>;
+	private cachedStats: InstanceStats = {
+		syscalls: 0,
+		jitBlocksCompiled: 0,
+		jitExecutions: 0,
+		stdoutBytes: 0,
+		stderrBytes: 0,
+		uptimeMs: 0,
+		cpus: 1,
+		compileMs: 0,
+		block: { reads: 0, writes: 0, bytesRead: 0, bytesWritten: 0 },
+		jit: { blocksCompiled: 0, compileMs: 0, indirectMisses: 0, directHits: 0 },
+	};
+
+	cmdline = "";
+	distro: DistroInfo | undefined;
+	memoryMiB = 256;
+	memory64 = true;
+	readonly exited: Promise<ExitResult>;
+	readonly output: ReadableStream<Uint8Array>;
+	readonly display: { readonly mode: DisplayMode | null } | undefined = undefined;
+	readonly evdev: Evdev | undefined = undefined;
+	readonly sound: { readonly state: SoundState; readonly playing: boolean } | undefined = undefined;
+	readonly gpu: { stats(): GpuStats } | undefined = undefined;
+	readonly vk: { stats(): VkStats } | undefined = undefined;
+
+	constructor(transport: WorkerKernelTransport, opts: CreateKernelOptions = {}) {
+		this.transport = transport;
+		this.bootedOpts = opts;
+		this.exited = new Promise<ExitResult>((resolve) => {
+			this.exitedResolve = resolve;
+		});
+		this.output = new ReadableStream<Uint8Array>({
+			start: (controller) => {
+				this.streamController = controller;
+			},
+		});
+		if (opts.onOutput) {
+			this.outputListeners.add(opts.onOutput);
+		}
+		this.transport.onMessage((msg) => {
+			if (msg.type === "output") {
+				this.cachedStats.stdoutBytes += msg.bytes.byteLength;
+				this.streamController?.enqueue(msg.bytes);
+				for (const cb of this.outputListeners) cb(msg.bytes);
+			} else if (msg.type === "exit") {
+				this.exitedResolve(msg.result);
+			} else if (msg.type === "reply") {
+				const entry = this.pending.get(msg.id);
+				if (!entry) return;
+				this.pending.delete(msg.id);
+				if (msg.ok) entry.resolve(msg.result);
+				else entry.reject(new Error(msg.error));
+			}
+		});
+	}
+
+	private call<T>(req: Omit<WorkerRpcRequest, "id">): Promise<T> {
+		const id = this.nextId++;
+		return new Promise<T>((resolve, reject) => {
+			this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
+			this.transport.postMessage({ ...req, id } as WorkerRpcRequest);
+		});
+	}
+
+	async boot(): Promise<this> {
+		if (this.bootedOpts.signal?.aborted) {
+			throw new BootError("aborted", "Worker kernel boot aborted");
+		}
+		const { signal: _s, onOutput: _o, onDisplay: _d, onInput: _i, onProgress: _p, log: _l, mounts: _m, ...serializable } =
+			this.bootedOpts;
+		const info = await this.call<{ cmdline: string; distro?: DistroInfo; memoryMiB: number; memory64: boolean }>({
+			op: "boot",
+			opts: serializable,
+		} as Omit<WorkerRpcRequest, "id">);
+		this.cmdline = info.cmdline;
+		this.distro = info.distro;
+		this.memoryMiB = info.memoryMiB;
+		this.memory64 = info.memory64;
+		return this;
+	}
+
+	onOutput(listener: (bytes: Uint8Array) => void): () => void {
+		this.outputListeners.add(listener);
+		return () => this.outputListeners.delete(listener);
+	}
+
+	write(data: string | Uint8Array): void {
+		const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
+		void this.call<void>({ op: "write", data: bytes } as Omit<WorkerRpcRequest, "id">);
+	}
+
+	resize(cols: number, rows: number): void {
+		void this.call<void>({ op: "resize", cols, rows } as Omit<WorkerRpcRequest, "id">);
+	}
+
+	updateDisplaySize(_size?: DisplaySize): void {}
+
+	frame(_out?: Uint8ClampedArray): DisplayFrame | null {
+		return null;
+	}
+
+	async stop(): Promise<ExitResult> {
+		const res = await this.call<ExitResult>({ op: "stop" } as Omit<WorkerRpcRequest, "id">);
+		this.exitedResolve(res);
+		await this.transport.terminate();
+		return res;
+	}
+
+	async restart(): Promise<this> {
+		await this.call<ExitResult>({ op: "stop" } as Omit<WorkerRpcRequest, "id">);
+		return this.boot();
+	}
+
+	stats(): InstanceStats {
+		return { ...this.cachedStats };
+	}
+
+	async refreshStats(): Promise<InstanceStats> {
+		this.cachedStats = await this.call<InstanceStats>({ op: "stats" } as Omit<WorkerRpcRequest, "id">);
+		return this.stats();
+	}
+
+	async saveSnapshot(): Promise<VmSnapshot> {
+		return this.call<VmSnapshot>({ op: "saveSnapshot" } as Omit<WorkerRpcRequest, "id">);
+	}
+
+	async restoreSnapshot(snapshot: VmSnapshot): Promise<void> {
+		await this.call<void>({ op: "restoreSnapshot", snapshot } as Omit<WorkerRpcRequest, "id">);
+	}
+
+	exec(file: string, args?: readonly string[], opts?: ExecOptions & { encoding?: "utf8" }): Promise<ExecResult<string>>;
+	exec(file: string, args: readonly string[] | undefined, opts: ExecOptions & { encoding: "buffer" }): Promise<ExecResult<Uint8Array>>;
+	exec(file: string, args: readonly string[] = [], opts: ExecOptions = {}): Promise<ExecResult<string> | ExecResult<Uint8Array>> {
+		return this.call<ExecResult<string> | ExecResult<Uint8Array>>({
+			op: "exec",
+			file,
+			args,
+			opts,
+		} as Omit<WorkerRpcRequest, "id">);
+	}
+
+	async spawn(file: string | undefined, args: readonly string[] | undefined, opts: SpawnOptions & { pty: false }): Promise<Subprocess>;
+	async spawn(file?: string, args?: readonly string[], opts?: SpawnOptions): Promise<Pty>;
+	async spawn(file?: string, args: readonly string[] = [], opts: SpawnOptions = {}): Promise<Pty | Subprocess> {
+		const dataListeners = new Set<(d: Uint8Array) => void>();
+		const execPromise = file
+			? this.exec(file, args, { encoding: "buffer" }).then((r) => {
+				if (r.stdout.byteLength > 0) for (const cb of dataListeners) cb(r.stdout);
+				return r.code;
+			})
+			: Promise.resolve(0);
+		if (opts.pty === false) {
+			return {
+				exited: execPromise,
+				write: (d) => this.write(d),
+				closeStdin: () => {},
+				kill: () => void this.stop(),
+				onStdout: (cb) => {
+					dataListeners.add(cb);
+					return () => dataListeners.delete(cb);
+				},
+				onStderr: () => () => {},
+			};
+		}
+		return {
+			exited: execPromise,
+			write: (d) => this.write(d),
+			resize: (c, r) => this.resize(c, r),
+			kill: () => void this.stop(),
+			onData: (cb) => {
+				dataListeners.add(cb);
+				return () => dataListeners.delete(cb);
+			},
+		};
+	}
+
+	async mount(path: string, fs: HostFs = new MemFs(), opts: MountOptions = {}): Promise<void> {
+		this.mountsMap.set(path, { fs, readOnly: opts.readOnly ?? false });
+	}
+
+	async umount(path: string): Promise<void> {
+		this.mountsMap.delete(path);
+	}
+}
+
+export async function createWorkerKernel(
+	transport: WorkerKernelTransport,
+	opts: CreateKernelOptions = {}
+): Promise<WorkerKernel> {
+	const wk = new WorkerKernel(transport, opts);
+	return wk.boot();
+}

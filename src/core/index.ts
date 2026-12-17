@@ -34,4 +34,19 @@ export {
 	spawnPty,
 } from "./vsock.ts";
 export type { Vsock, VsockConnection, VsockListener, VsockStats } from "./vsock.ts";
+export {
+	createSnapshot,
+	deserializeSnapshot,
+	restoreSnapshot,
+	serializeSnapshot,
+} from "./snapshot.ts";
+export type { CreateSnapshotOptions, SnapshotChunkEntry, VmSnapshot } from "./snapshot.ts";
+export { HostFsBridge, NinePDispatcher, createHostFsMount } from "./host-fs.ts";
+export type { HostFsRequest, HostFsResponse } from "./host-fs.ts";
+export {
+	WorkerKernel,
+	createInProcessWorkerTransport,
+	createWorkerKernel,
+} from "./worker-kernel.ts";
+export type { WorkerKernelTransport, WorkerRpcMessage, WorkerRpcRequest } from "./worker-kernel.ts";
 export { createKernelOn } from "./kernel.ts";
