@@ -143,3 +143,45 @@ void _start(void) { sys_write(1, "RV32_OK\\n", 8); sys_exit(11); }`,
 		fs.rmSync(tmpDir, { recursive: true, force: true });
 	}
 });
+
+test("wasys supports custom MultiArchCompilerBackend without external wafex-multiarch binary", async () => {
+	// Minimal Wasm64 module exporting `run(i64) -> i64` that writes exit code 55 and returns 0 (exit).
+	// Wait: WasysMultiArchRuntime.executeProgram expects an entry Wasm module; construct a tiny valid Wasm64 module.
+	// Header + Type (i64)->i64 + Function 0 + Export "run" + Code: i64.const 0; return
+	const wasmBytes = new Uint8Array([
+		0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, // magic + version
+		0x01, 0x06, 0x01, 0x60, 0x01, 0x7e, 0x01, 0x7e, // type section: (i64)->i64
+		0x03, 0x02, 0x01, 0x00,                         // func section: [type 0]
+		0x07, 0x07, 0x01, 0x03, 0x72, 0x75, 0x6e, 0x00, 0x00, // export "run" func 0
+		0x0a, 0x06, 0x01, 0x04, 0x00, 0x42, 0x03, 0x0b, // code: i64.const 3 (halt/exit); end
+	]);
+	let compiledCalls = 0;
+	const vm = await createKernel({
+		arch: "arm64",
+		multiArch: {
+			backend: {
+				async compileElf() {
+					compiledCalls++;
+					return {
+						meta: {
+							arch: "arm64",
+							guestMemBaseVAddr: "0x400000",
+							guestMemSize: 0x200000,
+							entryPC: "0x400000",
+							stackPointer: "0x500000",
+							brkBase: "0x480000",
+						},
+						wasmBytes,
+					};
+				},
+				async compileBlock() {
+					return wasmBytes;
+				},
+			},
+		},
+	});
+	const res = await vm.exec(new Uint8Array([0x7f, 0x45, 0x4c, 0x46]));
+	assert.equal(compiledCalls, 1);
+	assert.equal(res.code, -1);
+	await vm.stop();
+});

@@ -137,9 +137,8 @@ export async function fetchDistro(name: string, opts: FetchDistroOptions = {}): 
 
 function findMultiArchCompiler(opts?: MultiArchOption): string {
 	if (opts?.compilerPath) return opts.compilerPath;
+	if (process.env.WASYS_JIT_BIN) return process.env.WASYS_JIT_BIN;
 	if (process.env.WAFEX_MULTIARCH_BIN) return process.env.WAFEX_MULTIARCH_BIN;
-	const localSibling = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "fex-wasm-jit", "build-host", "wafex-multiarch");
-	if (fs.existsSync(localSibling)) return localSibling;
 	return "wafex-multiarch";
 }
 
@@ -300,6 +299,18 @@ async function execHostElfNode(
 	const emitStats = (rt: WasysMultiArchRuntime) => {
 		onStats?.({ ...rt.stats, syscalls: rt.syscallCount });
 	};
+	if (opts?.backend) {
+		const compiled = await opts.backend.compileElf(elfPathOrBytes, arch);
+		const runtime = new WasysMultiArchRuntime(compiled.meta.arch ?? arch);
+		const res = await runtime.executeProgram(compiled, {
+			compileBlock: async (pc: bigint) => {
+				const bytes = await opts.backend!.compileBlock(elfPathOrBytes, pc);
+				return WebAssembly.compile(bytes as BufferSource);
+			},
+		});
+		emitStats(runtime);
+		return res;
+	}
 	const bin = findMultiArchCompiler(opts);
 	const useServer = opts?.server !== false;
 	const napi = useServer ? tryLoadMultiArchNapi(bin) : null;

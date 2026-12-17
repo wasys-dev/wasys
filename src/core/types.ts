@@ -4,6 +4,8 @@
  * `@wasys-dev/code-arena`, and `@wasys-dev/web-devices`).
  */
 
+import type { MultiArchCompilerBackend } from "./multiarch.ts";
+
 export type GuestArch = "arm64" | "arm32" | "riscv64" | "riscv32" | "x86_64" | "x86_32";
 export type KernelArch = GuestArch | "wasm";
 
@@ -236,7 +238,9 @@ export interface Subprocess {
 }
 
 export interface MultiArchOption {
-	/** Compiler binary path (default: `wafex-multiarch` or `WAFEX_MULTIARCH_BIN`). */
+	/** Custom in-process JIT compiler backend (avoids spawning any external compiler binary). */
+	backend?: MultiArchCompilerBackend;
+	/** Compiler binary path (default: `WASYS_JIT_BIN`, `WAFEX_MULTIARCH_BIN`, or `wafex-multiarch` on PATH). */
 	compilerPath?: string;
 	/** Persistent compiler server mode (default: true). */
 	server?: boolean;
