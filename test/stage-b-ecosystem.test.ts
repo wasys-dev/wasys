@@ -111,10 +111,17 @@ test("WorkerKernel: boot, write, streaming output, snapshot, restart, stop, and 
 	const abortedTransport = createInProcessWorkerTransport((opts) => createKernel(opts));
 	await assert.rejects(() => createWorkerKernel(abortedTransport, { signal: ac.signal }), /aborted/);
 
-	const transport = createInProcessWorkerTransport((opts) => createKernel(opts));
+	const overlay = new MemoryOverlayStore();
+	overlay.setChunk(3, new Uint8Array([11, 22, 33]));
+	const transport = createInProcessWorkerTransport((opts) => createKernel(opts), { overlay });
 	const wk = await createWorkerKernel(transport, { memoryMiB: 384, cmdline: "quiet" });
 	assert.equal(wk.memoryMiB, 384);
 	assert.equal(wk.cmdline, "quiet");
+
+	let exitedEarly = false;
+	void wk.exited.then(() => {
+		exitedEarly = true;
+	});
 
 	const chunks: string[] = [];
 	const unsub = wk.onOutput((b) => chunks.push(new TextDecoder().decode(b)));
@@ -125,13 +132,25 @@ test("WorkerKernel: boot, write, streaming output, snapshot, restart, stop, and 
 	assert.ok(wk.stats().stdoutBytes >= 8);
 
 	await wk.mount("/mnt", new MemFs({ "/k": "v" }));
+	const fsRead = await wk.dispatchFs({ op: "read", path: "/mnt/k" });
+	assert.equal(fsRead.ok, true);
+	if (fsRead.ok) assert.equal(new TextDecoder().decode(fsRead.data), "v");
 	await wk.umount("/mnt");
+	const fsAfterUmount = await wk.dispatchFs({ op: "read", path: "/mnt/k" });
+	assert.equal(fsAfterUmount.ok, false);
 
 	const snap = await wk.saveSnapshot();
 	assert.equal(snap.memoryMiB, 384);
+	assert.equal(snap.overlayChunks.length, 1);
+	overlay.clear();
+	assert.deepEqual(overlay.listChunks(), []);
 	await wk.restoreSnapshot(snap);
+	assert.deepEqual(overlay.getChunk(3), new Uint8Array([11, 22, 33]));
 
 	await wk.restart();
+	await new Promise((r) => setTimeout(r, 10));
+	assert.equal(exitedEarly, false, "restart must not resolve wk.exited prematurely");
+
 	const exit = await wk.stop();
 	assert.equal(exit.kind, "stopped");
 	assert.equal((await wk.exited).kind, "stopped");

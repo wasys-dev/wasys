@@ -1,5 +1,7 @@
 import { BootError } from "./load.ts";
+import { MemoryOverlayStore, type OverlayStore } from "./disk.ts";
 import { MemFs } from "./fs.ts";
+import { HostFsBridge, type HostFsRequest, type HostFsResponse } from "./host-fs.ts";
 import { createSnapshot, restoreSnapshot, type VmSnapshot } from "./snapshot.ts";
 import type {
 	CreateKernelOptions,
@@ -31,7 +33,11 @@ export type WorkerRpcRequest =
 	| { id: number; op: "stop" }
 	| { id: number; op: "stats" }
 	| { id: number; op: "saveSnapshot" }
-	| { id: number; op: "restoreSnapshot"; snapshot: VmSnapshot };
+	| { id: number; op: "restoreSnapshot"; snapshot: VmSnapshot }
+	| { id: number; op: "mount"; path: string; readOnly?: boolean; initialFiles?: Record<string, Uint8Array> }
+	| { id: number; op: "umount"; path: string }
+	| { id: number; op: "fs"; req: HostFsRequest }
+	| { id: number; op: "restart"; opts: Omit<CreateKernelOptions, "signal" | "onOutput" | "onDisplay" | "onInput" | "onProgress" | "log" | "mounts"> };
 
 export type WorkerRpcMessage =
 	| { type: "reply"; id: number; ok: true; result?: unknown }
@@ -45,18 +51,50 @@ export interface WorkerKernelTransport {
 	terminate(): Promise<void> | void;
 }
 
+export interface InProcessWorkerOptions {
+	overlay?: OverlayStore;
+	hostFs?: HostFsBridge;
+}
+
 /**
  * In-process worker transport adapter for Node/Browser unit testing or single-thread fallback.
  */
 export function createInProcessWorkerTransport(
-	factory: (opts: CreateKernelOptions) => Promise<KernelHandle>
+	factory: (opts: CreateKernelOptions) => Promise<KernelHandle>,
+	transportOpts: InProcessWorkerOptions = {}
 ): WorkerKernelTransport {
 	const listeners = new Set<(msg: WorkerRpcMessage) => void>();
+	const overlay = transportOpts.overlay ?? new MemoryOverlayStore();
+	const hostFs = transportOpts.hostFs ?? new HostFsBridge();
 	let kernel: KernelHandle | undefined;
 	let unsubOutput: (() => void) | undefined;
+	let suppressExitEvent = false;
 
 	const emit = (msg: WorkerRpcMessage) => {
 		for (const cb of listeners) cb(msg);
+	};
+
+	const bootInternal = async (
+		opts: Omit<CreateKernelOptions, "signal" | "onOutput" | "onDisplay" | "onInput" | "onProgress" | "log" | "mounts">
+	) => {
+		kernel = await factory({
+			...opts,
+			onOutput: (bytes) => emit({ type: "output", bytes }),
+		});
+		unsubOutput?.();
+		unsubOutput = kernel.onOutput((bytes) => emit({ type: "output", bytes }));
+		const currentKernel = kernel;
+		void currentKernel.exited.then((result) => {
+			if (!suppressExitEvent && kernel === currentKernel) {
+				emit({ type: "exit", result });
+			}
+		});
+		return {
+			cmdline: kernel.cmdline,
+			distro: kernel.distro,
+			memoryMiB: kernel.memoryMiB,
+			memory64: kernel.memory64,
+		};
 	};
 
 	return {
@@ -65,24 +103,21 @@ export function createInProcessWorkerTransport(
 				try {
 					switch (req.op) {
 					case "boot": {
-						kernel = await factory({
-							...req.opts,
-							onOutput: (bytes) => emit({ type: "output", bytes }),
-						});
-						unsubOutput?.();
-						unsubOutput = kernel.onOutput((bytes) => emit({ type: "output", bytes }));
-						void kernel.exited.then((result) => emit({ type: "exit", result }));
-						emit({
-							type: "reply",
-							id: req.id,
-							ok: true,
-							result: {
-								cmdline: kernel.cmdline,
-								distro: kernel.distro,
-								memoryMiB: kernel.memoryMiB,
-								memory64: kernel.memory64,
-							},
-						});
+						const result = await bootInternal(req.opts);
+						emit({ type: "reply", id: req.id, ok: true, result });
+						break;
+					}
+					case "restart": {
+						if (kernel) {
+							suppressExitEvent = true;
+							try {
+								await kernel.stop();
+							} finally {
+								suppressExitEvent = false;
+							}
+						}
+						const result = await bootInternal(req.opts);
+						emit({ type: "reply", id: req.id, ok: true, result });
 						break;
 					}
 					case "write":
@@ -114,14 +149,32 @@ export function createInProcessWorkerTransport(
 							arch: kernel?.distro?.arch ?? "x86_64",
 							memoryMiB: kernel?.memoryMiB ?? 256,
 							cmdline: kernel?.cmdline ?? "",
+							overlay,
 						});
 						emit({ type: "reply", id: req.id, ok: true, result: snap });
 						break;
 					}
 					case "restoreSnapshot": {
-						const dummyOverlay = { getChunk: () => undefined, setChunk: () => {}, clear: () => {} };
-						await restoreSnapshot(req.snapshot, dummyOverlay);
+						await restoreSnapshot(req.snapshot, overlay);
 						emit({ type: "reply", id: req.id, ok: true });
+						break;
+					}
+					case "mount": {
+						const fs = new MemFs(req.initialFiles);
+						hostFs.mount(req.path, fs, { readOnly: req.readOnly });
+						if (kernel) await kernel.mount(req.path, fs, { readOnly: req.readOnly });
+						emit({ type: "reply", id: req.id, ok: true });
+						break;
+					}
+					case "umount": {
+						hostFs.umount(req.path);
+						if (kernel) await kernel.umount(req.path);
+						emit({ type: "reply", id: req.id, ok: true });
+						break;
+					}
+					case "fs": {
+						const res: HostFsResponse = await hostFs.dispatch(req.req);
+						emit({ type: "reply", id: req.id, ok: true, result: res });
 						break;
 					}
 					}
@@ -260,8 +313,17 @@ export class WorkerKernel implements KernelHandle {
 	}
 
 	async restart(): Promise<this> {
-		await this.call<ExitResult>({ op: "stop" } as Omit<WorkerRpcRequest, "id">);
-		return this.boot();
+		const { signal: _s, onOutput: _o, onDisplay: _d, onInput: _i, onProgress: _p, log: _l, mounts: _m, ...serializable } =
+			this.bootedOpts;
+		const info = await this.call<{ cmdline: string; distro?: DistroInfo; memoryMiB: number; memory64: boolean }>({
+			op: "restart",
+			opts: serializable,
+		} as Omit<WorkerRpcRequest, "id">);
+		this.cmdline = info.cmdline;
+		this.distro = info.distro;
+		this.memoryMiB = info.memoryMiB;
+		this.memory64 = info.memory64;
+		return this;
 	}
 
 	stats(): InstanceStats {
@@ -329,10 +391,34 @@ export class WorkerKernel implements KernelHandle {
 
 	async mount(path: string, fs: HostFs = new MemFs(), opts: MountOptions = {}): Promise<void> {
 		this.mountsMap.set(path, { fs, readOnly: opts.readOnly ?? false });
+		let initialFiles: Record<string, Uint8Array> | undefined;
+		if (fs instanceof MemFs) {
+			initialFiles = {};
+			const walk = async (dir: string) => {
+				for (const name of await fs.readdir(dir)) {
+					const full = dir === "/" ? `/${name}` : `${dir}/${name}`;
+					const st = await fs.stat(full);
+					if (st.type === "dir") await walk(full);
+					else if (st.type === "file") initialFiles![full] = new Uint8Array(await fs.readFile(full));
+				}
+			};
+			await walk("/");
+		}
+		await this.call<void>({
+			op: "mount",
+			path,
+			readOnly: opts.readOnly,
+			initialFiles,
+		} as Omit<WorkerRpcRequest, "id">);
 	}
 
 	async umount(path: string): Promise<void> {
 		this.mountsMap.delete(path);
+		await this.call<void>({ op: "umount", path } as Omit<WorkerRpcRequest, "id">);
+	}
+
+	async dispatchFs(req: HostFsRequest): Promise<HostFsResponse> {
+		return this.call<HostFsResponse>({ op: "fs", req } as Omit<WorkerRpcRequest, "id">);
 	}
 }
 

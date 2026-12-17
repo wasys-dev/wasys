@@ -48,5 +48,5 @@ export {
 	createInProcessWorkerTransport,
 	createWorkerKernel,
 } from "./worker-kernel.ts";
-export type { WorkerKernelTransport, WorkerRpcMessage, WorkerRpcRequest } from "./worker-kernel.ts";
+export type { InProcessWorkerOptions, WorkerKernelTransport, WorkerRpcMessage, WorkerRpcRequest } from "./worker-kernel.ts";
 export { createKernelOn } from "./kernel.ts";
