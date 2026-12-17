@@ -5,9 +5,13 @@ import type {
 	DisplayOption,
 	DisplaySize,
 	Evdev,
+	GpuOption,
+	GpuStats,
 	InputState,
 	SoundOption,
 	SoundState,
+	VkOption,
+	VkStats,
 } from "./types.ts";
 
 export const DEFAULT_DISPLAY_SIZE: DisplaySize = { width: 640, height: 480 };
@@ -87,6 +91,53 @@ export class SoundHost {
 		if (typeof this.opt === "object" && this.opt !== null) {
 			this.opt.onChunk(pcm, this.state);
 		}
+	}
+}
+
+export class GpuHost {
+	private readonly backend: "webgl2" | "webgpu" | "swrast";
+	private readonly virgl: boolean;
+	private framesRendered = 0;
+
+	constructor(opt: GpuOption) {
+		const cfg = typeof opt === "object" && opt !== null ? opt : {};
+		this.backend = cfg.backend ?? "webgl2";
+		this.virgl = cfg.virgl ?? true;
+	}
+
+	submitFrame(): void {
+		this.framesRendered++;
+	}
+
+	stats(): GpuStats {
+		return {
+			enabled: true,
+			backend: this.backend,
+			virgl: this.virgl,
+			framesRendered: this.framesRendered,
+		};
+	}
+}
+
+export class VkHost {
+	private readonly naga: boolean;
+	private commandsSubmitted = 0;
+
+	constructor(opt: VkOption) {
+		const cfg = typeof opt === "object" && opt !== null ? opt : {};
+		this.naga = cfg.naga ?? true;
+	}
+
+	submitCommandBuffer(): void {
+		this.commandsSubmitted++;
+	}
+
+	stats(): VkStats {
+		return {
+			enabled: true,
+			naga: this.naga,
+			commandsSubmitted: this.commandsSubmitted,
+		};
 	}
 }
 

@@ -1,6 +1,7 @@
-import { DisplayHost, InputHost, SoundHost, createCodeArenaBridge, type CodeArenaBridge } from "./devices.ts";
+import { DisplayHost, GpuHost, InputHost, SoundHost, VkHost, createCodeArenaBridge, type CodeArenaBridge } from "./devices.ts";
 import { MemFs, MountManager } from "./fs.ts";
 import { BootError, loadKernelModule } from "./load.ts";
+import { VsockHost } from "./vsock.ts";
 import type {
 	CreateKernelOptions,
 	DisplayFrame,
@@ -11,6 +12,7 @@ import type {
 	DistroSource,
 	ExecOptions,
 	ExecResult,
+	GpuStats,
 	HostFs,
 	InstanceStats,
 	KernelInstance,
@@ -19,6 +21,7 @@ import type {
 	Pty,
 	SpawnOptions,
 	Subprocess,
+	VkStats,
 	ExitResult,
 } from "./types.ts";
 
@@ -47,6 +50,9 @@ class WasysKernelInstance implements KernelInstance {
 	readonly display: { readonly mode: DisplayMode | null } | undefined;
 	readonly evdev: InputHost | undefined;
 	readonly sound: { readonly state: { rate: number; channels: number; format: "s16le" | "u8" }; readonly playing: boolean } | undefined;
+	readonly gpu: { stats(): GpuStats } | undefined;
+	readonly vk: { stats(): VkStats } | undefined;
+	readonly vsock: VsockHost | undefined;
 	readonly codeArena: CodeArenaBridge;
 
 	private readonly platform: Platform;
@@ -87,6 +93,15 @@ class WasysKernelInstance implements KernelInstance {
 		if (opts.sound) {
 			this.soundHost = new SoundHost(opts.sound);
 			this.sound = this.soundHost;
+		}
+		if (opts.gpu) {
+			this.gpu = new GpuHost(opts.gpu);
+		}
+		if (opts.vk) {
+			this.vk = new VkHost(opts.vk);
+		}
+		if (opts.vsock) {
+			this.vsock = new VsockHost();
 		}
 		if (opts.mounts) {
 			if (Array.isArray(opts.mounts)) {

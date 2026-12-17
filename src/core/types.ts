@@ -236,6 +236,35 @@ export interface Subprocess {
 	onStderr(cb: (data: Uint8Array) => void): () => void;
 }
 
+export interface GpuOptions {
+	backend?: "webgl2" | "webgpu" | "swrast";
+	virgl?: boolean;
+}
+
+export type GpuOption = boolean | GpuOptions;
+
+export interface GpuStats {
+	enabled: boolean;
+	backend: "webgl2" | "webgpu" | "swrast";
+	virgl: boolean;
+	framesRendered: number;
+}
+
+export interface VkOptions {
+	enabled?: boolean;
+	naga?: boolean;
+}
+
+export type VkOption = boolean | VkOptions;
+
+export interface VkStats {
+	enabled: boolean;
+	naga: boolean;
+	commandsSubmitted: number;
+}
+
+export type VsockOption = boolean;
+
 export interface CodeArenaOption {
 	/** Enable `@wasys-dev/code-arena` JIT code cache integration. */
 	enabled?: boolean;
@@ -273,7 +302,9 @@ export interface CreateKernelOptions {
 	onDisplay?: (mode: DisplayMode | null) => void;
 	onInput?: (state: InputState) => void;
 	sound?: SoundOption;
-	vsock?: boolean;
+	vsock?: VsockOption;
+	gpu?: GpuOption;
+	vk?: VkOption;
 	consoleSize?: { cols: number; rows: number };
 	onOutput?: (bytes: Uint8Array) => void;
 	log?: (msg: string) => void;
@@ -317,6 +348,8 @@ export interface KernelHandle {
 	readonly display: { readonly mode: DisplayMode | null } | undefined;
 	readonly evdev: Evdev | undefined;
 	readonly sound: { readonly state: SoundState; readonly playing: boolean } | undefined;
+	readonly gpu: { stats(): GpuStats } | undefined;
+	readonly vk: { stats(): VkStats } | undefined;
 
 	onOutput(listener: (bytes: Uint8Array) => void): () => void;
 	write(data: string | Uint8Array): void;

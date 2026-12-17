@@ -1,0 +1,221 @@
+import type { Pty, SpawnOptions, Subprocess } from "./types.ts";
+
+export const VSOCK_HOST_CID = 2;
+export const VSOCK_GUEST_CID = 3;
+export const TTY_PORT = 2000;
+export const VK_PORT = 2001;
+export const VA_PORT = 2002;
+
+export interface VsockConnection {
+	readonly peerCid: number;
+	readonly port: number;
+	write(data: Uint8Array): void;
+	close(): void;
+	onData(cb: (data: Uint8Array) => void): () => void;
+	onClose(cb: () => void): () => void;
+}
+
+export interface VsockListener {
+	readonly port: number;
+	close(): void;
+}
+
+export interface Vsock {
+	connect(port: number): Promise<VsockConnection>;
+	listen(port: number, handler: (conn: VsockConnection) => void): VsockListener;
+}
+
+export interface VsockStats {
+	activeConnections: number;
+	totalConnections: number;
+	bytesTx: number;
+	bytesRx: number;
+}
+
+class DuplexEndpoint implements VsockConnection {
+	readonly peerCid: number;
+	readonly port: number;
+	peer?: DuplexEndpoint;
+	private closed = false;
+	private readonly dataListeners = new Set<(data: Uint8Array) => void>();
+	private readonly closeListeners = new Set<() => void>();
+	private readonly onBytes: (n: number, isTx: boolean) => void;
+	private readonly onClosed: () => void;
+	private readonly isHostSide: boolean;
+
+	constructor(
+		peerCid: number,
+		port: number,
+		isHostSide: boolean,
+		onBytes: (n: number, isTx: boolean) => void,
+		onClosed: () => void,
+	) {
+		this.peerCid = peerCid;
+		this.port = port;
+		this.isHostSide = isHostSide;
+		this.onBytes = onBytes;
+		this.onClosed = onClosed;
+	}
+
+	write(data: Uint8Array): void {
+		if (this.closed || !this.peer || this.peer.closed) return;
+		const copy = new Uint8Array(data);
+		this.onBytes(copy.byteLength, this.isHostSide);
+		this.peer.deliver(copy);
+	}
+
+	deliver(data: Uint8Array): void {
+		if (this.closed) return;
+		for (const cb of this.dataListeners) cb(data);
+	}
+
+	close(): void {
+		if (this.closed) return;
+		this.closed = true;
+		for (const cb of this.closeListeners) cb();
+		this.onClosed();
+		if (this.peer && !this.peer.closed) {
+			this.peer.close();
+		}
+	}
+
+	onData(cb: (data: Uint8Array) => void): () => void {
+		this.dataListeners.add(cb);
+		return () => this.dataListeners.delete(cb);
+	}
+
+	onClose(cb: () => void): () => void {
+		this.closeListeners.add(cb);
+		return () => this.closeListeners.delete(cb);
+	}
+}
+
+export class VsockHost implements Vsock {
+	private readonly listeners = new Map<number, Set<(conn: VsockConnection) => void>>();
+	private activeConnections = 0;
+	private totalConnections = 0;
+	private bytesTx = 0;
+	private bytesRx = 0;
+
+	stats(): VsockStats {
+		return {
+			activeConnections: this.activeConnections,
+			totalConnections: this.totalConnections,
+			bytesTx: this.bytesTx,
+			bytesRx: this.bytesRx,
+		};
+	}
+
+	private createPair(port: number): [DuplexEndpoint, DuplexEndpoint] {
+		this.totalConnections++;
+		this.activeConnections++;
+		let decremented = false;
+		const markClosed = () => {
+			if (!decremented) {
+				decremented = true;
+				this.activeConnections = Math.max(0, this.activeConnections - 1);
+			}
+		};
+		const trackBytes = (n: number, isHostSide: boolean) => {
+			if (isHostSide) this.bytesTx += n;
+			else this.bytesRx += n;
+		};
+		const hostEnd = new DuplexEndpoint(VSOCK_GUEST_CID, port, true, trackBytes, markClosed);
+		const guestEnd = new DuplexEndpoint(VSOCK_HOST_CID, port, false, trackBytes, markClosed);
+		hostEnd.peer = guestEnd;
+		guestEnd.peer = hostEnd;
+		return [hostEnd, guestEnd];
+	}
+
+	async connect(port: number): Promise<VsockConnection> {
+		const handlers = this.listeners.get(port);
+		if (!handlers || handlers.size === 0) {
+			throw new Error(`ECONNREFUSED: no vsock listener on port ${port}`);
+		}
+		const [hostEnd, guestEnd] = this.createPair(port);
+		for (const handler of handlers) {
+			handler(guestEnd);
+		}
+		return hostEnd;
+	}
+
+	/** Open a guest-initiated connection to a host-side listener on `port`. */
+	async acceptFromGuest(port: number): Promise<VsockConnection> {
+		const handlers = this.listeners.get(port);
+		if (!handlers || handlers.size === 0) {
+			throw new Error(`ECONNREFUSED: no host vsock listener on port ${port}`);
+		}
+		const [hostEnd, guestEnd] = this.createPair(port);
+		for (const handler of handlers) {
+			handler(hostEnd);
+		}
+		return guestEnd;
+	}
+
+	listen(port: number, handler: (conn: VsockConnection) => void): VsockListener {
+		let set = this.listeners.get(port);
+		if (!set) {
+			set = new Set();
+			this.listeners.set(port, set);
+		}
+		set.add(handler);
+		return {
+			port,
+			close: () => {
+				set?.delete(handler);
+				if (set && set.size === 0) {
+					this.listeners.delete(port);
+				}
+			},
+		};
+	}
+}
+
+export async function spawnPty(
+	vsock: Vsock,
+	_file = "/bin/sh",
+	_args: readonly string[] = [],
+	_opts: SpawnOptions = {},
+): Promise<Pty> {
+	const conn = await vsock.connect(TTY_PORT);
+	let resolveExit!: (code: number) => void;
+	const exited = new Promise<number>((resolve) => {
+		resolveExit = resolve;
+	});
+	conn.onClose(() => resolveExit(0));
+	return {
+		exited,
+		write: (data: string | Uint8Array) => {
+			conn.write(typeof data === "string" ? new TextEncoder().encode(data) : data);
+		},
+		resize: (_cols: number, _rows: number) => {},
+		kill: () => {
+			conn.close();
+		},
+		onData: (cb: (data: Uint8Array) => void) => conn.onData(cb),
+	};
+}
+
+export async function execSubprocess(
+	vsock: Vsock,
+	_file: string,
+	_args: readonly string[] = [],
+	_opts: SpawnOptions = {},
+): Promise<Subprocess> {
+	const conn = await vsock.connect(TTY_PORT);
+	let resolveExit!: (code: number) => void;
+	const exited = new Promise<number>((resolve) => {
+		resolveExit = resolve;
+	});
+	conn.onClose(() => resolveExit(0));
+	return {
+		exited,
+		write: (data: string | Uint8Array) => {
+			conn.write(typeof data === "string" ? new TextEncoder().encode(data) : data);
+		},
+		closeStdin: () => conn.close(),
+		kill: () => conn.close(),
+		onStdout: (cb: (data: Uint8Array) => void) => conn.onData(cb),
+		onStderr: () => () => {},
+	};
+}

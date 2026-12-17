@@ -21,6 +21,17 @@ export type {
 } from "./disk.ts";
 export { fetchRoutes, policyBackend, wispBackend } from "./net.ts";
 export type { FetchRoutesOptions, PolicyBackendOptions, WispBackendOptions } from "./net.ts";
-export { DEFAULT_DISPLAY_SIZE, DisplayHost, InputHost, SoundHost, createCodeArenaBridge } from "./devices.ts";
+export { DEFAULT_DISPLAY_SIZE, DisplayHost, GpuHost, InputHost, SoundHost, VkHost, createCodeArenaBridge } from "./devices.ts";
 export type { CodeArenaBridge } from "./devices.ts";
+export {
+	TTY_PORT,
+	VA_PORT,
+	VK_PORT,
+	VSOCK_GUEST_CID,
+	VSOCK_HOST_CID,
+	VsockHost,
+	execSubprocess,
+	spawnPty,
+} from "./vsock.ts";
+export type { Vsock, VsockConnection, VsockListener, VsockStats } from "./vsock.ts";
 export { createKernelOn } from "./kernel.ts";
