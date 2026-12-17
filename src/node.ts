@@ -65,11 +65,21 @@ export function openDisk(filePath: string, opts?: OpenDiskOptions): FileDisk {
 	return new FileDisk(filePath, opts);
 }
 
+export interface NodeHostFsOptions {
+	readOnly?: boolean;
+}
+
 /**
  * Expose a host directory as a `HostFs` for `createKernel({ mounts: { "/mnt": nodeFs(...) } })` or `vm.mount()`.
  */
-export function nodeFs(rootDir: string): HostFs {
+export function nodeFs(rootDir: string, opts: NodeHostFsOptions = {}): HostFs {
 	const root = path.resolve(rootDir);
+	const readOnly = opts.readOnly ?? false;
+	const ensureWritable = () => {
+		if (readOnly) {
+			throw Object.assign(new Error(`EROFS: read-only host mount ${rootDir}`), { code: "EROFS" });
+		}
+	};
 	const resolveSafe = (rel: string) => {
 		const clean = rel.replace(/^\/+/, "");
 		const full = path.resolve(root, clean);
@@ -84,10 +94,12 @@ export function nodeFs(rootDir: string): HostFs {
 			return new Uint8Array(await fsp.readFile(resolveSafe(p)));
 		},
 		async writeFile(p: string, data: Uint8Array): Promise<void> {
+			ensureWritable();
 			await fsp.writeFile(resolveSafe(p), data);
 		},
-		async mkdir(p: string, opts?: { recursive?: boolean }): Promise<void> {
-			await fsp.mkdir(resolveSafe(p), opts);
+		async mkdir(p: string, mkdirOpts?: { recursive?: boolean }): Promise<void> {
+			ensureWritable();
+			await fsp.mkdir(resolveSafe(p), mkdirOpts);
 		},
 		async readdir(p: string): Promise<string[]> {
 			return fsp.readdir(resolveSafe(p));
@@ -102,13 +114,17 @@ export function nodeFs(rootDir: string): HostFs {
 			};
 		},
 		async unlink(p: string): Promise<void> {
+			ensureWritable();
 			await fsp.unlink(resolveSafe(p));
 		},
 		async rename(oldPath: string, newPath: string): Promise<void> {
+			ensureWritable();
 			await fsp.rename(resolveSafe(oldPath), resolveSafe(newPath));
 		},
 	};
 }
+
+export const createNodeHostFs = nodeFs;
 
 export function directBackend(): NetBackend {
 	return {

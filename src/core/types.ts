@@ -319,6 +319,8 @@ export interface CreateKernelOptions {
 	codeArena?: boolean | CodeArenaOption;
 	/** `wasys` extension: explicit Worker import providers forwarded to `@wasys-dev/kernel`. */
 	workerImportProviders?: readonly unknown[];
+	/** `wasys` extension: callback for Worker provider messages (e.g. `code_cache_stats`). */
+	onWorkerMessage?: (provider: string, message: unknown) => void;
 	/** `wasys` extension: `@wasys-dev/web-devices` options. */
 	webDevices?: boolean | WebDevicesOption;
 }

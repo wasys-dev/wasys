@@ -145,6 +145,7 @@ export interface CodeArenaBridge {
 	readonly enabled: boolean;
 	readonly cacheKey?: string;
 	readonly moduleCache: Map<string, WebAssembly.Module>;
+	stats?: Record<string, unknown>;
 }
 
 export function createCodeArenaBridge(opt?: boolean | CodeArenaOption): CodeArenaBridge {

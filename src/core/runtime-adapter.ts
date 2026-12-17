@@ -83,7 +83,7 @@ export async function bootWithRuntime(
 	runtime: KernelRuntimeModule,
 	opts: CreateKernelOptions,
 	mountMgr: MountManager,
-	_codeArena: CodeArenaBridge,
+	codeArena: CodeArenaBridge,
 	emitOutput: (bytes: Uint8Array) => void,
 	onExit: (res: ExitResult) => void,
 ): Promise<AttachedRuntimeHandle> {
@@ -149,6 +149,20 @@ export async function bootWithRuntime(
 		args: cmdArgs.length > 0 ? cmdArgs : undefined,
 		plugins: plugins.length > 0 ? plugins : undefined,
 		workerImportProviders: opts.workerImportProviders,
+		onWorkerMessage: (provider: string, message: unknown) => {
+			if (
+				codeArena.enabled &&
+				typeof message === "object" &&
+				message !== null &&
+				(message as { type?: unknown }).type === "code_cache_stats"
+			) {
+				const stats = (message as { stats?: unknown }).stats;
+				if (typeof stats === "object" && stats !== null) {
+					codeArena.stats = stats as Record<string, unknown>;
+				}
+			}
+			opts.onWorkerMessage?.(provider, message);
+		},
 		initcpio,
 	});
 
