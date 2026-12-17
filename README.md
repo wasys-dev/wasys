@@ -64,15 +64,25 @@ const vm = await createKernel({
 });
 ```
 
-### `pullOciImage` / `pullAndPrepareOci` (OCI Distribution v2)
+### `pullOciImage` / `pullAndPrepareOci` / `createKernel({ oci })` (OCI Distribution v2)
 ```ts
 import { createKernel, pullAndPrepareOci } from "wasys";
 
+// Option 1: pull & customize before boot
 const { pulled, kernelOptions } = await pullAndPrepareOci("alpine:3.21", {
   arch: "arm64",
 });
 const vm = await createKernel(kernelOptions);
+
+// Option 2: pass `oci` directly to `createKernel`
+const vm2 = await createKernel({ oci: "alpine:3.21" });
 ```
+
+### Display, Input & WebWorker Bridge (`wasys/web`)
+- `DisplayHost`: `onFrame(cb)` / `pushFrame(frame)` / `frame()` for browser `<canvas>` rendering.
+- `InputHost`: `onEvent(cb)` / `drainEvents()` for keyboard, mouse, and wheel evdev events.
+- `createWebWorkerTransport(worker)` + `createWorkerKernel(transport, opts)` (sanitizes non-cloneable callbacks automatically).
+- See [examples/browser-display-input.mjs](examples/browser-display-input.mjs) and [examples/node-oci.mjs](examples/node-oci.mjs).
 
 ### `onWorkerMessage` & `vm.codeArena.stats`
 ```ts
