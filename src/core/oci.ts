@@ -283,3 +283,220 @@ export function planOciContainerBoot(
 	const cmdline = "console=hvc0 quiet";
 	return { guestArch, argv, env, workdir, cmdline };
 }
+
+export interface ParsedImageReference {
+	registry: string;
+	repository: string;
+	reference: string;
+	isDigest: boolean;
+}
+
+export interface OciPullProgress {
+	stage: "auth" | "manifest" | "config" | "layer";
+	layerIndex?: number;
+	layerCount?: number;
+	digest?: string;
+}
+
+export interface OciPullOptions {
+	arch?: GuestArch;
+	fetch?: typeof globalThis.fetch;
+	headers?: Record<string, string>;
+	onProgress?: (p: OciPullProgress) => void;
+}
+
+export interface PulledOciImage {
+	reference: ParsedImageReference;
+	manifest: OciManifest;
+	config: OciImageConfig;
+	plan: OciBootPlan;
+	fs: MemFs;
+	layersPulled: number;
+}
+
+const OCI_MANIFEST_ACCEPT = [
+	"application/vnd.oci.image.index.v1+json",
+	"application/vnd.docker.distribution.manifest.list.v2+json",
+	"application/vnd.oci.image.manifest.v1+json",
+	"application/vnd.docker.distribution.manifest.v2+json",
+].join(", ");
+
+export function parseImageReference(ref: string): ParsedImageReference {
+	let rest = ref.trim();
+	if (!rest) {
+		throw new Error("OCI image reference must be non-empty");
+	}
+	let reference = "latest";
+	let isDigest = false;
+	const atIdx = rest.indexOf("@");
+	if (atIdx !== -1) {
+		reference = rest.slice(atIdx + 1);
+		rest = rest.slice(0, atIdx);
+		isDigest = true;
+	} else {
+		const lastSlash = rest.lastIndexOf("/");
+		const lastColon = rest.lastIndexOf(":");
+		if (lastColon > lastSlash) {
+			reference = rest.slice(lastColon + 1);
+			rest = rest.slice(0, lastColon);
+		}
+	}
+
+	const firstSlash = rest.indexOf("/");
+	let registry = "registry-1.docker.io";
+	let repository = rest;
+	if (firstSlash === -1) {
+		repository = `library/${rest}`;
+	} else {
+		const firstPart = rest.slice(0, firstSlash);
+		if (firstPart.includes(".") || firstPart.includes(":") || firstPart === "localhost") {
+			registry = firstPart;
+			repository = rest.slice(firstSlash + 1);
+		}
+	}
+	return { registry, repository, reference, isDigest };
+}
+
+function parseBearerChallenge(header: string | null): { realm: string; service?: string; scope?: string } | undefined {
+	if (!header || !/^bearer\s+/i.test(header)) return undefined;
+	const params: Record<string, string> = {};
+	const re = /([a-zA-Z0-9_]+)="([^"]*)"/g;
+	let match: RegExpExecArray | null;
+	while ((match = re.exec(header)) !== null) {
+		params[match[1].toLowerCase()] = match[2];
+	}
+	if (!params.realm) return undefined;
+	return { realm: params.realm, service: params.service, scope: params.scope };
+}
+
+async function fetchWithBearerAuth(
+	fetchFn: typeof globalThis.fetch,
+	url: string,
+	baseHeaders: Record<string, string>,
+	tokenCache: { token?: string },
+	onAuth?: () => void,
+): Promise<Response> {
+	const makeHeaders = () => ({
+		...baseHeaders,
+		...(tokenCache.token ? { Authorization: `Bearer ${tokenCache.token}` } : {}),
+	});
+	let res = await fetchFn(url, { headers: makeHeaders() });
+	if (res.status === 401) {
+		const challenge = parseBearerChallenge(res.headers.get("www-authenticate"));
+		if (challenge) {
+			onAuth?.();
+			const tokenUrl = new URL(challenge.realm);
+			if (challenge.service) tokenUrl.searchParams.set("service", challenge.service);
+			if (challenge.scope) tokenUrl.searchParams.set("scope", challenge.scope);
+			const tokenRes = await fetchFn(tokenUrl.toString(), { headers: baseHeaders });
+			if (!tokenRes.ok) {
+				throw new Error(`OCI auth failed (${tokenRes.status}) for ${tokenUrl.toString()}`);
+			}
+			const body = (await tokenRes.json()) as { token?: string; access_token?: string };
+			const token = body.token ?? body.access_token;
+			if (token) {
+				tokenCache.token = token;
+				res = await fetchFn(url, { headers: makeHeaders() });
+			}
+		}
+	}
+	if (!res.ok) {
+		throw new Error(`OCI registry request failed (${res.status}) for ${url}`);
+	}
+	return res;
+}
+
+async function maybeGunzip(bytes: Uint8Array): Promise<Uint8Array> {
+	if (bytes.byteLength >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) {
+		if (typeof DecompressionStream === "undefined") {
+			throw new Error("DecompressionStream('gzip') is unavailable to gunzip OCI layer");
+		}
+		const ds = new DecompressionStream("gzip");
+		const copy = new Uint8Array(bytes.byteLength);
+		copy.set(bytes);
+		const stream = new Response(copy).body!.pipeThrough(ds);
+		return new Uint8Array(await new Response(stream).arrayBuffer());
+	}
+	return bytes;
+}
+
+export async function pullOciImage(ref: string, opts: OciPullOptions = {}): Promise<PulledOciImage> {
+	const fetchFn = opts.fetch ?? globalThis.fetch;
+	if (!fetchFn) {
+		throw new Error("fetch is required for pullOciImage");
+	}
+	const parsed = parseImageReference(ref);
+	const baseHeaders = opts.headers ?? {};
+	const tokenCache: { token?: string } = {};
+	const protocol = parsed.registry === "localhost" || parsed.registry.startsWith("127.0.0.1") ? "http" : "https";
+	const apiBase = `${protocol}://${parsed.registry}/v2/${parsed.repository}`;
+
+	opts.onProgress?.({ stage: "manifest", digest: parsed.reference });
+	const manifestRes = await fetchWithBearerAuth(
+		fetchFn,
+		`${apiBase}/manifests/${parsed.reference}`,
+		{ ...baseHeaders, Accept: OCI_MANIFEST_ACCEPT },
+		tokenCache,
+		() => opts.onProgress?.({ stage: "auth" }),
+	);
+	const manifestJson = await manifestRes.text();
+	const raw = JSON.parse(manifestJson) as Partial<OciManifest & OciImageIndex>;
+	let manifest: OciManifest;
+	if (Array.isArray(raw.manifests)) {
+		const selected = selectOciPlatformDescriptor(raw as OciImageIndex, opts.arch ?? "x86_64");
+		if (!selected) {
+			throw new Error(`No matching platform manifest in OCI index for ${ref}`);
+		}
+		const childRes = await fetchWithBearerAuth(
+			fetchFn,
+			`${apiBase}/manifests/${selected.digest}`,
+			{ ...baseHeaders, Accept: OCI_MANIFEST_ACCEPT },
+			tokenCache,
+			() => opts.onProgress?.({ stage: "auth" }),
+		);
+		manifest = parseOciManifest(await childRes.text());
+	} else {
+		manifest = parseOciManifest(manifestJson);
+	}
+
+	opts.onProgress?.({ stage: "config", digest: manifest.config.digest });
+	const cfgRes = await fetchWithBearerAuth(
+		fetchFn,
+		`${apiBase}/blobs/${manifest.config.digest}`,
+		baseHeaders,
+		tokenCache,
+		() => opts.onProgress?.({ stage: "auth" }),
+	);
+	const config = parseOciImageConfig(await cfgRes.text());
+	const plan = planOciContainerBoot(config, opts.arch ? { arch: opts.arch } : {});
+
+	const fs = new MemFs();
+	for (let i = 0; i < manifest.layers.length; i++) {
+		const layer = manifest.layers[i]!;
+		opts.onProgress?.({
+			stage: "layer",
+			layerIndex: i + 1,
+			layerCount: manifest.layers.length,
+			digest: layer.digest,
+		});
+		const layerRes = await fetchWithBearerAuth(
+			fetchFn,
+			`${apiBase}/blobs/${layer.digest}`,
+			baseHeaders,
+			tokenCache,
+			() => opts.onProgress?.({ stage: "auth" }),
+		);
+		const rawBytes = new Uint8Array(await layerRes.arrayBuffer());
+		const tarBytes = await maybeGunzip(rawBytes);
+		extractTarLayerToFs(tarBytes, fs);
+	}
+
+	return {
+		reference: parsed,
+		manifest,
+		config,
+		plan,
+		fs,
+		layersPulled: manifest.layers.length,
+	};
+}

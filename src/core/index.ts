@@ -61,9 +61,11 @@ export type {
 } from "./runtime-adapter.ts";
 export {
 	extractTarLayerToFs,
+	parseImageReference,
 	parseOciImageConfig,
 	parseOciManifest,
 	planOciContainerBoot,
+	pullOciImage,
 	selectOciPlatformDescriptor,
 } from "./oci.ts";
 export type {
@@ -72,6 +74,10 @@ export type {
 	OciImageConfig,
 	OciImageIndex,
 	OciManifest,
+	OciPullOptions,
+	OciPullProgress,
+	ParsedImageReference,
+	PulledOciImage,
 } from "./oci.ts";
 export { planBinaryExecution, runBinaryOnKernel } from "./runner.ts";
 export type { BinaryExecutionPlan, RunBinaryOptions } from "./runner.ts";

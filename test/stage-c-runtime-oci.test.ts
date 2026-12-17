@@ -5,10 +5,12 @@ import {
 	MemFs,
 	createKernel,
 	extractTarLayerToFs,
+	parseImageReference,
 	parseOciImageConfig,
 	parseOciManifest,
 	planBinaryExecution,
 	planOciContainerBoot,
+	pullOciImage,
 	selectOciPlatformDescriptor,
 	type KernelRuntimeModule,
 } from "../src/node.ts";
@@ -214,4 +216,92 @@ test("Stage C: Rosetta-style planBinaryExecution routes Wasm vs cross-arch ELF",
 	const binfmtPlan = planBinaryExecution(arm64Elf, "/bin/bench_arm64", ["42"], { binfmtMisc: true });
 	assert.equal(binfmtPlan.needsEmulation, true);
 	assert.deepEqual(binfmtPlan.argv, ["/bin/bench_arm64", "42"]);
+});
+
+test("Stage C: parseImageReference & pullOciImage handle 401 Bearer, multi-arch index, and gzip layers", async () => {
+	assert.deepEqual(parseImageReference("alpine"), {
+		registry: "registry-1.docker.io",
+		repository: "library/alpine",
+		reference: "latest",
+		isDigest: false,
+	});
+	assert.deepEqual(parseImageReference("ghcr.io/wasys-dev/app:v1.2"), {
+		registry: "ghcr.io",
+		repository: "wasys-dev/app",
+		reference: "v1.2",
+		isDigest: false,
+	});
+	assert.deepEqual(parseImageReference("myreg:5000/org/img@sha256:deadbeef"), {
+		registry: "myreg:5000",
+		repository: "org/img",
+		reference: "sha256:deadbeef",
+		isDigest: true,
+	});
+
+	const tarLayer = makeUstarTar([
+		{ name: "etc/os-release", content: new TextEncoder().encode("ID=alpine\n") },
+		{ name: "app/run.sh", content: new TextEncoder().encode("#!/bin/sh\necho hi\n") },
+	]);
+	const gzippedLayer = new Uint8Array(
+		await new Response(
+			new Response(tarLayer).body!.pipeThrough(new CompressionStream("gzip")),
+		).arrayBuffer(),
+	);
+
+	const indexJson = JSON.stringify({
+		schemaVersion: 2,
+		manifests: [
+			{ mediaType: "application/vnd.oci.image.manifest.v1+json", digest: "sha256:amd64", size: 100, platform: { os: "linux", architecture: "amd64" } },
+			{ mediaType: "application/vnd.oci.image.manifest.v1+json", digest: "sha256:arm64", size: 100, platform: { os: "linux", architecture: "arm64" } },
+		],
+	});
+	const arm64ManifestJson = JSON.stringify({
+		schemaVersion: 2,
+		config: { mediaType: "application/vnd.oci.image.config.v1+json", digest: "sha256:cfg1", size: 50 },
+		layers: [{ mediaType: "application/vnd.oci.image.layer.v1.tar+gzip", digest: "sha256:layer1", size: gzippedLayer.byteLength }],
+	});
+	const cfgJson = JSON.stringify({
+		architecture: "arm64",
+		os: "linux",
+		config: { Entrypoint: ["/bin/sh"], Cmd: ["-c", "echo ok"], WorkingDir: "/app", Env: ["PATH=/bin:/usr/bin"] },
+	});
+
+	const seenUrls: string[] = [];
+	const mockFetch: typeof globalThis.fetch = async (input, init) => {
+		const url = String(input);
+		seenUrls.push(url);
+		const auth = new Headers(init?.headers).get("authorization");
+		if (url.startsWith("https://auth.example.test/token")) {
+			return new Response(JSON.stringify({ token: "tok-123" }), { status: 200 });
+		}
+		if (auth !== "Bearer tok-123") {
+			return new Response("unauthorized", {
+				status: 401,
+				headers: {
+					"www-authenticate": 'Bearer realm="https://auth.example.test/token",service="registry",scope="repository:library/alpine:pull"',
+				},
+			});
+		}
+		if (url.endsWith("/manifests/3.21")) return new Response(indexJson, { status: 200 });
+		if (url.endsWith("/manifests/sha256:arm64")) return new Response(arm64ManifestJson, { status: 200 });
+		if (url.endsWith("/blobs/sha256:cfg1")) return new Response(cfgJson, { status: 200 });
+		if (url.endsWith("/blobs/sha256:layer1")) return new Response(gzippedLayer, { status: 200 });
+		return new Response("not found", { status: 404 });
+	};
+
+	const stages: string[] = [];
+	const pulled = await pullOciImage("alpine:3.21", {
+		arch: "arm64",
+		fetch: mockFetch,
+		onProgress: (p) => stages.push(p.stage),
+	});
+
+	assert.equal(pulled.layersPulled, 1);
+	assert.equal(pulled.plan.guestArch, "arm64");
+	assert.deepEqual(pulled.plan.argv, ["/bin/sh", "-c", "echo ok"]);
+	assert.equal(pulled.plan.workdir, "/app");
+	assert.equal(new TextDecoder().decode(pulled.fs.readFile("/etc/os-release")), "ID=alpine\n");
+	assert.ok(stages.includes("auth"));
+	assert.ok(stages.includes("layer"));
+	assert.ok(seenUrls.some((u) => u.includes("/manifests/sha256:arm64")));
 });
