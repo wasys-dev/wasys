@@ -593,3 +593,53 @@ test("Stage C: runtime-adapter bridges vsockDevice connect and listen", async ()
 	await vm.stop();
 	assert.equal(rtClosed, true);
 });
+
+test("Stage C: runtime-adapter creates ethernetNetwork for ethernetDevice and closes it", async () => {
+	let netCreated = false;
+	let netClosed = false;
+	let passedNet: unknown;
+	let resolveClosed!: () => void;
+	const closed = new Promise<void>((r) => {
+		resolveClosed = r;
+	});
+
+	const mockRuntime: KernelRuntimeModule = {
+		ethernetNetwork() {
+			netCreated = true;
+			const net = {
+				addPort() {
+					return { async send() {}, close() {} };
+				},
+				close() {
+					netClosed = true;
+				},
+			};
+			return net;
+		},
+		ethernetDevice(network) {
+			passedNet = network;
+			return { kind: "eth" };
+		},
+		async bootMachine() {
+			return {
+				memory: new WebAssembly.Memory({ initial: 1 }),
+				bootConsole: new ReadableStream({
+					start(c) {
+						c.close();
+					},
+				}),
+				closed,
+				close: resolveClosed,
+			};
+		},
+	};
+
+	const vm = await createKernel({
+		runtime: mockRuntime,
+		net: { kind: "direct" },
+	});
+	assert.equal(netCreated, true);
+	assert.ok(passedNet);
+	await vm.stop();
+	assert.equal(netClosed, true);
+});

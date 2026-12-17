@@ -223,7 +223,8 @@ export interface KernelRuntimeModule {
 	soundDevice?(opts?: unknown): unknown;
 	inputDevice?(opts?: unknown): unknown;
 	vsockDevice?(opts?: unknown): unknown;
-	ethernetDevice?(opts?: unknown): unknown;
+	ethernetNetwork?(): { addPort(receive: (frame: Uint8Array) => void | PromiseLike<void>): { send(frame: Uint8Array): Promise<void>; close(): void }; close(): void };
+	ethernetDevice?(network: unknown, opts?: unknown): unknown;
 	framebufferPlugin?(opts?: unknown): unknown;
 }
 
@@ -411,8 +412,14 @@ export async function bootWithRuntime(
 			devices?.vsock?.attachDevice(vsockDev);
 		}
 	}
+	let ethNet: { close(): void } | undefined;
 	if (opts.net && runtime.ethernetDevice) {
-		plugins.push(runtime.ethernetDevice(opts.net));
+		if (runtime.ethernetNetwork) {
+			ethNet = runtime.ethernetNetwork();
+			plugins.push(runtime.ethernetDevice(ethNet));
+		} else {
+			plugins.push(runtime.ethernetDevice(opts.net));
+		}
 	}
 
 	const cmdArgs = opts.cmdline ? opts.cmdline.split(/\s+/).filter(Boolean) : [];
@@ -488,6 +495,11 @@ export async function bootWithRuntime(
 			unsubInput?.();
 			try {
 				vsockDev?.close?.();
+			} catch {
+				// ignore
+			}
+			try {
+				ethNet?.close();
 			} catch {
 				// ignore
 			}
