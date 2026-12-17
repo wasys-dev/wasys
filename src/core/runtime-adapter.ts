@@ -1,6 +1,187 @@
-import type { CodeArenaBridge, DisplayHost, InputHost } from "./devices.ts";
+import type { CodeArenaBridge, DisplayHost, GpuHost, InputHost, SoundHost } from "./devices.ts";
 import type { MountManager } from "./fs.ts";
 import type { CreateKernelOptions, ExitResult, HostFs } from "./types.ts";
+
+export interface KernelFSAdapterHandle {
+	readonly path: string;
+}
+
+export interface KernelFSAttributes {
+	mode: number;
+	size: bigint;
+	mtime?: { seconds: bigint; nanoseconds: number };
+}
+
+export interface KernelFSDirectoryEntry {
+	name: string;
+	node: string;
+	type?: "file" | "directory" | "symlink";
+}
+
+export interface KernelFSContract {
+	readonly root: string;
+	lookup(parent: string, name: string): Promise<string | undefined>;
+	getattr(node: string): Promise<KernelFSAttributes>;
+	setattr?(node: string, attrs: { size?: bigint }): Promise<KernelFSAttributes>;
+	mkdir?(parent: string, name: string): Promise<string>;
+	unlink?(parent: string, name: string): Promise<void>;
+	rmdir?(parent: string, name: string): Promise<void>;
+	rename?(oldParent: string, oldName: string, newParent: string, newName: string): Promise<void>;
+	open?(node: string): Promise<KernelFSAdapterHandle>;
+	create?(parent: string, name: string): Promise<{ node: string; handle: KernelFSAdapterHandle }>;
+	read?(node: string, handle: KernelFSAdapterHandle, offset: bigint, length: number): Promise<Uint8Array>;
+	write?(node: string, handle: KernelFSAdapterHandle, offset: bigint, data: Uint8Array): Promise<number>;
+	flush?(): Promise<void>;
+	fsync?(): Promise<void>;
+	release?(): Promise<void>;
+	opendir?(node: string): Promise<KernelFSAdapterHandle>;
+	readdir?(node: string): Promise<KernelFSDirectoryEntry[]>;
+	releasedir?(): Promise<void>;
+}
+
+function joinChildPath(parent: string, name: string): string {
+	const clean = name.replace(/^\/+|\/+$/g, "");
+	if (!clean || clean === ".") return parent || "/";
+	return parent === "/" ? `/${clean}` : `${parent.replace(/\/+$/, "")}/${clean}`;
+}
+
+function makeReadOnlyFsError(): Error {
+	const err = new Error("Read-only filesystem") as Error & { code?: string };
+	err.code = "EROFS";
+	return err;
+}
+
+/**
+ * Adapts a `wasys` `HostFs` (such as `MemFs` or `nodeFs`) to `@wasys-dev/kernel`'s
+ * `virtio-fs` `FS<string, handle>` contract.
+ */
+export function adaptHostFsToKernelFS(hostFs: HostFs, readOnly = false): KernelFSContract {
+	const getattr = async (node: string): Promise<KernelFSAttributes> => {
+		const st = await hostFs.stat(node);
+		const mode =
+			st.type === "dir"
+				? 0o040755
+				: st.type === "symlink"
+					? 0o120777
+					: readOnly
+						? 0o100444
+						: 0o100644;
+		const mtimeMs = st.mtimeMs ?? Date.now();
+		return {
+			mode,
+			size: BigInt(st.size ?? 0),
+			mtime: { seconds: BigInt(Math.floor(mtimeMs / 1000)), nanoseconds: (mtimeMs % 1000) * 1_000_000 },
+		};
+	};
+
+	const base: KernelFSContract = {
+		root: "/",
+		async lookup(parent: string, name: string): Promise<string | undefined> {
+			const child = joinChildPath(parent, name);
+			try {
+				await hostFs.stat(child);
+				return child;
+			} catch {
+				return undefined;
+			}
+		},
+		getattr,
+		async open(node: string): Promise<KernelFSAdapterHandle> {
+			await hostFs.stat(node);
+			return { path: node };
+		},
+		async read(node: string, _handle: KernelFSAdapterHandle, offset: bigint, length: number): Promise<Uint8Array> {
+			const data = await hostFs.readFile(node);
+			const start = Math.max(0, Math.min(data.byteLength, Number(offset)));
+			const end = Math.max(start, Math.min(data.byteLength, start + Math.max(0, length)));
+			return new Uint8Array(data.subarray(start, end));
+		},
+		async release(): Promise<void> {},
+		async opendir(node: string): Promise<KernelFSAdapterHandle> {
+			await hostFs.stat(node);
+			return { path: node };
+		},
+		async readdir(node: string): Promise<KernelFSDirectoryEntry[]> {
+			const names = await hostFs.readdir(node);
+			const out: KernelFSDirectoryEntry[] = [];
+			for (const name of names) {
+				const child = joinChildPath(node, name);
+				let type: KernelFSDirectoryEntry["type"];
+				try {
+					const st = await hostFs.stat(child);
+					type = st.type === "dir" ? "directory" : st.type === "symlink" ? "symlink" : "file";
+				} catch {
+					type = undefined;
+				}
+				out.push({ name, node: child, type });
+			}
+			return out;
+		},
+		async releasedir(): Promise<void> {},
+	};
+
+	if (!readOnly) {
+		base.setattr = async (node: string, attrs: { size?: bigint }): Promise<KernelFSAttributes> => {
+			if (attrs.size !== undefined && hostFs.writeFile) {
+				const targetLen = Math.max(0, Number(attrs.size));
+				let prev: Uint8Array;
+				try {
+					prev = await hostFs.readFile(node);
+				} catch {
+					prev = new Uint8Array(0);
+				}
+				const next = new Uint8Array(targetLen);
+				next.set(prev.subarray(0, Math.min(prev.byteLength, targetLen)));
+				await hostFs.writeFile(node, next);
+			}
+			return getattr(node);
+		};
+		base.mkdir = async (parent: string, name: string): Promise<string> => {
+			if (!hostFs.mkdir) throw makeReadOnlyFsError();
+			const child = joinChildPath(parent, name);
+			await hostFs.mkdir(child, { recursive: false });
+			return child;
+		};
+		base.unlink = async (parent: string, name: string): Promise<void> => {
+			if (!hostFs.unlink) throw makeReadOnlyFsError();
+			await hostFs.unlink(joinChildPath(parent, name));
+		};
+		base.rmdir = async (parent: string, name: string): Promise<void> => {
+			if (!hostFs.unlink) throw makeReadOnlyFsError();
+			await hostFs.unlink(joinChildPath(parent, name));
+		};
+		base.rename = async (oldParent: string, oldName: string, newParent: string, newName: string): Promise<void> => {
+			if (!hostFs.rename) throw makeReadOnlyFsError();
+			await hostFs.rename(joinChildPath(oldParent, oldName), joinChildPath(newParent, newName));
+		};
+		base.create = async (parent: string, name: string): Promise<{ node: string; handle: KernelFSAdapterHandle }> => {
+			if (!hostFs.writeFile) throw makeReadOnlyFsError();
+			const child = joinChildPath(parent, name);
+			await hostFs.writeFile(child, new Uint8Array(0));
+			return { node: child, handle: { path: child } };
+		};
+		base.write = async (node: string, _handle: KernelFSAdapterHandle, offset: bigint, data: Uint8Array): Promise<number> => {
+			if (!hostFs.writeFile) throw makeReadOnlyFsError();
+			const off = Math.max(0, Number(offset));
+			let prev: Uint8Array;
+			try {
+				prev = await hostFs.readFile(node);
+			} catch {
+				prev = new Uint8Array(0);
+			}
+			const nextLen = Math.max(prev.byteLength, off + data.byteLength);
+			const next = new Uint8Array(nextLen);
+			next.set(prev);
+			next.set(data, off);
+			await hostFs.writeFile(node, next);
+			return data.byteLength;
+		};
+		base.flush = async (): Promise<void> => {};
+		base.fsync = async (): Promise<void> => {};
+	}
+
+	return base;
+}
 
 export interface RuntimeConsoleDevice {
 	resize?(columns: number, rows: number): void;
@@ -83,6 +264,8 @@ async function resolveInitcpio(
 export interface RuntimeDeviceHosts {
 	display?: DisplayHost;
 	input?: InputHost;
+	gpu?: GpuHost;
+	sound?: SoundHost;
 }
 
 export async function bootWithRuntime(
@@ -126,7 +309,9 @@ export async function bootWithRuntime(
 	}
 	if (runtime.fileSystemDevice) {
 		for (const [mountPath, entry] of mountMgr.mounts) {
-			plugins.push(runtime.fileSystemDevice(entry.fs, { mountPath, readOnly: entry.readOnly }));
+			const tag = mountPath === "/" ? "root" : mountPath.replace(/^\/+|\/+$/g, "").replace(/[^a-zA-Z0-9._-]+/g, "_") || "fs";
+			const adapted = adaptHostFsToKernelFS(entry.fs, entry.readOnly);
+			plugins.push(runtime.fileSystemDevice(adapted as unknown as HostFs, { tag, mountPath, readOnly: entry.readOnly } as { mountPath?: string; readOnly?: boolean }));
 		}
 	}
 	if (opts.disks && runtime.blockDevice) {
@@ -135,10 +320,29 @@ export async function bootWithRuntime(
 		}
 	}
 	if (opts.gpu && runtime.gpuDevice) {
-		plugins.push(runtime.gpuDevice(typeof opts.gpu === "object" ? opts.gpu : undefined));
+		const gpuCfg = typeof opts.gpu === "object" ? opts.gpu : {};
+		plugins.push(runtime.gpuDevice({
+			...gpuCfg,
+			onFlush: (ev: { width?: number; height?: number; pixels?: Uint8Array }) => {
+				devices?.gpu?.submitFrame();
+				if (ev?.pixels && ev.width && ev.height) {
+					devices?.display?.pushFrame({
+						width: ev.width,
+						height: ev.height,
+						data: new Uint8ClampedArray(ev.pixels),
+					});
+				}
+			},
+		}));
 	}
 	if (opts.sound && runtime.soundDevice) {
-		plugins.push(runtime.soundDevice(typeof opts.sound === "object" ? opts.sound : undefined));
+		const soundCfg = typeof opts.sound === "object" ? opts.sound : {};
+		plugins.push(runtime.soundDevice({
+			...soundCfg,
+			onPcm: (_fmt: unknown, pcm: Uint8Array) => {
+				if (pcm) devices?.sound?.push(pcm);
+			},
+		}));
 	}
 	let unsubInput: (() => void) | undefined;
 	if (opts.display && runtime.framebufferPlugin) {

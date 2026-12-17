@@ -348,6 +348,8 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 			{
 				display: vm.display as DisplayHost | undefined,
 				input: vm.evdev,
+				gpu: vm.gpu as GpuHost | undefined,
+				sound: vm.sound as SoundHost | undefined,
 			},
 		);
 		vm.attachRuntime(handle);

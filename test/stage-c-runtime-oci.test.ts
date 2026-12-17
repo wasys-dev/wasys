@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
 	MemFs,
+	adaptHostFsToKernelFS,
 	createKernel,
 	extractTarLayerToFs,
 	parseImageReference,
@@ -410,5 +411,94 @@ test("Stage C: runtime-adapter bridges framebufferPlugin flushes and inputDevice
 	]);
 
 	unsub?.();
+	await vm.stop();
+});
+
+test("Stage C: adaptHostFsToKernelFS supports CRUD and readOnly enforcement", async () => {
+	const memfs = new MemFs({ "/hello.txt": new TextEncoder().encode("hello") });
+	const fs = adaptHostFsToKernelFS(memfs, false);
+	assert.equal(fs.root, "/");
+	assert.equal(await fs.lookup("/", "hello.txt"), "/hello.txt");
+	assert.equal(await fs.lookup("/", "missing.txt"), undefined);
+
+	const attrs = await fs.getattr("/hello.txt");
+	assert.equal(attrs.size, 5n);
+	const handle = await fs.open!("/hello.txt");
+	const slice = await fs.read!("/hello.txt", handle, 1n, 3);
+	assert.equal(new TextDecoder().decode(slice), "ell");
+
+	await fs.mkdir!("/", "sub");
+	const created = await fs.create!("/sub", "a.txt");
+	await fs.write!(created.node, created.handle, 0n, new TextEncoder().encode("abc"));
+	await fs.write!(created.node, created.handle, 2n, new TextEncoder().encode("XYZ"));
+	const readBack = await fs.read!(created.node, created.handle, 0n, 10);
+	assert.equal(new TextDecoder().decode(readBack), "abXYZ");
+
+	const entries = await fs.readdir!("/sub");
+	assert.equal(entries.length, 1);
+	assert.equal(entries[0].name, "a.txt");
+	assert.equal(entries[0].type, "file");
+
+	await fs.rename!("/sub", "a.txt", "/sub", "b.txt");
+	assert.equal(await fs.lookup("/sub", "b.txt"), "/sub/b.txt");
+	await fs.unlink!("/sub", "b.txt");
+	assert.equal(await fs.lookup("/sub", "b.txt"), undefined);
+
+	const roFs = adaptHostFsToKernelFS(memfs, true);
+	assert.equal(roFs.create, undefined);
+	assert.equal(roFs.write, undefined);
+	const roAttr = await roFs.getattr("/hello.txt");
+	assert.equal(roAttr.mode & 0o777, 0o444);
+});
+
+test("Stage C: runtime-adapter bridges gpuDevice onFlush and soundDevice onPcm", async () => {
+	let gpuOnFlush: ((ev: { width?: number; height?: number; pixels?: Uint8Array }) => void) | undefined;
+	let soundOnPcm: ((fmt: unknown, pcm: Uint8Array) => void) | undefined;
+	let resolveClosed!: () => void;
+	const closed = new Promise<void>((r) => {
+		resolveClosed = r;
+	});
+
+	const mockRuntime: KernelRuntimeModule = {
+		gpuDevice(opts) {
+			gpuOnFlush = (opts as { onFlush?: typeof gpuOnFlush })?.onFlush;
+			return { kind: "gpu" };
+		},
+		soundDevice(opts) {
+			soundOnPcm = (opts as { onPcm?: typeof soundOnPcm })?.onPcm;
+			return { kind: "sound" };
+		},
+		async bootMachine() {
+			return {
+				memory: new WebAssembly.Memory({ initial: 1 }),
+				bootConsole: new ReadableStream({
+					start(c) {
+						c.close();
+					},
+				}),
+				closed,
+				close: resolveClosed,
+			};
+		},
+	};
+
+	const pcmChunks: number[] = [];
+	const vm = await createKernel({
+		runtime: mockRuntime,
+		display: { width: 2, height: 2 },
+		gpu: { backend: "webgl2" },
+		sound: {
+			onChunk: (pcm) => pcmChunks.push(pcm.byteLength),
+		},
+	});
+
+	gpuOnFlush?.({ width: 2, height: 2, pixels: new Uint8Array(16).fill(55) });
+	assert.equal(vm.gpu?.stats().framesRendered, 1);
+	assert.equal(vm.frame()?.data[0], 55);
+
+	soundOnPcm?.({}, new Uint8Array([1, 2, 3, 4]));
+	assert.deepEqual(pcmChunks, [4]);
+	assert.equal(vm.sound?.playing, true);
+
 	await vm.stop();
 });

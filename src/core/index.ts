@@ -50,13 +50,19 @@ export {
 } from "./worker-kernel.ts";
 export type { InProcessWorkerOptions, WorkerKernelTransport, WorkerRpcMessage, WorkerRpcRequest } from "./worker-kernel.ts";
 export {
+	adaptHostFsToKernelFS,
 	bootWithRuntime,
 } from "./runtime-adapter.ts";
 export type {
 	AttachedRuntimeHandle,
 	BootMachineLikeOptions,
+	KernelFSAdapterHandle,
+	KernelFSAttributes,
+	KernelFSContract,
+	KernelFSDirectoryEntry,
 	KernelRuntimeModule,
 	RuntimeConsoleDevice,
+	RuntimeDeviceHosts,
 	RuntimeMachine,
 } from "./runtime-adapter.ts";
 export {
