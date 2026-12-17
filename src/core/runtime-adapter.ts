@@ -35,6 +35,7 @@ export interface KernelRuntimeModule {
 		output: WritableStream<Uint8Array> | null,
 	): RuntimeConsoleDevice;
 	fileSystemDevice?(fs: HostFs, opts?: { mountPath?: string; readOnly?: boolean }): unknown;
+	blockDevice?(storage: unknown): unknown;
 	entropyDevice?(): unknown;
 	gpuDevice?(opts?: unknown): unknown;
 	soundDevice?(opts?: unknown): unknown;
@@ -120,6 +121,11 @@ export async function bootWithRuntime(
 	if (runtime.fileSystemDevice) {
 		for (const [mountPath, entry] of mountMgr.mounts) {
 			plugins.push(runtime.fileSystemDevice(entry.fs, { mountPath, readOnly: entry.readOnly }));
+		}
+	}
+	if (opts.disks && runtime.blockDevice) {
+		for (const disk of opts.disks) {
+			plugins.push(runtime.blockDevice(disk));
 		}
 	}
 	if (opts.gpu && runtime.gpuDevice) {

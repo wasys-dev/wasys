@@ -95,8 +95,11 @@ test("Stage C: createKernel attaches @wasys-dev/kernel-compatible runtime adapte
 		entropyDevice() {
 			return { kind: "entropy" };
 		},
+		blockDevice(storage) {
+			return { kind: "block", storage };
+		},
 		async bootMachine(options) {
-			bootLogs.push(`cpus=${options.cpus}`);
+			bootLogs.push(`cpus=${options.cpus},plugins=${options.plugins?.length ?? 0}`);
 			return {
 				memory: new WebAssembly.Memory({ initial: 1 }),
 				bootConsole: new ReadableStream<Uint8Array>({
@@ -117,12 +120,13 @@ test("Stage C: createKernel attaches @wasys-dev/kernel-compatible runtime adapte
 		runtime: mockRuntime,
 		cpus: 2,
 		cmdline: "console=hvc0 quiet",
+		disks: [{ kind: "disk", path: "/tmp/disk.img" }],
 		consoleSize: { cols: 100, rows: 30 },
 		initcpio: new Uint8Array([1, 2, 3, 4]),
 		onOutput: (bytes) => outputChunks.push(dec.decode(bytes)),
 	});
 
-	assert.deepEqual(bootLogs, ["cpus=2"]);
+	assert.deepEqual(bootLogs, ["cpus=2,plugins=3"]);
 	vm.resize(120, 40);
 	assert.deepEqual(resized, [
 		[100, 30],
