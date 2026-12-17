@@ -139,3 +139,23 @@ test("WorkerKernel forwards display frames, evdev events, and MemFs mounts", asy
 	await wk.umount("/mnt/work");
 	await wk.stop();
 });
+
+test("WorkerKernel replays initial opts.mounts and syncs gpu/vk/sound stats", async () => {
+	const transport = createInProcessWorkerTransport((opts) => createKernel(opts));
+	const initialFs = new MemFs({ "/boot.txt": new TextEncoder().encode("initial-mount") });
+	const wk = await createWorkerKernel(transport, {
+		mounts: { "/init": initialFs },
+		gpu: true,
+		vk: true,
+		sound: true,
+	});
+	const readRes = await wk.dispatchFs({ op: "read", path: "/init/boot.txt" });
+	assert.equal(readRes.ok, true);
+	assert.equal(new TextDecoder().decode(readRes.data), "initial-mount");
+	assert.equal(wk.gpu?.stats().framesRendered, 0);
+	assert.equal(wk.vk?.stats().commandsSubmitted, 0);
+	assert.equal(wk.sound?.state.rate, 48000);
+	await wk.refreshStats();
+	assert.equal(wk.sound?.state.channels, 2);
+	await wk.stop();
+});

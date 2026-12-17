@@ -42,14 +42,20 @@ function sanitizeWorkerBootOptions(opts: CreateKernelOptions): SerializableCreat
 		log: _l,
 		mounts: _m,
 		runtime: _r,
+		sound,
 		oci,
 		...rest
 	} = opts;
+	const serializableSound = sound && typeof sound === "object" ? true : sound;
+	const base = {
+		...rest,
+		...(serializableSound !== undefined ? { sound: serializableSound } : {}),
+	};
 	if (oci && typeof oci === "object") {
 		const { fetch: _f, onProgress: _op, ...serializableOci } = oci;
-		return { ...rest, oci: serializableOci };
+		return { ...base, oci: serializableOci };
 	}
-	return { ...rest, ...(oci !== undefined ? { oci } : {}) };
+	return { ...base, ...(oci !== undefined ? { oci } : {}) };
 }
 
 export type WorkerRpcRequest =
@@ -66,6 +72,7 @@ export type WorkerRpcRequest =
 	| { id: number; op: "fs"; req: HostFsRequest }
 	| { id: number; op: "updateDisplaySize"; size?: DisplaySize }
 	| { id: number; op: "evdev"; event: InputEvent }
+	| { id: number; op: "deviceStats" }
 	| { id: number; op: "restart"; opts: SerializableCreateKernelOptions };
 
 export type WorkerRpcMessage =
@@ -183,6 +190,20 @@ export function createInProcessWorkerTransport(
 						emit({ type: "reply", id: req.id, ok: true, result: kernel.stats() });
 						break;
 					}
+					case "deviceStats": {
+						if (!kernel) throw new BootError("boot", "Worker kernel not booted");
+						emit({
+							type: "reply",
+							id: req.id,
+							ok: true,
+							result: {
+								gpu: kernel.gpu?.stats(),
+								vk: kernel.vk?.stats(),
+								sound: kernel.sound ? { state: kernel.sound.state, playing: kernel.sound.playing } : undefined,
+							},
+						});
+						break;
+					}
 					case "saveSnapshot": {
 						const snap = await createSnapshot({
 							arch: kernel?.distro?.arch ?? "x86_64",
@@ -285,6 +306,12 @@ export class WorkerKernel implements KernelHandle {
 	readonly sound: { readonly state: SoundState; readonly playing: boolean } | undefined = undefined;
 	readonly gpu: { stats(): GpuStats } | undefined = undefined;
 	readonly vk: { stats(): VkStats } | undefined = undefined;
+	private cachedGpuStats: GpuStats = { enabled: true, backend: "swrast", virgl: false, framesRendered: 0 };
+	private cachedVkStats: VkStats = { enabled: true, naga: false, commandsSubmitted: 0 };
+	private cachedSoundState: { state: SoundState; playing: boolean } = {
+		state: { rate: 48000, channels: 2, format: "s16le" },
+		playing: false,
+	};
 
 	constructor(transport: WorkerKernelTransport, opts: CreateKernelOptions = {}) {
 		this.transport = transport;
@@ -292,6 +319,23 @@ export class WorkerKernel implements KernelHandle {
 		if (opts.display) {
 			this.displayHost = new DisplayHost(opts.display, opts.onDisplay);
 			this.display = this.displayHost;
+		}
+		if (opts.gpu) {
+			this.gpu = { stats: () => ({ ...this.cachedGpuStats }) };
+		}
+		if (opts.vk) {
+			this.vk = { stats: () => ({ ...this.cachedVkStats }) };
+		}
+		if (opts.sound) {
+			const self = this;
+			this.sound = {
+				get state() {
+					return self.cachedSoundState.state;
+				},
+				get playing() {
+					return self.cachedSoundState.playing;
+				},
+			};
 		}
 		this.evdev = {
 			key: (code, pressed) => {
@@ -356,6 +400,34 @@ export class WorkerKernel implements KernelHandle {
 		});
 	}
 
+	private async applyInitialMounts(): Promise<void> {
+		const mounts = this.bootedOpts.mounts;
+		if (!mounts) return;
+		if (Array.isArray(mounts)) {
+			for (const spec of mounts) {
+				await this.mount(spec.path, spec.fs, { readOnly: spec.readOnly });
+			}
+		} else {
+			for (const [mountPath, fs] of Object.entries(mounts)) {
+				await this.mount(mountPath, fs);
+			}
+		}
+	}
+
+	private async syncDeviceStats(): Promise<void> {
+		if (!this.gpu && !this.vk && !this.sound) return;
+		try {
+			const dev = await this.call<{ gpu?: GpuStats; vk?: VkStats; sound?: { state: SoundState; playing: boolean } }>({
+				op: "deviceStats",
+			} as Omit<WorkerRpcRequest, "id">);
+			if (dev.gpu) this.cachedGpuStats = dev.gpu;
+			if (dev.vk) this.cachedVkStats = dev.vk;
+			if (dev.sound) this.cachedSoundState = dev.sound;
+		} catch {
+			// Custom transports may omit deviceStats RPC.
+		}
+	}
+
 	async boot(): Promise<this> {
 		if (this.bootedOpts.signal?.aborted) {
 			throw new BootError("aborted", "Worker kernel boot aborted");
@@ -369,6 +441,8 @@ export class WorkerKernel implements KernelHandle {
 		this.distro = info.distro;
 		this.memoryMiB = info.memoryMiB;
 		this.memory64 = info.memory64;
+		await this.applyInitialMounts();
+		await this.syncDeviceStats();
 		return this;
 	}
 
@@ -412,6 +486,8 @@ export class WorkerKernel implements KernelHandle {
 		this.distro = info.distro;
 		this.memoryMiB = info.memoryMiB;
 		this.memory64 = info.memory64;
+		await this.applyInitialMounts();
+		await this.syncDeviceStats();
 		return this;
 	}
 
@@ -421,6 +497,7 @@ export class WorkerKernel implements KernelHandle {
 
 	async refreshStats(): Promise<InstanceStats> {
 		this.cachedStats = await this.call<InstanceStats>({ op: "stats" } as Omit<WorkerRpcRequest, "id">);
+		await this.syncDeviceStats();
 		return this.stats();
 	}
 
@@ -447,9 +524,11 @@ export class WorkerKernel implements KernelHandle {
 	async spawn(file?: string, args?: readonly string[], opts?: SpawnOptions): Promise<Pty>;
 	async spawn(file?: string, args: readonly string[] = [], opts: SpawnOptions = {}): Promise<Pty | Subprocess> {
 		const dataListeners = new Set<(d: Uint8Array) => void>();
+		const stderrListeners = new Set<(d: Uint8Array) => void>();
 		const execPromise = file
 			? this.exec(file, args, { encoding: "buffer" }).then((r) => {
 				if (r.stdout.byteLength > 0) for (const cb of dataListeners) cb(r.stdout);
+				if (r.stderr.byteLength > 0) for (const cb of stderrListeners) cb(r.stderr);
 				return r.code;
 			})
 			: Promise.resolve(0);
@@ -463,7 +542,10 @@ export class WorkerKernel implements KernelHandle {
 					dataListeners.add(cb);
 					return () => dataListeners.delete(cb);
 				},
-				onStderr: () => () => {},
+				onStderr: (cb) => {
+					stderrListeners.add(cb);
+					return () => stderrListeners.delete(cb);
+				},
 			};
 		}
 		return {
