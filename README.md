@@ -49,3 +49,38 @@ const vm = await createKernel({
 | `openDisk` / `openHttpDisk` / `CowDisk` | `openDisk` / `openHttpDisk` / `CowDisk` | Range-backed CoW disks + `IdbStore` / `MemoryOverlayStore` |
 | `WorkerKernel` / snapshots | `createWorkerKernel` / `createSnapshot` | Binary `"WSNP"` snapshot framing & overlay restore |
 | OCI (`unoci`) & cross-arch ELFs | `extractTarLayerToFs` / `planBinaryExecution` | Native `.wasm` + 6 ELF ISAs via `wafex` |
+
+## Host Mounts, OCI Pull & CodeArena Callbacks
+
+### `createNodeHostFs` / `nodeFs` (Read-Only & Path-Confined)
+```ts
+import { createKernel, createNodeHostFs } from "wasys";
+
+const vm = await createKernel({
+  mounts: {
+    "/work": createNodeHostFs("./work"),
+    "/ro": createNodeHostFs("./fixtures", { readOnly: true }),
+  },
+});
+```
+
+### `pullOciImage` / `pullAndPrepareOci` (OCI Distribution v2)
+```ts
+import { createKernel, pullAndPrepareOci } from "wasys";
+
+const { pulled, kernelOptions } = await pullAndPrepareOci("alpine:3.21", {
+  arch: "arm64",
+});
+const vm = await createKernel(kernelOptions);
+```
+
+### `onWorkerMessage` & `vm.codeArena.stats`
+```ts
+const vm = await createKernel({
+  codeArena: { enabled: true },
+  onWorkerMessage: (provider, message) => {
+    console.log(provider, message);
+  },
+});
+// When `@wasys-dev/kernel` emits `code_cache_stats`, `vm.codeArena.stats` is updated automatically.
+```
