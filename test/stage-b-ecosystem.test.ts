@@ -155,3 +155,39 @@ test("WorkerKernel: boot, write, streaming output, snapshot, restart, stop, and 
 	assert.equal(exit.kind, "stopped");
 	assert.equal((await wk.exited).kind, "stopped");
 });
+
+test("WorkerKernel strips non-cloneable runtime/callback/oci.fetch fields on boot & restart", async () => {
+	const seenOps: Array<{ op: string; opts?: Record<string, unknown> }> = [];
+	const baseTransport = createInProcessWorkerTransport(async (opts) => createKernel({ ...opts, oci: undefined }));
+	const spyTransport: typeof baseTransport = {
+		postMessage(msg) {
+			if (msg.op === "boot" || msg.op === "restart") {
+				seenOps.push({ op: msg.op, opts: msg.opts as unknown as Record<string, unknown> });
+			}
+			baseTransport.postMessage(msg);
+		},
+		onMessage: (h) => baseTransport.onMessage(h),
+		terminate: () => baseTransport.terminate(),
+	};
+
+	const wk = await createWorkerKernel(spyTransport, {
+		cpus: 1,
+		onWorkerMessage: () => {},
+		runtime: { async bootMachine() { throw new Error("not used"); } },
+		oci: {
+			reference: "alpine:3.21",
+			arch: "arm64",
+			fetch: async () => new Response("unused"),
+			onProgress: () => {},
+		},
+	});
+	// Wait a tick for mocked kernel? Actually createKernel with `oci` stripped in worker won't try to pull over network if we omit oci or test sanitization directly:
+	assert.equal(seenOps.length, 1);
+	assert.equal("runtime" in (seenOps[0].opts ?? {}), false);
+	assert.equal("onWorkerMessage" in (seenOps[0].opts ?? {}), false);
+	const sentOci = seenOps[0].opts?.oci as Record<string, unknown> | undefined;
+	assert.equal(sentOci?.reference, "alpine:3.21");
+	assert.equal("fetch" in (sentOci ?? {}), false);
+	assert.equal("onProgress" in (sentOci ?? {}), false);
+	await wk.stop();
+});

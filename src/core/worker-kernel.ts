@@ -25,8 +25,34 @@ import type {
 	GpuStats,
 } from "./types.ts";
 
+export type SerializableCreateKernelOptions = Omit<
+	CreateKernelOptions,
+	"signal" | "onOutput" | "onDisplay" | "onInput" | "onProgress" | "onWorkerMessage" | "log" | "mounts" | "runtime"
+>;
+
+function sanitizeWorkerBootOptions(opts: CreateKernelOptions): SerializableCreateKernelOptions {
+	const {
+		signal: _s,
+		onOutput: _o,
+		onDisplay: _d,
+		onInput: _i,
+		onProgress: _p,
+		onWorkerMessage: _w,
+		log: _l,
+		mounts: _m,
+		runtime: _r,
+		oci,
+		...rest
+	} = opts;
+	if (oci && typeof oci === "object") {
+		const { fetch: _f, onProgress: _op, ...serializableOci } = oci;
+		return { ...rest, oci: serializableOci };
+	}
+	return { ...rest, ...(oci !== undefined ? { oci } : {}) };
+}
+
 export type WorkerRpcRequest =
-	| { id: number; op: "boot"; opts: Omit<CreateKernelOptions, "signal" | "onOutput" | "onDisplay" | "onInput" | "onProgress" | "log" | "mounts"> }
+	| { id: number; op: "boot"; opts: SerializableCreateKernelOptions }
 	| { id: number; op: "write"; data: Uint8Array }
 	| { id: number; op: "resize"; cols: number; rows: number }
 	| { id: number; op: "exec"; file: string; args: readonly string[]; opts: ExecOptions }
@@ -37,7 +63,7 @@ export type WorkerRpcRequest =
 	| { id: number; op: "mount"; path: string; readOnly?: boolean; initialFiles?: Record<string, Uint8Array> }
 	| { id: number; op: "umount"; path: string }
 	| { id: number; op: "fs"; req: HostFsRequest }
-	| { id: number; op: "restart"; opts: Omit<CreateKernelOptions, "signal" | "onOutput" | "onDisplay" | "onInput" | "onProgress" | "log" | "mounts"> };
+	| { id: number; op: "restart"; opts: SerializableCreateKernelOptions };
 
 export type WorkerRpcMessage =
 	| { type: "reply"; id: number; ok: true; result?: unknown }
@@ -75,7 +101,7 @@ export function createInProcessWorkerTransport(
 	};
 
 	const bootInternal = async (
-		opts: Omit<CreateKernelOptions, "signal" | "onOutput" | "onDisplay" | "onInput" | "onProgress" | "log" | "mounts">
+		opts: SerializableCreateKernelOptions
 	) => {
 		kernel = await factory({
 			...opts,
@@ -272,8 +298,7 @@ export class WorkerKernel implements KernelHandle {
 		if (this.bootedOpts.signal?.aborted) {
 			throw new BootError("aborted", "Worker kernel boot aborted");
 		}
-		const { signal: _s, onOutput: _o, onDisplay: _d, onInput: _i, onProgress: _p, log: _l, mounts: _m, ...serializable } =
-			this.bootedOpts;
+		const serializable = sanitizeWorkerBootOptions(this.bootedOpts);
 		const info = await this.call<{ cmdline: string; distro?: DistroInfo; memoryMiB: number; memory64: boolean }>({
 			op: "boot",
 			opts: serializable,
@@ -313,8 +338,7 @@ export class WorkerKernel implements KernelHandle {
 	}
 
 	async restart(): Promise<this> {
-		const { signal: _s, onOutput: _o, onDisplay: _d, onInput: _i, onProgress: _p, log: _l, mounts: _m, ...serializable } =
-			this.bootedOpts;
+		const serializable = sanitizeWorkerBootOptions(this.bootedOpts);
 		const info = await this.call<{ cmdline: string; distro?: DistroInfo; memoryMiB: number; memory64: boolean }>({
 			op: "restart",
 			opts: serializable,
