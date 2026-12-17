@@ -121,10 +121,19 @@ export interface FetchDistroOptions {
 	/** Target rootfs architecture (default: `"x86_64"`). */
 	arch?: DistroArch;
 	cacheDir?: string;
+	/** Optional OCI/EROFS registry base URL (e.g. unoci-compatible endpoint). */
+	baseUrl?: string;
 }
 
 export async function fetchDistro(name: string, opts: FetchDistroOptions = {}): Promise<DistroImage> {
 	const arch = opts.arch ?? "x86_64";
+	if (name.startsWith("http://") || name.startsWith("https://")) {
+		return { name: name.split("/").pop() || "distro", arch, path: name };
+	}
+	if (opts.baseUrl) {
+		const trimmed = opts.baseUrl.replace(/\/+$/, "");
+		return { name, arch, path: `${trimmed}/${name}-${arch}.erofs` };
+	}
 	const cacheDir = opts.cacheDir ?? process.env.WASYS_CACHE_DIR ?? path.join(os.homedir(), ".cache", "wasys");
 	await fsp.mkdir(cacheDir, { recursive: true });
 	const archCandidate = path.join(cacheDir, `${name}-${arch}.erofs`);

@@ -1,7 +1,7 @@
+import { MemoryOverlayStore, type OverlayStore } from "./core/disk.ts";
 import { createKernelOn } from "./core/kernel.ts";
 import { loadBytes as coreLoadBytes, loadKernelModule as coreLoadKernelModule } from "./core/load.ts";
 import type {
-	BlockDevice,
 	BytesSource,
 	CreateKernelOptions,
 	KernelInstance,
@@ -14,6 +14,85 @@ export * from "./core/index.ts";
 
 export const DEFAULT_MEMORY_FALLBACK_MIB = 256;
 
+export class IdbStore implements OverlayStore {
+	private readonly dbName: string;
+	private readonly storeName: string;
+	private readonly fallback = new MemoryOverlayStore();
+
+	constructor(dbName = "wasys-cow", storeName = "chunks") {
+		this.dbName = dbName;
+		this.storeName = storeName;
+	}
+
+	private openDb(): Promise<IDBDatabase | undefined> {
+		if (typeof indexedDB === "undefined") {
+			return Promise.resolve(undefined);
+		}
+		return new Promise((resolve, reject) => {
+			const req = indexedDB.open(this.dbName, 1);
+			req.onupgradeneeded = () => {
+				const db = req.result;
+				if (!db.objectStoreNames.contains(this.storeName)) {
+					db.createObjectStore(this.storeName);
+				}
+			};
+			req.onsuccess = () => resolve(req.result);
+			req.onerror = () => reject(req.error);
+		});
+	}
+
+	async getChunk(index: number): Promise<Uint8Array | undefined> {
+		const db = await this.openDb();
+		if (!db) return this.fallback.getChunk(index);
+		try {
+			return await new Promise((resolve, reject) => {
+				const tx = db.transaction(this.storeName, "readonly");
+				const req = tx.objectStore(this.storeName).get(index);
+				req.onsuccess = () => resolve(req.result ? new Uint8Array(req.result as ArrayBuffer) : undefined);
+				req.onerror = () => reject(req.error);
+			});
+		} finally {
+			db.close();
+		}
+	}
+
+	async setChunk(index: number, data: Uint8Array): Promise<void> {
+		const db = await this.openDb();
+		if (!db) {
+			this.fallback.setChunk(index, data);
+			return;
+		}
+		try {
+			await new Promise<void>((resolve, reject) => {
+				const tx = db.transaction(this.storeName, "readwrite");
+				const req = tx.objectStore(this.storeName).put(new Uint8Array(data), index);
+				req.onsuccess = () => resolve();
+				req.onerror = () => reject(req.error);
+			});
+		} finally {
+			db.close();
+		}
+	}
+
+	async clear(): Promise<void> {
+		const db = await this.openDb();
+		if (!db) {
+			this.fallback.clear();
+			return;
+		}
+		try {
+			await new Promise<void>((resolve, reject) => {
+				const tx = db.transaction(this.storeName, "readwrite");
+				const req = tx.objectStore(this.storeName).clear();
+				req.onsuccess = () => resolve();
+				req.onerror = () => reject(req.error);
+			});
+		} finally {
+			db.close();
+		}
+	}
+}
+
 export function opfsAvailable(): boolean {
 	return typeof navigator !== "undefined" && typeof navigator.storage?.getDirectory === "function";
 }
@@ -21,39 +100,6 @@ export function opfsAvailable(): boolean {
 export function autoMemoryMiB(): number {
 	const devMem = (typeof navigator !== "undefined" && (navigator as unknown as { deviceMemory?: number }).deviceMemory) || 4;
 	return Math.min(2048, Math.max(256, Math.floor(devMem * 128)));
-}
-
-export function openHttpDisk(url: string, opts: { sectorSize?: number; sizeBytes: number }): BlockDevice {
-	const sectorSize = opts.sectorSize ?? 512;
-	return {
-		sectorSize,
-		sizeBytes: opts.sizeBytes,
-		readOnly: true,
-		async read(offset: number, length: number): Promise<Uint8Array> {
-			const res = await fetch(url, {
-				headers: { Range: `bytes=${offset}-${offset + length - 1}` },
-			});
-			if (!res.ok) {
-				throw new Error(`HTTP ${res.status} reading disk range ${offset}+${length}`);
-			}
-			return new Uint8Array(await res.arrayBuffer());
-		},
-	};
-}
-
-export function openDataDisk(initial?: Uint8Array): BlockDevice {
-	const buf = initial ? new Uint8Array(initial) : new Uint8Array(1024 * 1024);
-	return {
-		sectorSize: 512,
-		sizeBytes: buf.byteLength,
-		readOnly: false,
-		read(offset: number, length: number): Uint8Array {
-			return buf.slice(offset, offset + length);
-		},
-		write(offset: number, data: Uint8Array): void {
-			buf.set(data, offset);
-		},
-	};
 }
 
 const webPlatform: Platform = {
