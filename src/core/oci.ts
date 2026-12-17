@@ -191,6 +191,7 @@ export function extractTarLayerToFs(
 		const prefix = readAscii(tarBytes, offset + 345, 155);
 		const size = readOctal(tarBytes, offset + 124, 12);
 		const typeFlag = String.fromCharCode(tarBytes[offset + 156] || 0);
+		const linkName = typeFlag === "2" ? readAscii(tarBytes, offset + 157, 100) : "";
 		offset += 512;
 
 		const dataEnd = offset + size;
@@ -240,7 +241,13 @@ export function extractTarLayerToFs(
 		if (typeFlag === "5") {
 			fs.mkdir(guestPath, { recursive: true });
 			filesExtracted++;
-		} else if (typeFlag === "0" || typeFlag === "\0" || typeFlag === "2") {
+		} else if (typeFlag === "2") {
+			if (parentDir !== "/") {
+				fs.mkdir(parentDir, { recursive: true });
+			}
+			fs.writeFile(guestPath, new TextEncoder().encode(linkName));
+			filesExtracted++;
+		} else if (typeFlag === "0" || typeFlag === "\0") {
 			if (parentDir !== "/") {
 				fs.mkdir(parentDir, { recursive: true });
 			}

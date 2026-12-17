@@ -56,8 +56,9 @@ function makeUstarTar(entries: Array<{ name: string; type?: string; content?: Ui
 }
 
 test("Stage C: createKernel attaches @wasys-dev/kernel-compatible runtime adapter", async () => {
-	const receivedInput: Uint8Array[] = [];
+	const receivedInput: string[] = [];
 	const bootLogs: string[] = [];
+	const resized: Array<[number, number]> = [];
 	let resolveClosed!: () => void;
 	const closedPromise = new Promise<void>((r) => {
 		resolveClosed = r;
@@ -66,19 +67,31 @@ test("Stage C: createKernel attaches @wasys-dev/kernel-compatible runtime adapte
 	const dec = new TextDecoder();
 
 	const mockRuntime: KernelRuntimeModule = {
-		consoleDevice(opts) {
+		consoleDevice(input, output) {
+			if (input && output) {
+				const writer = output.getWriter();
+				void (async () => {
+					const reader = input.getReader();
+					while (true) {
+						const { done, value } = await reader.read();
+						if (done) break;
+						const txt = dec.decode(value);
+						receivedInput.push(txt);
+						await writer.write(new TextEncoder().encode(`echo:${txt}`));
+					}
+					writer.releaseLock();
+				})();
+			}
 			return {
-				plugin: { kind: "console" },
-				write(bytes) {
-					receivedInput.push(new Uint8Array(bytes));
-					opts?.onOutput?.(new TextEncoder().encode(`echo:${dec.decode(bytes)}`));
+				resize(cols, rows) {
+					resized.push([cols, rows]);
 				},
 			};
 		},
 		entropyDevice() {
 			return { kind: "entropy" };
 		},
-		async boot(options) {
+		async bootMachine(options) {
 			bootLogs.push(`cpus=${options.cpus}`);
 			return {
 				memory: new WebAssembly.Memory({ initial: 1 }),
@@ -100,14 +113,20 @@ test("Stage C: createKernel attaches @wasys-dev/kernel-compatible runtime adapte
 		runtime: mockRuntime,
 		cpus: 2,
 		cmdline: "console=hvc0 quiet",
+		consoleSize: { cols: 100, rows: 30 },
 		initcpio: new Uint8Array([1, 2, 3, 4]),
 		onOutput: (bytes) => outputChunks.push(dec.decode(bytes)),
 	});
 
 	assert.deepEqual(bootLogs, ["cpus=2"]);
+	vm.resize(120, 40);
+	assert.deepEqual(resized, [
+		[100, 30],
+		[120, 40],
+	]);
 	vm.write("uname -a\n");
-	assert.equal(receivedInput.length, 1);
-	assert.equal(dec.decode(receivedInput[0]), "uname -a\n");
+	await new Promise((r) => setTimeout(r, 20));
+	assert.deepEqual(receivedInput, ["uname -a\n"]);
 
 	const exit = await vm.stop();
 	assert.equal(exit.kind, "stopped");

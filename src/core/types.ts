@@ -317,6 +317,8 @@ export interface CreateKernelOptions {
 	mounts?: Record<string, HostFs> | MountSpec[];
 	/** `wasys` extension: `@wasys-dev/code-arena` options. */
 	codeArena?: boolean | CodeArenaOption;
+	/** `wasys` extension: explicit Worker import providers forwarded to `@wasys-dev/kernel`. */
+	workerImportProviders?: readonly unknown[];
 	/** `wasys` extension: `@wasys-dev/web-devices` options. */
 	webDevices?: boolean | WebDevicesOption;
 }

@@ -3,8 +3,7 @@ import type { MountManager } from "./fs.ts";
 import type { CreateKernelOptions, ExitResult, HostFs } from "./types.ts";
 
 export interface RuntimeConsoleDevice {
-	write?(bytes: Uint8Array): void;
-	onOutput?(listener: (bytes: Uint8Array) => void): () => void;
+	resize?(columns: number, rows: number): void;
 	plugin?: unknown;
 }
 
@@ -29,8 +28,12 @@ export interface BootMachineLikeOptions {
  * remains strictly MIT without bundling or importing any GPL kernel source.
  */
 export interface KernelRuntimeModule {
-	boot(options: BootMachineLikeOptions): Promise<RuntimeMachine>;
-	consoleDevice?(opts?: { onOutput?: (bytes: Uint8Array) => void }): RuntimeConsoleDevice;
+	bootMachine?(options: BootMachineLikeOptions): Promise<RuntimeMachine>;
+	boot?(options: BootMachineLikeOptions): Promise<RuntimeMachine>;
+	consoleDevice?(
+		input: ReadableStream<Uint8Array> | null,
+		output: WritableStream<Uint8Array> | null,
+	): RuntimeConsoleDevice;
 	fileSystemDevice?(fs: HostFs, opts?: { mountPath?: string; readOnly?: boolean }): unknown;
 	entropyDevice?(): unknown;
 	gpuDevice?(opts?: unknown): unknown;
@@ -44,6 +47,7 @@ export interface KernelRuntimeModule {
 export interface AttachedRuntimeHandle {
 	readonly machine: RuntimeMachine;
 	write(bytes: Uint8Array): void;
+	resize(cols: number, rows: number): void;
 	close(): void;
 }
 
@@ -79,14 +83,36 @@ export async function bootWithRuntime(
 	runtime: KernelRuntimeModule,
 	opts: CreateKernelOptions,
 	mountMgr: MountManager,
-	codeArena: CodeArenaBridge,
+	_codeArena: CodeArenaBridge,
 	emitOutput: (bytes: Uint8Array) => void,
 	onExit: (res: ExitResult) => void,
 ): Promise<AttachedRuntimeHandle> {
+	const bootFn = runtime.bootMachine ?? runtime.boot;
+	if (!bootFn) {
+		throw new Error("KernelRuntimeModule must export bootMachine() or boot()");
+	}
+
+	let stdinController: ReadableStreamDefaultController<Uint8Array> | undefined;
+	const stdinStream = new ReadableStream<Uint8Array>({
+		start(controller) {
+			stdinController = controller;
+		},
+	});
+	const stdoutStream = new WritableStream<Uint8Array>({
+		write(chunk) {
+			if (chunk && chunk.byteLength > 0) {
+				emitOutput(new Uint8Array(chunk));
+			}
+		},
+	});
+
 	const plugins: unknown[] = [];
-	const consoleDev = runtime.consoleDevice?.({ onOutput: emitOutput });
+	const consoleDev = runtime.consoleDevice?.(stdinStream, stdoutStream);
 	if (consoleDev) {
 		plugins.push(consoleDev.plugin ?? consoleDev);
+		if (opts.consoleSize) {
+			consoleDev.resize?.(opts.consoleSize.cols, opts.consoleSize.rows);
+		}
 	}
 	if (runtime.entropyDevice) {
 		plugins.push(runtime.entropyDevice());
@@ -117,18 +143,16 @@ export async function bootWithRuntime(
 
 	const cmdArgs = opts.cmdline ? opts.cmdline.split(/\s+/).filter(Boolean) : [];
 	const initcpio = await resolveInitcpio(opts.initcpio ?? opts.initrd);
-	const workerImportProviders = codeArena.enabled ? [{ name: "code-arena", cacheKey: codeArena.cacheKey }] : undefined;
 
-	const machine = await runtime.boot({
+	const machine = await bootFn({
 		cpus: opts.cpus ?? 1,
 		args: cmdArgs.length > 0 ? cmdArgs : undefined,
 		plugins: plugins.length > 0 ? plugins : undefined,
-		workerImportProviders,
+		workerImportProviders: opts.workerImportProviders,
 		initcpio,
 	});
 
 	let closedByCaller = false;
-	const unsubConsole = consoleDev?.onOutput?.(emitOutput);
 
 	// Drain bootConsole asynchronously into emitOutput
 	void (async () => {
@@ -148,11 +172,9 @@ export async function bootWithRuntime(
 
 	void machine.closed.then(
 		() => {
-			unsubConsole?.();
 			onExit({ kind: closedByCaller ? "stopped" : "halt", code: 0 });
 		},
 		(err) => {
-			unsubConsole?.();
 			onExit({
 				kind: "panic",
 				code: 1,
@@ -164,10 +186,22 @@ export async function bootWithRuntime(
 	return {
 		machine,
 		write(bytes: Uint8Array): void {
-			consoleDev?.write?.(bytes);
+			try {
+				stdinController?.enqueue(new Uint8Array(bytes));
+			} catch {
+				// Input stream already closed
+			}
+		},
+		resize(cols: number, rows: number): void {
+			consoleDev?.resize?.(cols, rows);
 		},
 		close(): void {
 			closedByCaller = true;
+			try {
+				stdinController?.close();
+			} catch {
+				// Already closed
+			}
 			machine.close();
 		},
 	};

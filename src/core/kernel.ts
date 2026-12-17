@@ -175,7 +175,9 @@ class WasysKernelInstance implements KernelInstance {
 		}
 	}
 
-	resize(_cols: number, _rows: number): void {}
+	resize(cols: number, rows: number): void {
+		this.runtimeHandle?.resize(cols, rows);
+	}
 
 	updateDisplaySize(size?: DisplaySize): void {
 		this.displayHost?.updateSize(size);
