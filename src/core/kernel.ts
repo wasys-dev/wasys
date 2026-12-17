@@ -345,6 +345,10 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 			vm.codeArena,
 			(bytes) => vm.emitOutput(bytes),
 			(res) => vm.finishWithExit(res),
+			{
+				display: vm.display as DisplayHost | undefined,
+				input: vm.evdev,
+			},
 		);
 		vm.attachRuntime(handle);
 	}

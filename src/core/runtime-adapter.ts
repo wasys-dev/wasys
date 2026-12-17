@@ -1,4 +1,4 @@
-import type { CodeArenaBridge } from "./devices.ts";
+import type { CodeArenaBridge, DisplayHost, InputHost } from "./devices.ts";
 import type { MountManager } from "./fs.ts";
 import type { CreateKernelOptions, ExitResult, HostFs } from "./types.ts";
 
@@ -80,6 +80,11 @@ async function resolveInitcpio(
 	return undefined;
 }
 
+export interface RuntimeDeviceHosts {
+	display?: DisplayHost;
+	input?: InputHost;
+}
+
 export async function bootWithRuntime(
 	runtime: KernelRuntimeModule,
 	opts: CreateKernelOptions,
@@ -87,6 +92,7 @@ export async function bootWithRuntime(
 	codeArena: CodeArenaBridge,
 	emitOutput: (bytes: Uint8Array) => void,
 	onExit: (res: ExitResult) => void,
+	devices?: RuntimeDeviceHosts,
 ): Promise<AttachedRuntimeHandle> {
 	const bootFn = runtime.bootMachine ?? runtime.boot;
 	if (!bootFn) {
@@ -134,11 +140,62 @@ export async function bootWithRuntime(
 	if (opts.sound && runtime.soundDevice) {
 		plugins.push(runtime.soundDevice(typeof opts.sound === "object" ? opts.sound : undefined));
 	}
+	let unsubInput: (() => void) | undefined;
 	if (opts.display && runtime.framebufferPlugin) {
-		plugins.push(runtime.framebufferPlugin(typeof opts.display === "object" ? opts.display : undefined));
+		let fbInfo: { width: number; height: number } | undefined;
+		const pushFbState = (info: { width: number; height: number } | undefined, state: unknown) => {
+			if (!info || !devices?.display || typeof state !== "object" || state === null) return;
+			const readPixels = (state as { readPixels?: () => Uint8Array | undefined }).readPixels;
+			const pixels = readPixels?.call(state);
+			if (pixels && pixels.byteLength >= info.width * info.height * 4) {
+				devices.display.pushFrame({
+					width: info.width,
+					height: info.height,
+					data: new Uint8ClampedArray(pixels),
+				});
+			}
+		};
+		const fbOpts = {
+			onRegister: (info: { width: number; height: number }, state: unknown) => {
+				fbInfo = { width: info.width, height: info.height };
+				pushFbState(fbInfo, state);
+			},
+			onFlush: (_rect: unknown, state: unknown) => {
+				pushFbState(fbInfo, state);
+			},
+		};
+		plugins.push(runtime.framebufferPlugin(fbOpts));
 	}
 	if (opts.display && runtime.inputDevice) {
-		plugins.push(runtime.inputDevice());
+		const inputDev = runtime.inputDevice() as {
+			sendEvents?: (events: Array<{ type: number; code: number; value: number }>) => void;
+			sendEvent?: (ev: { type: number; code: number; value: number }) => void;
+		} | undefined;
+		if (inputDev) {
+			plugins.push(inputDev);
+			if (devices?.input) {
+				unsubInput = devices.input.onEvent((ev) => {
+					const batch: Array<{ type: number; code: number; value: number }> = [];
+					if (ev.kind === "key") {
+						batch.push({ type: 1, code: ev.args[0] ?? 0, value: ev.args[1] ?? 0 });
+					} else if (ev.kind === "mouseMove") {
+						batch.push({ type: 2, code: 0, value: ev.args[0] ?? 0 });
+						batch.push({ type: 2, code: 1, value: ev.args[1] ?? 0 });
+					} else if (ev.kind === "mouseButton") {
+						batch.push({ type: 1, code: ev.args[0] ?? 0, value: ev.args[1] ?? 0 });
+					} else if (ev.kind === "wheel") {
+						batch.push({ type: 2, code: 8, value: ev.args[0] ?? 0 });
+					}
+					if (batch.length === 0) return;
+					batch.push({ type: 0, code: 0, value: 0 });
+					if (inputDev.sendEvents) {
+						inputDev.sendEvents(batch);
+					} else if (inputDev.sendEvent) {
+						for (const item of batch) inputDev.sendEvent(item);
+					}
+				});
+			}
+		}
 	}
 	if (opts.vsock && runtime.vsockDevice) {
 		plugins.push(runtime.vsockDevice());
@@ -217,6 +274,7 @@ export async function bootWithRuntime(
 		},
 		close(): void {
 			closedByCaller = true;
+			unsubInput?.();
 			try {
 				stdinController?.close();
 			} catch {

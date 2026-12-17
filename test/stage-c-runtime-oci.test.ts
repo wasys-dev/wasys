@@ -344,3 +344,71 @@ test("Stage C: parseImageReference & pullOciImage handle 401 Bearer, multi-arch 
 	assert.equal(new TextDecoder().decode(directOsRel), "ID=alpine\n");
 	await vmDirect.stop();
 });
+
+test("Stage C: runtime-adapter bridges framebufferPlugin flushes and inputDevice events", async () => {
+	const sentInputBatches: Array<Array<{ type: number; code: number; value: number }>> = [];
+	let fbCallbacks: { onRegister?: (info: { width: number; height: number }, state: unknown) => void; onFlush?: (rect: unknown, state: unknown) => void } | undefined;
+	let resolveClosed!: () => void;
+	const closed = new Promise<void>((r) => {
+		resolveClosed = r;
+	});
+
+	const mockRuntime: KernelRuntimeModule = {
+		framebufferPlugin(opts) {
+			fbCallbacks = opts as typeof fbCallbacks;
+			return { kind: "fb" };
+		},
+		inputDevice() {
+			return {
+				sendEvents(events: Array<{ type: number; code: number; value: number }>) {
+					sentInputBatches.push(events);
+				},
+			};
+		},
+		async bootMachine() {
+			return {
+				memory: new WebAssembly.Memory({ initial: 1 }),
+				bootConsole: new ReadableStream({
+					start(c) {
+						c.close();
+					},
+				}),
+				closed,
+				close: resolveClosed,
+			};
+		},
+	};
+
+	const receivedFrames: number[] = [];
+	const vm = await createKernel({
+		runtime: mockRuntime,
+		display: { width: 2, height: 2 },
+	});
+	const unsub = (vm.display as { onFrame?: (cb: (f: { data: Uint8ClampedArray }) => void) => () => void })?.onFrame?.((f) => {
+		receivedFrames.push(f.data[0]);
+	});
+
+	const pixels = new Uint8Array(16).fill(77);
+	fbCallbacks?.onRegister?.({ width: 2, height: 2 }, { readPixels: () => pixels });
+	pixels.fill(88);
+	fbCallbacks?.onFlush?.({ x: 0, y: 0, width: 2, height: 2 }, { readPixels: () => pixels });
+
+	assert.deepEqual(receivedFrames, [77, 88]);
+	assert.equal(vm.frame()?.data[0], 88);
+
+	vm.evdev?.key(30, true);
+	vm.evdev?.mouseMove(5, -2);
+	assert.equal(sentInputBatches.length, 2);
+	assert.deepEqual(sentInputBatches[0], [
+		{ type: 1, code: 30, value: 1 },
+		{ type: 0, code: 0, value: 0 },
+	]);
+	assert.deepEqual(sentInputBatches[1], [
+		{ type: 2, code: 0, value: 5 },
+		{ type: 2, code: 1, value: -2 },
+		{ type: 0, code: 0, value: 0 },
+	]);
+
+	unsub?.();
+	await vm.stop();
+});
