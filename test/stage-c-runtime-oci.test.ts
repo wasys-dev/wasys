@@ -502,3 +502,94 @@ test("Stage C: runtime-adapter bridges gpuDevice onFlush and soundDevice onPcm",
 
 	await vm.stop();
 });
+
+test("Stage C: runtime-adapter bridges vsockDevice connect and listen", async () => {
+	let resolveClosed!: () => void;
+	const closed = new Promise<void>((r) => {
+		resolveClosed = r;
+	});
+	const written: string[] = [];
+	let rtClosed = false;
+
+	const mockRuntime: KernelRuntimeModule = {
+		vsockDevice() {
+			return {
+				async connect(port: number) {
+					let readDone = false;
+					return {
+						async read() {
+							if (readDone) return new Uint8Array(0);
+							readDone = true;
+							return new TextEncoder().encode(`pong:${port}`);
+						},
+						async write(data: Uint8Array) {
+							written.push(new TextDecoder().decode(data));
+						},
+						close() {},
+					};
+				},
+				listen(port: number) {
+					let accepted = false;
+					return {
+						async accept() {
+							if (accepted) return null;
+							accepted = true;
+							let readDone = false;
+							return {
+								async read() {
+									if (readDone) return new Uint8Array(0);
+									readDone = true;
+									return new TextEncoder().encode(`guest:${port}`);
+								},
+								async write() {},
+								close() {},
+							};
+						},
+						close() {},
+					};
+				},
+				close() {
+					rtClosed = true;
+				},
+			};
+		},
+		async bootMachine() {
+			return {
+				memory: new WebAssembly.Memory({ initial: 1 }),
+				bootConsole: new ReadableStream({
+					start(c) {
+						c.close();
+					},
+				}),
+				closed,
+				close: resolveClosed,
+			};
+		},
+	};
+
+	const vm = await createKernel({
+		runtime: mockRuntime,
+		vsock: true,
+	});
+
+	const received: string[] = [];
+	const conn = await vm.vsock!.connect(2000);
+	conn.onData((d) => received.push(new TextDecoder().decode(d)));
+	conn.write(new TextEncoder().encode("ping"));
+	await new Promise((r) => setTimeout(r, 20));
+	assert.deepEqual(written, ["ping"]);
+	assert.deepEqual(received, ["pong:2000"]);
+	assert.equal(vm.vsock!.stats().bytesTx, 4);
+	assert.equal(vm.vsock!.stats().bytesRx, 9);
+
+	const accepted: string[] = [];
+	const listener = vm.vsock!.listen(3000, (c) => {
+		c.onData((d) => accepted.push(new TextDecoder().decode(d)));
+	});
+	await new Promise((r) => setTimeout(r, 20));
+	assert.deepEqual(accepted, ["guest:3000"]);
+	listener.close();
+
+	await vm.stop();
+	assert.equal(rtClosed, true);
+});

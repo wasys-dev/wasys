@@ -25,6 +25,23 @@ export interface Vsock {
 	listen(port: number, handler: (conn: VsockConnection) => void): VsockListener;
 }
 
+export interface RuntimeVsockConnection {
+	read(): Promise<Uint8Array>;
+	write(data: Uint8Array): Promise<void>;
+	close(): void;
+}
+
+export interface RuntimeVsockListener {
+	accept(): Promise<RuntimeVsockConnection | null>;
+	close(): void;
+}
+
+export interface RuntimeVsockDevice {
+	connect(port: number, opts?: { timeoutMs?: number }): Promise<RuntimeVsockConnection>;
+	listen(port: number): RuntimeVsockListener;
+	close?(): void;
+}
+
 export interface VsockStats {
 	activeConnections: number;
 	totalConnections: number;
@@ -92,10 +109,78 @@ class DuplexEndpoint implements VsockConnection {
 
 export class VsockHost implements Vsock {
 	private readonly listeners = new Map<number, Set<(conn: VsockConnection) => void>>();
+	private runtimeDevice?: RuntimeVsockDevice;
 	private activeConnections = 0;
 	private totalConnections = 0;
 	private bytesTx = 0;
 	private bytesRx = 0;
+
+	attachDevice(dev: RuntimeVsockDevice): void {
+		this.runtimeDevice = dev;
+	}
+
+	private wrapRuntimeConnection(port: number, raw: RuntimeVsockConnection): VsockConnection {
+		this.totalConnections++;
+		this.activeConnections++;
+		let closed = false;
+		const dataListeners = new Set<(data: Uint8Array) => void>();
+		const closeListeners = new Set<() => void>();
+		const pendingChunks: Uint8Array[] = [];
+		const finishClose = () => {
+			if (closed) return;
+			closed = true;
+			this.activeConnections = Math.max(0, this.activeConnections - 1);
+			for (const cb of closeListeners) cb();
+			try {
+				raw.close();
+			} catch {
+				// ignore
+			}
+		};
+
+		void (async () => {
+			try {
+				while (!closed) {
+					const chunk = await raw.read();
+					if (!chunk || chunk.byteLength === 0) break;
+					this.bytesRx += chunk.byteLength;
+					if (dataListeners.size === 0) {
+						pendingChunks.push(chunk);
+					} else {
+						for (const cb of dataListeners) cb(chunk);
+					}
+				}
+			} catch {
+				// connection closed or reset
+			} finally {
+				finishClose();
+			}
+		})();
+
+		return {
+			peerCid: VSOCK_GUEST_CID,
+			port,
+			write: (data: Uint8Array) => {
+				if (closed) return;
+				const copy = new Uint8Array(data);
+				this.bytesTx += copy.byteLength;
+				void raw.write(copy).catch(() => finishClose());
+			},
+			close: finishClose,
+			onData: (cb) => {
+				dataListeners.add(cb);
+				if (pendingChunks.length > 0) {
+					const buffered = pendingChunks.splice(0, pendingChunks.length);
+					for (const chunk of buffered) cb(chunk);
+				}
+				return () => dataListeners.delete(cb);
+			},
+			onClose: (cb) => {
+				closeListeners.add(cb);
+				return () => closeListeners.delete(cb);
+			},
+		};
+	}
 
 	stats(): VsockStats {
 		return {
@@ -128,6 +213,10 @@ export class VsockHost implements Vsock {
 	}
 
 	async connect(port: number): Promise<VsockConnection> {
+		if (this.runtimeDevice) {
+			const raw = await this.runtimeDevice.connect(port);
+			return this.wrapRuntimeConnection(port, raw);
+		}
 		const handlers = this.listeners.get(port);
 		if (!handlers || handlers.size === 0) {
 			throw new Error(`ECONNREFUSED: no vsock listener on port ${port}`);
@@ -159,12 +248,34 @@ export class VsockHost implements Vsock {
 			this.listeners.set(port, set);
 		}
 		set.add(handler);
+		let rtListener: RuntimeVsockListener | undefined;
+		let stopped = false;
+		if (this.runtimeDevice) {
+			rtListener = this.runtimeDevice.listen(port);
+			void (async () => {
+				try {
+					while (!stopped && rtListener) {
+						const raw = await rtListener.accept();
+						if (!raw || stopped) break;
+						handler(this.wrapRuntimeConnection(port, raw));
+					}
+				} catch {
+					// listener closed
+				}
+			})();
+		}
 		return {
 			port,
 			close: () => {
+				stopped = true;
 				set?.delete(handler);
 				if (set && set.size === 0) {
 					this.listeners.delete(port);
+				}
+				try {
+					rtListener?.close();
+				} catch {
+					// ignore
 				}
 			},
 		};

@@ -1,6 +1,7 @@
 import type { CodeArenaBridge, DisplayHost, GpuHost, InputHost, SoundHost } from "./devices.ts";
 import type { MountManager } from "./fs.ts";
 import type { CreateKernelOptions, ExitResult, HostFs } from "./types.ts";
+import type { RuntimeVsockDevice, VsockHost } from "./vsock.ts";
 
 export interface KernelFSAdapterHandle {
 	readonly path: string;
@@ -266,6 +267,7 @@ export interface RuntimeDeviceHosts {
 	input?: InputHost;
 	gpu?: GpuHost;
 	sound?: SoundHost;
+	vsock?: VsockHost;
 }
 
 export async function bootWithRuntime(
@@ -401,8 +403,13 @@ export async function bootWithRuntime(
 			}
 		}
 	}
+	let vsockDev: RuntimeVsockDevice | undefined;
 	if (opts.vsock && runtime.vsockDevice) {
-		plugins.push(runtime.vsockDevice());
+		vsockDev = runtime.vsockDevice() as RuntimeVsockDevice | undefined;
+		if (vsockDev) {
+			plugins.push(vsockDev);
+			devices?.vsock?.attachDevice(vsockDev);
+		}
 	}
 	if (opts.net && runtime.ethernetDevice) {
 		plugins.push(runtime.ethernetDevice(opts.net));
@@ -479,6 +486,11 @@ export async function bootWithRuntime(
 		close(): void {
 			closedByCaller = true;
 			unsubInput?.();
+			try {
+				vsockDev?.close?.();
+			} catch {
+				// ignore
+			}
 			try {
 				stdinController?.close();
 			} catch {
