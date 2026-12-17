@@ -1,24 +1,33 @@
 # wasys
 
-MIT-licensed TypeScript/JavaScript SDK for Linux-on-WebAssembly (`vmlinux.wasm`), with an Unkernel-compatible top-level API plus optional `@wasys-dev/code-arena` and `@wasys-dev/web-devices` integrations.
+MIT-licensed TypeScript/JavaScript SDK for Linux-on-WebAssembly (`vmlinux.wasm`), with an Unkernel-compatible top-level API plus optional `@wasys-dev/code-arena`, `@wasys-dev/web-devices`, multi-arch ELF (`wafex`), and OCI container helpers.
 
 ## Features
 
-- **Unkernel-compatible API**: `createKernel`, `fetchDistro`, `nodeFs`, `MemFs`, `openDisk`, `openDataDisk`, `openHttpDisk`, `directBackend`, `wispBackend`, `policyBackend`, `vm.exec`, `vm.spawn`, `vm.mount`, `vm.onOutput`, `vm.write`, `vm.stop`, `vm.stats`.
+- **Unkernel-compatible API**: `createKernel`, `fetchDistro`, `nodeFs`, `MemFs`, `openDisk`, `openDataDisk`, `openHttpDisk`, `CowDisk`, `directBackend`, `wispBackend`, `policyBackend`, `vm.exec`, `vm.spawn`, `vm.mount`, `vm.umount`, `vm.onOutput`, `vm.write`, `vm.resize`, `vm.stop`, `vm.stats`.
+- **Live `@wasys-dev/kernel` Runtime Adapter**: Pass `runtime` (e.g. `import * as runtime from "@wasys-dev/kernel"`) and `initcpio` to `createKernel()` to boot a real `vmlinux.wasm` machine with `bootMachine`, `consoleDevice`, `entropyDevice`, `fileSystemDevice`, `framebufferPlugin`, `inputDevice`, `gpuDevice`, `soundDevice`, `vsockDevice`, and `ethernetDevice`.
 - **Zero-config Distro & Rosetta-style Binary Routing**:
   - `createKernel({ distro: await fetchDistro("alpine") })` requires no architecture flag (`fetchDistro` defaults to `x86_64` and accepts an optional `{ arch }` override such as `"arm64"`, `"riscv64"`, `"arm32"`, `"riscv32"`, or `"wasm"`).
-  - Native `.wasm` binaries execute directly on `vmlinux.wasm`; cross-architecture Linux ELFs (`x86_64`, `x86_32`, `arm64`, `arm32`, `riscv64`, `riscv32`) are identified via `binfmt_misc` / ELF `e_machine` (`detectBinaryArch`) and translated transparently through `wafex` (`FEXCore::IR` → Wasm64 JIT).
+  - `detectBinaryArch`, `planBinaryExecution`, and `runBinaryOnKernel` route native `.wasm` binaries directly onto `vmlinux.wasm`, and route cross-architecture Linux ELFs (`x86_64`, `x86_32`, `arm64`, `arm32`, `riscv64`, `riscv32`) transparently through `wafex` (`FEXCore::IR` → Wasm64 JIT) or kernel `binfmt_misc`.
+- **OCI / `unoci` Ecosystem Helpers**: `parseOciManifest`, `parseOciImageConfig`, `selectOciPlatformDescriptor`, `extractTarLayerToFs` (including `.wh.<name>` and `.wh..wh..opq` whiteouts), and `planOciContainerBoot`.
+- **Worker & Snapshot Primitives**: `createWorkerKernel`, `WorkerKernel`, `HostFsBridge`, `NinePDispatcher`, `createSnapshot`, `serializeSnapshot`, `deserializeSnapshot`, and `restoreSnapshot`.
 - **100% MIT**: Contains only TypeScript SDK code and runtime interface definitions; no GPL kernel sources are bundled.
 
 ## Quick Start (Node.js)
 
 ```ts
-import { createKernel, fetchDistro } from "wasys";
+import fs from "node:fs";
+import * as runtime from "@wasys-dev/kernel";
+import { createKernel, fetchDistro } from "wasys/node";
 
-const vm = await createKernel({ distro: await fetchDistro("alpine") });
-vm.onOutput((bytes) => process.stdout.write(bytes));
+const vm = await createKernel({
+  distro: await fetchDistro("alpine"),
+  runtime,
+  initcpio: fs.readFileSync("./initramfs.cpio"),
+  onOutput: (bytes) => process.stdout.write(bytes),
+});
+
 vm.write("uname -a; poweroff\n");
-
 const { code, kind } = await vm.exited;
 ```
 
@@ -29,3 +38,14 @@ const vm = await createKernel({
   distro: await fetchDistro("alpine", { arch: "arm64" }),
 });
 ```
+
+## Unkernel API Compatibility
+
+| Unkernel API | `wasys` Equivalent | Notes |
+|---|---|---|
+| `createKernel(opts)` | `createKernel(opts)` | Drop-in options (`distro`, `mounts`, `display`, `sound`, `gpu`, `vk`, `vsock`, `net`, `onOutput`) + optional `runtime`, `initcpio`, `codeArena` |
+| `fetchDistro(name, opts)` | `fetchDistro(name, opts)` | Defaults to `x86_64`; supports `{ arch: "arm64" \| "riscv64" \| ... }` |
+| `nodeFs(dir)` / `MemFs` | `nodeFs(dir)` / `MemFs` | Same `HostFs` interface + `HostFsBridge` / `NinePDispatcher` |
+| `openDisk` / `openHttpDisk` / `CowDisk` | `openDisk` / `openHttpDisk` / `CowDisk` | Range-backed CoW disks + `IdbStore` / `MemoryOverlayStore` |
+| `WorkerKernel` / snapshots | `createWorkerKernel` / `createSnapshot` | Binary `"WSNP"` snapshot framing & overlay restore |
+| OCI (`unoci`) & cross-arch ELFs | `extractTarLayerToFs` / `planBinaryExecution` | Native `.wasm` + 6 ELF ISAs via `wafex` |
