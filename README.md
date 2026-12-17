@@ -45,7 +45,7 @@ await vm.stop();
 | Feature | `unkernel` | `wasys` | Notes |
 | --- | --- | --- | --- |
 | Entry points | `unkernel`, `unkernel/node`, `unkernel/web` | `wasys`, `wasys/node`, `wasys/web` | Conditional exports (`node` / `default`) |
-| Boot VM | `createKernel(opts)` | `createKernel(opts)` | Adds optional `arch`, `multiArch`, `codeArena`, `webDevices` |
+| Boot VM | `createKernel(opts)` | `createKernel(opts)` | Adds optional `arch`, `jit`, `codeArena`, `webDevices` |
 | Kernel loading | `loadKernelModule`, `loadBytes`, `BootError` | `loadKernelModule`, `loadBytes`, `BootError` | Identical signatures |
 | Feature probe | `checkSupport()` | `checkSupport()` | Probes Wasm, SAB, Memory64, SIMD128, tail-call |
 | Process exec | `vm.exec(file, args, opts)` | `vm.exec(file, args, opts)` | Supports `encoding: "utf8" \| "buffer"` |
@@ -75,7 +75,7 @@ if (support.wasm && support.memory64 && support.tailCall) {
 ## Examples
 
 - [examples/node-basic.mjs](examples/node-basic.mjs) — `createKernel`, `MemFs`, `vm.mount`, `vm.stats`, `vm.stop`
-- [examples/node-multiarch.mjs](examples/node-multiarch.mjs) — Run `arm64`, `arm32`, `riscv64`, or `riscv32` Linux ELFs on Wasm64 JIT
+- [examples/node-jit.mjs](examples/node-jit.mjs) — Run `arm64`, `arm32`, `riscv64`, or `riscv32` Linux ELFs on Wasm64 JIT
 - [examples/browser-demo.html](examples/browser-demo.html) — Browser `wasys/web` + VirtIO Display/Input/Sound integration
 
 ## License

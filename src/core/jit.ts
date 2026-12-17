@@ -1,9 +1,9 @@
-import type { ExecResult, GuestArch, JitStats, MultiArchOption } from "./types.ts";
+import type { ExecResult, GuestArch, JitStats, JitOption } from "./types.ts";
 
 const textDecoder = new TextDecoder();
 const textEncoder = new TextEncoder();
 
-export const MULTIARCH_STATE_OFFSETS = {
+export const GUEST_JIT_STATE_OFFSETS = {
 	GPR: 0,
 	PC: 256,
 	FLAGS: 264,
@@ -16,7 +16,7 @@ export const MULTIARCH_STATE_OFFSETS = {
 	TRAP_INSN: 400,
 } as const;
 
-export interface MultiArchMeta {
+export interface JitProgramMeta {
 	arch: GuestArch;
 	guestMemBaseVAddr: string;
 	guestMemSize: number;
@@ -31,8 +31,8 @@ export interface SparseMemorySegment {
 	bytes: Uint8Array;
 }
 
-export interface MultiArchCompiledProgram {
-	meta: MultiArchMeta;
+export interface JitCompiledProgram {
+	meta: JitProgramMeta;
 	wasmBytes?: Uint8Array;
 	wasmModule?: WebAssembly.Module;
 	memBytes?: Uint8Array;
@@ -40,8 +40,8 @@ export interface MultiArchCompiledProgram {
 	guestMemSize?: number;
 }
 
-export interface MultiArchCompilerBackend {
-	compileElf(elfBytes: Uint8Array | string, archHint?: GuestArch): Promise<MultiArchCompiledProgram>;
+export interface JitCompilerBackend {
+	compileElf(elfBytes: Uint8Array | string, archHint?: GuestArch): Promise<JitCompiledProgram>;
 	compileBlock(elfBytes: Uint8Array | string, pc: bigint): Promise<Uint8Array>;
 	close?(): Promise<void> | void;
 }
@@ -49,9 +49,9 @@ export interface MultiArchCompilerBackend {
 /**
  * In-process WebAssembly Memory64 + tail-call multi-arch execution runtime.
  * Supports executing ARM64, ARM32, RISC-V 64, RISC-V 32, and x86_64/x86_32
- * Linux ELFs compiled to Wasm64 modules by `wafex-multiarch`.
+ * Linux ELFs compiled to Wasm64 modules by `wafex-jit`.
  */
-export class WasysMultiArchRuntime {
+export class WasysJitRuntime {
 	readonly arch: GuestArch;
 	readonly stats: JitStats = {
 		blocksCompiled: 0,
@@ -66,7 +66,7 @@ export class WasysMultiArchRuntime {
 	}
 
 	async executeProgram(
-		program: MultiArchCompiledProgram,
+		program: JitCompiledProgram,
 		opts: {
 			compileBlock?: (pc: bigint) => Promise<Uint8Array | WebAssembly.Module>;
 			onStdout?: (chunk: Uint8Array) => void;
@@ -114,8 +114,8 @@ export class WasysMultiArchRuntime {
 		>();
 		let nextFd = 10;
 
-		dv.setBigUint64(statePtr + MULTIARCH_STATE_OFFSETS.PC, entryPC, true);
-		// Enable state-backed fast syscalls (getpid/getppid/gettid/get*id) across all 4 MultiArch guests
+		dv.setBigUint64(statePtr + GUEST_JIT_STATE_OFFSETS.PC, entryPC, true);
+		// Enable state-backed fast syscalls (getpid/getppid/gettid/get*id) across all 4 Jit guests
 		dv.setUint32(statePtr + 960, 1, true);
 		dv.setBigUint64(statePtr + 968, 1000n, true); // Pid
 		dv.setBigUint64(statePtr + 976, 1n, true);    // Ppid
@@ -125,11 +125,11 @@ export class WasysMultiArchRuntime {
 		dv.setBigUint64(statePtr + 1008, 0n, true);   // Gid
 		dv.setBigUint64(statePtr + 1016, 0n, true);   // Egid
 		if (meta.arch === "arm64") {
-			dv.setBigUint64(statePtr + MULTIARCH_STATE_OFFSETS.GPR + 31 * 8, stackPtr, true);
+			dv.setBigUint64(statePtr + GUEST_JIT_STATE_OFFSETS.GPR + 31 * 8, stackPtr, true);
 		} else if (meta.arch === "riscv64" || meta.arch === "riscv32") {
-			dv.setBigUint64(statePtr + MULTIARCH_STATE_OFFSETS.GPR + 2 * 8, stackPtr, true);
+			dv.setBigUint64(statePtr + GUEST_JIT_STATE_OFFSETS.GPR + 2 * 8, stackPtr, true);
 		} else if (meta.arch === "arm32") {
-			dv.setBigUint64(statePtr + MULTIARCH_STATE_OFFSETS.GPR + 13 * 8, stackPtr, true);
+			dv.setBigUint64(statePtr + GUEST_JIT_STATE_OFFSETS.GPR + 13 * 8, stackPtr, true);
 		}
 
 		const table = new WebAssembly.Table({ initial: 16384, element: "anyfunc" });
@@ -185,11 +185,11 @@ export class WasysMultiArchRuntime {
 				table,
 				syscall: (sPtr: bigint) => {
 					const ptr = Number(sPtr);
-					const nr = Number(dv.getBigInt64(ptr + MULTIARCH_STATE_OFFSETS.SYSCALL_NR, true));
-					const a0 = dv.getBigUint64(ptr + MULTIARCH_STATE_OFFSETS.SYSCALL_ARGS + 0, true);
-					const a1 = dv.getBigUint64(ptr + MULTIARCH_STATE_OFFSETS.SYSCALL_ARGS + 8, true);
-					const a2 = dv.getBigUint64(ptr + MULTIARCH_STATE_OFFSETS.SYSCALL_ARGS + 16, true);
-					const a3 = dv.getBigUint64(ptr + MULTIARCH_STATE_OFFSETS.SYSCALL_ARGS + 24, true);
+					const nr = Number(dv.getBigInt64(ptr + GUEST_JIT_STATE_OFFSETS.SYSCALL_NR, true));
+					const a0 = dv.getBigUint64(ptr + GUEST_JIT_STATE_OFFSETS.SYSCALL_ARGS + 0, true);
+					const a1 = dv.getBigUint64(ptr + GUEST_JIT_STATE_OFFSETS.SYSCALL_ARGS + 8, true);
+					const a2 = dv.getBigUint64(ptr + GUEST_JIT_STATE_OFFSETS.SYSCALL_ARGS + 16, true);
+					const a3 = dv.getBigUint64(ptr + GUEST_JIT_STATE_OFFSETS.SYSCALL_ARGS + 24, true);
 					this.syscallCount++;
 
 					let ret = -38n; // -ENOSYS
@@ -398,7 +398,7 @@ export class WasysMultiArchRuntime {
 						}
 					}
 
-					dv.setBigInt64(ptr + MULTIARCH_STATE_OFFSETS.SYSCALL_RET, ret, true);
+					dv.setBigInt64(ptr + GUEST_JIT_STATE_OFFSETS.SYSCALL_RET, ret, true);
 					return 0;
 				},
 				resolve_block: (_statePtr: bigint, pc: bigint) => {
@@ -430,11 +430,11 @@ export class WasysMultiArchRuntime {
 			const rc = Number(curFn(BigInt(statePtr)));
 			if (exited || rc === 3) break;
 			if (rc === 4 || rc === 6) {
-				const trapPc = dv.getBigUint64(statePtr + MULTIARCH_STATE_OFFSETS.TRAP_PC, true);
-				const trapInsn = dv.getUint32(statePtr + MULTIARCH_STATE_OFFSETS.TRAP_INSN, true);
+				const trapPc = dv.getBigUint64(statePtr + GUEST_JIT_STATE_OFFSETS.TRAP_PC, true);
+				const trapInsn = dv.getUint32(statePtr + GUEST_JIT_STATE_OFFSETS.TRAP_INSN, true);
 				throw new Error(`Guest trap/unimplemented (rc=${rc}) at 0x${trapPc.toString(16)} insn=0x${trapInsn.toString(16)}`);
 			}
-			const nextPc = dv.getBigUint64(statePtr + MULTIARCH_STATE_OFFSETS.PC, true);
+			const nextPc = dv.getBigUint64(statePtr + GUEST_JIT_STATE_OFFSETS.PC, true);
 			const cachedSlot = pcToSlot.get(nextPc);
 			if (cachedSlot !== undefined) {
 				const fn = table.get(cachedSlot) as ((s: bigint) => number) | undefined;
@@ -484,4 +484,4 @@ export class WasysMultiArchRuntime {
 	}
 }
 
-export type { MultiArchOption };
+export type { JitOption };

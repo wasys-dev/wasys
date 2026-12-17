@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import { createKernelOn } from "./core/kernel.ts";
 import { loadBytes as coreLoadBytes, loadKernelModule as coreLoadKernelModule } from "./core/load.ts";
-import { WasysMultiArchRuntime, type MultiArchCompiledProgram, type SparseMemorySegment } from "./core/multiarch.ts";
+import { WasysJitRuntime, type JitCompiledProgram, type SparseMemorySegment } from "./core/jit.ts";
 import type {
 	BlockDevice,
 	BytesSource,
@@ -20,7 +20,7 @@ import type {
 	KernelInstance,
 	KernelSource,
 	LoadOptions,
-	MultiArchOption,
+	JitOption,
 	NetBackend,
 	Platform,
 } from "./core/types.ts";
@@ -135,14 +135,14 @@ export async function fetchDistro(name: string, opts: FetchDistroOptions = {}): 
 	throw new Error(`Distro image '${name}' not found in cache (${candidate}). Pass a local disk path or URL.`);
 }
 
-function findMultiArchCompiler(opts?: MultiArchOption): string {
+function findJitCompiler(opts?: JitOption): string {
 	if (opts?.compilerPath) return opts.compilerPath;
 	if (process.env.WASYS_JIT_BIN) return process.env.WASYS_JIT_BIN;
-	if (process.env.WAFEX_MULTIARCH_BIN) return process.env.WAFEX_MULTIARCH_BIN;
-	return "wafex-multiarch";
+	if (process.env.WAFEX_JIT_BIN) return process.env.WAFEX_JIT_BIN;
+	return "wafex-jit";
 }
 
-class MultiArchServerClient {
+class JitServerClient {
 	private proc: ChildProcessWithoutNullStreams | null = null;
 	private buf = "";
 	private pending: Array<{ resolve: (line: string) => void; reject: (err: Error) => void }> = [];
@@ -175,7 +175,7 @@ class MultiArchServerClient {
 		});
 		p.on("exit", (code) => {
 			while (this.pending.length > 0) {
-				this.pending.shift()?.reject(new Error(`wafex-multiarch --server exited (${code})`));
+				this.pending.shift()?.reject(new Error(`wafex-jit --server exited (${code})`));
 			}
 			this.proc = null;
 		});
@@ -205,19 +205,19 @@ class MultiArchServerClient {
 	}
 }
 
-const serverClients = new Map<string, MultiArchServerClient>();
+const serverClients = new Map<string, JitServerClient>();
 
-export function shutdownMultiArchServers(): void {
+export function shutdownJitServers(): void {
 	for (const client of serverClients.values()) {
 		client.close();
 	}
 	serverClients.clear();
 }
 
-function getServerClient(bin: string): MultiArchServerClient {
+function getServerClient(bin: string): JitServerClient {
 	let client = serverClients.get(bin);
 	if (!client) {
-		client = new MultiArchServerClient(bin);
+		client = new JitServerClient(bin);
 		serverClients.set(bin, client);
 	}
 	return client;
@@ -238,10 +238,10 @@ function decodeSparseSegments(buf: Uint8Array): SparseMemorySegment[] {
 	return segs;
 }
 
-interface MultiArchNapiBinding {
+interface JitNapiBinding {
 	compileElf(elfBytes: Uint8Array): {
 		handleId: number;
-		meta: MultiArchCompiledProgram["meta"];
+		meta: JitCompiledProgram["meta"];
 		wasmBytes: Uint8Array;
 		sparseSegments: SparseMemorySegment[];
 	};
@@ -249,12 +249,12 @@ interface MultiArchNapiBinding {
 	releaseHandle(handleId: number): void;
 }
 
-const napiCache = new Map<string, MultiArchNapiBinding | null>();
+const napiCache = new Map<string, JitNapiBinding | null>();
 
-function tryLoadMultiArchNapi(binPath: string): MultiArchNapiBinding | null {
+function tryLoadJitNapi(binPath: string): JitNapiBinding | null {
 	const candidate =
-		process.env.WAFEX_MULTIARCH_NAPI ??
-		path.join(path.dirname(binPath), "wafex_multiarch.node");
+		process.env.WAFEX_JIT_NAPI ??
+		path.join(path.dirname(binPath), "wafex_jit.node");
 	if (napiCache.has(candidate)) return napiCache.get(candidate)!;
 	if (!fs.existsSync(candidate)) {
 		napiCache.set(candidate, null);
@@ -262,7 +262,7 @@ function tryLoadMultiArchNapi(binPath: string): MultiArchNapiBinding | null {
 	}
 	try {
 		const req = createRequire(import.meta.url);
-		const loaded = req(candidate) as MultiArchNapiBinding;
+		const loaded = req(candidate) as JitNapiBinding;
 		if (typeof loaded?.compileElf === "function") {
 			napiCache.set(candidate, loaded);
 			return loaded;
@@ -277,13 +277,13 @@ function tryLoadMultiArchNapi(binPath: string): MultiArchNapiBinding | null {
 interface CachedElfArtifact {
 	mtimeMs: number;
 	size: number;
-	meta: MultiArchCompiledProgram["meta"];
+	meta: JitCompiledProgram["meta"];
 	wasmModule: WebAssembly.Module;
 	sparseSegments?: SparseMemorySegment[];
 	memBytes?: Uint8Array;
 	regionModules: Map<bigint, WebAssembly.Module>;
 	napiHandleId?: number;
-	napi?: MultiArchNapiBinding | null;
+	napi?: JitNapiBinding | null;
 }
 
 const elfArtifactCache = new Map<string, CachedElfArtifact>();
@@ -293,15 +293,15 @@ async function execHostElfNode(
 	elfPathOrBytes: string | Uint8Array,
 	_argv: string[],
 	_env: string[],
-	opts?: MultiArchOption,
+	opts?: JitOption,
 	onStats?: (stats: { blocksCompiled: number; compileMs: number; indirectMisses: number; directHits: number; syscalls: number }) => void,
 ): Promise<ExecResult<Uint8Array>> {
-	const emitStats = (rt: WasysMultiArchRuntime) => {
+	const emitStats = (rt: WasysJitRuntime) => {
 		onStats?.({ ...rt.stats, syscalls: rt.syscallCount });
 	};
 	if (opts?.backend) {
 		const compiled = await opts.backend.compileElf(elfPathOrBytes, arch);
-		const runtime = new WasysMultiArchRuntime(compiled.meta.arch ?? arch);
+		const runtime = new WasysJitRuntime(compiled.meta.arch ?? arch);
 		const res = await runtime.executeProgram(compiled, {
 			compileBlock: async (pc: bigint) => {
 				const bytes = await opts.backend!.compileBlock(elfPathOrBytes, pc);
@@ -311,15 +311,15 @@ async function execHostElfNode(
 		emitStats(runtime);
 		return res;
 	}
-	const bin = findMultiArchCompiler(opts);
+	const bin = findJitCompiler(opts);
 	const useServer = opts?.server !== false;
-	const napi = useServer ? tryLoadMultiArchNapi(bin) : null;
+	const napi = useServer ? tryLoadJitNapi(bin) : null;
 
 	if (typeof elfPathOrBytes === "string" && useServer) {
 		const st = await fsp.stat(elfPathOrBytes);
 		const cached = elfArtifactCache.get(elfPathOrBytes);
 		if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
-			const runtime = new WasysMultiArchRuntime(cached.meta.arch ?? arch);
+			const runtime = new WasysJitRuntime(cached.meta.arch ?? arch);
 			const res = await runtime.executeProgram(
 				{
 					meta: cached.meta,
@@ -346,7 +346,7 @@ async function execHostElfNode(
 								`REGION ${cached.meta.arch ?? arch} ${elfPathOrBytes}.sseg ${cached.meta.guestMemBaseVAddr} 0x${pc.toString(16)} ${regWasmPath}`,
 							);
 							if (!resp.startsWith("OK")) {
-								throw new Error(`wafex-multiarch REGION failed: ${resp}`);
+								throw new Error(`wafex-jit REGION failed: ${resp}`);
 							}
 							const bytes = new Uint8Array(await fsp.readFile(regWasmPath));
 							const mod = await WebAssembly.compile(bytes as BufferSource);
@@ -386,7 +386,7 @@ async function execHostElfNode(
 			keepHandle = true;
 		}
 		try {
-			const runtime = new WasysMultiArchRuntime(compiledNapi.meta.arch ?? arch);
+			const runtime = new WasysJitRuntime(compiledNapi.meta.arch ?? arch);
 			const res = await runtime.executeProgram(
 				{
 					meta: compiledNapi.meta,
@@ -431,7 +431,7 @@ async function execHostElfNode(
 			const client = getServerClient(bin);
 			const resp = await client.request(`ELF_SPARSE ${elfPath} ${wasmPath} ${memPath} ${metaPath}`);
 			if (!resp.startsWith("OK")) {
-				throw new Error(`wafex-multiarch ELF_SPARSE failed: ${resp}`);
+				throw new Error(`wafex-jit ELF_SPARSE failed: ${resp}`);
 			}
 		} else {
 			execFileSync(bin, ["--compile-elf", elfPath, wasmPath, memPath, metaPath], { stdio: "pipe" });
@@ -458,7 +458,7 @@ async function execHostElfNode(
 			});
 		}
 
-		const compiled: MultiArchCompiledProgram = {
+		const compiled: JitCompiledProgram = {
 			meta,
 			wasmModule,
 			sparseSegments,
@@ -466,7 +466,7 @@ async function execHostElfNode(
 			guestMemSize: meta.guestMemSize,
 		};
 
-		const runtime = new WasysMultiArchRuntime(meta.arch ?? arch);
+		const runtime = new WasysJitRuntime(meta.arch ?? arch);
 		const res = await runtime.executeProgram(compiled, {
 			compileBlock: async (pc: bigint) => {
 				const cachedHit = regionModules.get(pc);
@@ -478,7 +478,7 @@ async function execHostElfNode(
 						`REGION ${meta.arch ?? arch} ${memPath} ${meta.guestMemBaseVAddr} 0x${pc.toString(16)} ${regWasmPath}`,
 					);
 					if (!resp.startsWith("OK")) {
-						throw new Error(`wafex-multiarch REGION failed: ${resp}`);
+						throw new Error(`wafex-jit REGION failed: ${resp}`);
 					}
 				} else {
 					execFileSync(

@@ -11,7 +11,7 @@ test("checkSupport reports Wasm capabilities on Node", () => {
 	assert.equal(report.memory64, true);
 });
 
-test("createKernel boots in multiarch mode with display, evdev, sound, and net", async () => {
+test("createKernel boots in jit mode with display, evdev, sound, and net", async () => {
 	let receivedBytes = 0;
 	const vm = await createKernel({
 		arch: "arm64",

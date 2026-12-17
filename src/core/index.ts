@@ -5,6 +5,6 @@ export { fetchRoutes, policyBackend, wispBackend } from "./net.ts";
 export type { FetchRoutesOptions, PolicyBackendOptions, WispBackendOptions } from "./net.ts";
 export { DEFAULT_DISPLAY_SIZE, DisplayHost, InputHost, SoundHost, createCodeArenaBridge } from "./devices.ts";
 export type { CodeArenaBridge } from "./devices.ts";
-export { MULTIARCH_STATE_OFFSETS, WasysMultiArchRuntime } from "./multiarch.ts";
-export type { MultiArchCompiledProgram, MultiArchCompilerBackend, MultiArchMeta } from "./multiarch.ts";
+export { GUEST_JIT_STATE_OFFSETS, WasysJitRuntime } from "./jit.ts";
+export type { JitCompiledProgram, JitCompilerBackend, JitProgramMeta } from "./jit.ts";
 export { createKernelOn } from "./kernel.ts";

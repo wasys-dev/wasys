@@ -4,7 +4,7 @@
  * `@wasys-dev/code-arena`, and `@wasys-dev/web-devices`).
  */
 
-import type { MultiArchCompilerBackend } from "./multiarch.ts";
+import type { JitCompilerBackend } from "./jit.ts";
 
 export type GuestArch = "arm64" | "arm32" | "riscv64" | "riscv32" | "x86_64" | "x86_32";
 export type KernelArch = GuestArch | "wasm";
@@ -237,14 +237,14 @@ export interface Subprocess {
 	onStderr(cb: (data: Uint8Array) => void): () => void;
 }
 
-export interface MultiArchOption {
+export interface JitOption {
 	/** Custom in-process JIT compiler backend (avoids spawning any external compiler binary). */
-	backend?: MultiArchCompilerBackend;
-	/** Compiler binary path (default: `WASYS_JIT_BIN`, `WAFEX_MULTIARCH_BIN`, or `wafex-multiarch` on PATH). */
+	backend?: JitCompilerBackend;
+	/** Compiler binary path (default: `WASYS_JIT_BIN`, `WAFEX_JIT_BIN`, or `wafex-jit` on PATH). */
 	compilerPath?: string;
 	/** Persistent compiler server mode (default: true). */
 	server?: boolean;
-	/** Pre-loaded ELF binary to execute immediately when using multiarch mode. */
+	/** Pre-loaded ELF binary to execute immediately when using jit mode. */
 	elf?: Uint8Array | string | URL;
 	/** Arguments for `elf` (default: `[file]`). */
 	argv?: string[];
@@ -267,7 +267,7 @@ export interface WebDevicesOption {
 export type DistroSource = string | URL | DiskSpec | BlockDevice;
 
 export interface CreateKernelOptions {
-	/** Kernel wasm source (`vmlinux.wasm`) or `"multiarch"` virtual runtime. */
+	/** Kernel wasm source (`vmlinux.wasm`) or `"jit"` virtual runtime. */
 	kernel?: KernelSource;
 	/** Target guest architecture. `"wasm"` boots `vmlinux.wasm`; `"arm64"`/`"arm32"`/`"riscv64"`/`"riscv32"`/`"x86_64"`/`"x86_32"` uses the Wasm JIT multi-arch runner. */
 	arch?: KernelArch;
@@ -278,7 +278,7 @@ export interface CreateKernelOptions {
 	disks?: Array<BlockDevice | DiskSpec>;
 	distro?: DistroSource;
 	net?: NetBackend | NetSpec;
-	jit?: boolean;
+	jit?: boolean | JitOption;
 	aslr?: boolean;
 	cpus?: number;
 	display?: DisplayOption;
@@ -292,8 +292,6 @@ export interface CreateKernelOptions {
 	onProgress?: (p: BootProgress) => void;
 	signal?: AbortSignal;
 	mounts?: Record<string, HostFs> | MountSpec[];
-	/** `wasys` extension: multi-arch Wasm JIT runner options. */
-	multiArch?: MultiArchOption;
 	/** `wasys` extension: `@wasys-dev/code-arena` options. */
 	codeArena?: boolean | CodeArenaOption;
 	/** `wasys` extension: `@wasys-dev/web-devices` options. */
@@ -374,7 +372,7 @@ export interface Platform {
 		elfPathOrBytes: string | Uint8Array,
 		argv: string[],
 		env: string[],
-		opts?: MultiArchOption,
+		opts?: JitOption,
 		onStats?: (stats: JitStats & { syscalls: number }) => void,
 	) => Promise<ExecResult<Uint8Array>>;
 }

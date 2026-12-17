@@ -28,9 +28,9 @@
       "types": "./dist/web.d.ts",
       "default": "./dist/web.js"
     },
-    "./multiarch": {
-      "types": "./dist/core/multiarch.d.ts",
-      "default": "./dist/core/multiarch.js"
+    "./jit": {
+      "types": "./dist/core/jit.d.ts",
+      "default": "./dist/core/jit.js"
     },
     "./package.json": "./package.json"
   },

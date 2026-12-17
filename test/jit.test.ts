@@ -4,12 +4,12 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createKernel, shutdownMultiArchServers } from "../dist/node.js";
+import { createKernel, shutdownJitServers } from "../dist/node.js";
 
 test("wasys executes a real ARM64 Linux ELF on Wasm64 JIT", async (t) => {
-	const wafexBin = path.resolve(process.cwd(), "..", "fex-wasm-jit", "build-host", "wafex-multiarch");
+	const wafexBin = path.resolve(process.cwd(), "..", "fex-wasm-jit", "build-host", "wafex-jit");
 	if (!fs.existsSync(wafexBin)) {
-		t.skip("wafex-multiarch not built");
+		t.skip("wafex-jit not built");
 		return;
 	}
 
@@ -44,21 +44,21 @@ void _start(void) {
 		);
 		execFileSync("aarch64-linux-gnu-gcc", ["-O2", "-nostdlib", "-static", srcPath, "-o", elfPath]);
 
-		const vm = await createKernel({ arch: "arm64", multiArch: { compilerPath: wafexBin } });
+		const vm = await createKernel({ arch: "arm64", jit: { compilerPath: wafexBin } });
 		const res = await vm.exec(elfPath);
 		assert.equal(res.code, 42);
 		assert.equal(res.stdout, "hello-from-wasys-arm64\n");
 		await vm.stop();
-		shutdownMultiArchServers();
+		shutdownJitServers();
 	} finally {
 		fs.rmSync(tmpDir, { recursive: true, force: true });
 	}
 });
 
 test("wasys executes ARM32 Thumb-2, RISC-V 64, and RISC-V 32 ELFs via createKernel({ arch })", async (t) => {
-	const wafexBin = path.resolve(process.cwd(), "..", "fex-wasm-jit", "build-host", "wafex-multiarch");
+	const wafexBin = path.resolve(process.cwd(), "..", "fex-wasm-jit", "build-host", "wafex-jit");
 	if (!fs.existsSync(wafexBin)) {
-		t.skip("wafex-multiarch not built");
+		t.skip("wafex-jit not built");
 		return;
 	}
 	try {
@@ -125,28 +125,28 @@ void _start(void) { sys_write(1, "RV32_OK\\n", 8); sys_exit(11); }`,
 		},
 	];
 
-	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "wasys-multiarch-all-"));
+	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "wasys-jit-all-"));
 	try {
 		for (const s of specs) {
 			const cPath = path.join(tmpDir, `${s.arch}.c`);
 			const elfPath = path.join(tmpDir, `${s.arch}.elf`);
 			fs.writeFileSync(cPath, s.src);
 			execFileSync("clang", [...s.cflags, cPath, "-o", elfPath]);
-			const vm = await createKernel({ arch: s.arch, multiArch: { compilerPath: wafexBin } });
+			const vm = await createKernel({ arch: s.arch, jit: { compilerPath: wafexBin } });
 			const res = await vm.exec(elfPath);
 			assert.equal(res.code, s.code);
 			assert.equal(res.stdout, s.expected);
 			await vm.stop();
 		}
-		shutdownMultiArchServers();
+		shutdownJitServers();
 	} finally {
 		fs.rmSync(tmpDir, { recursive: true, force: true });
 	}
 });
 
-test("wasys supports custom MultiArchCompilerBackend without external wafex-multiarch binary", async () => {
+test("wasys supports custom JitCompilerBackend without external wafex-jit binary", async () => {
 	// Minimal Wasm64 module exporting `run(i64) -> i64` that writes exit code 55 and returns 0 (exit).
-	// Wait: WasysMultiArchRuntime.executeProgram expects an entry Wasm module; construct a tiny valid Wasm64 module.
+	// Wait: WasysJitRuntime.executeProgram expects an entry Wasm module; construct a tiny valid Wasm64 module.
 	// Header + Type (i64)->i64 + Function 0 + Export "run" + Code: i64.const 0; return
 	const wasmBytes = new Uint8Array([
 		0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, // magic + version
@@ -158,7 +158,7 @@ test("wasys supports custom MultiArchCompilerBackend without external wafex-mult
 	let compiledCalls = 0;
 	const vm = await createKernel({
 		arch: "arm64",
-		multiArch: {
+		jit: {
 			backend: {
 				async compileElf() {
 					compiledCalls++;

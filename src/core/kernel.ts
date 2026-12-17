@@ -182,7 +182,8 @@ class WasysKernelInstance implements KernelInstance {
 			this.syscalls += s.syscalls;
 		};
 		if (this.arch !== "wasm" && this.platform.execHostElf) {
-			const res = await this.platform.execHostElf(this.arch, file, [file, ...args], [], this.opts.multiArch, recordStats);
+			const jitOpts = typeof this.opts.jit === "object" ? this.opts.jit : undefined;
+			const res = await this.platform.execHostElf(this.arch, file, [file, ...args], [], jitOpts, recordStats);
 			this.stdoutBytes += res.stdout.byteLength;
 			this.stderrBytes += res.stderr.byteLength;
 			if (res.stdout.byteLength > 0) this.emitOutput(res.stdout);
@@ -201,7 +202,8 @@ class WasysKernelInstance implements KernelInstance {
 		const resolved = this.mountMgr.resolve(file);
 		if (resolved && this.arch !== "wasm" && this.platform.execHostElf) {
 			const bytes = await resolved.fs.readFile(resolved.relPath);
-			const res = await this.platform.execHostElf(this.arch, bytes, [file, ...args], [], this.opts.multiArch, recordStats);
+			const jitOpts = typeof this.opts.jit === "object" ? this.opts.jit : undefined;
+			const res = await this.platform.execHostElf(this.arch, bytes, [file, ...args], [], jitOpts, recordStats);
 			if (opts.encoding === "buffer") return res;
 			const dec = new TextDecoder();
 			return { code: res.code, stdout: dec.decode(res.stdout), stderr: dec.decode(res.stderr) };
@@ -282,7 +284,7 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 	const t0 = performance.now();
 	const arch = opts.arch ?? "wasm";
 
-	if (arch === "wasm" && opts.kernel && opts.kernel !== "multiarch") {
+	if (arch === "wasm" && opts.kernel && opts.kernel !== "jit") {
 		await loadKernelModule(opts.kernel, {
 			readFile: platform.readFile,
 			signal: opts.signal,
@@ -292,15 +294,16 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 	const compileMs = performance.now() - t0;
 	const instance = new WasysKernelInstance(platform, opts, compileMs);
 
-	if (opts.multiArch?.elf && arch !== "wasm" && platform.execHostElf) {
-		const elfSrc = opts.multiArch.elf;
+	const jitCfg = typeof opts.jit === "object" ? opts.jit : undefined;
+	if (jitCfg?.elf && arch !== "wasm" && platform.execHostElf) {
+		const elfSrc = jitCfg.elf;
 		const elfArg = elfSrc instanceof URL ? elfSrc.pathname : elfSrc;
 		const res = await platform.execHostElf(
 			arch,
 			elfArg,
-			opts.multiArch.argv ?? ["guest"],
-			opts.multiArch.env ?? [],
-			opts.multiArch,
+			jitCfg.argv ?? ["guest"],
+			jitCfg.env ?? [],
+			jitCfg,
 		);
 		if (res.stdout.byteLength > 0) instance.emitOutput(res.stdout);
 		void instance.stop();
