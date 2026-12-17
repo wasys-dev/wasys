@@ -5,6 +5,7 @@
  */
 
 import type { DistroArch } from "./binary.ts";
+import type { OciPullOptions } from "./oci.ts";
 import type { KernelRuntimeModule } from "./runtime-adapter.ts";
 
 export type { BinaryArch, DistroArch, GuestArch } from "./binary.ts";
@@ -286,11 +287,21 @@ export interface DistroImage {
 
 export type DistroSource = string | URL | DiskSpec | BlockDevice | DistroImage;
 
+export interface OciImageOption extends OciPullOptions {
+	reference: string;
+	mountPath?: string;
+	readOnly?: boolean;
+}
+
+export type OciKernelOption = string | OciImageOption;
+
 export interface CreateKernelOptions {
 	/** Kernel wasm source (`vmlinux.wasm`). */
 	kernel?: KernelSource;
 	/** Optional `@wasys-dev/kernel`-compatible runtime module for live booting. */
 	runtime?: KernelRuntimeModule;
+	/** Optional OCI image reference or pull options to fetch and mount automatically. */
+	oci?: OciKernelOption;
 	initrd?: BytesSource;
 	initcpio?: ArrayBufferView | ArrayBuffer | PromiseLike<ArrayBufferView>;
 	cmdline?: string;

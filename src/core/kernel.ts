@@ -1,6 +1,7 @@
 import { DisplayHost, GpuHost, InputHost, SoundHost, VkHost, createCodeArenaBridge, type CodeArenaBridge } from "./devices.ts";
 import { MemFs, MountManager } from "./fs.ts";
 import { BootError, loadKernelModule } from "./load.ts";
+import { pullOciImage } from "./oci.ts";
 import { bootWithRuntime, type AttachedRuntimeHandle } from "./runtime-adapter.ts";
 import { VsockHost } from "./vsock.ts";
 import type {
@@ -301,23 +302,45 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 	}
 	const t0 = performance.now();
 
-	if (opts.kernel) {
-		await loadKernelModule(opts.kernel, {
+	let resolvedOpts = opts;
+	if (opts.oci) {
+		const ociSpec = typeof opts.oci === "string" ? { reference: opts.oci } : opts.oci;
+		const { reference, mountPath = "/", readOnly, ...pullOpts } = ociSpec;
+		const pulled = await pullOciImage(reference, pullOpts);
+		let mergedMounts: CreateKernelOptions["mounts"];
+		if (Array.isArray(opts.mounts)) {
+			mergedMounts = [{ path: mountPath, fs: pulled.fs, readOnly }, ...opts.mounts];
+		} else {
+			const record: Record<string, HostFs> = { [mountPath]: pulled.fs };
+			if (opts.mounts) {
+				Object.assign(record, opts.mounts);
+			}
+			mergedMounts = record;
+		}
+		resolvedOpts = {
+			...opts,
+			cmdline: opts.cmdline ?? pulled.plan.cmdline,
+			mounts: mergedMounts,
+		};
+	}
+
+	if (resolvedOpts.kernel) {
+		await loadKernelModule(resolvedOpts.kernel, {
 			readFile: platform.readFile,
-			signal: opts.signal,
+			signal: resolvedOpts.signal,
 		});
 	}
 
 	const compileMs = performance.now() - t0;
-	const vm = new WasysKernelInstance(platform, opts, compileMs);
-	if (opts.runtime) {
+	const vm = new WasysKernelInstance(platform, resolvedOpts, compileMs);
+	if (resolvedOpts.runtime) {
 		const mountMgr = new MountManager();
 		for (const [p, entry] of vm.mounts) {
 			mountMgr.mount(p, entry.fs, { readOnly: entry.readOnly });
 		}
 		const handle = await bootWithRuntime(
-			opts.runtime,
-			opts,
+			resolvedOpts.runtime,
+			resolvedOpts,
 			mountMgr,
 			vm.codeArena,
 			(bytes) => vm.emitOutput(bytes),

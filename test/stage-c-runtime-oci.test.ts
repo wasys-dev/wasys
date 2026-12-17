@@ -322,4 +322,21 @@ test("Stage C: parseImageReference & pullOciImage handle 401 Bearer, multi-arch 
 	const vm = await createKernel(kernelOptions);
 	assert.equal(vm.stats().cpus, 2);
 	await vm.stop();
+
+	// Direct createKernel({ oci }) option
+	const vmDirect = await createKernel({
+		oci: {
+			reference: "alpine:3.21",
+			arch: "arm64",
+			fetch: mockFetch,
+		},
+		cpus: 1,
+	});
+	assert.equal(vmDirect.cmdline, "console=hvc0 quiet");
+	assert.equal(vmDirect.mounts.size, 1);
+	const directRoot = vmDirect.mounts.get("/");
+	assert.ok(directRoot);
+	const directOsRel = await directRoot.fs.readFile("/etc/os-release");
+	assert.equal(new TextDecoder().decode(directOsRel), "ID=alpine\n");
+	await vmDirect.stop();
 });
