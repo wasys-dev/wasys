@@ -4,10 +4,9 @@
  * `@wasys-dev/code-arena`, and `@wasys-dev/web-devices`).
  */
 
-import type { JitCompilerBackend } from "./jit.ts";
+import type { DistroArch } from "./binary.ts";
 
-export type GuestArch = "arm64" | "arm32" | "riscv64" | "riscv32" | "x86_64" | "x86_32";
-export type KernelArch = GuestArch | "wasm";
+export type { BinaryArch, DistroArch, GuestArch } from "./binary.ts";
 
 export type KernelSource =
 	| string
@@ -237,21 +236,6 @@ export interface Subprocess {
 	onStderr(cb: (data: Uint8Array) => void): () => void;
 }
 
-export interface JitOption {
-	/** Custom in-process JIT compiler backend (avoids spawning any external compiler binary). */
-	backend?: JitCompilerBackend;
-	/** Compiler binary path (default: `WASYS_JIT_BIN`, `WAFEX_JIT_BIN`, or `wafex-jit` on PATH). */
-	compilerPath?: string;
-	/** Persistent compiler server mode (default: true). */
-	server?: boolean;
-	/** Pre-loaded ELF binary to execute immediately when using jit mode. */
-	elf?: Uint8Array | string | URL;
-	/** Arguments for `elf` (default: `[file]`). */
-	argv?: string[];
-	/** Environment variables for `elf`. */
-	env?: string[];
-}
-
 export interface CodeArenaOption {
 	/** Enable `@wasys-dev/code-arena` JIT code cache integration. */
 	enabled?: boolean;
@@ -264,13 +248,17 @@ export interface WebDevicesOption {
 	enabled?: boolean;
 }
 
-export type DistroSource = string | URL | DiskSpec | BlockDevice;
+export interface DistroImage {
+	name: string;
+	arch: DistroArch;
+	path: string;
+}
+
+export type DistroSource = string | URL | DiskSpec | BlockDevice | DistroImage;
 
 export interface CreateKernelOptions {
-	/** Kernel wasm source (`vmlinux.wasm`) or `"jit"` virtual runtime. */
+	/** Kernel wasm source (`vmlinux.wasm`). */
 	kernel?: KernelSource;
-	/** Target guest architecture. `"wasm"` boots `vmlinux.wasm`; `"arm64"`/`"arm32"`/`"riscv64"`/`"riscv32"`/`"x86_64"`/`"x86_32"` uses the Wasm JIT multi-arch runner. */
-	arch?: KernelArch;
 	initrd?: BytesSource;
 	cmdline?: string;
 	memoryMiB?: number;
@@ -278,7 +266,7 @@ export interface CreateKernelOptions {
 	disks?: Array<BlockDevice | DiskSpec>;
 	distro?: DistroSource;
 	net?: NetBackend | NetSpec;
-	jit?: boolean | JitOption;
+	jit?: boolean;
 	aslr?: boolean;
 	cpus?: number;
 	display?: DisplayOption;
@@ -316,6 +304,7 @@ export interface InstanceStats extends KernelStats {
 export interface DistroInfo {
 	name: string;
 	source: string;
+	arch?: DistroArch;
 }
 
 export interface KernelHandle {
@@ -325,7 +314,6 @@ export interface KernelHandle {
 	readonly output: ReadableStream<Uint8Array>;
 	readonly memoryMiB: number;
 	readonly memory64: boolean;
-	readonly arch: KernelArch;
 	readonly display: { readonly mode: DisplayMode | null } | undefined;
 	readonly evdev: Evdev | undefined;
 	readonly sound: { readonly state: SoundState; readonly playing: boolean } | undefined;
@@ -367,12 +355,4 @@ export interface Platform {
 	defaultKernel?(): KernelSource | undefined;
 	readFile?: (src: URL | string) => Promise<Uint8Array | undefined> | undefined;
 	defaultMemoryMiB?: () => number;
-	execHostElf?: (
-		arch: GuestArch,
-		elfPathOrBytes: string | Uint8Array,
-		argv: string[],
-		env: string[],
-		opts?: JitOption,
-		onStats?: (stats: JitStats & { syscalls: number }) => void,
-	) => Promise<ExecResult<Uint8Array>>;
 }

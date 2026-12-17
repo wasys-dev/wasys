@@ -11,10 +11,9 @@ test("checkSupport reports Wasm capabilities on Node", () => {
 	assert.equal(report.memory64, true);
 });
 
-test("createKernel boots in jit mode with display, evdev, sound, and net", async () => {
+test("createKernel configures display, evdev, sound, net, and codeArena", async () => {
 	let receivedBytes = 0;
 	const vm = await createKernel({
-		arch: "arm64",
 		memoryMiB: 128,
 		display: { width: 800, height: 600 },
 		sound: true,
@@ -25,7 +24,6 @@ test("createKernel boots in jit mode with display, evdev, sound, and net", async
 		},
 	});
 
-	assert.equal(vm.arch, "arm64");
 	assert.equal(vm.memoryMiB, 128);
 	assert.equal(vm.memory64, true);
 	assert.deepEqual(vm.display?.mode, { width: 800, height: 600, format: "xrgb8888" });

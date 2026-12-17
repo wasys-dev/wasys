@@ -28,10 +28,6 @@
       "types": "./dist/web.d.ts",
       "default": "./dist/web.js"
     },
-    "./jit": {
-      "types": "./dist/core/jit.d.ts",
-      "default": "./dist/core/jit.js"
-    },
     "./package.json": "./package.json"
   },
   "types": "./dist/node.d.ts",

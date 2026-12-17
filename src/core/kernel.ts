@@ -6,20 +6,36 @@ import type {
 	DisplayFrame,
 	DisplayMode,
 	DisplaySize,
+	DistroImage,
 	DistroInfo,
+	DistroSource,
 	ExecOptions,
 	ExecResult,
-	ExitResult,
 	HostFs,
 	InstanceStats,
-	KernelArch,
 	KernelInstance,
 	MountOptions,
 	Platform,
 	Pty,
 	SpawnOptions,
 	Subprocess,
+	ExitResult,
 } from "./types.ts";
+
+function parseDistroInfo(distro: DistroSource | undefined): DistroInfo | undefined {
+	if (!distro) return undefined;
+	if (typeof distro === "string") {
+		return { name: distro, source: distro };
+	}
+	if (distro instanceof URL) {
+		return { name: distro.pathname.split("/").pop() || "distro", source: distro.href };
+	}
+	if ("arch" in distro && "path" in distro && "name" in distro) {
+		const img = distro as DistroImage;
+		return { name: img.name, source: img.path, arch: img.arch };
+	}
+	return undefined;
+}
 
 class WasysKernelInstance implements KernelInstance {
 	readonly cmdline: string;
@@ -28,7 +44,6 @@ class WasysKernelInstance implements KernelInstance {
 	readonly output: ReadableStream<Uint8Array>;
 	readonly memoryMiB: number;
 	readonly memory64: boolean;
-	readonly arch: KernelArch;
 	readonly display: { readonly mode: DisplayMode | null } | undefined;
 	readonly evdev: InputHost | undefined;
 	readonly sound: { readonly state: { rate: number; channels: number; format: "s16le" | "u8" }; readonly playing: boolean } | undefined;
@@ -47,9 +62,6 @@ class WasysKernelInstance implements KernelInstance {
 	private stopped = false;
 	private syscalls = 0;
 	private jitBlocksCompiled = 0;
-	private jitExecutions = 0;
-	private jitIndirectMisses = 0;
-	private jitDirectHits = 0;
 	private stdoutBytes = 0;
 	private stderrBytes = 0;
 
@@ -61,11 +73,10 @@ class WasysKernelInstance implements KernelInstance {
 		this.platform = platform;
 		this.opts = opts;
 		this.compileMs = compileMs;
-		this.arch = opts.arch ?? "wasm";
 		this.memoryMiB = opts.memoryMiB ?? platform.defaultMemoryMiB?.() ?? 256;
-		this.memory64 = opts.memory64 ?? this.arch !== "wasm";
+		this.memory64 = opts.memory64 ?? true;
 		this.cmdline = opts.cmdline ?? (opts.aslr ? "console=ttyS0 kw.aslr=1" : "console=ttyS0 kw.aslr=0");
-		this.distro = typeof opts.distro === "string" ? { name: opts.distro, source: opts.distro } : undefined;
+		this.distro = parseDistroInfo(opts.distro);
 		this.codeArena = createCodeArenaBridge(opts.codeArena);
 
 		if (opts.display) {
@@ -157,59 +168,23 @@ class WasysKernelInstance implements KernelInstance {
 			compileMs: this.compileMs,
 			syscalls: this.syscalls,
 			jitBlocksCompiled: this.jitBlocksCompiled,
-			jitExecutions: this.jitExecutions,
+			jitExecutions: 0,
 			stdoutBytes: this.stdoutBytes,
 			stderrBytes: this.stderrBytes,
 			block: { reads: 0, writes: 0, bytesRead: 0, bytesWritten: 0 },
 			jit: {
 				blocksCompiled: this.jitBlocksCompiled,
 				compileMs: this.compileMs,
-				indirectMisses: this.jitIndirectMisses,
-				directHits: this.jitDirectHits,
+				indirectMisses: 0,
+				directHits: 0,
 			},
 		};
 	}
 
 	async exec(file: string, args?: readonly string[], opts?: ExecOptions & { encoding?: "utf8" }): Promise<ExecResult<string>>;
 	async exec(file: string, args: readonly string[] | undefined, opts: ExecOptions & { encoding: "buffer" }): Promise<ExecResult<Uint8Array>>;
-	async exec(file: string, args: readonly string[] = [], opts: ExecOptions = {}): Promise<ExecResult<string> | ExecResult<Uint8Array>> {
-		const recordStats = (s: { blocksCompiled: number; compileMs: number; indirectMisses: number; directHits: number; syscalls: number }) => {
-			this.jitExecutions++;
-			this.jitBlocksCompiled += s.blocksCompiled;
-			this.compileMs += s.compileMs;
-			this.jitIndirectMisses += s.indirectMisses;
-			this.jitDirectHits += s.directHits;
-			this.syscalls += s.syscalls;
-		};
-		if (this.arch !== "wasm" && this.platform.execHostElf) {
-			const jitOpts = typeof this.opts.jit === "object" ? this.opts.jit : undefined;
-			const res = await this.platform.execHostElf(this.arch, file, [file, ...args], [], jitOpts, recordStats);
-			this.stdoutBytes += res.stdout.byteLength;
-			this.stderrBytes += res.stderr.byteLength;
-			if (res.stdout.byteLength > 0) this.emitOutput(res.stdout);
-			if (opts.encoding === "buffer") {
-				return res;
-			}
-			const dec = new TextDecoder();
-			return {
-				code: res.code,
-				stdout: dec.decode(res.stdout),
-				stderr: dec.decode(res.stderr),
-			};
-		}
-
-		// Check if `file` resolves in a mounted HostFs (e.g., MemFs or nodeFs)
-		const resolved = this.mountMgr.resolve(file);
-		if (resolved && this.arch !== "wasm" && this.platform.execHostElf) {
-			const bytes = await resolved.fs.readFile(resolved.relPath);
-			const jitOpts = typeof this.opts.jit === "object" ? this.opts.jit : undefined;
-			const res = await this.platform.execHostElf(this.arch, bytes, [file, ...args], [], jitOpts, recordStats);
-			if (opts.encoding === "buffer") return res;
-			const dec = new TextDecoder();
-			return { code: res.code, stdout: dec.decode(res.stdout), stderr: dec.decode(res.stderr) };
-		}
-
-		throw new BootError("boot", `exec(${file}) requires arch != "wasm" with host ELF runner or a booted vmlinux.wasm instance`);
+	async exec(file: string, _args: readonly string[] = [], _opts: ExecOptions = {}): Promise<ExecResult<string> | ExecResult<Uint8Array>> {
+		throw new BootError("boot", `exec(${file}) requires a booted vmlinux.wasm kernel instance`);
 	}
 
 	async spawn(file: string | undefined, args: readonly string[] | undefined, opts: SpawnOptions & { pty: false }): Promise<Subprocess>;
@@ -282,9 +257,8 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 		throw new BootError("aborted", "Kernel boot aborted");
 	}
 	const t0 = performance.now();
-	const arch = opts.arch ?? "wasm";
 
-	if (arch === "wasm" && opts.kernel && opts.kernel !== "jit") {
+	if (opts.kernel) {
 		await loadKernelModule(opts.kernel, {
 			readFile: platform.readFile,
 			signal: opts.signal,
@@ -292,24 +266,7 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 	}
 
 	const compileMs = performance.now() - t0;
-	const instance = new WasysKernelInstance(platform, opts, compileMs);
-
-	const jitCfg = typeof opts.jit === "object" ? opts.jit : undefined;
-	if (jitCfg?.elf && arch !== "wasm" && platform.execHostElf) {
-		const elfSrc = jitCfg.elf;
-		const elfArg = elfSrc instanceof URL ? elfSrc.pathname : elfSrc;
-		const res = await platform.execHostElf(
-			arch,
-			elfArg,
-			jitCfg.argv ?? ["guest"],
-			jitCfg.env ?? [],
-			jitCfg,
-		);
-		if (res.stdout.byteLength > 0) instance.emitOutput(res.stdout);
-		void instance.stop();
-	}
-
-	return instance;
+	return new WasysKernelInstance(platform, opts, compileMs);
 }
 
 export { MemFs, MountManager };
