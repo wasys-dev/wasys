@@ -94,3 +94,11 @@ const vm = await createKernel({
 });
 // When `@wasys-dev/kernel` emits `code_cache_stats`, `vm.codeArena.stats` is updated automatically.
 ```
+
+### Live `@wasys-dev/kernel` Device Bridges & `WorkerKernel` Parity
+When `opts.runtime` (`KernelRuntimeModule`, e.g. `@wasys-dev/kernel`) is provided, `wasys` automatically bridges:
+- **Filesystem (`fileSystemDevice`)**: `adaptHostFsToKernelFS(hostFs, readOnly)` translates `MemFs` / `nodeFs` into the `virtio-fs` `FS` contract.
+- **Display & Input (`framebufferPlugin` + `inputDevice`)**: Framebuffer registrations and dirty-rect flushes push `DisplayFrame`s into `vm.display` (`vm.frame()` / `vm.display.onFrame()`), while `vm.evdev` (`key`, `mouseMove`, `mouseButton`, `wheel`) emits Linux `EV_KEY` / `EV_REL` / `SYN_REPORT` batches.
+- **GPU & Sound (`gpuDevice` + `soundDevice`)**: `onFlush` updates `vm.gpu.stats().framesRendered` (and forwards pixels to `vm.display`), and `onPcm` feeds `vm.sound` / `opts.sound.onChunk`.
+- **Vsock & Networking (`vsockDevice` + `ethernetNetwork`/`ethernetDevice`)**: `vm.vsock` (`connect`/`listen`) delegates to `vsockDevice` with buffered unread chunk delivery, and `ethernetNetwork()` is created and torn down cleanly for `ethernetDevice`.
+- **Worker RPC (`WorkerKernel`)**: `createWorkerKernel` forwards `displayFrame`/`displayMode` events, `evdev` input events, `updateDisplaySize()`, `MemFs` mounts, and snapshots over `createWebWorkerTransport` or `createInProcessWorkerTransport`.
