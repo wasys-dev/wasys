@@ -883,3 +883,14 @@ export { HpackDecoder, HpackEncoder, HpackError } from "./tailscale/control-hpac
 export { randomBytes, x25519Public } from "./tailscale/crypto.ts";
 export { WASI_EXEC_PORT, serveWasiProgramsWith, wasiSharedChannelAvailable } from "./wasi-exec.ts";
 export type { WasiExecOptions, WasiExecServer, WasiExecSpawn, WasiExecStats } from "./wasi-exec.ts";
+export {
+	DistroDisk,
+	distroSpecOf,
+	openDisks,
+	openDistro,
+	probeDistro,
+	readOnlySpec,
+} from "./distro.ts";
+export type { DistroInfo, DistroSource } from "./distro.ts";
+export { checkSupport as checkSupportAsync } from "./support.ts";
+export type { SupportReport as AsyncSupportReport } from "./support.ts";

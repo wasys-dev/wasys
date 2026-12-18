@@ -54,6 +54,20 @@ export {
 	removeOpfsDisk,
 } from "./web/opfs.ts";
 export { serveWasiPrograms } from "./web/wasi.ts";
+export {
+	DATA_DISK_FENCE,
+	DATA_DISK_NAME,
+	DATA_DISK_VERSION,
+	IdbStore as BlockIdbStore,
+	dataDiskStore,
+	fencedIdentity,
+	isFencedIdentity,
+	openDataDisk as openWebDataDisk,
+	openDistroDisk as openWebDistroDisk,
+	openHttpDisk as openWebHttpDisk,
+	resetHttpDisk,
+} from "./web/disk.ts";
+export { DEFAULT_MEMORY_FALLBACK_MIB as WEB_MEMORY_FALLBACK_MIB, autoMemoryMiB as autoMemoryMiBInfo } from "./web/memory.ts";
 
 export const DEFAULT_MEMORY_FALLBACK_MIB = 256;
 

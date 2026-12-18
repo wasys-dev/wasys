@@ -136,6 +136,13 @@ export { distroFetcher, fetchDistroFrom, isCheckout } from "./node/distro-fetch.
 export type { DistroIndex, DistroIndexEntry } from "./node/distro-fetch.ts";
 export { tailscaleArgs } from "./node/tailscale-args.ts";
 export { serveWasiPrograms } from "./node/wasi.ts";
+export {
+	FileBase,
+	FileDisk as BlockFileDisk,
+	openDisk as openBlockDisk,
+	openDistroDisk as openNodeDistroDisk,
+	readAt,
+} from "./node/disk.ts";
 
 export const RELEASE_REPO = "wasys-dev/distro";
 
