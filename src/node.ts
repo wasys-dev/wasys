@@ -132,6 +132,8 @@ export { hostMode as posixHostMode, nodeFs as nodePosixFs } from "./node/posix-n
 export { WavSink, cliSound, cliSoundIn, readWavMono, samplesSource, toneSource } from "./node/sound.ts";
 export { readFd } from "./node/fd-read.ts";
 export { spawnNodeSampler } from "./node/sampler.ts";
+export { distroFetcher, fetchDistroFrom, isCheckout } from "./node/distro-fetch.ts";
+export type { DistroIndex, DistroIndexEntry } from "./node/distro-fetch.ts";
 
 export const RELEASE_REPO = "wasys-dev/distro";
 

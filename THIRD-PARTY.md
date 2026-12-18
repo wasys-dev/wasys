@@ -21,6 +21,11 @@ The following files in `src/core/` and helpers in `src/node.ts`, `src/web.ts`, a
 - `src/core/vk-exec.ts` (from `js/core/vk-exec.ts`)
 - `src/core/vk-shader.ts` (from `js/core/vk-shader.ts`)
 - `src/core/sound.ts` (from `js/core/sound.ts`)
+- `src/core/block.ts` (from `js/core/block.ts`)
+- `src/core/opfs-disk.ts` (from `js/core/opfs-disk.ts`)
+- `src/core/virtio-input.ts` (from `js/core/input.ts`)
+- `src/core/kremap.ts` (from `js/core/kremap.ts`)
+- `src/core/kpatch.ts` (from `js/core/kpatch.ts`)
 - `src/core/http.ts` (from `js/core/http.ts`)
 - `src/core/input-codes.ts` (from `js/core/input.ts`)
 - `src/core/display-pixels.ts` (from `js/core/display.ts`)
@@ -63,6 +68,7 @@ The following files in `src/core/` and helpers in `src/node.ts`, `src/web.ts`, a
 - `src/node/sound.ts` (from `js/node/sound.ts`)
 - `src/node/fd-read.ts` (from `js/node/fd-read.ts`)
 - `src/node/sampler.ts` (from `js/node/sampler.ts`)
+- `src/node/distro-fetch.ts` (from `js/node/distro-fetch.ts`)
 - `src/web/serial.ts` (from `js/web/serial.ts`)
 - `src/web/bluetooth.ts` (from `js/web/bluetooth.ts`)
 - `src/web/usb.ts` (from `js/web/usb.ts`)
@@ -71,6 +77,7 @@ The following files in `src/core/` and helpers in `src/node.ts`, `src/web.ts`, a
 - `src/web/camera.ts` (from `js/web/camera.ts`)
 - `src/web/audio.ts` (from `js/web/audio.ts`)
 - `src/web/audio-in.ts` (from `js/web/audio-in.ts`)
+- `src/web/opfs.ts` (from `js/web/opfs.ts`)
 
 ```text
 MIT License

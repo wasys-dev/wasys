@@ -646,3 +646,65 @@ export type {
 	SoundState as KwsndState,
 	SoundStats,
 } from "./sound.ts";
+export {
+	BaseDisk,
+	BlockHost,
+	CowDisk as BlockCowDisk,
+	DIRECT_COUNTER_WORDS,
+	DirectBlocks,
+	F_ANY_CPU,
+	F_DISCARD,
+	F_FLUSH,
+	F_RO,
+	F_WRITE_ZEROES,
+	FlushTracker,
+	HttpBase,
+	IRQ_BLOCK,
+	MAX_DEVS,
+	SUBMIT_DEFER,
+	SparseBase,
+	ZERO_BLOCK,
+	ZeroBase,
+	gather,
+	readDistroHeader,
+	scatter,
+} from "./block.ts";
+export type {
+	BlockDevice as VirtioBlockDevice,
+	BlockKernel,
+	BlockStats,
+	CowDiskOptions as BlockCowDiskOptions,
+	CowDiskStats as BlockCowDiskStats,
+	DirectDisk,
+	DirectReadSpec,
+	DirectReader,
+	DiskBase,
+	DiskSnapshotState,
+	DistroHeader,
+	HttpBaseOptions,
+	HttpBaseStats,
+	OverlayStore as BlockOverlayStore,
+	StoreIndex,
+} from "./block.ts";
+export { DiskInUseError, OPFS_EXTENT, OpfsDisk, decodeHeader, encodeHeaderSlot } from "./opfs-disk.ts";
+export type {
+	OpfsDiskDir,
+	OpfsDiskOptions,
+	OpfsDiskStats,
+	OpfsFormat,
+	OpfsHeader,
+	OpfsSyncFile,
+} from "./opfs-disk.ts";
+export { InputHost as VirtioInputHost } from "./virtio-input.ts";
+export type { InputHostOptions, InputSnapshot, InputState, InputStats } from "./virtio-input.ts";
+export { applyRemap, decodeRemap, mapData, moduleSections, walkBody } from "./kremap.ts";
+export type { ImmKind, Remap } from "./kremap.ts";
+export {
+	Reader as KernelPatchReader,
+	SMP_PATCH_SECTION,
+	applyKernelPatch,
+	kernelPatchInfo,
+	smpKernelFromBundle,
+	withoutSmpPatch,
+} from "./kpatch.ts";
+export type { KernelPatchInfo } from "./kpatch.ts";
