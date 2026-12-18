@@ -70,7 +70,8 @@ export type WorkerRpcRequest =
 	| { id: number; op: "write"; data: Uint8Array }
 	| { id: number; op: "resize"; cols: number; rows: number }
 	| { id: number; op: "exec"; file: string; args: readonly string[]; opts: ExecOptions }
-	| { id: number; op: "stop" }
+	| { id: number; op: "sync"; opts?: { timeout?: number } }
+	| { id: number; op: "stop"; res?: { code?: number; reason?: string } }
 	| { id: number; op: "stats" }
 	| { id: number; op: "saveSnapshot" }
 	| { id: number; op: "restoreSnapshot"; snapshot: VmSnapshot }
@@ -187,8 +188,17 @@ export function createInProcessWorkerTransport(
 						emit({ type: "reply", id: req.id, ok: true, result: res });
 						break;
 					}
+					case "sync": {
+						const ok = kernel ? await kernel.sync(req.opts) : false;
+						emit({ type: "reply", id: req.id, ok: true, result: ok });
+						break;
+					}
 					case "stop": {
-						const res = kernel ? await kernel.stop() : { kind: "stopped" as const, code: 0 };
+						const res = kernel ? await kernel.stop(req.res) : {
+							kind: "stopped" as const,
+							code: req.res?.code ?? 0,
+							...(req.res?.reason !== undefined ? { reason: req.res.reason } : {}),
+						};
 						emit({ type: "reply", id: req.id, ok: true, result: res });
 						break;
 					}
@@ -512,9 +522,8 @@ export class WorkerKernel implements KernelHandle {
 		return this.frame(out);
 	}
 
-	async sync(_opts?: { timeout?: number }): Promise<boolean> {
-		await this.exec("/bin/sync");
-		return true;
+	async sync(opts?: { timeout?: number }): Promise<boolean> {
+		return this.call<boolean>({ op: "sync", opts } as Omit<WorkerRpcRequest, "id">);
 	}
 
 	async addCommand(name: string, fn: HostCommand): Promise<void> {
@@ -538,15 +547,7 @@ export class WorkerKernel implements KernelHandle {
 	}
 
 	async stop(res?: { code?: number; reason?: string }): Promise<ExitResult> {
-		const raw = await this.call<ExitResult>({ op: "stop" } as Omit<WorkerRpcRequest, "id">);
-		const exitRes: ExitResult =
-			res && (res.code !== undefined || res.reason !== undefined)
-				? {
-						kind: raw.kind,
-						code: res.code ?? raw.code,
-						...(res.reason !== undefined ? { reason: res.reason } : raw.reason !== undefined ? { reason: raw.reason } : {}),
-					}
-				: raw;
+		const exitRes = await this.call<ExitResult>({ op: "stop", res } as Omit<WorkerRpcRequest, "id">);
 		this.exitedResolve(exitRes);
 		await this.transport.terminate();
 		return exitRes;

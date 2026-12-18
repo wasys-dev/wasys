@@ -359,3 +359,20 @@ test("wasys exports IRQ_SYNC, moduleIsMemory64, bundledBoot, and createTailscale
 	assert.equal(vmOverride.memory64, false);
 	await vmOverride.stop();
 });
+
+test("WorkerKernel RPC aligns input, readFrame, sync, profile, and stop(res)", async () => {
+	const { createInProcessWorkerTransport, createWorkerKernel } = await import("../src/node.ts");
+	const transport = createInProcessWorkerTransport((opts) => createKernel(opts));
+	const wk = await createWorkerKernel(transport, { display: { width: 32, height: 24 } });
+	assert.equal(await wk.sync(), true);
+	assert.equal(await wk.profile(), undefined);
+	const wkFrame = await wk.readFrame();
+	assert.equal(wkFrame?.width, 32);
+	assert.equal(wkFrame?.height, 24);
+	const w = wk.input.getWriter();
+	await w.write("hi\n");
+	w.releaseLock();
+	const stopped = await wk.stop({ code: 7, reason: "rpc-done" });
+	assert.equal(stopped.code, 7);
+	assert.equal(stopped.reason, "rpc-done");
+});
