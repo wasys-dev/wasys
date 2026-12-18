@@ -115,6 +115,8 @@ The following files in `src/core/` and helpers in `src/node.ts`, `src/web.ts`, a
 - `src/node/cpu.ts` (from `js/node/cpu.ts`)
 - `src/web/worker.ts` (from `js/web/worker.ts`)
 - `src/web/cpu.ts` (from `js/web/cpu.ts`)
+- `src/core/worker-host.ts` (adapted from `js/core/worker-host.ts` / `WorkerProtocol`)
+- `src/cli.ts` (adapted from `js/cli.ts`)
 
 ```text
 MIT License
