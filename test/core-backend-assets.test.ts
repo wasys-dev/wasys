@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
+import fsp from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 
 import {
 	getBackend,
 	registerBackend,
+	setGlobalAssetConfig,
 	unregisterBackend,
 } from "../src/core-entry.ts";
 import { createKernel as createUnkernelNode } from "../src/unkernel-node.ts";
@@ -106,4 +110,31 @@ test("CLI --backend, --asset-base-url, and --offline parse and wire into kernel 
 	assert.equal(built.backend, "unkernel");
 	assert.equal(built.assets?.baseUrl, "https://mirror.example.org/wasys/");
 	assert.equal(built.assets?.offline, true);
+});
+
+test("setGlobalAssetConfig({ baseUrl }) auto-resolves wasys-kernel when opts.assets is omitted", async () => {
+	const tmpCache = await fsp.mkdtemp(path.join(os.tmpdir(), "wasys-global-assets-"));
+	const prevFetch = globalThis.fetch;
+	const fetchedUrls: string[] = [];
+	globalThis.fetch = (async (input: URL | RequestInfo) => {
+		const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+		fetchedUrls.push(url);
+		return new Response(MINIMAL_WASM, { status: 200 });
+	}) as typeof globalThis.fetch;
+
+	setGlobalAssetConfig({
+		baseUrl: "https://assets.example.invalid/wasys",
+		cacheDir: tmpCache,
+		verifySha256: false,
+	});
+	try {
+		const vm = await createKernel();
+		assert.ok(vm.cmdline !== undefined);
+		assert.equal(fetchedUrls.length, 1);
+		assert.equal(fetchedUrls[0], "https://assets.example.invalid/wasys/vmlinux.wasm");
+	} finally {
+		globalThis.fetch = prevFetch;
+		setGlobalAssetConfig({ baseUrl: undefined, cacheDir: undefined, verifySha256: undefined });
+		await fsp.rm(tmpCache, { recursive: true, force: true });
+	}
 });

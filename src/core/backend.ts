@@ -4,6 +4,7 @@
 import {
 	AssetResolver,
 	getBackend,
+	getGlobalAssetConfig,
 	registerBackend,
 	resolveBackendName,
 	type AssetResolverOptions,
@@ -25,6 +26,31 @@ export const WASYS_BACKEND_CAPABILITIES: BackendCapabilities = {
 
 let registeredWasys = false;
 
+async function resolveWasysKernelFromAssets(
+	platform: Platform | undefined,
+	opts: CreateKernelOptions,
+	defaultAssetResolverFactory?: (assetOpts?: AssetResolverOptions) => AssetResolver,
+): Promise<CreateKernelOptions> {
+	if (opts.kernel || (opts as { module?: unknown }).module) {
+		return opts;
+	}
+	const globalCfg = getGlobalAssetConfig();
+	const hasEnvBaseUrl =
+		platform?.name === "node" && typeof process !== "undefined" && Boolean(process.env?.WASYS_ASSET_BASE_URL?.trim());
+	if (!opts.assets && !globalCfg.baseUrl && !hasEnvBaseUrl) {
+		return opts;
+	}
+	const readFn = platform?.readFile;
+	const resolver = defaultAssetResolverFactory
+		? defaultAssetResolverFactory(opts.assets)
+		: new AssetResolver({
+				readFile: typeof readFn === "function" ? async (src) => readFn(src) : undefined,
+				...opts.assets,
+			});
+	const mod = await resolver.resolveWasmModule("wasys-kernel");
+	return { ...opts, kernel: mod };
+}
+
 export function ensureWasysBackendRegistered<THandle = unknown>(
 	createKernelFn: (platform: Platform, opts: CreateKernelOptions) => Promise<THandle>,
 	defaultPlatform?: Platform,
@@ -41,19 +67,8 @@ export function ensureWasysBackendRegistered<THandle = unknown>(
 		license: "MIT",
 		capabilities: WASYS_BACKEND_CAPABILITIES,
 		createKernel: async (platform, opts = {}) => {
-			let effectiveOpts = opts;
 			const resolvedPlatform = (platform as Platform | undefined) ?? defaultPlatform;
-			if (!effectiveOpts.kernel && !(effectiveOpts as { module?: unknown }).module && effectiveOpts.assets) {
-				const readFn = resolvedPlatform?.readFile;
-				const resolver = defaultAssetResolverFactory
-					? defaultAssetResolverFactory(effectiveOpts.assets)
-					: new AssetResolver({
-							readFile: typeof readFn === "function" ? async (src) => readFn(src) : undefined,
-							...effectiveOpts.assets,
-						});
-				const mod = await resolver.resolveWasmModule("wasys-kernel");
-				effectiveOpts = { ...effectiveOpts, kernel: mod };
-			}
+			const effectiveOpts = await resolveWasysKernelFromAssets(resolvedPlatform, opts, defaultAssetResolverFactory);
 			return createKernelFn(resolvedPlatform as Platform, effectiveOpts);
 		},
 	});
@@ -82,18 +97,7 @@ export async function createKernelWithBackend<THandle = unknown>(
 	const targetName = requested === "auto" ? "wasys" : requested;
 
 	if (targetName === "wasys") {
-		let effectiveOpts = opts;
-		if (!effectiveOpts.kernel && !(effectiveOpts as { module?: unknown }).module && effectiveOpts.assets) {
-			const readFn = platform.readFile;
-			const resolver = defaultAssetResolverFactory
-				? defaultAssetResolverFactory(effectiveOpts.assets)
-				: new AssetResolver({
-						readFile: typeof readFn === "function" ? async (src) => readFn(src) : undefined,
-						...effectiveOpts.assets,
-					});
-			const mod = await resolver.resolveWasmModule("wasys-kernel");
-			effectiveOpts = { ...effectiveOpts, kernel: mod };
-		}
+		const effectiveOpts = await resolveWasysKernelFromAssets(platform, opts, defaultAssetResolverFactory);
 		return createWasysKernelFn(platform, effectiveOpts);
 	}
 
