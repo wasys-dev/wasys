@@ -16,6 +16,15 @@ test("node/cli-imports exposes Unkernel-aligned lazy CLI runtime helpers", () =>
 	assert.equal(typeof cliImports.encodeKernelSnapshot, "function");
 	assert.equal(typeof cliImports.decodeKernelSnapshot, "function");
 	assert.equal(typeof cliImports.formatProfile, "function");
+	assert.equal(typeof cliImports.cliCamera, "function");
+	assert.equal(typeof cliImports.cliSound, "function");
+	assert.equal(typeof cliImports.cliSoundIn, "function");
+	assert.equal(typeof cliImports.tailscaleArgs, "function");
+	assert.equal(typeof cliImports.createImageFromKwsparse, "function");
+	assert.equal(typeof cliImports.FakeSerialBackend, "function");
+	assert.equal(typeof cliImports.FakeUsbBackend, "function");
+	assert.equal(typeof cliImports.VirtualLeController, "function");
+	assert.equal(typeof cliImports.fakeDemoPeripheral, "function");
 });
 
 test("UnkernelBootProgress and MemoryStage types compose cleanly", () => {

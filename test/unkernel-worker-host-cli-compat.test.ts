@@ -260,3 +260,28 @@ test("buildKernelOptionsFromCli wires --user, --net-mtu, --tailscale*, --restore
 		},
 	});
 });
+
+test("buildKernelOptionsFromCli forwards --sound-wav, --camera, and --snapshot disks", () => {
+	const opts = parseCliArgs([
+		"--sound-wav",
+		"/tmp/out.wav",
+		"--camera=h264",
+		"--snapshot",
+		"--disk",
+		"/tmp/root.ext4",
+	]);
+	const fakeCam = { width: 640, height: 480 } as never;
+	const fakeSound = { onChunk: () => {} } as never;
+	const kOpts = buildKernelOptionsFromCli(opts, {
+		camera: fakeCam,
+		sound: fakeSound,
+		disks: [{ kind: "file", path: "/tmp/root.ext4", readOnly: false, snapshot: true }],
+	});
+	assert.equal(kOpts.camera, fakeCam);
+	assert.equal(kOpts.sound, fakeSound);
+	assert.deepEqual(kOpts.disks, [{ kind: "file", path: "/tmp/root.ext4", readOnly: false, snapshot: true }]);
+
+	const defaultOpts = buildKernelOptionsFromCli(opts);
+	assert.equal(defaultOpts.camera, true);
+	assert.equal(defaultOpts.sound, true);
+});

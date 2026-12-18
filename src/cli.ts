@@ -9,9 +9,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { BinaryArch, GuestArch } from "./core/binary.ts";
+import type { CameraOption } from "./core/camera.ts";
 import type { KernelSnapshot } from "./core/kernel-snapshot.ts";
 import type { ControlState } from "./core/tailscale/control.ts";
-import type { BlockDevice, CreateKernelOptions, DistroSource, HostFs, NetSpec } from "./core/types.ts";
+import type { BlockDevice, CreateKernelOptions, DiskSpec, DistroSource, HostFs, NetSpec, SoundOption } from "./core/types.ts";
 
 nodeModule.enableCompileCache?.();
 
@@ -460,9 +461,11 @@ export function buildKernelOptionsFromCli(
 	extras: {
 		distro?: DistroSource;
 		mounts?: Record<string, HostFs>;
-		disks?: BlockDevice[];
+		disks?: Array<BlockDevice | DiskSpec>;
 		restore?: KernelSnapshot;
 		tailscaleState?: ControlState;
+		sound?: SoundOption;
+		camera?: CameraOption;
 	} = {},
 ): CreateKernelOptions {
 	let cmdline = opts.cmdline;
@@ -506,9 +509,9 @@ export function buildKernelOptionsFromCli(
 		aslr: opts.aslr,
 		zram: opts.zram,
 		zswap: opts.zswap,
-		sound: opts.sound || opts.soundIn ? true : undefined,
+		sound: extras.sound !== undefined ? extras.sound : opts.sound || opts.soundIn || opts.soundWav || opts.soundInWav ? true : undefined,
 		bluetooth: opts.bluetooth ? {} : undefined,
-		camera: opts.camera ? true : undefined,
+		camera: extras.camera !== undefined ? extras.camera : opts.camera ? true : undefined,
 		serial: opts.serials.length > 0 ? {} : undefined,
 		usb: opts.usbs.length > 0 ? {} : undefined,
 		shm: opts.shms.length > 0 ? true : undefined,
@@ -535,6 +538,8 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
 	}
 
 	const {
+		cliCamera,
+		cliSound,
 		createInProcessWorkerTransport,
 		createKernel,
 		createWorkerKernel,
@@ -550,10 +555,22 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
 	for (const m of opts.mounts) {
 		mounts[m.guest] = nodeFs(m.host, { readOnly: m.readOnly });
 	}
-	const disks = opts.disks.map((d) => openDisk(d.path, { readOnly: d.readOnly }));
+	const disks: Array<BlockDevice | DiskSpec> = opts.disks.map((d) =>
+		opts.snapshot
+			? { kind: "file", path: d.path, readOnly: d.readOnly, snapshot: true }
+			: openDisk(d.path, { readOnly: d.readOnly }),
+	);
 	if (opts.data) {
 		disks.push(openDisk(opts.data));
 	}
+
+	const hostLog = (msg: string) => process.stderr.write(`${msg}\n`);
+	const cam = opts.camera
+		? cliCamera(opts.camera === "h264" ? "h264" : true, hostLog)
+		: undefined;
+	const snd = opts.soundWav
+		? cliSound(opts.soundWav, Boolean(opts.sound), hostLog)
+		: undefined;
 
 	let restore: KernelSnapshot | undefined;
 	if (opts.restore) {
@@ -579,7 +596,15 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
 		? await fetchDistro(opts.distro, opts.arch ? { arch: opts.arch as "x86_64" | "arm64" | "riscv64" } : undefined)
 		: undefined;
 
-	const kernelOpts = buildKernelOptionsFromCli(opts, { distro, mounts, disks, restore, tailscaleState });
+	const kernelOpts = buildKernelOptionsFromCli(opts, {
+		distro,
+		mounts,
+		disks,
+		restore,
+		tailscaleState,
+		sound: snd ? (snd.option as SoundOption) : undefined,
+		camera: cam && cam.option ? cam.option : undefined,
+	});
 	const vm = opts.worker
 		? await createWorkerKernel(createInProcessWorkerTransport((kOpts) => createKernel(kOpts)), kernelOpts)
 		: await createKernel(kernelOpts);
@@ -618,6 +643,8 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
 	const exit = await vm.exited;
 	if (timer) clearTimeout(timer);
 	if (inputTimer) clearTimeout(inputTimer);
+	cam?.close();
+	snd?.close();
 	if (opts.profile) {
 		try {
 			const prof = await vm.profile?.({ hz: opts.profileHz });
