@@ -34,6 +34,9 @@ The following files in `src/core/` and helpers in `src/node.ts`, `src/web.ts`, a
 - `src/core/va.ts` (from `js/core/va.ts`)
 - `src/core/vk.ts` (from `js/core/vk.ts`)
 - `src/core/gl.ts` (from `js/core/gl.ts`)
+- `src/core/tailscale/*.ts` (`bytes.ts`, `client.ts`, `control-hpack.ts`, `control-netmap.ts`, `control-noise.ts`, `control-types.ts`, `control.ts`, `crypto.ts`, `derp.ts`, `disco.ts`, `filter.ts`, `guest.ts`, `h2.ts`, `peers.ts`, `wireguard.ts`)
+- `src/core/tailscale-load.ts` (from `js/core/tailscale-load.ts`)
+- `src/core/wasi-exec.ts` (from `js/core/wasi-exec.ts`)
 - `src/core/http.ts` (from `js/core/http.ts`)
 - `src/core/input-codes.ts` (from `js/core/input.ts`)
 - `src/core/display-pixels.ts` (from `js/core/display.ts`)
@@ -77,6 +80,9 @@ The following files in `src/core/` and helpers in `src/node.ts`, `src/web.ts`, a
 - `src/node/fd-read.ts` (from `js/node/fd-read.ts`)
 - `src/node/sampler.ts` (from `js/node/sampler.ts`)
 - `src/node/distro-fetch.ts` (from `js/node/distro-fetch.ts`)
+- `src/node/tailscale-args.ts` (from `js/node/tailscale-args.ts`)
+- `src/node/wasi.ts` (from `js/node/wasi.ts`)
+- `src/node/wasi-entry.ts` (from `js/node/wasi-entry.ts`)
 - `src/web/serial.ts` (from `js/web/serial.ts`)
 - `src/web/bluetooth.ts` (from `js/web/bluetooth.ts`)
 - `src/web/usb.ts` (from `js/web/usb.ts`)
@@ -86,6 +92,8 @@ The following files in `src/core/` and helpers in `src/node.ts`, `src/web.ts`, a
 - `src/web/audio.ts` (from `js/web/audio.ts`)
 - `src/web/audio-in.ts` (from `js/web/audio-in.ts`)
 - `src/web/opfs.ts` (from `js/web/opfs.ts`)
+- `src/web/wasi.ts` (from `js/web/wasi.ts`)
+- `src/web/web-wasi-entry.ts` (from `js/web/web-wasi-entry.ts`)
 
 ```text
 MIT License

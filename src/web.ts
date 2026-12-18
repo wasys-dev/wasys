@@ -53,6 +53,7 @@ export {
 	readOpfsHeader,
 	removeOpfsDisk,
 } from "./web/opfs.ts";
+export { serveWasiPrograms } from "./web/wasi.ts";
 
 export const DEFAULT_MEMORY_FALLBACK_MIB = 256;
 

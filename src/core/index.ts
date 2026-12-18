@@ -851,3 +851,35 @@ export type {
 } from "./vk.ts";
 export { GL_FORWARDER, GL_PORT, GlHost, GlLoader, prepareGl, probeWebGl2, startGl } from "./gl.ts";
 export type { GlModuleSource, GlOption, GlOptions, GlPrep, GlRendererStatus, GlStats, VirglTotals } from "./gl.ts";
+export {
+	EXIT_FALLBACK_RESOLVERS,
+	TAILNET_RANGE,
+	TAILSCALE_MTU,
+	TailscaleClient,
+	defaultDerpURL,
+	tailscaleFromSpec,
+} from "./tailscale/client.ts";
+export type {
+	ControlState,
+	ControlStatus,
+	GuestExec,
+	NetMap,
+	TailscaleClientOptions,
+	TailscaleEvent,
+	TailscaleExitNodeStatus,
+	TailscaleExitStatus,
+	TailscaleGuestStatus,
+	TailscalePeerStatus,
+	TailscaleRegionStatus,
+	TailscaleSpec,
+	TailscaleState,
+	TailscaleStats,
+	TailscaleStatus,
+} from "./tailscale/client.ts";
+export { loadTailscale } from "./tailscale-load.ts";
+export { WgDevice, parseCidr } from "./tailscale/wireguard.ts";
+export { PacketFilter, parseIp4, parseRange4 } from "./tailscale/filter.ts";
+export { HpackDecoder, HpackEncoder, HpackError } from "./tailscale/control-hpack.ts";
+export { randomBytes, x25519Public } from "./tailscale/crypto.ts";
+export { WASI_EXEC_PORT, serveWasiProgramsWith, wasiSharedChannelAvailable } from "./wasi-exec.ts";
+export type { WasiExecOptions, WasiExecServer, WasiExecSpawn, WasiExecStats } from "./wasi-exec.ts";

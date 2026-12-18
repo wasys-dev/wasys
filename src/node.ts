@@ -134,6 +134,8 @@ export { readFd } from "./node/fd-read.ts";
 export { spawnNodeSampler } from "./node/sampler.ts";
 export { distroFetcher, fetchDistroFrom, isCheckout } from "./node/distro-fetch.ts";
 export type { DistroIndex, DistroIndexEntry } from "./node/distro-fetch.ts";
+export { tailscaleArgs } from "./node/tailscale-args.ts";
+export { serveWasiPrograms } from "./node/wasi.ts";
 
 export const RELEASE_REPO = "wasys-dev/distro";
 
