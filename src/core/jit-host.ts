@@ -143,10 +143,30 @@ export interface JitHostImports {
 	kw_host_jit_free: (slot: number) => void;
 }
 
-export interface JitHost {
+export interface JitHostHandle {
 	imports(memory: WebAssembly.Memory, table: WebAssembly.Table): JitHostImports;
 	stats(): JitStats;
 	reset(): void;
+}
+
+export class JitHost implements JitHostHandle {
+	private readonly inner: JitHostHandle;
+
+	constructor(opts: JitHostOptions = {}) {
+		this.inner = createJitHostInner(opts);
+	}
+
+	imports(memory: WebAssembly.Memory, table: WebAssembly.Table): JitHostImports {
+		return this.inner.imports(memory, table);
+	}
+
+	stats(): JitStats {
+		return this.inner.stats();
+	}
+
+	reset(): void {
+		this.inner.reset();
+	}
 }
 
 export type CodeArenaStatsLike = Record<string, unknown>;
@@ -535,7 +555,7 @@ interface AnyTable {
 	set(index: number | bigint, value: unknown): void;
 }
 
-export function createJitHost(opts: JitHostOptions = {}): JitHost {
+function createJitHostInner(opts: JitHostOptions = {}): JitHostHandle {
 	const enabled = (opts.enabled ?? true) &&
 		typeof WebAssembly === "object" &&
 		typeof WebAssembly.Module === "function" &&
@@ -711,4 +731,8 @@ export function createJitHost(opts: JitHostOptions = {}): JitHost {
 		},
 		reset,
 	};
+}
+
+export function createJitHost(opts: JitHostOptions = {}): JitHost {
+	return new JitHost(opts);
 }

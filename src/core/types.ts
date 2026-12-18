@@ -451,10 +451,6 @@ export interface KernelHandle {
 	fetch?(input: string | URL | Request, init?: RequestInit): Promise<Response>;
 }
 
-export interface KernelInstance extends KernelHandle {
-	readonly mounts: ReadonlyMap<string, { fs: HostFs; readOnly: boolean }>;
-}
-
 export interface SupportReport {
 	wasm: boolean;
 	sharedArrayBuffer: boolean;

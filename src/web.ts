@@ -1,11 +1,10 @@
 import { MemoryOverlayStore, type OverlayStore } from "./core/disk.ts";
-import { createKernelOn } from "./core/kernel.ts";
+import { createKernelOn, type KernelInstance } from "./core/kernel.ts";
 import { loadBytes as coreLoadBytes, loadKernelModule as coreLoadKernelModule } from "./core/load.ts";
 import type { WorkerKernelTransport, WorkerRpcMessage, WorkerRpcRequest } from "./core/worker-kernel.ts";
 import type {
 	BytesSource,
 	CreateKernelOptions,
-	KernelInstance,
 	KernelSource,
 	LoadOptions,
 	Platform,
@@ -250,3 +249,19 @@ export { webDevices } from "./web/devices.ts";
 export { inlineWorkerUrl, spawnWebWorker } from "./web/worker.ts";
 export { inlineCpuUrl, spawnWebCpu, webCpuBlock, webCpuBlocker as webCpuBlockerInfo } from "./web/cpu.ts";
 export { webPlatform, type WebPlatform } from "./web/platform.ts";
+export {
+	DataDiskSpaceError,
+	clearMovedDataDisk,
+	dataDiskInfo,
+	fenceDataDisk,
+	importDataDisk,
+	migrateDataDisk,
+	resetDataDisk,
+	type ClearMovedDataDiskOptions,
+	type DataDiskInfo,
+	type MigrateDataDiskOptions,
+} from "./web/disk.ts";
+export const bundledKernelUrl = new URL("./wasys-kernel.wasm", import.meta.url);
+export const bundledGlUrl = new URL("./virgl.mjs", import.meta.url);
+export const bundledGlWasmUrl = new URL("./virgl.wasm", import.meta.url);
+export const bundledVkShaderUrl = new URL("./kwvk-naga.wasm", import.meta.url);

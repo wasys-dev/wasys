@@ -1,7 +1,7 @@
 export * from "./types.ts";
 export { detectBinaryArch } from "./binary.ts";
 export type { BinaryArch, DistroArch, GuestArch } from "./binary.ts";
-export { BootError, bundledBoot, checkJspi, checkSupport, loadBytes, loadKernelModule, moduleIsMemory64 } from "./load.ts";
+export { BootError, bundledBoot, checkJspi, checkSupport, download, loadBytes, loadKernelModule, moduleIsMemory64 } from "./load.ts";
 export { MemFs, MountManager, adaptPosixFsToHostFs, isPosixFs } from "./fs.ts";
 export { FS_DEFAULT_OWNER, FsError } from "./posix-fs.ts";
 export type { Fs, FsAttr, FsDirEntry, FsFile, FsFileType, FsOpenFlags, FsSetAttr, FsStatFs, MaybePromise } from "./posix-fs.ts";
@@ -566,7 +566,7 @@ export {
 	runBinaryOnKernel,
 } from "./runner.ts";
 export type { BinfmtMiscOptions, BinfmtMiscRule, BinaryExecutionPlan, RunBinaryOptions } from "./runner.ts";
-export { createKernelOn } from "./kernel.ts";
+export { Kernel, KernelInstance, createKernelOn } from "./kernel.ts";
 export { ConsoleRing, ConsoleRingReader, newConsoleRing } from "./console-ring.ts";
 export type { ConsoleBatch, ConsoleFull } from "./console-ring.ts";
 export {
@@ -1017,6 +1017,7 @@ export {
 	JIT_NUDGE_PATIENCE_MS,
 	JIT_RETAINED_LIMIT,
 	JIT_RETAINED_NUDGE,
+	JitHost,
 	codeArenaStatsToJitStats,
 	createJitHost,
 	createModuleGcTracker,
@@ -1033,7 +1034,7 @@ export {
 export type {
 	CodeArenaProjectionOptions,
 	CodeArenaStatsLike,
-	JitHost,
+	JitHostHandle,
 	JitHostImports,
 	JitHostOptions,
 	JitStats,

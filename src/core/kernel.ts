@@ -25,7 +25,7 @@ import type {
 	HostFs,
 	InstanceStats,
 	KernelConfig,
-	KernelInstance,
+	KernelHandle,
 	MountOptions,
 	Platform,
 	Pty,
@@ -50,7 +50,7 @@ function parseDistroInfo(distro: DistroSource | undefined): DistroInfo | undefin
 	return undefined;
 }
 
-class WasysKernelInstance implements KernelInstance {
+export class KernelInstance implements KernelHandle {
 	readonly cmdline: string;
 	readonly distro: DistroInfo | undefined;
 	readonly exited: Promise<ExitResult>;
@@ -464,6 +464,18 @@ class WasysKernelInstance implements KernelInstance {
 	}
 }
 
+export class Kernel {
+	readonly opts: KernelConfig;
+
+	constructor(opts: KernelConfig = {}) {
+		this.opts = opts;
+	}
+
+	boot(platform: Platform, overrides: KernelConfig = {}): Promise<KernelInstance> {
+		return createKernelOn(platform, { ...this.opts, ...overrides });
+	}
+}
+
 export async function createKernelOn(platform: Platform, opts: KernelConfig = {}): Promise<KernelInstance> {
 	if (opts.signal?.aborted) {
 		throw new BootError("aborted", "Kernel boot aborted");
@@ -511,7 +523,7 @@ export async function createKernelOn(platform: Platform, opts: KernelConfig = {}
 	}
 
 	const compileMs = performance.now() - t0;
-	const vm = new WasysKernelInstance(platform, resolvedOpts, compileMs);
+	const vm = new KernelInstance(platform, resolvedOpts, compileMs);
 	if (resolvedOpts.runtime) {
 		const mountMgr = new MountManager();
 		for (const [p, entry] of vm.mounts) {

@@ -376,3 +376,25 @@ test("WorkerKernel RPC aligns input, readFrame, sync, profile, and stop(res)", a
 	assert.equal(stopped.code, 7);
 	assert.equal(stopped.reason, "rpc-done");
 });
+
+test("node and web runtime exports cover Kernel, KernelInstance, JitHost, download, bundled URLs, and web disk helpers", async () => {
+	const nodeMod = await import("../src/node.ts");
+	const webMod = await import("../src/web.ts");
+	assert.equal(typeof nodeMod.Kernel, "function");
+	assert.equal(typeof nodeMod.KernelInstance, "function");
+	assert.equal(typeof nodeMod.JitHost, "function");
+	assert.equal(typeof nodeMod.download, "function");
+	assert.ok(nodeMod.bundledKernelUrl instanceof URL);
+	const jh = new nodeMod.JitHost({ enabled: false });
+	assert.equal(jh.stats().enabled, false);
+	const k = new nodeMod.Kernel({ cmdline: "quiet" });
+	assert.equal(k.opts.cmdline, "quiet");
+
+	assert.ok(webMod.bundledKernelUrl instanceof URL);
+	assert.ok(webMod.bundledGlUrl instanceof URL);
+	assert.ok(webMod.bundledGlWasmUrl instanceof URL);
+	assert.ok(webMod.bundledVkShaderUrl instanceof URL);
+	for (const fn of ["clearMovedDataDisk", "dataDiskInfo", "fenceDataDisk", "importDataDisk", "migrateDataDisk", "resetDataDisk", "DataDiskSpaceError"] as const) {
+		assert.equal(typeof webMod[fn], "function");
+	}
+});

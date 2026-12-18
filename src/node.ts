@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { createKernelOn } from "./core/kernel.ts";
+import { createKernelOn, type KernelInstance } from "./core/kernel.ts";
 import { decodeKwsparse, gunzipIfNeeded } from "./core/kwsparse.ts";
 import { loadBytes as coreLoadBytes, loadKernelModule as coreLoadKernelModule } from "./core/load.ts";
 import type {
@@ -15,7 +15,6 @@ import type {
 	DistroImage,
 	FileStat,
 	HostFs,
-	KernelInstance,
 	KernelSource,
 	LoadOptions,
 	Platform,
@@ -256,3 +255,4 @@ export { nodeDevices } from "./node/devices.ts";
 export { nodeDistroSpec, nodePlatform, nodeReadFile, type NodePlatform } from "./node/platform.ts";
 export { spawnNodeWorker } from "./node/worker.ts";
 export { spawnNodeCpu } from "./node/cpu.ts";
+export const bundledKernelUrl = new URL("./wasys-kernel.wasm", import.meta.url);

@@ -50,6 +50,10 @@ export async function loadBytes(src: BytesSource, opts: LoadOptions = {}): Promi
 	throw new BootError("download", "Unsupported bytes source");
 }
 
+export async function download(url: string | URL, opts: LoadOptions = {}): Promise<Uint8Array> {
+	return loadBytes(url, opts);
+}
+
 export async function loadKernelModule(src: KernelSource, opts: LoadOptions = {}): Promise<WebAssembly.Module> {
 	if (src instanceof WebAssembly.Module) {
 		return src;
