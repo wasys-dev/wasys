@@ -1006,6 +1006,43 @@ export { serveKernel } from "./worker-serve.ts";
 export type { ServeKernelPlatform, ServedKernelInstance, WorkerMessagePort } from "./worker-serve.ts";
 export { checkWorkerOptions, createWorkerHost } from "./worker-host.ts";
 export type { WorkerHostKernel, WorkerHostOptions } from "./worker-host.ts";
-export { JIT_CAP, createJitHost, emptyJitStats } from "./jit-host.ts";
-export type { JitHost, JitHostImports, JitHostOptions, JitStats, KwemuStats } from "./jit-host.ts";
+export {
+	JIT_CAP,
+	JIT_COST_MIN_COMPILES,
+	JIT_COST_NORMAL_US_PER_KIB,
+	JIT_COST_SLOW_US_PER_KIB,
+	JIT_MIRROR_WORDS,
+	JIT_NUDGE_BYTES,
+	JIT_NUDGE_MAX,
+	JIT_NUDGE_PATIENCE_MS,
+	JIT_RETAINED_LIMIT,
+	JIT_RETAINED_NUDGE,
+	codeArenaStatsToJitStats,
+	createJitHost,
+	createModuleGcTracker,
+	emptyJitStats,
+	jitBufFromMirror,
+	jitFma,
+	jitSimd,
+	jitStatsFromMirror,
+	jitTail,
+	jitWideMul,
+	probeJitCapabilities,
+	sumJitStats,
+} from "./jit-host.ts";
+export type {
+	CodeArenaProjectionOptions,
+	CodeArenaStatsLike,
+	JitHost,
+	JitHostImports,
+	JitHostOptions,
+	JitStats as UnkernelJitStats,
+	KernelJitHandle,
+	KwemuStats,
+	ModuleGcSnapshot,
+	ModuleGcTracker,
+	ModuleGcTrackerOptions,
+	ProbeJitOptions,
+	ProbedJitCapabilities,
+} from "./jit-host.ts";
 export type { MemoryStage, UnkernelBootProgress } from "./boot-types.ts";

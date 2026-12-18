@@ -6,6 +6,7 @@
 
 import type { DistroArch } from "./binary.ts";
 import type { ByteDuplex } from "./http.ts";
+import type { KernelJitHandle } from "./jit-host.ts";
 import type { NetBackend } from "./net.ts";
 import type { OciPullOptions } from "./oci.ts";
 import type { Fs as PosixFs } from "./posix-fs.ts";
@@ -360,6 +361,7 @@ export interface KernelHandle {
 	readonly sound: { readonly state: SoundState; readonly playing: boolean } | undefined;
 	readonly gpu: { stats(): GpuStats } | undefined;
 	readonly vk: { stats(): VkStats } | undefined;
+	readonly jit: KernelJitHandle;
 
 	onOutput(listener: (bytes: Uint8Array) => void): () => void;
 	write(data: string | Uint8Array): void;

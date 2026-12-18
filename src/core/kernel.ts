@@ -1,6 +1,7 @@
 import { DisplayHost, GpuHost, InputHost, SoundHost, VkHost, createCodeArenaBridge, type CodeArenaBridge } from "./devices.ts";
 import { MemFs, MountManager } from "./fs.ts";
 import { fetchOver, type ByteDuplex } from "./http.ts";
+import type { KernelJitHandle } from "./jit-host.ts";
 import { BootError, loadKernelModule } from "./load.ts";
 import { pullOciImage } from "./oci.ts";
 import type { Fs as PosixFs } from "./posix-fs.ts";
@@ -58,6 +59,7 @@ class WasysKernelInstance implements KernelInstance {
 	readonly vk: { stats(): VkStats } | undefined;
 	readonly vsock: VsockHost | undefined;
 	readonly codeArena: CodeArenaBridge;
+	readonly jit: KernelJitHandle;
 
 	private readonly platform: Platform;
 	private readonly opts: CreateKernelOptions;
@@ -89,6 +91,11 @@ class WasysKernelInstance implements KernelInstance {
 		this.cmdline = opts.cmdline ?? (opts.aslr ? "console=ttyS0 kw.aslr=1" : "console=ttyS0 kw.aslr=0");
 		this.distro = parseDistroInfo(opts.distro);
 		this.codeArena = createCodeArenaBridge(opts.codeArena);
+		this.jit = {
+			stats: () => this.codeArena.jitStats(),
+			caps: () => (this.codeArena.enabled ? this.codeArena.capabilities.caps : 0),
+			capabilities: () => this.codeArena.capabilities,
+		};
 
 		if (opts.display) {
 			this.displayHost = new DisplayHost(opts.display, opts.onDisplay);
@@ -208,21 +215,31 @@ class WasysKernelInstance implements KernelInstance {
 	}
 
 	stats(): InstanceStats {
+		const arenaJit = this.codeArena.jitStats();
+		const rawStats = this.codeArena.stats;
+		const hits =
+			typeof rawStats?.hits === "number"
+				? rawStats.hits
+				: typeof rawStats?.rehydrateHits === "number"
+					? rawStats.rehydrateHits
+					: 0;
+		const misses = typeof rawStats?.misses === "number" ? rawStats.misses : 0;
+		const blocksCompiled = Math.max(this.jitBlocksCompiled, arenaJit.compiled);
 		return {
 			uptimeMs: performance.now() - this.startTime,
 			cpus: this.opts.cpus ?? 1,
-			compileMs: this.compileMs,
+			compileMs: arenaJit.compileMs > 0 ? arenaJit.compileMs : this.compileMs,
 			syscalls: this.syscalls,
-			jitBlocksCompiled: this.jitBlocksCompiled,
+			jitBlocksCompiled: blocksCompiled,
 			jitExecutions: 0,
 			stdoutBytes: this.stdoutBytes,
 			stderrBytes: this.stderrBytes,
 			block: { reads: 0, writes: 0, bytesRead: 0, bytesWritten: 0 },
 			jit: {
-				blocksCompiled: this.jitBlocksCompiled,
-				compileMs: this.compileMs,
-				indirectMisses: 0,
-				directHits: 0,
+				blocksCompiled,
+				compileMs: arenaJit.compileMs > 0 ? arenaJit.compileMs : this.compileMs,
+				indirectMisses: misses,
+				directHits: hits,
 			},
 		};
 	}

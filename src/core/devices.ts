@@ -1,3 +1,11 @@
+import {
+	codeArenaStatsToJitStats,
+	createModuleGcTracker,
+	probeJitCapabilities,
+	type JitStats as UnkernelJitStats,
+	type ModuleGcTracker,
+	type ProbedJitCapabilities,
+} from "./jit-host.ts";
 import type {
 	CodeArenaOption,
 	DisplayFrame,
@@ -199,15 +207,29 @@ export interface CodeArenaBridge {
 	readonly enabled: boolean;
 	readonly cacheKey?: string;
 	readonly moduleCache: Map<string, WebAssembly.Module>;
+	readonly capabilities: ProbedJitCapabilities;
+	readonly gcTracker: ModuleGcTracker;
 	stats?: Record<string, unknown>;
+	jitStats(): UnkernelJitStats;
 }
 
 export function createCodeArenaBridge(opt?: boolean | CodeArenaOption): CodeArenaBridge {
 	const enabled = typeof opt === "boolean" ? opt : (opt?.enabled ?? false);
 	const cacheKey = typeof opt === "object" ? opt.cacheKey : undefined;
-	return {
+	const capabilities = probeJitCapabilities({ enabled });
+	const gcTracker = createModuleGcTracker();
+	const bridge: CodeArenaBridge = {
 		enabled,
 		cacheKey,
 		moduleCache: new Map(),
+		capabilities,
+		gcTracker,
+		jitStats(): UnkernelJitStats {
+			return codeArenaStatsToJitStats(bridge.stats, {
+				enabled: bridge.enabled,
+				gc: bridge.gcTracker.snapshot(),
+			});
+		},
 	};
+	return bridge;
 }

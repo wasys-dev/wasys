@@ -4,6 +4,7 @@ import { MemoryOverlayStore, type OverlayStore } from "./disk.ts";
 import { MemFs, adaptPosixFsToHostFs, isPosixFs } from "./fs.ts";
 import type { Fs as PosixFs } from "./posix-fs.ts";
 import { HostFsBridge, type HostFsRequest, type HostFsResponse } from "./host-fs.ts";
+import { codeArenaStatsToJitStats, probeJitCapabilities, type KernelJitHandle, type ProbedJitCapabilities } from "./jit-host.ts";
 import { createSnapshot, restoreSnapshot, type VmSnapshot } from "./snapshot.ts";
 import type { VsockStats } from "./vsock.ts";
 import type {
@@ -310,6 +311,8 @@ export class WorkerKernel implements KernelHandle {
 	readonly gpu: { stats(): GpuStats } | undefined = undefined;
 	readonly vk: { stats(): VkStats } | undefined = undefined;
 	readonly vsock: { stats(): VsockStats } | undefined = undefined;
+	readonly jit: KernelJitHandle;
+	private readonly jitCapabilities: ProbedJitCapabilities;
 	private cachedGpuStats: GpuStats = { enabled: true, backend: "swrast", virgl: false, framesRendered: 0 };
 	private cachedVkStats: VkStats = { enabled: true, naga: false, commandsSubmitted: 0 };
 	private cachedSoundState: { state: SoundState; playing: boolean } = {
@@ -321,6 +324,22 @@ export class WorkerKernel implements KernelHandle {
 	constructor(transport: WorkerKernelTransport, opts: CreateKernelOptions = {}) {
 		this.transport = transport;
 		this.bootedOpts = opts;
+		const arenaEnabled = typeof opts.codeArena === "boolean" ? opts.codeArena : (opts.codeArena?.enabled ?? false);
+		this.jitCapabilities = probeJitCapabilities({ enabled: arenaEnabled });
+		this.jit = {
+			stats: () =>
+				codeArenaStatsToJitStats(
+					{
+						blocksCompiled: this.cachedStats.jit.blocksCompiled,
+						compileMs: this.cachedStats.jit.compileMs,
+						hits: this.cachedStats.jit.directHits,
+						misses: this.cachedStats.jit.indirectMisses,
+					},
+					{ enabled: arenaEnabled },
+				),
+			caps: () => (arenaEnabled ? this.jitCapabilities.caps : 0),
+			capabilities: () => this.jitCapabilities,
+		};
 		if (opts.display) {
 			this.displayHost = new DisplayHost(opts.display, opts.onDisplay);
 			this.display = this.displayHost;

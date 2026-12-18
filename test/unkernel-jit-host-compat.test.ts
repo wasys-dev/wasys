@@ -1,7 +1,24 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { JIT_CAP, createJitHost, emptyJitStats } from "../src/core/jit-host.ts";
+import {
+	JIT_CAP,
+	JIT_MIRROR_WORDS,
+	codeArenaStatsToJitStats,
+	createJitHost,
+	createModuleGcTracker,
+	emptyJitStats,
+	jitBufFromMirror,
+	jitFma,
+	jitSimd,
+	jitStatsFromMirror,
+	jitTail,
+	jitWideMul,
+	probeJitCapabilities,
+	sumJitStats,
+} from "../src/core/jit-host.ts";
+import { createKernel } from "../src/node.ts";
+import type { KernelRuntimeModule } from "../src/core/runtime-adapter.ts";
 
 // Minimal valid Wasm module importing env.memory and exporting f(i32) -> i32 returning arg0 + 41.
 const ADD41_WASM = new Uint8Array([
@@ -39,12 +56,14 @@ test("createJitHost reports capability bits and installs/frees Wasm modules in W
 	assert.equal(s.live, 1);
 	assert.equal(s.maxLive, 1);
 	assert.equal(s.failed, 0);
+	assert.ok(s.maxCompileMs >= 0);
 
 	imp.kw_host_jit_free(2);
 	assert.equal(table.get(2), null);
 	s = host.stats();
 	assert.equal(s.live, 0);
 	assert.equal(s.freed, 1);
+	assert.equal(s.retained >= 0, true);
 });
 
 test("createJitHost counts invalid modules as failed and emptyJitStats defaults cleanly", () => {
@@ -56,5 +75,193 @@ test("createJitHost counts invalid modules as failed and emptyJitStats defaults 
 	new Uint8Array(memory.buffer, 0, 4).set([0xde, 0xad, 0xbe, 0xef]);
 	assert.equal(imp.kw_host_jit_compile(0, 4, 1, 0), -1);
 	assert.equal(host.stats().failed, 1);
-	assert.equal(emptyJitStats(false).enabled, false);
+	const empty = emptyJitStats(false);
+	assert.equal(empty.enabled, false);
+	assert.equal(empty.maxCompileMs, 0);
+	assert.equal(empty.gcNudges, 0);
+	assert.equal(empty.refused, 0);
+});
+
+test("Wasm engine capability probes return valid booleans and structured flags", () => {
+	const simd = jitSimd();
+	const fma = jitFma();
+	const tail = jitTail();
+	const wideMul = jitWideMul();
+	assert.equal(typeof simd, "boolean");
+	assert.equal(typeof fma, "boolean");
+	assert.equal(typeof tail, "boolean");
+	assert.equal(typeof wideMul, "boolean");
+
+	const probed = probeJitCapabilities({ enabled: true });
+	assert.equal(probed.available, true);
+	assert.equal(probed.table, true);
+	assert.equal(probed.simd, simd);
+	assert.equal(probed.relaxedFma, simd && fma);
+	assert.equal(probed.tailCall, tail);
+	assert.equal(probed.wideMul, wideMul);
+	assert.ok((probed.caps & JIT_CAP.AVAILABLE) !== 0);
+	assert.ok((probed.caps & JIT_CAP.TABLE) !== 0);
+	assert.equal((probed.caps & JIT_CAP.SIMD) !== 0, simd);
+
+	const disabled = probeJitCapabilities({ enabled: false });
+	assert.equal(disabled.available, false);
+	assert.equal(disabled.caps, 0);
+});
+
+test("createModuleGcTracker nudges, doubles after patience, halves on OOM, and refuses at limit", () => {
+	let nowMs = 1000;
+	const nudges: Array<{ bytes: number; detach: boolean }> = [];
+	let failAlloc = false;
+	const tracker = createModuleGcTracker({
+		retainedNudge: 2,
+		retainedLimit: 4,
+		nudgeBytes: 8 << 20,
+		nudgeMax: 64 << 20,
+		nudgePatienceMs: 250,
+		detachNudges: true,
+		now: () => nowMs,
+		allocateNudge: (bytes, detach) => {
+			if (failAlloc) throw new RangeError("OOM");
+			nudges.push({ bytes, detach });
+		},
+	});
+
+	assert.equal(tracker.beforeCompile(), true);
+	assert.equal(nudges.length, 0);
+
+	tracker.noteFreed(2);
+	assert.equal(tracker.beforeCompile(), true);
+	assert.equal(nudges.length, 1);
+	assert.equal(nudges[0]?.bytes, 8 << 20);
+	assert.equal(nudges[0]?.detach, true);
+
+	nowMs += 300;
+	assert.equal(tracker.beforeCompile(), true);
+	assert.equal(nudges.length, 2);
+	assert.equal(nudges[1]?.bytes, 16 << 20);
+
+	failAlloc = true;
+	assert.equal(tracker.beforeCompile(), true);
+	assert.equal(tracker.snapshot().nudgeBytes, 8 << 20);
+
+	failAlloc = false;
+	tracker.noteFreed(2);
+	assert.equal(tracker.beforeCompile(), false);
+	const snap = tracker.snapshot();
+	assert.equal(snap.retained, 4);
+	assert.equal(snap.maxRetained, 4);
+	assert.equal(snap.refused, 1);
+});
+
+test("createJitHost mirrors multi-CPU stats, supports cost pinning, and refuses above retainedLimit", () => {
+	const memory = new WebAssembly.Memory({ initial: 1 });
+	const table = new WebAssembly.Table({ initial: 8, element: "anyfunc" });
+	const mirror = new Float64Array(JIT_MIRROR_WORDS);
+	const host = createJitHost({
+		mirror,
+		retainedNudge: 1,
+		retainedLimit: 2,
+		costPin: 2,
+		allocateNudge: () => {},
+	});
+	const imp = host.imports(memory, table);
+	imp.kw_host_jit_caps();
+
+	new Uint8Array(memory.buffer, 128, ADD41_WASM.byteLength).set(ADD41_WASM);
+	assert.equal(imp.kw_host_jit_compile(128, ADD41_WASM.byteLength, 1, 0), 2);
+	imp.kw_host_jit_free(1);
+	assert.equal(imp.kw_host_jit_compile(128, ADD41_WASM.byteLength, 1, 0), 2);
+	imp.kw_host_jit_free(1);
+
+	// retained === 2 reaches retainedLimit => refused (-1), failed stays 0.
+	assert.equal(imp.kw_host_jit_compile(128, ADD41_WASM.byteLength, 1, 0), -1);
+	const st = host.stats();
+	assert.equal(st.refused, 1);
+	assert.equal(st.failed, 0);
+	assert.ok(st.gcNudges >= 1);
+
+	const mirrored = jitStatsFromMirror(mirror);
+	assert.equal(mirrored.enabled, true);
+	assert.equal(mirrored.requested, true);
+	assert.equal(mirrored.compiled, 2);
+	assert.equal(mirrored.refused, 1);
+	assert.equal(jitBufFromMirror(mirror), 128);
+
+	const summed = sumJitStats(mirrored, [
+		{ ...mirrored, compiled: 5, maxCompileMs: 99 },
+	]);
+	assert.equal(summed.compiled, 7);
+	assert.equal(summed.maxCompileMs, 99);
+});
+
+test("codeArenaStatsToJitStats projects PersistentCodeCache stats onto JitStats", () => {
+	const projected = codeArenaStatsToJitStats(
+		{
+			hits: 14,
+			misses: 6,
+			entries: 18,
+			evictions: 2,
+			totalPublishMs: 12.5,
+			totalBytes: 4096,
+			maxCompileMs: 3.2,
+		},
+		{ enabled: true },
+	);
+	assert.equal(projected.enabled, true);
+	assert.equal(projected.requested, true);
+	assert.equal(projected.compiled, 18);
+	assert.equal(projected.live, 18);
+	assert.equal(projected.freed, 2);
+	assert.equal(projected.compileMs, 12.5);
+	assert.equal(projected.maxCompileMs, 3.2);
+	assert.equal(projected.bytes, 4096);
+});
+
+test("createKernel exposes vm.jit.stats() and vm.jit.caps() backed by codeArena", async () => {
+	const mockRuntime: KernelRuntimeModule = {
+		async bootMachine(bootOpts) {
+			bootOpts.onWorkerMessage?.("code-arena", {
+				type: "code_cache_stats",
+				stats: {
+					hits: 10,
+					misses: 2,
+					entries: 12,
+					evictions: 1,
+					totalPublishMs: 8.5,
+					totalBytes: 2048,
+				},
+			});
+			return {
+				memory: new WebAssembly.Memory({ initial: 1 }),
+				bootConsole: new ReadableStream<Uint8Array>({
+					start(c) {
+						c.close();
+					},
+				}),
+				closed: Promise.resolve(),
+				close() {},
+			};
+		},
+	};
+
+	const vm = await createKernel({
+		codeArena: { enabled: true, cacheKey: "compat-test" },
+		runtime: mockRuntime,
+	});
+
+	assert.ok((vm.jit.caps() & JIT_CAP.AVAILABLE) !== 0);
+	const jstats = vm.jit.stats();
+	assert.equal(jstats.enabled, true);
+	assert.equal(jstats.requested, true);
+	assert.equal(jstats.compiled, 12);
+	assert.equal(jstats.freed, 1);
+	assert.equal(jstats.compileMs, 8.5);
+	assert.equal(jstats.bytes, 2048);
+
+	const instStats = vm.stats();
+	assert.equal(instStats.jit.blocksCompiled, 12);
+	assert.equal(instStats.jit.directHits, 10);
+	assert.equal(instStats.jit.indirectMisses, 2);
+
+	await vm.stop();
 });

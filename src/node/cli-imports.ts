@@ -4,7 +4,13 @@
 
 export { createKernel, fetchDistro, nodeFs, openDisk } from "../node.ts";
 export { detectBinaryArch } from "../core/binary.ts";
-export { createJitHost, JIT_CAP } from "../core/jit-host.ts";
+export {
+	JIT_CAP,
+	codeArenaStatsToJitStats,
+	createJitHost,
+	createModuleGcTracker,
+	probeJitCapabilities,
+} from "../core/jit-host.ts";
 export { checkWorkerOptions, createWorkerHost } from "../core/worker-host.ts";
 export { encodeKernelSnapshot, decodeKernelSnapshot } from "../core/kernel-snapshot.ts";
 export { formatProfile } from "../core/profile.ts";
