@@ -288,16 +288,20 @@ test("createKernel aligns zram/zswap cmdline flags with Unkernel and rejects ena
 	);
 });
 
-test("KernelHandle exposes MIT-aligned readFrame, sync, addCommand/removeCommand, profile, and attach", async () => {
+test("KernelHandle exposes MIT-aligned input, readFrame, sync, addCommand/removeCommand, profile, and attach", async () => {
 	const vm = await createKernel({
 		display: { width: 64, height: 48 },
 	});
-	const frameA = vm.readFrame();
+	const frameA = await vm.readFrame();
 	const frameB = vm.frame();
 	assert.deepEqual(frameA, frameB);
 	assert.equal(frameA?.width, 64);
 	assert.equal(frameA?.height, 48);
-	await vm.sync();
+	assert.equal(await vm.sync(), true);
+
+	const writer = vm.input.getWriter();
+	await writer.write("echo hello\n");
+	writer.releaseLock();
 
 	// Invalid command name is rejected synchronously by checkCommandName.
 	await assert.rejects(() => vm.addCommand("bad/name", () => 0));
@@ -305,10 +309,12 @@ test("KernelHandle exposes MIT-aligned readFrame, sync, addCommand/removeCommand
 	await assert.rejects(() => vm.addCommand("ping", () => "pong"));
 	await vm.removeCommand("ping");
 
-	await assert.rejects(() => vm.profile!(), (err: unknown) => err instanceof BootError);
+	assert.equal(await vm.profile!(), undefined);
 	await assert.rejects(() => vm.attach!("session-1"));
 
 	await assert.rejects(() => createKernel({ commands: { "bad name": () => 0 } }));
 
-	await vm.stop();
+	const stopped = await vm.stop({ code: 0, reason: "done" });
+	assert.equal(stopped.code, 0);
+	assert.equal(stopped.reason, "done");
 });

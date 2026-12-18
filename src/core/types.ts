@@ -397,6 +397,7 @@ export interface KernelHandle {
 	readonly distro: DistroInfo | undefined;
 	readonly exited: Promise<ExitResult>;
 	readonly output: ReadableStream<Uint8Array>;
+	readonly input: WritableStream<Uint8Array | string>;
 	readonly memoryMiB: number;
 	readonly memory64: boolean;
 	readonly display: { readonly mode: DisplayMode | null } | undefined;
@@ -411,13 +412,13 @@ export interface KernelHandle {
 	resize(cols: number, rows: number): void;
 	updateDisplaySize(size?: DisplaySize): void;
 	frame(out?: Uint8ClampedArray): DisplayFrame | null;
-	readFrame(out?: Uint8ClampedArray): DisplayFrame | null;
-	sync(): Promise<void>;
+	readFrame(out?: Uint8ClampedArray): Promise<DisplayFrame | null>;
+	sync(opts?: { timeout?: number }): Promise<boolean>;
 	addCommand(name: string, fn: HostCommand): Promise<void>;
 	removeCommand(name: string): Promise<void>;
-	profile?(opts?: ProfileOptions): Promise<ProfileReport>;
+	profile?(opts?: ProfileOptions): Promise<ProfileReport | undefined>;
 	attach?(session: string | TtySessionSnapshot, opts?: AttachOptions): Promise<TtyPty>;
-	stop(): Promise<ExitResult>;
+	stop(res?: { code?: number; reason?: string }): Promise<ExitResult>;
 	stats(): InstanceStats;
 
 	exec(file: string, args?: readonly string[], opts?: ExecOptions & { encoding?: "utf8" }): Promise<ExecResult<string>>;

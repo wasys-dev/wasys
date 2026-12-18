@@ -54,6 +54,7 @@ class WasysKernelInstance implements KernelInstance {
 	readonly distro: DistroInfo | undefined;
 	readonly exited: Promise<ExitResult>;
 	readonly output: ReadableStream<Uint8Array>;
+	readonly input: WritableStream<Uint8Array | string>;
 	readonly memoryMiB: number;
 	readonly memory64: boolean;
 	readonly display: { readonly mode: DisplayMode | null } | undefined;
@@ -164,6 +165,11 @@ class WasysKernelInstance implements KernelInstance {
 				this.streamController = controller;
 			},
 		});
+		this.input = new WritableStream<Uint8Array | string>({
+			write: (chunk) => {
+				this.write(chunk);
+			},
+		});
 	}
 
 	emitOutput(bytes: Uint8Array): void {
@@ -227,14 +233,16 @@ class WasysKernelInstance implements KernelInstance {
 		return this.displayHost?.frame(out) ?? null;
 	}
 
-	readFrame(out?: Uint8ClampedArray): DisplayFrame | null {
+	async readFrame(out?: Uint8ClampedArray): Promise<DisplayFrame | null> {
 		return this.frame(out);
 	}
 
-	async sync(): Promise<void> {
+	async sync(_opts?: { timeout?: number }): Promise<boolean> {
+		if (this.stopped) return false;
 		if (this.vsock && this.runtimeHandle) {
 			await this.commandTable.gate(() => this.exec("/bin/sync"));
 		}
+		return true;
 	}
 
 	async addCommand(name: string, fn: HostCommand): Promise<void> {
@@ -245,9 +253,9 @@ class WasysKernelInstance implements KernelInstance {
 		return this.commandTable.remove(name);
 	}
 
-	async profile(opts: ProfileOptions = {}): Promise<ProfileReport> {
+	async profile(_opts: ProfileOptions = {}): Promise<ProfileReport | undefined> {
 		if (!this.profiler) {
-			throw new BootError("boot", "Profiling requires an attached runtime with kw_prof sampler support");
+			return undefined;
 		}
 		return this.profiler.report();
 	}
@@ -256,7 +264,7 @@ class WasysKernelInstance implements KernelInstance {
 		return attachOn(this.vsock as unknown as Vsock | undefined, session, opts);
 	}
 
-	async stop(): Promise<ExitResult> {
+	async stop(res?: { code?: number; reason?: string }): Promise<ExitResult> {
 		if (this.runtimeHandle) {
 			this.runtimeHandle.close();
 			return this.exited;
@@ -268,7 +276,11 @@ class WasysKernelInstance implements KernelInstance {
 			} catch {
 				// ignore
 			}
-			this.resolveExited({ kind: "stopped", code: 0 });
+			this.resolveExited({
+				kind: "stopped",
+				code: res?.code ?? 0,
+				...(res?.reason !== undefined ? { reason: res.reason } : {}),
+			});
 		}
 		return this.exited;
 	}

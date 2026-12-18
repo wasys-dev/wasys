@@ -309,6 +309,7 @@ export class WorkerKernel implements KernelHandle {
 	memory64 = true;
 	readonly exited: Promise<ExitResult>;
 	readonly output: ReadableStream<Uint8Array>;
+	readonly input: WritableStream<Uint8Array | string>;
 	private displayHost?: DisplayHost;
 	readonly display: DisplayHost | undefined = undefined;
 	readonly evdev: Evdev | undefined = undefined;
@@ -389,6 +390,11 @@ export class WorkerKernel implements KernelHandle {
 		this.output = new ReadableStream<Uint8Array>({
 			start: (controller) => {
 				this.streamController = controller;
+			},
+		});
+		this.input = new WritableStream<Uint8Array | string>({
+			write: (chunk) => {
+				this.write(chunk);
 			},
 		});
 		if (opts.onOutput) {
@@ -502,12 +508,13 @@ export class WorkerKernel implements KernelHandle {
 		return this.displayHost ? this.displayHost.frame(out) : null;
 	}
 
-	readFrame(out?: Uint8ClampedArray): DisplayFrame | null {
+	async readFrame(out?: Uint8ClampedArray): Promise<DisplayFrame | null> {
 		return this.frame(out);
 	}
 
-	async sync(): Promise<void> {
+	async sync(_opts?: { timeout?: number }): Promise<boolean> {
 		await this.exec("/bin/sync");
+		return true;
 	}
 
 	async addCommand(name: string, fn: HostCommand): Promise<void> {
@@ -522,19 +529,27 @@ export class WorkerKernel implements KernelHandle {
 		this.hostCommands.delete(name);
 	}
 
-	async profile(_opts?: ProfileOptions): Promise<ProfileReport> {
-		throw new BootError("boot", "Profiling is not supported on WorkerKernel RPC transport");
+	async profile(_opts?: ProfileOptions): Promise<ProfileReport | undefined> {
+		return undefined;
 	}
 
 	async attach(_session: string | TtySessionSnapshot, _opts?: AttachOptions): Promise<TtyPty> {
 		throw new BootError("boot", "PTY attach requires direct vsock access and is not supported over WorkerKernel RPC");
 	}
 
-	async stop(): Promise<ExitResult> {
-		const res = await this.call<ExitResult>({ op: "stop" } as Omit<WorkerRpcRequest, "id">);
-		this.exitedResolve(res);
+	async stop(res?: { code?: number; reason?: string }): Promise<ExitResult> {
+		const raw = await this.call<ExitResult>({ op: "stop" } as Omit<WorkerRpcRequest, "id">);
+		const exitRes: ExitResult =
+			res && (res.code !== undefined || res.reason !== undefined)
+				? {
+						kind: raw.kind,
+						code: res.code ?? raw.code,
+						...(res.reason !== undefined ? { reason: res.reason } : raw.reason !== undefined ? { reason: raw.reason } : {}),
+					}
+				: raw;
+		this.exitedResolve(exitRes);
 		await this.transport.terminate();
-		return res;
+		return exitRes;
 	}
 
 	async restart(): Promise<this> {
