@@ -62,7 +62,7 @@ import {
 	CH_CPU0, CH_DATA, CH_INITIAL, CH_WAITED, CH_WAITING, CH_LEN, CH_MAX, CH_REP, CH_REQ, channelRoom, CPU_BYTES, CPU_DONE, CPU_LIVE, Enc, H_CPU, hostClockNs, OP_DATA, OP_END,
 	OP_EXIT, OP_MODULE, OP_REPLY, OP_START, OP_THREAD, type ProgramClock, WASI_MEMORY, WASI_MODULES, WASI_PROTOCOL_VERSION, WASI_THREAD_SPAWN, WASI_TOKEN_BYTES,
 	type WasiFromProgram, type WasiProgramEndpoint, type WasiToProgram,
-} from "./wasi-program.ts";
+} from "@wasys-dev/unkernel/core/internals";
 function sharedMemoryAvailable(): boolean {
 	if (typeof SharedArrayBuffer !== "function" || typeof Atomics !== "object") return false;
 	if ((globalThis as { crossOriginIsolated?: boolean }).crossOriginIsolated === false) return false;
@@ -80,7 +80,7 @@ function sharedMemoryAvailable(): boolean {
 }
 import { errorText } from "@wasys-dev/unkernel/core/internals";
 
-export type { WasiFromProgram, WasiProgramEndpoint, WasiProgramPort, WasiToProgram } from "./wasi-program.ts";
+export type { WasiFromProgram, WasiProgramEndpoint, WasiProgramPort, WasiToProgram } from "@wasys-dev/unkernel/core/internals";
 
 /** The host port kwwasi connects to (guest/src/kwwasi.c KWWASI_PORT). */
 export const WASI_EXEC_PORT = 1021;

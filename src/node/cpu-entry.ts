@@ -4,7 +4,7 @@
 
 import { parentPort, type Transferable } from "node:worker_threads";
 import { runCpu, type CpuHooks, type CpuInit, type CpuMessage } from "../core/cpu.ts";
-import { readFd } from "./fd-read.ts";
+import { readFd } from "@wasys-dev/unkernel/node/internals";
 
 export interface NodeCpuEntryPort {
 	once(event: "message", handler: (init: CpuInit) => void): unknown;

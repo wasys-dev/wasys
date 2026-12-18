@@ -132,7 +132,7 @@ export { directBackend } from "./node/net.ts";
 export { cliCamera } from "@wasys-dev/unkernel/node/internals";
 export { hostMode as posixHostMode, nodeFs as nodePosixFs } from "./node/posix-nodefs.ts";
 export { WavSink, cliSound, cliSoundIn, readWavMono, samplesSource, toneSource } from "@wasys-dev/unkernel/node/internals";
-export { readFd } from "./node/fd-read.ts";
+export { readFd } from "@wasys-dev/unkernel/node/internals";
 export { spawnNodeSampler } from "@wasys-dev/unkernel/node/internals";
 export { distroFetcher, fetchDistroFrom, isCheckout } from "./node/distro-fetch.ts";
 export type { DistroIndex, DistroIndexEntry } from "./node/distro-fetch.ts";

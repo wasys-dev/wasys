@@ -490,8 +490,8 @@ export {
 	hostClockNs,
 	serveWasiProgram,
 	wasiErrno,
-} from "./wasi-program.ts";
-export type { ProgramClock, WasiFromProgram, WasiProgramEndpoint, WasiProgramPort, WasiToProgram } from "./wasi-program.ts";
+} from "@wasys-dev/unkernel/core/internals";
+export type { ProgramClock, WasiFromProgram, WasiProgramEndpoint, WasiProgramPort, WasiToProgram } from "@wasys-dev/unkernel/core/internals";
 export { DEFAULT_DISPLAY_SIZE, DisplayHost, GpuHost, InputHost, SoundHost, VkHost, createCodeArenaBridge } from "./devices.ts";
 export type { CodeArenaBridge } from "./devices.ts";
 export {
@@ -892,8 +892,8 @@ export {
 	readOnlySpec,
 } from "./distro.ts";
 export type { DistroInfo, DistroSource } from "./distro.ts";
-export { checkSupport as checkSupportAsync } from "./support.ts";
-export type { SupportReport as AsyncSupportReport } from "./support.ts";
+export { checkSupport as checkSupportAsync } from "@wasys-dev/unkernel/core/internals";
+export type { SupportReport as AsyncSupportReport } from "@wasys-dev/unkernel/core/internals";
 export {
 	DEVICE_SPEC_VERSION,
 	buildDisks,
