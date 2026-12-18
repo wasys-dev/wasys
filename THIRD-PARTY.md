@@ -104,6 +104,9 @@ The following files in `src/core/` and helpers in `src/node.ts`, `src/web.ts`, a
 - `src/web/devices.ts` (from `js/web/devices.ts`)
 - `src/core/kernel-snapshot.ts` (from `js/core/snapshot.ts`)
 - `src/core/wasi-host.ts` (from `js/core/wasi.ts`)
+- `src/core/cpu.ts` (from `js/core/cpu.ts`)
+- `src/core/worker-protocol.ts` (from `js/core/worker-protocol.ts`)
+- `src/core/worker-shared.ts` (from `js/core/worker-shared.ts`)
 
 ```text
 MIT License

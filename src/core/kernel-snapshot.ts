@@ -15,10 +15,9 @@ import type { SoundSnapshot } from "./sound.ts";
 import type { TtySessionSnapshot } from "./tty.ts";
 import type { VirtioTransportSnapshot } from "./virtio.ts";
 import type { VsockSnapshot } from "./vsock-protocol.ts";
+import { MAX_CPUS } from "./cpu.ts";
 import { hasSimd } from "./simd.ts";
 import { isZeroBytes } from "./zero-scan.ts";
-
-const MAX_CPUS = 16;
 
 /**
  * The host side of each device the machine had. A key is present when the

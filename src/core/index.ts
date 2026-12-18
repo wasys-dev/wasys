@@ -958,3 +958,39 @@ export {
 	yieldToEventLoop,
 } from "./wasi-host.ts";
 export type { WasiHostOptions, WasiKernelTarget } from "./wasi-host.ts";
+export { ConsoleOrder, MAX_CPUS, runCpu, runSecondaryCpu } from "./cpu.ts";
+export type {
+	CpuBlocker,
+	CpuEndpoint,
+	CpuHooks,
+	CpuInit,
+	CpuLimit,
+	CpuLimitReason,
+	CpuMessage,
+	CpuPort,
+	SecondaryJitHost,
+} from "./cpu.ts";
+export { EVDEV_OP } from "./worker-protocol.ts";
+export type {
+	FromWorker,
+	ToWorker,
+	WorkerBootProgress,
+	WorkerBootSpec,
+	WorkerEndpoint,
+	WorkerExit,
+	WorkerExitKind,
+	WorkerInstanceStats,
+	WorkerPort,
+	WorkerSource,
+} from "./worker-protocol.ts";
+export {
+	SharedFrames,
+	SharedOwner,
+	SharedServer,
+	SharedTransportHost,
+	SharedTransportWorker,
+	applyEvdev,
+	newSharedControl,
+	sharedMemoryAvailable,
+} from "./worker-shared.ts";
+export type { KernelTransport, SharedKernelTarget, SharedServerTarget } from "./worker-shared.ts";
