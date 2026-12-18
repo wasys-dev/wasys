@@ -9,10 +9,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { BinaryArch, GuestArch } from "./core/binary.ts";
+import type { BluetoothOption } from "./core/bluetooth.ts";
 import type { CameraOption } from "./core/camera.ts";
 import type { KernelSnapshot } from "./core/kernel-snapshot.ts";
+import type { SerialOption } from "./core/serial.ts";
 import type { ControlState } from "./core/tailscale/control.ts";
 import type { BlockDevice, CreateKernelOptions, DiskSpec, DistroSource, HostFs, NetSpec, SoundOption } from "./core/types.ts";
+import type { UsbOption } from "./core/usb.ts";
 
 nodeModule.enableCompileCache?.();
 
@@ -466,6 +469,9 @@ export function buildKernelOptionsFromCli(
 		tailscaleState?: ControlState;
 		sound?: SoundOption;
 		camera?: CameraOption;
+		serial?: SerialOption;
+		usb?: UsbOption;
+		bluetooth?: BluetoothOption;
 	} = {},
 ): CreateKernelOptions {
 	let cmdline = opts.cmdline;
@@ -510,10 +516,10 @@ export function buildKernelOptionsFromCli(
 		zram: opts.zram,
 		zswap: opts.zswap,
 		sound: extras.sound !== undefined ? extras.sound : opts.sound || opts.soundIn || opts.soundWav || opts.soundInWav ? true : undefined,
-		bluetooth: opts.bluetooth ? {} : undefined,
+		bluetooth: extras.bluetooth !== undefined ? extras.bluetooth : opts.bluetooth ? {} : undefined,
 		camera: extras.camera !== undefined ? extras.camera : opts.camera ? true : undefined,
-		serial: opts.serials.length > 0 ? {} : undefined,
-		usb: opts.usbs.length > 0 ? {} : undefined,
+		serial: extras.serial !== undefined ? extras.serial : opts.serials.length > 0 ? {} : undefined,
+		usb: extras.usb !== undefined ? extras.usb : opts.usbs.length > 0 ? {} : undefined,
 		shm: opts.shms.length > 0 ? true : undefined,
 		wasi: opts.wasis.length > 0 ? true : undefined,
 		display: opts.display,
@@ -538,13 +544,19 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
 	}
 
 	const {
+		FakeGattCentral,
+		FakeSerialBackend,
+		FakeUsbBackend,
+		VirtualLeController,
 		cliCamera,
 		cliSound,
+		createImageFromKwsparse,
 		createInProcessWorkerTransport,
 		createKernel,
 		createWorkerKernel,
 		decodeKernelSnapshot,
 		detectBinaryArch,
+		fakeDemoPeripheral,
 		fetchDistro,
 		formatProfile,
 		nodeFs,
@@ -561,6 +573,9 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
 			: openDisk(d.path, { readOnly: d.readOnly }),
 	);
 	if (opts.data) {
+		if (opts.dataTemplate && !fs.existsSync(opts.data)) {
+			await createImageFromKwsparse(opts.data, await fsp.readFile(opts.dataTemplate));
+		}
 		disks.push(openDisk(opts.data));
 	}
 
@@ -570,6 +585,11 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
 		: undefined;
 	const snd = opts.soundWav
 		? cliSound(opts.soundWav, Boolean(opts.sound), hostLog)
+		: undefined;
+	const serial = opts.serials.length > 0 ? { attach: opts.serials.map(() => new FakeSerialBackend()) } : undefined;
+	const usb = opts.usbs.length > 0 ? { attach: opts.usbs.map(() => new FakeUsbBackend()) } : undefined;
+	const bluetooth = opts.bluetooth
+		? { attach: new VirtualLeController({ central: new FakeGattCentral([fakeDemoPeripheral()]) }) }
 		: undefined;
 
 	let restore: KernelSnapshot | undefined;
@@ -604,6 +624,9 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
 		tailscaleState,
 		sound: snd ? (snd.option as SoundOption) : undefined,
 		camera: cam && cam.option ? cam.option : undefined,
+		serial,
+		usb,
+		bluetooth,
 	});
 	const vm = opts.worker
 		? await createWorkerKernel(createInProcessWorkerTransport((kOpts) => createKernel(kOpts)), kernelOpts)

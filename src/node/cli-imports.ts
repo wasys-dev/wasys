@@ -17,7 +17,7 @@ export { cliSound, cliSoundIn } from "./sound.ts";
 export { FakeSerialBackend } from "../core/serial.ts";
 export { FakeUsbBackend } from "../core/usb-fake.ts";
 export { VirtualLeController } from "../core/bluetooth-le.ts";
-export { fakeDemoPeripheral } from "../core/bluetooth-gatt.ts";
+export { FakeGattCentral, fakeDemoPeripheral } from "../core/bluetooth-gatt.ts";
 export { detectBinaryArch } from "../core/binary.ts";
 export {
 	JIT_CAP,

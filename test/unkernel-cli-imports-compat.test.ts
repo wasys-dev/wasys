@@ -24,6 +24,7 @@ test("node/cli-imports exposes Unkernel-aligned lazy CLI runtime helpers", () =>
 	assert.equal(typeof cliImports.FakeSerialBackend, "function");
 	assert.equal(typeof cliImports.FakeUsbBackend, "function");
 	assert.equal(typeof cliImports.VirtualLeController, "function");
+	assert.equal(typeof cliImports.FakeGattCentral, "function");
 	assert.equal(typeof cliImports.fakeDemoPeripheral, "function");
 });
 

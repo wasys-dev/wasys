@@ -285,3 +285,29 @@ test("buildKernelOptionsFromCli forwards --sound-wav, --camera, and --snapshot d
 	assert.equal(defaultOpts.camera, true);
 	assert.equal(defaultOpts.sound, true);
 });
+
+test("buildKernelOptionsFromCli forwards serial, usb, bluetooth, and parses --data-template", () => {
+	const opts = parseCliArgs([
+		"--serial",
+		"loopback",
+		"--usb",
+		"loopback",
+		"--bluetooth",
+		"--data",
+		"/tmp/data.img",
+		"--data-template",
+		"/tmp/data.kwsparse.gz",
+	]);
+	assert.equal(opts.dataTemplate, "/tmp/data.kwsparse.gz");
+	const fakeSerial = { attach: [] } as never;
+	const fakeUsb = { attach: [] } as never;
+	const fakeBt = { attach: {} } as never;
+	const kOpts = buildKernelOptionsFromCli(opts, {
+		serial: fakeSerial,
+		usb: fakeUsb,
+		bluetooth: fakeBt,
+	});
+	assert.equal(kOpts.serial, fakeSerial);
+	assert.equal(kOpts.usb, fakeUsb);
+	assert.equal(kOpts.bluetooth, fakeBt);
+});
