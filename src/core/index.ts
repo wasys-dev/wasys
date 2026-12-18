@@ -567,3 +567,82 @@ export {
 } from "./runner.ts";
 export type { BinfmtMiscOptions, BinfmtMiscRule, BinaryExecutionPlan, RunBinaryOptions } from "./runner.ts";
 export { createKernelOn } from "./kernel.ts";
+export { ConsoleRing, ConsoleRingReader, newConsoleRing } from "./console-ring.ts";
+export type { ConsoleBatch, ConsoleFull } from "./console-ring.ts";
+export {
+	VIRTIO_STATUS_ACKNOWLEDGE,
+	VIRTIO_STATUS_DRIVER,
+	VIRTIO_STATUS_DRIVER_OK,
+	VIRTIO_STATUS_FAILED,
+	VIRTIO_STATUS_FEATURES_OK,
+	VirtioHost,
+	Virtqueue,
+} from "./virtio.ts";
+export type {
+	VirtioDeviceModel,
+	VirtioHostOptions,
+	VirtioStats,
+	VirtioTransportSnapshot,
+	VirtqBuffer,
+	VirtqChain,
+	VirtqSnapshot,
+} from "./virtio.ts";
+export { VirtioGpu, fitGpuSize, makeEdid } from "./virtio-gpu.ts";
+export type { GpuBackend, GpuBackendContext, GpuDisplay, VirtioGpuOptions, VirtioGpuStats } from "./virtio-gpu.ts";
+export { GpuRenderer, VIRGL_CAPSETS, VirglGpuBackend, inlineGpuLink } from "./gl-gpu.ts";
+export type {
+	GpuImageOptions,
+	GpuInit,
+	GpuLink,
+	GpuRendererCore,
+	GpuRendererOptions,
+	GpuRendererStats,
+	GpuReply,
+	GpuRequest,
+	GpuScanout,
+	GpuTexture,
+	VirglGpuApi,
+} from "./gl-gpu.ts";
+export {
+	Conn as VkHostConn,
+	DRM_FORMATS,
+	VK_ERROR_FEATURE_NOT_PRESENT,
+	VK_FEATURES,
+	VK_MAX_FRAME,
+	VK_MAX_OBJECTS,
+	VK_SUBGROUP_SIZE,
+	VkDeviceLost,
+	VkRenderer,
+	VkResultError,
+	alignDown,
+	alignUp,
+	frame as encodeVkFrame,
+	fragmentInputs,
+	newStats as newVkRendererStats,
+	noGpu,
+	pruneDeadBindings,
+	relinkVertexOutputs,
+	vkDeviceDescriptor,
+} from "./vk-host.ts";
+export type {
+	VkConnection,
+	VkExternalRef,
+	VkPresentInfo,
+	VkRendererOptions,
+	VkStats as VkRendererStats,
+} from "./vk-host.ts";
+export { resolveQueries, runSubmit } from "./vk-exec.ts";
+export { loadVkShader } from "./vk-shader.ts";
+export type { VkShaderBinding, VkShaderOpts, VkShaderResult, VkShaderTranslator, VkShaderVarying } from "./vk-shader.ts";
+export { SoundHost as KwsndHost } from "./sound.ts";
+export type {
+	SoundChunk,
+	SoundHostOptions,
+	SoundInOption,
+	SoundInStats,
+	SoundSink as KwsndSink,
+	SoundSnapshot,
+	SoundSource,
+	SoundState as KwsndState,
+	SoundStats,
+} from "./sound.ts";

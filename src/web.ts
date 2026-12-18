@@ -42,6 +42,10 @@ export type {
 } from "./web/camera-encoder.ts";
 export { createCamera } from "./web/camera.ts";
 export type { Camera, CameraInStats, CameraOptions, CameraState } from "./web/camera.ts";
+export { AUDIO_WORKLET, createAudioOut } from "./web/audio.ts";
+export type { AudioOut, AudioOutOptions, AudioOutState, AudioOutStats } from "./web/audio.ts";
+export { CAPTURE_WORKLET, createAudioIn } from "./web/audio-in.ts";
+export type { AudioIn, AudioInOptions, AudioInState, AudioInStats } from "./web/audio-in.ts";
 
 export const DEFAULT_MEMORY_FALLBACK_MIB = 256;
 

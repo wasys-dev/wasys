@@ -129,6 +129,9 @@ export const createNodeHostFs = nodeFs;
 export { directBackend } from "./node/net.ts";
 export { cliCamera } from "./node/camera.ts";
 export { hostMode as posixHostMode, nodeFs as nodePosixFs } from "./node/posix-nodefs.ts";
+export { WavSink, cliSound, cliSoundIn, readWavMono, samplesSource, toneSource } from "./node/sound.ts";
+export { readFd } from "./node/fd-read.ts";
+export { spawnNodeSampler } from "./node/sampler.ts";
 
 export const RELEASE_REPO = "wasys-dev/distro";
 
