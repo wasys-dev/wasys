@@ -28,6 +28,7 @@ let registeredWasys = false;
 export function ensureWasysBackendRegistered<THandle = unknown>(
 	createKernelFn: (platform: Platform, opts: CreateKernelOptions) => Promise<THandle>,
 	defaultPlatform?: Platform,
+	defaultAssetResolverFactory?: (assetOpts?: AssetResolverOptions) => AssetResolver,
 ): BackendAdapter<CreateKernelOptions, THandle> {
 	const existing = getBackend<CreateKernelOptions, THandle>("wasys");
 	if (existing && registeredWasys) {
@@ -44,10 +45,12 @@ export function ensureWasysBackendRegistered<THandle = unknown>(
 			const resolvedPlatform = (platform as Platform | undefined) ?? defaultPlatform;
 			if (!effectiveOpts.kernel && !(effectiveOpts as { module?: unknown }).module && effectiveOpts.assets) {
 				const readFn = resolvedPlatform?.readFile;
-				const resolver = new AssetResolver({
-					readFile: typeof readFn === "function" ? async (src) => readFn(src) : undefined,
-					...effectiveOpts.assets,
-				});
+				const resolver = defaultAssetResolverFactory
+					? defaultAssetResolverFactory(effectiveOpts.assets)
+					: new AssetResolver({
+							readFile: typeof readFn === "function" ? async (src) => readFn(src) : undefined,
+							...effectiveOpts.assets,
+						});
 				const mod = await resolver.resolveWasmModule("wasys-kernel");
 				effectiveOpts = { ...effectiveOpts, kernel: mod };
 			}
@@ -56,13 +59,25 @@ export function ensureWasysBackendRegistered<THandle = unknown>(
 	});
 }
 
+async function tryAutoRegisterExternalBackend(targetName: string, platformName: string): Promise<boolean> {
+	if (getBackend(targetName)) return true;
+	if (targetName !== "unkernel") return false;
+	const spec = platformName === "node" ? "@wasys-dev/unkernel" : "@wasys-dev/unkernel/web";
+	try {
+		await import(/* @vite-ignore */ spec);
+		return Boolean(getBackend(targetName));
+	} catch {
+		return false;
+	}
+}
+
 export async function createKernelWithBackend<THandle = unknown>(
 	platform: Platform,
 	opts: CreateKernelOptions = {},
 	createWasysKernelFn: (platform: Platform, opts: CreateKernelOptions) => Promise<THandle>,
 	defaultAssetResolverFactory?: (assetOpts?: AssetResolverOptions) => AssetResolver,
 ): Promise<THandle> {
-	ensureWasysBackendRegistered(createWasysKernelFn, platform);
+	ensureWasysBackendRegistered(createWasysKernelFn, platform, defaultAssetResolverFactory);
 	const requested = resolveBackendName(opts.backend);
 	const targetName = requested === "auto" ? "wasys" : requested;
 
@@ -82,6 +97,7 @@ export async function createKernelWithBackend<THandle = unknown>(
 		return createWasysKernelFn(platform, effectiveOpts);
 	}
 
+	await tryAutoRegisterExternalBackend(targetName, platform.name);
 	const adapter = getBackend<CreateKernelOptions, THandle>(targetName);
 	if (!adapter) {
 		throw new BootError(

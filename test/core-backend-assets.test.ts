@@ -20,7 +20,7 @@ test("wasys registers 'wasys' backend in @wasys-dev/core and routes createKernel
 	assert.ok(adapter.capabilities?.arches.includes("arm64"));
 	assert.ok(adapter.capabilities?.arches.includes("riscv64"));
 
-	// On-demand asset resolution compiles MINIMAL_WASM into kernel WebAssembly.Module
+	// On-demand asset resolution via createKernel() AND via getBackend("wasys") directly
 	const vm = await createKernel({
 		assets: {
 			assets: {
@@ -29,6 +29,15 @@ test("wasys registers 'wasys' backend in @wasys-dev/core and routes createKernel
 		},
 	});
 	assert.ok(vm.cmdline !== undefined);
+
+	const vmViaAdapter = (await adapter.createKernel(undefined, {
+		assets: {
+			assets: {
+				"wasys-kernel": MINIMAL_WASM,
+			},
+		},
+	})) as { cmdline: string };
+	assert.ok(vmViaAdapter.cmdline !== undefined);
 
 	// Unkernel subpath exports the same pure-MIT backend-routed API
 	const vmCompat = await createUnkernelNode({

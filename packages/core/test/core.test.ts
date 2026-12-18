@@ -154,9 +154,34 @@ test("createNodeAssetResolver disk cache & resolveDynamicEsm", async () => {
 		assert.equal(first.source, "remote");
 		assert.equal(hits, 1);
 
+		// Verify disk cache preserves .wasm extension instead of .bin
+		const cachedFiles = await fsp.readdir(path.join(tmpDir, "cache"));
+		assert.equal(cachedFiles.length, 1);
+		assert.ok(cachedFiles[0]!.endsWith(".wasm"), `expected .wasm cache file, got ${cachedFiles[0]}`);
+
 		const second = await resolver.resolveBytes("wasys-kernel");
 		assert.equal(second.source, "cache");
 		assert.equal(hits, 1);
+
+		// Explicit baseUrl must NOT be shadowed by resolveLocalPackage
+		let localProbeCalled = 0;
+		let remoteOverrideCalled = 0;
+		const rExplicitBase = new AssetResolver({
+			baseUrl: "https://self-hosted.example/custom/",
+			resolveLocalPackage: async () => {
+				localProbeCalled++;
+				return MINIMAL_WASM;
+			},
+			fetch: async (url) => {
+				remoteOverrideCalled++;
+				assert.equal(String(url), "https://self-hosted.example/custom/vmlinux.wasm");
+				return new Response(MINIMAL_WASM, { status: 200 });
+			},
+		});
+		const resBase = await rExplicitBase.resolveBytes("wasys-kernel");
+		assert.equal(resBase.source, "remote");
+		assert.equal(localProbeCalled, 0);
+		assert.equal(remoteOverrideCalled, 1);
 
 		const esm = await resolver.resolveDynamicEsm<{ VIRGL_MOCK: number }>("virgl-js", pathToFileURL(modFile).href);
 		assert.equal(esm.VIRGL_MOCK, 42);

@@ -250,16 +250,18 @@ export function loadBytes(src: BytesSource, opts: LoadOptions = {}): Promise<Uin
 	return coreLoadBytes(src, { readFile: defaultNodePlatform.readFile, ...opts });
 }
 
-ensureWasysBackendRegistered(createKernelOn, defaultNodePlatform);
+const nodeAssetResolverFactory = (assetOpts?: Parameters<typeof createNodeAssetResolver>[0]) => {
+	const readFn = defaultNodePlatform.readFile;
+	return createNodeAssetResolver({
+		readFile: readFn ? async (src) => readFn(src) : undefined,
+		...assetOpts,
+	});
+};
+
+ensureWasysBackendRegistered(createKernelOn, defaultNodePlatform, nodeAssetResolverFactory);
 
 export function createKernel(opts: CreateKernelOptions = {}): Promise<KernelInstance> {
-	const readFn = defaultNodePlatform.readFile;
-	return createKernelWithBackend(defaultNodePlatform, opts, createKernelOn, (assetOpts) =>
-		createNodeAssetResolver({
-			readFile: readFn ? async (src) => readFn(src) : undefined,
-			...assetOpts,
-		}),
-	);
+	return createKernelWithBackend(defaultNodePlatform, opts, createKernelOn, nodeAssetResolverFactory);
 }
 
 export { nodeDevices } from "./node/devices.ts";

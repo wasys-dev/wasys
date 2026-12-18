@@ -207,16 +207,17 @@ export class AssetResolver {
 		}));
 	}
 
+	private explicitBaseUrl(): string | undefined {
+		return this.opts.baseUrl ?? getGlobalAssetConfig().baseUrl ?? readEnv("WASYS_ASSET_BASE_URL");
+	}
+
 	resolveUrl(kind: AssetKind, override?: AssetSource): string {
 		const desc = this.manifest[kind];
 		const src = override ?? this.opts.assets?.[kind];
 		if (typeof src === "string") return src;
 		if (src instanceof URL) return src.href;
 
-		const base =
-			this.opts.baseUrl ??
-			getGlobalAssetConfig().baseUrl ??
-			readEnv("WASYS_ASSET_BASE_URL");
+		const base = this.explicitBaseUrl();
 		if (base) {
 			return `${normalizeBaseUrl(base)}${desc.filename}`;
 		}
@@ -308,8 +309,8 @@ export class AssetResolver {
 			return { descriptor: desc, bytes, source: "override", url: resolvedUrl, sha256 };
 		}
 
-		// 2. Local optional package probe
-		if (this.opts.resolveLocalPackage) {
+		// 2. Local optional package probe (only when user did not explicitly configure a custom baseUrl)
+		if (this.opts.resolveLocalPackage && !this.explicitBaseUrl()) {
 			const pkgMatch = await this.opts.resolveLocalPackage(desc);
 			if (pkgMatch instanceof Uint8Array) {
 				const sha256 = verify ? await verifyAssetSha256(kind, pkgMatch, desc.sha256) : await computeSha256Hex(pkgMatch);

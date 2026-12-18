@@ -10,7 +10,9 @@ import { fileURLToPath } from "node:url";
 
 import {
 	AssetResolver,
+	DEFAULT_ASSET_MANIFEST,
 	type AssetDescriptor,
+	type AssetKind,
 	type AssetResolverOptions,
 } from "./assets.ts";
 import { getGlobalAssetConfig } from "./registry.ts";
@@ -32,8 +34,13 @@ export function defaultAssetCacheDir(): string {
 
 function cacheFilenameForKey(cacheKey: string, descriptor?: AssetDescriptor): string {
 	const digest = createHash("sha256").update(cacheKey).digest("hex").slice(0, 24);
-	const ext = descriptor ? path.extname(descriptor.filename) || ".bin" : ".bin";
-	return `${digest}${ext}`;
+	let ext = descriptor ? path.extname(descriptor.filename) : "";
+	if (!ext) {
+		const kind = cacheKey.split(":", 1)[0] as AssetKind;
+		const desc = DEFAULT_ASSET_MANIFEST[kind];
+		if (desc) ext = path.extname(desc.filename);
+	}
+	return `${digest}${ext || ".bin"}`;
 }
 
 export async function nodeReadLocalFile(src: URL | string): Promise<Uint8Array | undefined> {
