@@ -99,6 +99,11 @@ The following files in `src/core/` and helpers in `src/node.ts`, `src/web.ts`, a
 - `src/web/web-wasi-entry.ts` (from `js/web/web-wasi-entry.ts`)
 - `src/web/disk.ts` (from `js/web/disk.ts`)
 - `src/web/memory.ts` (from `js/web/memory.ts`)
+- `src/core/devices-registry.ts` (from `js/core/devices.ts`)
+- `src/node/devices.ts` (from `js/node/devices.ts`)
+- `src/web/devices.ts` (from `js/web/devices.ts`)
+- `src/core/kernel-snapshot.ts` (from `js/core/snapshot.ts`)
+- `src/core/wasi-host.ts` (from `js/core/wasi.ts`)
 
 ```text
 MIT License

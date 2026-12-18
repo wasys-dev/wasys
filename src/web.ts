@@ -245,3 +245,5 @@ export function createWebWorkerTransport(worker: WebWorkerLike): WorkerKernelTra
 export function createKernel(opts: CreateKernelOptions = {}): Promise<KernelInstance> {
 	return createKernelOn(webPlatform, opts);
 }
+
+export { webDevices } from "./web/devices.ts";

@@ -894,3 +894,67 @@ export {
 export type { DistroInfo, DistroSource } from "./distro.ts";
 export { checkSupport as checkSupportAsync } from "./support.ts";
 export type { SupportReport as AsyncSupportReport } from "./support.ts";
+export {
+	DEVICE_SPEC_VERSION,
+	buildDisks,
+	buildNet,
+	closeDisk,
+	coreDevices,
+	diskState,
+	extendDevices,
+	isDiskSpec,
+	isNetSpec,
+	startTailscale,
+} from "./devices-registry.ts";
+export type {
+	DataDiskSpec,
+	DeviceContext,
+	DeviceRegistry,
+	DiskSpec,
+	DiskState,
+	FileDiskSpec,
+	HttpDiskSpec,
+	NetBackendSpec,
+	NetSpec,
+	SkippedDisk,
+	TailscaleSpec as DeviceTailscaleSpec,
+} from "./devices-registry.ts";
+export {
+	HOLD_CLOCK_LAG_MS,
+	SHARED_SNAPSHOT_BYTES,
+	SNAPSHOT_COMMIT_TIMEOUT_MS,
+	SnapshotCommitError,
+	awakeTimeout,
+	copySnapshotMemory,
+	decodeKernelSnapshot,
+	decodeSnapshot,
+	encodeKernelSnapshot,
+	encodeSnapshot,
+	newSnapshotMemory,
+	receivedSnapshot,
+	restoreSnapshotMemory,
+	sentSnapshot,
+	snapshotCpuMismatch,
+	snapshotDeviceMismatch,
+	snapshotDiskMismatch,
+	snapshotTransfer,
+} from "./kernel-snapshot.ts";
+export type {
+	DeviceKind,
+	DeviceSnapshots,
+	KernelSnapshot,
+	SnapshotHoldDecision,
+	SnapshotOptions,
+} from "./kernel-snapshot.ts";
+export {
+	EXIT_PANIC,
+	STACK_DROPPED,
+	WASI_ERRNO,
+	WasiHost,
+	dropStack,
+	never,
+	nowNs,
+	stackDropped,
+	yieldToEventLoop,
+} from "./wasi-host.ts";
+export type { WasiHostOptions, WasiKernelTarget } from "./wasi-host.ts";

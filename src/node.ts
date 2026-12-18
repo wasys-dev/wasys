@@ -251,3 +251,5 @@ export function loadBytes(src: BytesSource, opts: LoadOptions = {}): Promise<Uin
 export function createKernel(opts: CreateKernelOptions = {}): Promise<KernelInstance> {
 	return createKernelOn(nodePlatform, opts);
 }
+
+export { nodeDevices } from "./node/devices.ts";

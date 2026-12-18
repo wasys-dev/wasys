@@ -45,42 +45,34 @@
 // first 64 KiB, so it is part of the identity.
 
 import { F_RO, readDistroHeader, type BlockDevice, type DirectReadSpec, type DiskSnapshotState, type HttpBaseStats, type MaybePromise } from "./block.ts";
+import {
+	DEVICE_SPEC_VERSION,
+	buildDisks,
+	closeDisk,
+	isDiskSpec,
+	type DataDiskSpec,
+	type DeviceContext,
+	type DeviceRegistry,
+	type DiskSpec,
+	type FileDiskSpec,
+	type HttpDiskSpec,
+	type SkippedDisk,
+} from "./devices-registry.ts";
 import { BootError } from "./load.ts";
 
-export const DEVICE_SPEC_VERSION = 1;
-interface SpecCommon { v?: number; optional?: boolean; }
-export interface FileDiskSpec extends SpecCommon { kind: "file"; path: string; readOnly?: boolean; snapshot?: boolean; sha256?: string; }
-export interface HttpDiskSpec extends SpecCommon { kind: "http"; url: string; chunkSize?: number; persist?: string; readOnly?: boolean; prefetch?: number | false; ignoreValidator?: boolean; cacheTurns?: boolean; sha256?: string; }
-export interface DataDiskSpec extends SpecCommon { kind: "data"; template: Uint8Array | "bundled"; mode?: "persistent" | "snapshot"; backend?: "idb" | "opfs"; name?: string; version?: string; snapshotLimit?: number; size?: number; }
-export type DiskSpec = FileDiskSpec | HttpDiskSpec | DataDiskSpec;
-export interface DeviceContext { module: WebAssembly.Module; log: (msg: string) => void; onDiskError: (index: number, error: unknown) => void; index: number; }
-export interface DeviceRegistry { disks: Record<string, (spec: never, ctx: DeviceContext) => Promise<BlockDevice> | BlockDevice>; backends: Record<string, unknown>; }
-export interface SkippedDisk { index: number; kind: string; reason: string; }
-const isPlain = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null && (Object.getPrototypeOf(x) === Object.prototype || Object.getPrototypeOf(x) === null);
-export function isDiskSpec(x: unknown): x is DiskSpec { return isPlain(x) && typeof x.kind === "string" && typeof x.read !== "function"; }
-export async function closeDisk(d: BlockDevice): Promise<void> { try { const c = d as BlockDevice & { close?: () => void; store?: { close?: () => Promise<void> } | null }; if (typeof c.close === "function") c.close(); else await c.store?.close?.(); } catch {} }
-export async function buildDisks(items: ReadonlyArray<BlockDevice | DiskSpec>, registry: DeviceRegistry | undefined, ctx: Omit<DeviceContext, "index">): Promise<{ disks: BlockDevice[]; skipped: SkippedDisk[] }> {
-	const results = await Promise.allSettled(items.map(async (item, index) => {
-		if (!isDiskSpec(item)) return item;
-		const make = registry?.disks[item.kind] as ((s: DiskSpec, c: DeviceContext) => Promise<BlockDevice> | BlockDevice) | undefined;
-		if (item.v !== undefined && item.v !== DEVICE_SPEC_VERSION) throw new BootError("support", `disk kind "${item.kind}": spec version ${item.v}, this SDK reads ${DEVICE_SPEC_VERSION}`);
-		if (!make) throw new BootError("support", `disk kind "${item.kind}" is not available on this platform`);
-		return await make(item, { ...ctx, index });
-	}));
-	const disks: BlockDevice[] = [], skipped: SkippedDisk[] = [];
-	for (let index = 0; index < items.length; index++) {
-		const r = results[index]!;
-		if (r.status === "fulfilled") { disks.push(r.value); continue; }
-		const item = items[index] as DiskSpec, e: unknown = r.reason, reason = (e as Error)?.message ?? String(e);
-		if (!item.optional) {
-			await Promise.all(results.map((o, i) => o.status === "fulfilled" && o.value !== items[i] ? closeDisk(o.value) : undefined));
-			throw e instanceof BootError ? e : new BootError("boot", `disk ${index} (${item.kind}): ${reason}`);
-		}
-		ctx.log(`[host] disk ${index} (${item.kind}) left out: ${reason}`);
-		skipped.push({ index, kind: item.kind, reason });
-	}
-	return { disks, skipped };
-}
+export {
+	DEVICE_SPEC_VERSION,
+	buildDisks,
+	closeDisk,
+	isDiskSpec,
+	type DataDiskSpec,
+	type DeviceContext,
+	type DeviceRegistry,
+	type DiskSpec,
+	type FileDiskSpec,
+	type HttpDiskSpec,
+	type SkippedDisk,
+};
 
 /**
  * distros.json: the index of the distro images that go with a base bundle
