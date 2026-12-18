@@ -110,6 +110,7 @@ The following files in `src/core/` and helpers in `src/node.ts`, `src/web.ts`, a
 - `src/core/worker-devices.ts` (from `js/core/worker-devices.ts`)
 - `src/node/platform.ts`, `src/web/platform.ts` (from `js/node/platform.ts`, `js/web/platform.ts`)
 - `src/node/cpu-entry.ts`, `src/web/web-cpu-entry.ts` (from `js/node/cpu-entry.ts`, `js/web/web-cpu-entry.ts`)
+- `src/core/worker-serve.ts`, `src/node/worker-entry.ts`, `src/web/web-worker-entry.ts` (from `js/core/worker-serve.ts`, `js/node/worker-entry.ts`, `js/web/web-worker-entry.ts`)
 - `src/node/worker.ts` (from `js/node/worker.ts`)
 - `src/node/cpu.ts` (from `js/node/cpu.ts`)
 - `src/web/worker.ts` (from `js/web/worker.ts`)

@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
+// Adapted from pithings/unkernel (MIT) js/core/worker-serve.ts for wasys.
+
+import type { DeviceRegistry } from "./devices-registry.ts";
+import { checkJspi } from "./load.ts";
+import type { Platform } from "./types.ts";
+import type { UsbBackend, UsbDeviceKey } from "./usb.ts";
+import type { CpuBlocker, CpuEndpoint, CpuInit } from "./cpu.ts";
+import type { SamplerHandle, SamplerInit } from "./profile.ts";
+import type {
+	FromWorker,
+	ToWorker,
+	WorkerBootSpec,
+	WorkerExit,
+	WorkerInstanceStats,
+	WorkerPort,
+} from "./worker-protocol.ts";
+
+export interface ServedKernelInstance {
+	write?(data: Uint8Array | string): void;
+	resize?(cols: number, rows: number): void;
+	sync?(timeoutMs?: number): Promise<boolean>;
+	stop?(code?: number, reason?: string): Promise<void> | void;
+	stats?(): WorkerInstanceStats;
+	exited: Promise<WorkerExit>;
+}
+
+export interface ServeKernelPlatform {
+	readFile?: Platform["readFile"];
+	devices?: DeviceRegistry;
+	spawnCpu?: (init: CpuInit, entryUrl?: URL | string) => CpuEndpoint;
+	spawnSampler?: (init: SamplerInit) => SamplerHandle;
+	whyNoCpus?: () => CpuBlocker | undefined;
+	openUsb?: (key: UsbDeviceKey) => Promise<UsbBackend | undefined>;
+	bootKernel?: (spec: WorkerBootSpec, port: WorkerPort) => Promise<ServedKernelInstance>;
+}
+
+export type WorkerMessagePort = WorkerPort;
+
+export function serveKernel(port: WorkerPort, platform: ServeKernelPlatform): void {
+	let instance: ServedKernelInstance | undefined;
+	let booted = false;
+
+	const safeStats = (): WorkerInstanceStats =>
+		instance?.stats ? instance.stats() : { idles: 0, yields: 0, switches: 0 };
+
+	void checkJspi()
+		.then((r) => port.post({ t: "ready", jspi: r.ok }))
+		.catch(() => port.post({ t: "ready", jspi: false }));
+
+	const handleMessage = async (msg: ToWorker): Promise<void> => {
+		switch (msg.t) {
+			case "boot": {
+				if (booted) {
+					port.post({ t: "boot-error", stage: "boot", message: "worker kernel already booted" });
+					return;
+				}
+				booted = true;
+				try {
+					if (!platform.bootKernel) {
+						port.post({
+							t: "boot-error",
+							stage: "boot",
+							message: "no bootKernel factory configured for serveKernel",
+						});
+						return;
+					}
+					instance = await platform.bootKernel(msg.spec, port);
+					port.post({
+						t: "started",
+						cmdline: msg.spec.cmdline ?? "",
+						memoryMiB: msg.spec.memoryMiB,
+						memory64: Boolean(msg.spec.memory64),
+						stats: safeStats(),
+						disks: [],
+						skipped: [],
+					});
+					void instance.exited.then(
+						(result) => {
+							port.post({ t: "exit", result, stats: safeStats(), disks: [] });
+						},
+						(err: unknown) => {
+							port.post({
+								t: "exit",
+								result: {
+									code: 1,
+									reason: err instanceof Error ? err.message : String(err),
+									kind: "error",
+									error: err,
+								},
+								stats: safeStats(),
+								disks: [],
+							});
+						},
+					);
+				} catch (err: unknown) {
+					port.post({
+						t: "boot-error",
+						stage: "boot",
+						message: err instanceof Error ? err.message : String(err),
+					});
+				}
+				return;
+			}
+			case "input":
+				instance?.write?.(msg.data);
+				return;
+			case "resize":
+				instance?.resize?.(msg.cols, msg.rows);
+				return;
+			case "sync": {
+				const ok = instance?.sync ? await instance.sync(msg.timeout) : true;
+				port.post({ t: "synced", id: msg.id, ok });
+				return;
+			}
+			case "stop":
+				await instance?.stop?.(msg.code, msg.reason);
+				return;
+			case "abort":
+				await instance?.stop?.(1, "aborted");
+				return;
+			case "profile":
+				port.post({ t: "profile-result", id: msg.id });
+				return;
+			default:
+				return;
+		}
+	};
+
+	port.listen((msg) => {
+		void handleMessage(msg);
+	});
+}

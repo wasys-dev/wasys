@@ -1002,3 +1002,5 @@ export {
 	SoundInBridge,
 	sharedNow,
 } from "./worker-devices.ts";
+export { serveKernel } from "./worker-serve.ts";
+export type { ServeKernelPlatform, ServedKernelInstance, WorkerMessagePort } from "./worker-serve.ts";
