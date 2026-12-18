@@ -1052,3 +1052,9 @@ export type { DisplayHostOptions, DisplayStats } from "./virtio-display.ts";
 export type { VsockHostOptions } from "./vsock-protocol.ts";
 export type { FetchInit } from "./worker-protocol.ts";
 export { createTailscaleClient } from "./tailscale-load.ts";
+export * from "@wasys-dev/core";
+export {
+	WASYS_BACKEND_CAPABILITIES,
+	createKernelWithBackend,
+	ensureWasysBackendRegistered,
+} from "./backend.ts";

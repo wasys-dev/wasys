@@ -4,6 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { createNodeAssetResolver } from "@wasys-dev/core/node";
+
+import { createKernelWithBackend, ensureWasysBackendRegistered } from "./core/backend.ts";
 import { createKernelOn, type KernelInstance } from "./core/kernel.ts";
 import { decodeKwsparse, gunzipIfNeeded } from "./core/kwsparse.ts";
 import { loadBytes as coreLoadBytes, loadKernelModule as coreLoadKernelModule } from "./core/load.ts";
@@ -247,8 +250,16 @@ export function loadBytes(src: BytesSource, opts: LoadOptions = {}): Promise<Uin
 	return coreLoadBytes(src, { readFile: defaultNodePlatform.readFile, ...opts });
 }
 
+ensureWasysBackendRegistered(createKernelOn, defaultNodePlatform);
+
 export function createKernel(opts: CreateKernelOptions = {}): Promise<KernelInstance> {
-	return createKernelOn(defaultNodePlatform, opts);
+	const readFn = defaultNodePlatform.readFile;
+	return createKernelWithBackend(defaultNodePlatform, opts, createKernelOn, (assetOpts) =>
+		createNodeAssetResolver({
+			readFile: readFn ? async (src) => readFn(src) : undefined,
+			...assetOpts,
+		}),
+	);
 }
 
 export { nodeDevices } from "./node/devices.ts";

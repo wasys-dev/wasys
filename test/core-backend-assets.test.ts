@@ -1,0 +1,100 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+	getBackend,
+	registerBackend,
+	unregisterBackend,
+} from "../src/core-entry.ts";
+import { createKernel as createUnkernelNode } from "../src/unkernel-node.ts";
+import { createKernel } from "../src/node.ts";
+import { buildKernelOptionsFromCli, parseCliArgs } from "../src/cli.ts";
+
+// Minimal valid Wasm module: (module)
+const MINIMAL_WASM = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+
+test("wasys registers 'wasys' backend in @wasys-dev/core and routes createKernel", async () => {
+	const adapter = getBackend("wasys");
+	assert.ok(adapter, "wasys backend should auto-register on import");
+	assert.ok(adapter.capabilities?.arches.includes("x86_64"));
+	assert.ok(adapter.capabilities?.arches.includes("arm64"));
+	assert.ok(adapter.capabilities?.arches.includes("riscv64"));
+
+	// On-demand asset resolution compiles MINIMAL_WASM into kernel WebAssembly.Module
+	const vm = await createKernel({
+		assets: {
+			assets: {
+				"wasys-kernel": MINIMAL_WASM,
+			},
+		},
+	});
+	assert.ok(vm.cmdline !== undefined);
+
+	// Unkernel subpath exports the same pure-MIT backend-routed API
+	const vmCompat = await createUnkernelNode({
+		assets: {
+			assets: {
+				"wasys-kernel": MINIMAL_WASM,
+			},
+		},
+	});
+	assert.ok(vmCompat.cmdline !== undefined);
+});
+
+test("createKernel({ backend: 'unkernel' }) and WASYS_BACKEND=unkernel delegate to registered backend", async () => {
+	const calls: unknown[] = [];
+	registerBackend({
+		name: "unkernel",
+		capabilities: { arches: ["arm64"], aot: false },
+		async createKernel(_platform, opts) {
+			calls.push(opts);
+			return { delegated: true, opts };
+		},
+	});
+
+	try {
+		const res1 = (await createKernel({ backend: "unkernel", memoryMiB: 512 })) as unknown as {
+			delegated: boolean;
+			opts: { memoryMiB?: number };
+		};
+		assert.equal(res1.delegated, true);
+		assert.equal(res1.opts.memoryMiB, 512);
+
+		const prev = process.env.WASYS_BACKEND;
+		process.env.WASYS_BACKEND = "unkernel";
+		try {
+			const res2 = (await createKernel({ memoryMiB: 1024 })) as unknown as {
+				delegated: boolean;
+				opts: { memoryMiB?: number };
+			};
+			assert.equal(res2.delegated, true);
+			assert.equal(res2.opts.memoryMiB, 1024);
+		} finally {
+			if (prev === undefined) delete process.env.WASYS_BACKEND;
+			else process.env.WASYS_BACKEND = prev;
+		}
+		assert.equal(calls.length, 2);
+	} finally {
+		unregisterBackend("unkernel");
+	}
+});
+
+test("CLI --backend, --asset-base-url, and --offline parse and wire into kernel options", () => {
+	const parsed = parseCliArgs([
+		"--backend",
+		"unkernel",
+		"--asset-base-url=https://mirror.example.org/wasys/",
+		"--offline",
+		"--",
+		"uname",
+		"-a",
+	]);
+	assert.equal(parsed.backend, "unkernel");
+	assert.equal(parsed.assetBaseUrl, "https://mirror.example.org/wasys/");
+	assert.equal(parsed.offline, true);
+
+	const built = buildKernelOptionsFromCli(parsed);
+	assert.equal(built.backend, "unkernel");
+	assert.equal(built.assets?.baseUrl, "https://mirror.example.org/wasys/");
+	assert.equal(built.assets?.offline, true);
+});

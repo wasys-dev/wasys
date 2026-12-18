@@ -11,6 +11,9 @@
   "bin": {
     "wasys": "./dist/cli.js"
   },
+  "workspaces": [
+    "packages/*"
+  ],
   "sideEffects": false,
   "exports": {
     ".": {
@@ -31,6 +34,24 @@
       "types": "./dist/web.d.ts",
       "default": "./dist/web.js"
     },
+    "./core": {
+      "types": "./dist/core-entry.d.ts",
+      "default": "./dist/core-entry.js"
+    },
+    "./core/node": {
+      "types": "./dist/core-node-entry.d.ts",
+      "default": "./dist/core-node-entry.js"
+    },
+    "./unkernel": {
+      "node": {
+        "types": "./dist/unkernel-node.d.ts",
+        "default": "./dist/unkernel-node.js"
+      },
+      "default": {
+        "types": "./dist/unkernel-web.d.ts",
+        "default": "./dist/unkernel-web.js"
+      }
+    },
     "./package.json": "./package.json"
   },
   "types": "./dist/node.d.ts",
@@ -44,9 +65,12 @@
     "node": ">=22"
   },
   "scripts": {
-    "build": "tsc",
-    "typecheck": "tsc --noEmit",
-    "test": "node --test test/*.test.ts"
+    "build": "npm --prefix packages/core run build && tsc",
+    "typecheck": "npm --prefix packages/core run typecheck && tsc --noEmit",
+    "test": "npm --prefix packages/core test && node --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@wasys-dev/core": "^0.1.0"
   },
   "peerDependencies": {
     "@wasys-dev/kernel": "*",

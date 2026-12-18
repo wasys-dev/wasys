@@ -1,4 +1,5 @@
 import { MemoryOverlayStore, type OverlayStore } from "./core/disk.ts";
+import { createKernelWithBackend, ensureWasysBackendRegistered } from "./core/backend.ts";
 import { createKernelOn, type KernelInstance } from "./core/kernel.ts";
 import { loadBytes as coreLoadBytes, loadKernelModule as coreLoadKernelModule } from "./core/load.ts";
 import type { WorkerKernelTransport, WorkerRpcMessage, WorkerRpcRequest } from "./core/worker-kernel.ts";
@@ -241,8 +242,10 @@ export function createWebWorkerTransport(worker: WebWorkerLike): WorkerKernelTra
 	};
 }
 
+ensureWasysBackendRegistered(createKernelOn, defaultWebPlatform);
+
 export function createKernel(opts: CreateKernelOptions = {}): Promise<KernelInstance> {
-	return createKernelOn(defaultWebPlatform, opts);
+	return createKernelWithBackend(defaultWebPlatform, opts, createKernelOn);
 }
 
 export { webDevices } from "./web/devices.ts";

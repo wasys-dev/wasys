@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: MIT
+// Node.js helpers for @wasys-dev/core: disk cache, local file reading, and optional GPL asset package probing.
+
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import {
+	AssetResolver,
+	type AssetDescriptor,
+	type AssetResolverOptions,
+} from "./assets.ts";
+import { getGlobalAssetConfig } from "./registry.ts";
+
+export * from "./index.ts";
+
+export function defaultAssetCacheDir(): string {
+	const envDir = process.env.WASYS_CACHE_DIR?.trim();
+	if (envDir) return envDir;
+	const globalDir = getGlobalAssetConfig().cacheDir;
+	if (globalDir) return globalDir;
+	if (process.platform === "win32" && process.env.LOCALAPPDATA) {
+		return path.join(process.env.LOCALAPPDATA, "wasys", "assets");
+	}
+	const xdg = process.env.XDG_CACHE_HOME?.trim();
+	if (xdg) return path.join(xdg, "wasys", "assets");
+	return path.join(os.homedir(), ".cache", "wasys", "assets");
+}
+
+function cacheFilenameForKey(cacheKey: string, descriptor?: AssetDescriptor): string {
+	const digest = createHash("sha256").update(cacheKey).digest("hex").slice(0, 24);
+	const ext = descriptor ? path.extname(descriptor.filename) || ".bin" : ".bin";
+	return `${digest}${ext}`;
+}
+
+export async function nodeReadLocalFile(src: URL | string): Promise<Uint8Array | undefined> {
+	const target = src instanceof URL ? (src.protocol === "file:" ? fileURLToPath(src) : null) : src;
+	if (!target) return undefined;
+	if (target.startsWith("http://") || target.startsWith("https://")) return undefined;
+	const filePath = target.startsWith("file://") ? fileURLToPath(target) : target;
+	if (!fs.existsSync(filePath)) return undefined;
+	return new Uint8Array(await fsp.readFile(filePath));
+}
+
+export async function probeNodeOptionalAssetPackage(descriptor: AssetDescriptor): Promise<URL | undefined> {
+	const candidates = [`${descriptor.packageName}/${descriptor.packageSubpath}`];
+	if (descriptor.kind === "wasys-kernel") {
+		candidates.push("@wasys-dev/kernel/vmlinux.wasm");
+	} else if (descriptor.kind === "unkernel-kernel") {
+		candidates.push("unkernel/unkernel.wasm");
+	}
+	for (const spec of candidates) {
+		try {
+			const resolved = import.meta.resolve(spec);
+			if (resolved) {
+				const asPath = resolved.startsWith("file://") ? fileURLToPath(resolved) : resolved;
+				if (fs.existsSync(asPath)) {
+					return new URL(resolved);
+				}
+			}
+		} catch {
+			// Optional package not installed; fall through to cache/remote.
+		}
+	}
+	return undefined;
+}
+
+export interface NodeAssetResolverOptions extends AssetResolverOptions {
+	cacheDir?: string;
+	disableDiskCache?: boolean;
+}
+
+export function createNodeAssetResolver(opts: NodeAssetResolverOptions = {}): AssetResolver {
+	const cacheDir = opts.cacheDir ?? defaultAssetCacheDir();
+	const useDiskCache = opts.disableDiskCache !== true;
+
+	return new AssetResolver({
+		...opts,
+		readFile: opts.readFile ?? nodeReadLocalFile,
+		resolveLocalPackage: opts.resolveLocalPackage ?? probeNodeOptionalAssetPackage,
+		readCache:
+			opts.readCache ??
+			(useDiskCache
+				? async (cacheKey: string) => {
+						const file = path.join(cacheDir, cacheFilenameForKey(cacheKey));
+						if (!fs.existsSync(file)) return undefined;
+						return new Uint8Array(await fsp.readFile(file));
+					}
+				: undefined),
+		writeCache:
+			opts.writeCache ??
+			(useDiskCache
+				? async (cacheKey: string, bytes: Uint8Array) => {
+						await fsp.mkdir(cacheDir, { recursive: true });
+						const file = path.join(cacheDir, cacheFilenameForKey(cacheKey));
+						await fsp.writeFile(file, bytes);
+					}
+				: undefined),
+	});
+}

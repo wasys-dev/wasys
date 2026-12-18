@@ -4,6 +4,7 @@
  * `@wasys-dev/code-arena`, and `@wasys-dev/web-devices`).
  */
 
+import type { AssetResolverOptions, BackendName } from "@wasys-dev/core";
 import type { DistroArch } from "./binary.ts";
 import type { BluetoothOption } from "./bluetooth.ts";
 import type { CameraOption } from "./camera.ts";
@@ -378,6 +379,10 @@ export interface CreateKernelOptions {
 	onWorkerMessage?: (provider: string, message: unknown) => void;
 	/** `wasys` extension: `@wasys-dev/web-devices` options. */
 	webDevices?: boolean | WebDevicesOption;
+	/** `wasys` extension: select execution backend (`"wasys"` default, or `"unkernel"`). */
+	backend?: BackendName;
+	/** `wasys` extension: on-demand GPL asset resolution (self-hosted `baseUrl`, overrides, offline mode). */
+	assets?: AssetResolverOptions;
 }
 
 export interface KernelConfig extends Omit<CreateKernelOptions, "initrd"> {

@@ -8,6 +8,7 @@ import * as nodeModule from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import type { BackendName } from "@wasys-dev/core";
 import type { BinaryArch, GuestArch } from "./core/binary.ts";
 import type { BluetoothOption } from "./core/bluetooth.ts";
 import type { CameraOption } from "./core/camera.ts";
@@ -20,6 +21,9 @@ import type { UsbOption } from "./core/usb.ts";
 nodeModule.enableCompileCache?.();
 
 export interface CliOptions {
+	backend?: BackendName;
+	assetBaseUrl?: string;
+	offline?: boolean;
 	distro?: string;
 	arch?: GuestArch;
 	kernel?: string;
@@ -90,6 +94,9 @@ Usage:
   wasys [options] [--] [command...]
 
 Options:
+  --backend <wasys|unkernel>    Execution backend (default: wasys)
+  --asset-base-url <url>        Base URL for on-demand GPL kernel/renderer assets
+  --offline                     Disable remote asset downloads
   --distro <name>               Distro name (alpine, debian, ubuntu, arch)
   --arch <arch>                 Guest arch (x86_64, arm64, riscv64, wasm32, wasm64)
   --kernel <path|url>           Path or URL to vmlinux.wasm
@@ -208,6 +215,26 @@ export function parseCliArgs(argv: string[]): CliOptions {
 		}
 		if (arg === "--no-jit") {
 			opts.noJit = true;
+			continue;
+		}
+		if (arg === "--offline") {
+			opts.offline = true;
+			continue;
+		}
+		if (arg === "--backend") {
+			opts.backend = argv[++i] as BackendName;
+			continue;
+		}
+		if (arg.startsWith("--backend=")) {
+			opts.backend = arg.slice("--backend=".length) as BackendName;
+			continue;
+		}
+		if (arg === "--asset-base-url") {
+			opts.assetBaseUrl = argv[++i];
+			continue;
+		}
+		if (arg.startsWith("--asset-base-url=")) {
+			opts.assetBaseUrl = arg.slice("--asset-base-url=".length);
 			continue;
 		}
 		if (arg === "--no-vsock") {
@@ -502,6 +529,14 @@ export function buildKernelOptionsFromCli(
 	}
 
 	return {
+		backend: opts.backend,
+		assets:
+			opts.assetBaseUrl || opts.offline
+				? {
+						...(opts.assetBaseUrl ? { baseUrl: opts.assetBaseUrl } : {}),
+						...(opts.offline ? { offline: true } : {}),
+					}
+				: undefined,
 		distro: extras.distro,
 		kernel: opts.kernel,
 		initrd: opts.initrd,
