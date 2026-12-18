@@ -8,7 +8,7 @@ import { pullOciImage } from "./oci.ts";
 import type { Fs as PosixFs } from "./posix-fs.ts";
 import { Profiler, type ProfileOptions, type ProfileReport } from "@wasys-dev/unkernel/core/internals";
 import { bootWithRuntime, type AttachedRuntimeHandle } from "./runtime-adapter.ts";
-import { attachOn, type AttachOptions, type Pty as TtyPty, type TtySessionSnapshot } from "./tty.ts";
+import { attachOn, type AttachOptions, type Pty as TtyPty, type TtySessionSnapshot } from "@wasys-dev/unkernel/core/internals";
 import type { Vsock } from "./vsock-protocol.ts";
 import { VsockHost, execSubprocess, spawnPty } from "./vsock.ts";
 import type {

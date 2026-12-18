@@ -12,7 +12,7 @@ import type { SerialSnapshot } from "@wasys-dev/unkernel/core/internals";
 import type { BluetoothSnapshot } from "@wasys-dev/unkernel/core/internals";
 import type { UsbSnapshot } from "@wasys-dev/unkernel/core/internals";
 import type { SoundSnapshot } from "@wasys-dev/unkernel/core/internals";
-import type { TtySessionSnapshot } from "./tty.ts";
+import type { TtySessionSnapshot } from "@wasys-dev/unkernel/core/internals";
 import type { VirtioTransportSnapshot } from "@wasys-dev/unkernel/core/internals";
 import type { VsockSnapshot } from "./vsock-protocol.ts";
 import { MAX_CPUS } from "./cpu.ts";

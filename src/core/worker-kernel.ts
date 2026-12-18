@@ -8,7 +8,7 @@ import { HostFsBridge, type HostFsRequest, type HostFsResponse } from "./host-fs
 import { codeArenaStatsToJitStats, probeJitCapabilities, type KernelJitHandle, type ProbedJitCapabilities } from "./jit-host.ts";
 import type { ProfileOptions, ProfileReport } from "@wasys-dev/unkernel/core/internals";
 import { createSnapshot, restoreSnapshot, type VmSnapshot } from "./snapshot.ts";
-import type { AttachOptions, Pty as TtyPty, TtySessionSnapshot } from "./tty.ts";
+import type { AttachOptions, Pty as TtyPty, TtySessionSnapshot } from "@wasys-dev/unkernel/core/internals";
 import type { VsockStats } from "./vsock.ts";
 import type {
 	CreateKernelOptions,

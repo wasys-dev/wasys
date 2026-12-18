@@ -20,7 +20,7 @@ import type { ProfileOptions, ProfileReport } from "@wasys-dev/unkernel/core/int
 import type { KernelRuntimeModule } from "./runtime-adapter.ts";
 import type { SerialOption } from "@wasys-dev/unkernel/core/internals";
 import type { TailscaleEvent } from "@wasys-dev/unkernel/tailscale";
-import type { AttachOptions, Pty as TtyPty, TtySessionSnapshot } from "./tty.ts";
+import type { AttachOptions, Pty as TtyPty, TtySessionSnapshot } from "@wasys-dev/unkernel/core/internals";
 import type { UsbOption } from "@wasys-dev/unkernel/core/internals";
 import type { VaOption } from "@wasys-dev/unkernel/core/internals";
 

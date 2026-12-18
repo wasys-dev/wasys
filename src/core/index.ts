@@ -775,7 +775,7 @@ export {
 	ttySessions,
 	ttyStartFailure,
 	watchDefaultUser,
-} from "./tty.ts";
+} from "@wasys-dev/unkernel/core/internals";
 export type {
 	AttachOptions,
 	ConnectOptions,
@@ -788,7 +788,7 @@ export type {
 	PtyOptions,
 	Subprocess as StreamSubprocess,
 	TtySessionSnapshot,
-} from "./tty.ts";
+} from "@wasys-dev/unkernel/core/internals";
 export { P9FrameAssembler, P9_PORT, serve9p } from "@wasys-dev/unkernel/core/internals";
 export type { ExportOptions, P9Export, P9ExportSnapshot, P9FidSnapshot, P9Server } from "@wasys-dev/unkernel/core/internals";
 export {
