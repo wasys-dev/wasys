@@ -8,7 +8,7 @@ import { OpfsDisk, type OpfsDiskStats } from "@wasys-dev/unkernel/core/internals
 import { BootError } from "./load.ts";
 import { NetStack, type NetBackend, type NetTunnel } from "./net.ts";
 import type { ControlState } from "@wasys-dev/unkernel/tailscale";
-import type { TailscaleClient, TailscaleEvent } from "./tailscale/client.ts";
+import type { TailscaleClient, TailscaleEvent } from "@wasys-dev/unkernel/tailscale";
 import { fetchRoutes } from "@wasys-dev/unkernel/core/internals";
 import { wispBackend } from "./net-wisp.ts";
 
@@ -261,13 +261,13 @@ export function buildNet(
 
 /** The node of a `net.tailscale` spec, its module imported now by `load`, started, with its events going to `onEvent`. */
 export async function startTailscale(
-	load: (() => Promise<typeof import("./tailscale/client.ts")>) | undefined,
+	load: (() => Promise<typeof import("@wasys-dev/unkernel/tailscale")>) | undefined,
 	spec: TailscaleSpec,
 	onEvent: ((e: TailscaleEvent) => void) | undefined,
 	log: (msg: string) => void,
 ): Promise<TailscaleClient> {
 	if (!load) throw new BootError("support", "net.tailscale: this platform cannot load the Tailscale client");
-	let mod: typeof import("./tailscale/client.ts");
+	let mod: typeof import("@wasys-dev/unkernel/tailscale");
 	try {
 		mod = await load();
 	} catch (e) {

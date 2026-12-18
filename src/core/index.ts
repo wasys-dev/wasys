@@ -858,7 +858,7 @@ export {
 	TailscaleClient,
 	defaultDerpURL,
 	tailscaleFromSpec,
-} from "./tailscale/client.ts";
+} from "@wasys-dev/unkernel/tailscale";
 export type {
 	ControlState,
 	ControlStatus,
@@ -875,14 +875,14 @@ export type {
 	TailscaleState,
 	TailscaleStats,
 	TailscaleStatus,
-} from "./tailscale/client.ts";
+} from "@wasys-dev/unkernel/tailscale";
 export { loadTailscale } from "@wasys-dev/unkernel/core/internals";
 export { WgDevice, parseCidr } from "@wasys-dev/unkernel/tailscale";
 export { PacketFilter, parseIp4, parseRange4 } from "@wasys-dev/unkernel/tailscale";
 export { HpackDecoder, HpackEncoder, HpackError } from "@wasys-dev/unkernel/tailscale";
 export { randomBytes, x25519Public } from "@wasys-dev/unkernel/tailscale";
-export { WASI_EXEC_PORT, serveWasiProgramsWith, wasiSharedChannelAvailable } from "./wasi-exec.ts";
-export type { WasiExecOptions, WasiExecServer, WasiExecSpawn, WasiExecStats } from "./wasi-exec.ts";
+export { WASI_EXEC_PORT, serveWasiProgramsWith, wasiSharedChannelAvailable } from "@wasys-dev/unkernel/core/internals";
+export type { WasiExecOptions, WasiExecServer, WasiExecSpawn, WasiExecStats } from "@wasys-dev/unkernel/core/internals";
 export {
 	DistroDisk,
 	distroSpecOf,

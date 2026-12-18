@@ -19,7 +19,7 @@ import type { Fs as PosixFs } from "./posix-fs.ts";
 import type { ProfileOptions, ProfileReport } from "@wasys-dev/unkernel/core/internals";
 import type { KernelRuntimeModule } from "./runtime-adapter.ts";
 import type { SerialOption } from "@wasys-dev/unkernel/core/internals";
-import type { TailscaleEvent } from "./tailscale/client.ts";
+import type { TailscaleEvent } from "@wasys-dev/unkernel/tailscale";
 import type { AttachOptions, Pty as TtyPty, TtySessionSnapshot } from "./tty.ts";
 import type { UsbOption } from "@wasys-dev/unkernel/core/internals";
 import type { VaOption } from "@wasys-dev/unkernel/core/internals";
@@ -181,7 +181,7 @@ export type NetSpec =
 			kind: "net";
 			backend: { kind: "direct" } | { kind: "wisp"; servers: string[] };
 			mtu?: number;
-			tailscale?: import("./tailscale/client.ts").TailscaleSpec;
+			tailscale?: import("@wasys-dev/unkernel/tailscale").TailscaleSpec;
 	  }
 	| { kind: "wisp"; servers: string[] };
 
