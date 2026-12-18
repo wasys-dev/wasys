@@ -27,7 +27,7 @@
 // guest when it changes (KernelInstance.updateDisplaySize(): a hotplug);
 // kwfb takes it at the next first open.
 
-import { getSimd } from "./simd.ts";
+import { getSimd } from "@wasys-dev/unkernel/core/internals";
 
 /** DRM fourcc of XRGB8888 ("XR24"): 32-bit pixels, little endian B, G, R, X. */
 export const FOURCC_XRGB8888 = 0x34325258;

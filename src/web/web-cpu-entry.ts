@@ -3,7 +3,7 @@
 // Adapted from pithings/unkernel (MIT) js/web/web-cpu-entry.ts for wasys.
 
 import { runCpu, type CpuInit, type CpuMessage } from "../core/cpu.ts";
-import { errorText } from "../core/output.ts";
+import { errorText } from "@wasys-dev/unkernel/core/internals";
 
 export interface WebCpuEntryScope {
 	postMessage(msg: CpuMessage, transfer?: ArrayBuffer[]): void;

@@ -12,12 +12,12 @@ export {
 	openDisk,
 	tailscaleArgs,
 } from "../node.ts";
-export { cliCamera } from "./camera.ts";
-export { cliSound, cliSoundIn } from "./sound.ts";
-export { FakeSerialBackend } from "../core/serial.ts";
-export { FakeUsbBackend } from "../core/usb-fake.ts";
-export { VirtualLeController } from "../core/bluetooth-le.ts";
-export { FakeGattCentral, fakeDemoPeripheral } from "../core/bluetooth-gatt.ts";
+export { cliCamera } from "@wasys-dev/unkernel/node/internals";
+export { cliSound, cliSoundIn } from "@wasys-dev/unkernel/node/internals";
+export { FakeSerialBackend } from "@wasys-dev/unkernel/core/internals";
+export { FakeUsbBackend } from "@wasys-dev/unkernel/core/internals";
+export { VirtualLeController } from "@wasys-dev/unkernel/core/internals";
+export { FakeGattCentral, fakeDemoPeripheral } from "@wasys-dev/unkernel/core/internals";
 export { detectBinaryArch } from "../core/binary.ts";
 export {
 	JIT_CAP,
@@ -28,4 +28,4 @@ export {
 } from "../core/jit-host.ts";
 export { checkWorkerOptions, createWorkerHost } from "../core/worker-host.ts";
 export { encodeKernelSnapshot, decodeKernelSnapshot } from "../core/kernel-snapshot.ts";
-export { formatProfile } from "../core/profile.ts";
+export { formatProfile } from "@wasys-dev/unkernel/core/internals";

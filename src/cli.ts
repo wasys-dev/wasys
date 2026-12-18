@@ -10,13 +10,13 @@ import { fileURLToPath } from "node:url";
 
 import type { BackendName } from "@wasys-dev/core";
 import type { BinaryArch, GuestArch } from "./core/binary.ts";
-import type { BluetoothOption } from "./core/bluetooth.ts";
-import type { CameraOption } from "./core/camera.ts";
+import type { BluetoothOption } from "@wasys-dev/unkernel/core/internals";
+import type { CameraOption } from "@wasys-dev/unkernel/core/internals";
 import type { KernelSnapshot } from "./core/kernel-snapshot.ts";
-import type { SerialOption } from "./core/serial.ts";
-import type { ControlState } from "./core/tailscale/control.ts";
+import type { SerialOption } from "@wasys-dev/unkernel/core/internals";
+import type { ControlState } from "@wasys-dev/unkernel/tailscale";
 import type { BlockDevice, CreateKernelOptions, DiskSpec, DistroSource, HostFs, NetSpec, SoundOption } from "./core/types.ts";
-import type { UsbOption } from "./core/usb.ts";
+import type { UsbOption } from "@wasys-dev/unkernel/core/internals";
 
 nodeModule.enableCompileCache?.();
 

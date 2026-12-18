@@ -5,10 +5,10 @@ export { BootError, bundledBoot, checkJspi, checkSupport, download, loadBytes, l
 export { MemFs, MountManager, adaptPosixFsToHostFs, isPosixFs } from "./fs.ts";
 export { FS_DEFAULT_OWNER, FsError } from "./posix-fs.ts";
 export type { Fs, FsAttr, FsDirEntry, FsFile, FsFileType, FsOpenFlags, FsSetAttr, FsStatFs, MaybePromise } from "./posix-fs.ts";
-export { MemoryFs } from "./memfs.ts";
-export type { FsTree, FsTreeFile, MemoryFsChange } from "./memfs.ts";
-export { SIMD_SCRATCH_BYTES, getSimd, simdWasm } from "./simd.ts";
-export { isZeroBytes } from "./zero-scan.ts";
+export { MemoryFs } from "@wasys-dev/unkernel/core/internals";
+export type { FsTree, FsTreeFile, MemoryFsChange } from "@wasys-dev/unkernel/core/internals";
+export { SIMD_SCRATCH_BYTES, getSimd, simdWasm } from "@wasys-dev/unkernel/core/internals";
+export { isZeroBytes } from "@wasys-dev/unkernel/core/internals";
 export {
 	KWSPARSE_MAGIC,
 	decodeKwsparse,
@@ -18,12 +18,12 @@ export {
 	isZeroBlock,
 	kwsparseHeader,
 	readKwsparse,
-} from "./kwsparse.ts";
-export type { KwsparseImage } from "./kwsparse.ts";
-export { ANSI, ConsoleRouter, IMPORTANT, KSTAMP } from "./console.ts";
-export type { ConsoleRouterOptions, KernelLineInfo } from "./console.ts";
-export { HTTP_MAX_HEADER_BYTES, fetchOver } from "./http.ts";
-export type { ByteDuplex, GuestConnect } from "./http.ts";
+} from "@wasys-dev/unkernel/core/internals";
+export type { KwsparseImage } from "@wasys-dev/unkernel/core/internals";
+export { ANSI, ConsoleRouter, IMPORTANT, KSTAMP } from "@wasys-dev/unkernel/core/internals";
+export type { ConsoleRouterOptions, KernelLineInfo } from "@wasys-dev/unkernel/core/internals";
+export { HTTP_MAX_HEADER_BYTES, fetchOver } from "@wasys-dev/unkernel/core/internals";
+export type { ByteDuplex, GuestConnect } from "@wasys-dev/unkernel/core/internals";
 export {
 	ABS_MAX,
 	ABS_X,
@@ -56,9 +56,9 @@ export {
 	wavHeader,
 } from "./sound-pcm.ts";
 export type { SoundEvent, SoundFormat } from "./sound-pcm.ts";
-export { SoundRingReader, SoundRingWriter, createSoundRing } from "./sound-ring.ts";
-export type { SoundRingRecord } from "./sound-ring.ts";
-export { CAPTURE_MAX_S, CAPTURE_TARGET_S, SoundInQueue, SoundInRingReader, SoundInRingWriter, createSoundInRing } from "./sound-in-ring.ts";
+export { SoundRingReader, SoundRingWriter, createSoundRing } from "@wasys-dev/unkernel/core/internals";
+export type { SoundRingRecord } from "@wasys-dev/unkernel/core/internals";
+export { CAPTURE_MAX_S, CAPTURE_TARGET_S, SoundInQueue, SoundInRingReader, SoundInRingWriter, createSoundInRing } from "@wasys-dev/unkernel/core/internals";
 export {
 	CAMERA_CODECS,
 	CAMERA_FOURCC_H264,
@@ -75,8 +75,8 @@ export {
 	rgbaToYuyv,
 	testPattern,
 	yuv420To,
-} from "./camera-pixels.ts";
-export type { CameraCodec, CameraPixelFormat, CameraStreamFormat, PlaneLayout } from "./camera-pixels.ts";
+} from "@wasys-dev/unkernel/core/internals";
+export type { CameraCodec, CameraPixelFormat, CameraStreamFormat, PlaneLayout } from "@wasys-dev/unkernel/core/internals";
 export {
 	CHUNK_CLOCK,
 	CHUNK_QUEUE_BYTES,
@@ -86,8 +86,8 @@ export {
 	ChunkRingReader,
 	ChunkRingWriter,
 	createChunkRing,
-} from "./camera-chunks.ts";
-export type { ChunkCounts, ChunkRead } from "./camera-chunks.ts";
+} from "@wasys-dev/unkernel/core/internals";
+export type { ChunkCounts, ChunkRead } from "@wasys-dev/unkernel/core/internals";
 export {
 	H264Pattern,
 	H264_PROFILES,
@@ -98,9 +98,9 @@ export {
 	nalUnits,
 	parameterSets,
 	withParameterSets,
-} from "./camera-h264.ts";
-export type { H264PatternOptions, H264Profile } from "./camera-h264.ts";
-export { fold, sum16 } from "./net-checksum.ts";
+} from "@wasys-dev/unkernel/core/internals";
+export type { H264PatternOptions, H264Profile } from "@wasys-dev/unkernel/core/internals";
+export { fold, sum16 } from "@wasys-dev/unkernel/core/internals";
 export {
 	PtyError,
 	TTY_DETACH_TIMEOUT,
@@ -136,7 +136,7 @@ export {
 	formatAddress,
 	parseAddress,
 	shortUuid,
-} from "./bluetooth-gatt.ts";
+} from "@wasys-dev/unkernel/core/internals";
 export type {
 	FakeCharacteristic,
 	FakeDescriptor,
@@ -151,7 +151,7 @@ export type {
 	GattErrorKind,
 	GattPath,
 	GattServiceInfo,
-} from "./bluetooth-gatt.ts";
+} from "@wasys-dev/unkernel/core/internals";
 export {
 	BT_RX_WINDOW,
 	BT_TX_WINDOW,
@@ -161,7 +161,7 @@ export {
 	H4StreamController,
 	IRQ_BT,
 	h4Length,
-} from "./bluetooth.ts";
+} from "@wasys-dev/unkernel/core/internals";
 export type {
 	Bluetooth,
 	BluetoothBus,
@@ -175,10 +175,10 @@ export type {
 	BluetoothStats,
 	ByteStream,
 	H4StreamControllerOptions,
-} from "./bluetooth.ts";
-export { ATT_MTU, SCAN_REPEAT_MS, VirtualLeController, advertisingData, randomControllerAddress } from "./bluetooth-le.ts";
-export type { VirtualLeActivity, VirtualLeOptions, VirtualLeStats } from "./bluetooth-le.ts";
-export { FakeSerialBackend, IRQ_SERIAL, SERIAL_MAX_PORTS, SerialDevice, SerialHost, decodeSerialConfig, encodeSerialConfig } from "./serial.ts";
+} from "@wasys-dev/unkernel/core/internals";
+export { ATT_MTU, SCAN_REPEAT_MS, VirtualLeController, advertisingData, randomControllerAddress } from "@wasys-dev/unkernel/core/internals";
+export type { VirtualLeActivity, VirtualLeOptions, VirtualLeStats } from "@wasys-dev/unkernel/core/internals";
+export { FakeSerialBackend, IRQ_SERIAL, SERIAL_MAX_PORTS, SerialDevice, SerialHost, decodeSerialConfig, encodeSerialConfig } from "@wasys-dev/unkernel/core/internals";
 export type {
 	FakeSerialCall,
 	FakeSerialOptions,
@@ -195,8 +195,8 @@ export type {
 	SerialPortState,
 	SerialSnapshot,
 	SerialStats,
-} from "./serial.ts";
-export { IRQ_USB, USB_DEFAULT_PORTS, USB_MAX_PORTS, USB_PROTECTED_CLASSES, UsbDevice, UsbHost, deriveSpeed, filterConfig, parseConfig } from "./usb.ts";
+} from "@wasys-dev/unkernel/core/internals";
+export { IRQ_USB, USB_DEFAULT_PORTS, USB_MAX_PORTS, USB_PROTECTED_CLASSES, UsbDevice, UsbHost, deriveSpeed, filterConfig, parseConfig } from "@wasys-dev/unkernel/core/internals";
 export type {
 	Usb,
 	UsbAttachOptions,
@@ -218,10 +218,10 @@ export type {
 	UsbSpeed,
 	UsbStats,
 	UsbTransferStatus,
-} from "./usb.ts";
-export { FakeUsbBackend } from "./usb-fake.ts";
-export type { FakeUsbCall, FakeUsbOptions } from "./usb-fake.ts";
-export { SHM_PAGE_SIZE, ShmClient, ShmDevice, ShmError, ShmInPlace, ShmShareServer, inlineShm } from "./shm.ts";
+} from "@wasys-dev/unkernel/core/internals";
+export { FakeUsbBackend } from "@wasys-dev/unkernel/core/internals";
+export type { FakeUsbCall, FakeUsbOptions } from "@wasys-dev/unkernel/core/internals";
+export { SHM_PAGE_SIZE, ShmClient, ShmDevice, ShmError, ShmInPlace, ShmShareServer, inlineShm } from "@wasys-dev/unkernel/core/internals";
 export type {
 	InlineShmFile,
 	Shm,
@@ -236,12 +236,12 @@ export type {
 	ShmLocal,
 	ShmPlace,
 	ShmStats,
-} from "./shm.ts";
-export { Deframer, MUX, StreamHost, frame } from "./gl-stream.ts";
-export type { StreamHostStats, VtestRenderer } from "./gl-stream.ts";
-export { WebSocketHandshakeError, sendableCloseCode, websocketOver } from "./ws.ts";
-export type { GuestWebSocket, WebSocketClose, WebSocketOverOptions } from "./ws.ts";
-export { PROFILE_ANON, PROFILE_UNKNOWN, formatProfile, symbolizeProfile } from "./profile.ts";
+} from "@wasys-dev/unkernel/core/internals";
+export { Deframer, MUX, StreamHost, frame } from "@wasys-dev/unkernel/core/internals";
+export type { StreamHostStats, VtestRenderer } from "@wasys-dev/unkernel/core/internals";
+export { WebSocketHandshakeError, sendableCloseCode, websocketOver } from "@wasys-dev/unkernel/core/internals";
+export type { GuestWebSocket, WebSocketClose, WebSocketOverOptions } from "@wasys-dev/unkernel/core/internals";
+export { PROFILE_ANON, PROFILE_UNKNOWN, formatProfile, symbolizeProfile } from "@wasys-dev/unkernel/core/internals";
 export type {
 	ProfileCpu,
 	ProfileFile,
@@ -256,7 +256,7 @@ export type {
 	ProfileTier,
 	SamplerHandle,
 	SamplerInit,
-} from "./profile.ts";
+} from "@wasys-dev/unkernel/core/internals";
 export {
 	CowDisk,
 	HttpRangeBlockDevice,
@@ -304,12 +304,12 @@ export {
 	tunnelEgress,
 	tunnelIngress,
 	tunnelPass,
-} from "./net-tunnel.ts";
-export type { NetTunnelConfig, NetTunnelStats } from "./net-tunnel.ts";
-export { policyBackend, sniffHttp, sniffTls } from "./net-policy.ts";
-export type { NetPolicy, NetPolicyInfo, NetPolicyVerdict, PolicyBackend, PolicyBackendOptions, SniffProtocol, Sniffed } from "./net-policy.ts";
-export { fetchRoutes } from "./net-fetch.ts";
-export type { FetchRoute, FetchRoutesBackend, FetchRoutesOptions } from "./net-fetch.ts";
+} from "@wasys-dev/unkernel/core/internals";
+export type { NetTunnelConfig, NetTunnelStats } from "@wasys-dev/unkernel/core/internals";
+export { policyBackend, sniffHttp, sniffTls } from "@wasys-dev/unkernel/core/internals";
+export type { NetPolicy, NetPolicyInfo, NetPolicyVerdict, PolicyBackend, PolicyBackendOptions, SniffProtocol, Sniffed } from "@wasys-dev/unkernel/core/internals";
+export { fetchRoutes } from "@wasys-dev/unkernel/core/internals";
+export type { FetchRoute, FetchRoutesBackend, FetchRoutesOptions } from "@wasys-dev/unkernel/core/internals";
 export { wispBackend } from "./net-wisp.ts";
 export type { WispBackend, WispBackendConfig, WispBackendOptions } from "./net-wisp.ts";
 export {
@@ -324,7 +324,7 @@ export {
 	createCameraFrames,
 	patternSource,
 	prepareCamera,
-} from "./camera.ts";
+} from "@wasys-dev/unkernel/core/internals";
 export type {
 	CameraChunkReader,
 	CameraChunkSink,
@@ -338,9 +338,9 @@ export type {
 	CameraStoreStats,
 	CameraVideoFrame,
 	PatternSourceOptions,
-} from "./camera.ts";
-export { BitReader, BitWriter, VA_BUF, concat, leb128, sliceRanges } from "./va-codec.ts";
-export type { CodecAdapter, CodecChunk, CodecConfig, CodecMode, VaBuffer, VaPicture } from "./va-codec.ts";
+} from "@wasys-dev/unkernel/core/internals";
+export { BitReader, BitWriter, VA_BUF, concat, leb128, sliceRanges } from "@wasys-dev/unkernel/core/internals";
+export type { CodecAdapter, CodecChunk, CodecConfig, CodecMode, VaBuffer, VaPicture } from "@wasys-dev/unkernel/core/internals";
 export {
 	OutputModel,
 	VA_H264_IQ_SIZE,
@@ -365,7 +365,7 @@ export {
 	vaH264Slices,
 	writePps,
 	writeSps,
-} from "./va-h264.ts";
+} from "@wasys-dev/unkernel/core/internals";
 export type {
 	H264AdapterState,
 	H264Pps,
@@ -379,7 +379,7 @@ export type {
 	VaH264PicParams,
 	VaH264Slice,
 	VaPicH264,
-} from "./va-h264.ts";
+} from "@wasys-dev/unkernel/core/internals";
 export {
 	VA_HEVC_IQ_SIZE,
 	VA_HEVC_IQ_USED,
@@ -401,7 +401,7 @@ export {
 	writeHevcPps,
 	writeHevcSps,
 	writeVps,
-} from "./va-hevc.ts";
+} from "@wasys-dev/unkernel/core/internals";
 export type {
 	HevcAdapterState,
 	HevcScalingLists,
@@ -409,9 +409,9 @@ export type {
 	HevcSliceHeader,
 	VaHevcPicParams,
 	VaHevcRef,
-} from "./va-hevc.ts";
-export { showExistingChunk, vp9Adapter, vp9Frames } from "./va-vp9.ts";
-export type { Vp9Frame } from "./va-vp9.ts";
+} from "@wasys-dev/unkernel/core/internals";
+export { showExistingChunk, vp9Adapter, vp9Frames } from "@wasys-dev/unkernel/core/internals";
+export type { Vp9Frame } from "@wasys-dev/unkernel/core/internals";
 export {
 	OBU_FRAME_HEADER,
 	OBU_SEQUENCE_HEADER,
@@ -432,10 +432,10 @@ export {
 	writeSequenceHeader,
 	writeSignedSubexpWithRef,
 	writeTileGroup,
-} from "./va-av1.ts";
-export type { Av1AdapterState, Av1FrameEnv, Av1GrainParams, Av1Seq, Av1TileGroup, VaAv1PicParams } from "./va-av1.ts";
-export { ENCODERS, VaEncoders, encWebCodecs, encodeStats, probeEncoders } from "./va-enc.ts";
-export type { EncHost, EncSource, EncSupport, VaEncodeContextStats, VaEncodeStats } from "./va-enc.ts";
+} from "@wasys-dev/unkernel/core/internals";
+export type { Av1AdapterState, Av1FrameEnv, Av1GrainParams, Av1Seq, Av1TileGroup, VaAv1PicParams } from "@wasys-dev/unkernel/core/internals";
+export { ENCODERS, VaEncoders, encWebCodecs, encodeStats, probeEncoders } from "@wasys-dev/unkernel/core/internals";
+export type { EncHost, EncSource, EncSupport, VaEncodeContextStats, VaEncodeStats } from "@wasys-dev/unkernel/core/internals";
 export {
 	CAP_BLEND,
 	CAP_COLOR,
@@ -456,8 +456,8 @@ export {
 	texelFormat,
 	texelTable,
 	vkFormat,
-} from "./vk-formats.ts";
-export type { VkFormatInfo } from "./vk-formats.ts";
+} from "@wasys-dev/unkernel/core/internals";
+export type { VkFormatInfo } from "@wasys-dev/unkernel/core/internals";
 export {
 	CH_CPU0,
 	CH_DATA,
@@ -567,8 +567,8 @@ export {
 } from "./runner.ts";
 export type { BinfmtMiscOptions, BinfmtMiscRule, BinaryExecutionPlan, RunBinaryOptions } from "./runner.ts";
 export { Kernel, KernelInstance, createKernelOn } from "./kernel.ts";
-export { ConsoleRing, ConsoleRingReader, newConsoleRing } from "./console-ring.ts";
-export type { ConsoleBatch, ConsoleFull } from "./console-ring.ts";
+export { ConsoleRing, ConsoleRingReader, newConsoleRing } from "@wasys-dev/unkernel/core/internals";
+export type { ConsoleBatch, ConsoleFull } from "@wasys-dev/unkernel/core/internals";
 export {
 	VIRTIO_STATUS_ACKNOWLEDGE,
 	VIRTIO_STATUS_DRIVER,
@@ -577,7 +577,7 @@ export {
 	VIRTIO_STATUS_FEATURES_OK,
 	VirtioHost,
 	Virtqueue,
-} from "./virtio.ts";
+} from "@wasys-dev/unkernel/core/internals";
 export type {
 	VirtioDeviceModel,
 	VirtioHostOptions,
@@ -586,10 +586,10 @@ export type {
 	VirtqBuffer,
 	VirtqChain,
 	VirtqSnapshot,
-} from "./virtio.ts";
-export { VirtioGpu, fitGpuSize, makeEdid } from "./virtio-gpu.ts";
-export type { GpuBackend, GpuBackendContext, GpuDisplay, VirtioGpuOptions, VirtioGpuStats } from "./virtio-gpu.ts";
-export { GpuRenderer, VIRGL_CAPSETS, VirglGpuBackend, inlineGpuLink } from "./gl-gpu.ts";
+} from "@wasys-dev/unkernel/core/internals";
+export { VirtioGpu, fitGpuSize, makeEdid } from "@wasys-dev/unkernel/core/internals";
+export type { GpuBackend, GpuBackendContext, GpuDisplay, VirtioGpuOptions, VirtioGpuStats } from "@wasys-dev/unkernel/core/internals";
+export { GpuRenderer, VIRGL_CAPSETS, VirglGpuBackend, inlineGpuLink } from "@wasys-dev/unkernel/core/internals";
 export type {
 	GpuImageOptions,
 	GpuInit,
@@ -602,7 +602,7 @@ export type {
 	GpuScanout,
 	GpuTexture,
 	VirglGpuApi,
-} from "./gl-gpu.ts";
+} from "@wasys-dev/unkernel/core/internals";
 export {
 	Conn as VkHostConn,
 	DRM_FORMATS,
@@ -623,18 +623,18 @@ export {
 	pruneDeadBindings,
 	relinkVertexOutputs,
 	vkDeviceDescriptor,
-} from "./vk-host.ts";
+} from "@wasys-dev/unkernel/core/internals";
 export type {
 	VkConnection,
 	VkExternalRef,
 	VkPresentInfo,
 	VkRendererOptions,
 	VkStats as VkRendererStats,
-} from "./vk-host.ts";
-export { resolveQueries, runSubmit } from "./vk-exec.ts";
-export { loadVkShader } from "./vk-shader.ts";
-export type { VkShaderBinding, VkShaderOpts, VkShaderResult, VkShaderTranslator, VkShaderVarying } from "./vk-shader.ts";
-export { SoundHost as KwsndHost } from "./sound.ts";
+} from "@wasys-dev/unkernel/core/internals";
+export { resolveQueries, runSubmit } from "@wasys-dev/unkernel/core/internals";
+export { loadVkShader } from "@wasys-dev/unkernel/core/internals";
+export type { VkShaderBinding, VkShaderOpts, VkShaderResult, VkShaderTranslator, VkShaderVarying } from "@wasys-dev/unkernel/core/internals";
+export { SoundHost as KwsndHost } from "@wasys-dev/unkernel/core/internals";
 export type {
 	SoundChunk,
 	SoundHostOptions,
@@ -645,7 +645,7 @@ export type {
 	SoundSource,
 	SoundState as KwsndState,
 	SoundStats,
-} from "./sound.ts";
+} from "@wasys-dev/unkernel/core/internals";
 export {
 	BaseDisk,
 	BlockHost,
@@ -686,7 +686,7 @@ export type {
 	OverlayStore as BlockOverlayStore,
 	StoreIndex,
 } from "./block.ts";
-export { DiskInUseError, OPFS_EXTENT, OpfsDisk, decodeHeader, encodeHeaderSlot } from "./opfs-disk.ts";
+export { DiskInUseError, OPFS_EXTENT, OpfsDisk, decodeHeader, encodeHeaderSlot } from "@wasys-dev/unkernel/core/internals";
 export type {
 	OpfsDiskDir,
 	OpfsDiskOptions,
@@ -694,11 +694,11 @@ export type {
 	OpfsFormat,
 	OpfsHeader,
 	OpfsSyncFile,
-} from "./opfs-disk.ts";
+} from "@wasys-dev/unkernel/core/internals";
 export { InputHost as VirtioInputHost } from "./virtio-input.ts";
 export type { InputHostOptions, InputSnapshot, InputState, InputStats } from "./virtio-input.ts";
-export { applyRemap, decodeRemap, mapData, moduleSections, walkBody } from "./kremap.ts";
-export type { ImmKind, Remap } from "./kremap.ts";
+export { applyRemap, decodeRemap, mapData, moduleSections, walkBody } from "@wasys-dev/unkernel/core/internals";
+export type { ImmKind, Remap } from "@wasys-dev/unkernel/core/internals";
 export {
 	Reader as KernelPatchReader,
 	SMP_PATCH_SECTION,
@@ -706,8 +706,8 @@ export {
 	kernelPatchInfo,
 	smpKernelFromBundle,
 	withoutSmpPatch,
-} from "./kpatch.ts";
-export type { KernelPatchInfo } from "./kpatch.ts";
+} from "@wasys-dev/unkernel/core/internals";
+export type { KernelPatchInfo } from "@wasys-dev/unkernel/core/internals";
 export {
 	VSOCK_HEADER_SIZE,
 	VSOCK_OP_CREDIT_REQUEST,
@@ -789,8 +789,8 @@ export type {
 	Subprocess as StreamSubprocess,
 	TtySessionSnapshot,
 } from "./tty.ts";
-export { P9FrameAssembler, P9_PORT, serve9p } from "./9p.ts";
-export type { ExportOptions, P9Export, P9ExportSnapshot, P9FidSnapshot, P9Server } from "./9p.ts";
+export { P9FrameAssembler, P9_PORT, serve9p } from "@wasys-dev/unkernel/core/internals";
+export type { ExportOptions, P9Export, P9ExportSnapshot, P9FidSnapshot, P9Server } from "@wasys-dev/unkernel/core/internals";
 export {
 	KWBOX,
 	MountError,
@@ -801,7 +801,7 @@ export {
 	parseMounts,
 	snapshotMountMismatch,
 	toFs,
-} from "./mounts.ts";
+} from "@wasys-dev/unkernel/core/internals";
 export type {
 	FsSource,
 	Mount,
@@ -812,9 +812,9 @@ export type {
 	MountsOption,
 	MountsSnapshot,
 	Parsed,
-} from "./mounts.ts";
-export { CMD_PORT, CMD_VERSION, CommandError, CommandTable, checkCommandName, parseCommands } from "./commands.ts";
-export type { CommandErrorCode, CommandsOption, HostCommand, HostCommandContext, HostCommandResult } from "./commands.ts";
+} from "@wasys-dev/unkernel/core/internals";
+export { CMD_PORT, CMD_VERSION, CommandError, CommandTable, checkCommandName, parseCommands } from "@wasys-dev/unkernel/core/internals";
+export type { CommandErrorCode, CommandsOption, HostCommand, HostCommandContext, HostCommandResult } from "@wasys-dev/unkernel/core/internals";
 export {
 	VA_PORT as UNKERNEL_VA_PORT,
 	VaHost,
@@ -825,7 +825,7 @@ export {
 	nv12ToBgrx,
 	prepareVa,
 	startVa,
-} from "./va.ts";
+} from "@wasys-dev/unkernel/core/internals";
 export type {
 	VaContextStats,
 	VaGpu,
@@ -837,8 +837,8 @@ export type {
 	VaStats,
 	VaStatus,
 	VideoFrameLike,
-} from "./va.ts";
-export { VK_PORT as UNKERNEL_VK_PORT, VkHost as VirtioVkHost, prepareVk, probeCanvas, startVk } from "./vk.ts";
+} from "@wasys-dev/unkernel/core/internals";
+export { VK_PORT as UNKERNEL_VK_PORT, VkHost as VirtioVkHost, prepareVk, probeCanvas, startVk } from "@wasys-dev/unkernel/core/internals";
 export type {
 	VkGpuAdapter,
 	VkGpuDevice,
@@ -848,9 +848,9 @@ export type {
 	VkPlatform,
 	VkPrep,
 	VkRendererStatus,
-} from "./vk.ts";
-export { GL_FORWARDER, GL_PORT, GlHost, GlLoader, prepareGl, probeWebGl2, startGl } from "./gl.ts";
-export type { GlModuleSource, GlOption, GlOptions, GlPrep, GlRendererStatus, GlStats, VirglTotals } from "./gl.ts";
+} from "@wasys-dev/unkernel/core/internals";
+export { GL_FORWARDER, GL_PORT, GlHost, GlLoader, prepareGl, probeWebGl2, startGl } from "@wasys-dev/unkernel/core/internals";
+export type { GlModuleSource, GlOption, GlOptions, GlPrep, GlRendererStatus, GlStats, VirglTotals } from "@wasys-dev/unkernel/core/internals";
 export {
 	EXIT_FALLBACK_RESOLVERS,
 	TAILNET_RANGE,
@@ -876,11 +876,11 @@ export type {
 	TailscaleStats,
 	TailscaleStatus,
 } from "./tailscale/client.ts";
-export { loadTailscale } from "./tailscale-load.ts";
-export { WgDevice, parseCidr } from "./tailscale/wireguard.ts";
-export { PacketFilter, parseIp4, parseRange4 } from "./tailscale/filter.ts";
-export { HpackDecoder, HpackEncoder, HpackError } from "./tailscale/control-hpack.ts";
-export { randomBytes, x25519Public } from "./tailscale/crypto.ts";
+export { loadTailscale } from "@wasys-dev/unkernel/core/internals";
+export { WgDevice, parseCidr } from "@wasys-dev/unkernel/tailscale";
+export { PacketFilter, parseIp4, parseRange4 } from "@wasys-dev/unkernel/tailscale";
+export { HpackDecoder, HpackEncoder, HpackError } from "@wasys-dev/unkernel/tailscale";
+export { randomBytes, x25519Public } from "@wasys-dev/unkernel/tailscale";
 export { WASI_EXEC_PORT, serveWasiProgramsWith, wasiSharedChannelAvailable } from "./wasi-exec.ts";
 export type { WasiExecOptions, WasiExecServer, WasiExecSpawn, WasiExecStats } from "./wasi-exec.ts";
 export {
@@ -1051,7 +1051,7 @@ export type { MemoryStage, UnkernelBootProgress } from "./boot-types.ts";
 export type { DisplayHostOptions, DisplayStats } from "./virtio-display.ts";
 export type { VsockHostOptions } from "./vsock-protocol.ts";
 export type { FetchInit } from "./worker-protocol.ts";
-export { createTailscaleClient } from "./tailscale-load.ts";
+export { createTailscaleClient } from "@wasys-dev/unkernel/core/internals";
 export * from "@wasys-dev/core";
 export {
 	WASYS_BACKEND_CAPABILITIES,

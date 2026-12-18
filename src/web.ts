@@ -12,8 +12,8 @@ import type {
 } from "./core/types.ts";
 
 export * from "./core/index.ts";
-export { WebSerialBackend, serialPortLabel, webSerial, webSerialBackend, webSerialBlocker } from "./web/serial.ts";
-export type { WebSerial, WebSerialBackendOptions, WebSerialPort } from "./web/serial.ts";
+export { WebSerialBackend, serialPortLabel, webSerial, webSerialBackend, webSerialBlocker } from "@wasys-dev/unkernel/web/internals";
+export type { WebSerial, WebSerialBackendOptions, WebSerialPort } from "@wasys-dev/unkernel/web/internals";
 export {
 	WEB_BLUETOOTH_BLOCKLIST,
 	WEB_BLUETOOTH_SERVICES,
@@ -22,13 +22,13 @@ export {
 	webBluetooth,
 	webBluetoothAvailable,
 	webBluetoothBlocker,
-} from "./web/bluetooth.ts";
-export type { WebBluetooth, WebBluetoothCentralOptions, WebBluetoothDevice } from "./web/bluetooth.ts";
-export { WebUsbBackend, openWebUsbByKey, usbDeviceLabel, webUsb, webUsbBackend, webUsbBlocker, webUsbKey } from "./web/usb.ts";
-export type { WebUsb, WebUsbDevice } from "./web/usb.ts";
-export { requestUserMedia, stopUserMedia } from "./web/user-media.ts";
-export type { UserMediaResult } from "./web/user-media.ts";
-export { CAMERA_SIZES, CameraEncoder, DEFAULT_COLOUR, autoBitrate, colourOf, probeH264 } from "./web/camera-encoder.ts";
+} from "@wasys-dev/unkernel/web/internals";
+export type { WebBluetooth, WebBluetoothCentralOptions, WebBluetoothDevice } from "@wasys-dev/unkernel/web/internals";
+export { WebUsbBackend, openWebUsbByKey, usbDeviceLabel, webUsb, webUsbBackend, webUsbBlocker, webUsbKey } from "@wasys-dev/unkernel/web/internals";
+export type { WebUsb, WebUsbDevice } from "@wasys-dev/unkernel/web/internals";
+export { requestUserMedia, stopUserMedia } from "@wasys-dev/unkernel/web/internals";
+export type { UserMediaResult } from "@wasys-dev/unkernel/web/internals";
+export { CAMERA_SIZES, CameraEncoder, DEFAULT_COLOUR, autoBitrate, colourOf, probeH264 } from "@wasys-dev/unkernel/web/internals";
 export type {
 	CameraColour,
 	CameraEncoderOptions,
@@ -39,13 +39,13 @@ export type {
 	EncWebCodecs,
 	H264Ladders,
 	H264Rung,
-} from "./web/camera-encoder.ts";
-export { createCamera } from "./web/camera.ts";
-export type { Camera, CameraInStats, CameraOptions, CameraState } from "./web/camera.ts";
-export { AUDIO_WORKLET, createAudioOut } from "./web/audio.ts";
-export type { AudioOut, AudioOutOptions, AudioOutState, AudioOutStats } from "./web/audio.ts";
-export { CAPTURE_WORKLET, createAudioIn } from "./web/audio-in.ts";
-export type { AudioIn, AudioInOptions, AudioInState, AudioInStats } from "./web/audio-in.ts";
+} from "@wasys-dev/unkernel/web/internals";
+export { createCamera } from "@wasys-dev/unkernel/web/internals";
+export type { Camera, CameraInStats, CameraOptions, CameraState } from "@wasys-dev/unkernel/web/internals";
+export { AUDIO_WORKLET, createAudioOut } from "@wasys-dev/unkernel/web/internals";
+export type { AudioOut, AudioOutOptions, AudioOutState, AudioOutStats } from "@wasys-dev/unkernel/web/internals";
+export { CAPTURE_WORKLET, createAudioIn } from "@wasys-dev/unkernel/web/internals";
+export type { AudioIn, AudioInOptions, AudioInState, AudioInStats } from "@wasys-dev/unkernel/web/internals";
 export {
 	opfsAvailable as opfsAvailableAsync,
 	opfsDir,
@@ -53,7 +53,7 @@ export {
 	readOpfsHeader,
 	removeOpfsDisk,
 } from "./web/opfs.ts";
-export { serveWasiPrograms } from "./web/wasi.ts";
+export { serveWasiPrograms } from "@wasys-dev/unkernel/web/internals";
 export {
 	DATA_DISK_FENCE,
 	DATA_DISK_NAME,
@@ -66,8 +66,8 @@ export {
 	openDistroDisk as openWebDistroDisk,
 	openHttpDisk as openWebHttpDisk,
 	resetHttpDisk,
-} from "./web/disk.ts";
-export { DEFAULT_MEMORY_FALLBACK_MIB as WEB_MEMORY_FALLBACK_MIB, autoMemoryMiB as autoMemoryMiBInfo } from "./web/memory.ts";
+} from "@wasys-dev/unkernel/web/internals";
+export { DEFAULT_MEMORY_FALLBACK_MIB as WEB_MEMORY_FALLBACK_MIB, autoMemoryMiB as autoMemoryMiBInfo } from "@wasys-dev/unkernel/web/internals";
 
 export const DEFAULT_MEMORY_FALLBACK_MIB = 256;
 
@@ -263,7 +263,7 @@ export {
 	type ClearMovedDataDiskOptions,
 	type DataDiskInfo,
 	type MigrateDataDiskOptions,
-} from "./web/disk.ts";
+} from "@wasys-dev/unkernel/web/internals";
 export const bundledKernelUrl = new URL("./wasys-kernel.wasm", import.meta.url);
 export const bundledGlUrl = new URL("./virgl.mjs", import.meta.url);
 export const bundledGlWasmUrl = new URL("./virgl.wasm", import.meta.url);

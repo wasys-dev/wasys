@@ -5,9 +5,9 @@
 
 import { xrgbToRgba, type DisplayFrame, type DisplayMode } from "./virtio-display.ts";
 import { INPUT_KEYBOARD, INPUT_MOUSE, INPUT_TABLET, type Evdev, type InputState } from "./virtio-input.ts";
-import type { SoundChunk, SoundEvent, SoundFormat, SoundSink, SoundSource, SoundState } from "./sound.ts";
-import { SoundRingReader } from "./sound-ring.ts";
-import { SoundInRingWriter } from "./sound-in-ring.ts";
+import type { SoundChunk, SoundEvent, SoundFormat, SoundSink, SoundSource, SoundState } from "@wasys-dev/unkernel/core/internals";
+import { SoundRingReader } from "@wasys-dev/unkernel/core/internals";
+import { SoundInRingWriter } from "@wasys-dev/unkernel/core/internals";
 import {
 	CameraFramesWriter,
 	chunkAt,
@@ -15,9 +15,9 @@ import {
 	type CameraFormat,
 	type CameraFrameStore,
 	type CameraSource,
-} from "./camera.ts";
-import { CHUNK_CLOCK, ChunkRingWriter } from "./camera-chunks.ts";
-import { cameraCompressed } from "./camera-pixels.ts";
+} from "@wasys-dev/unkernel/core/internals";
+import { CHUNK_CLOCK, ChunkRingWriter } from "@wasys-dev/unkernel/core/internals";
+import { cameraCompressed } from "@wasys-dev/unkernel/core/internals";
 import { EVDEV_OP, type ToWorker } from "./worker-protocol.ts";
 import type { SharedOwner } from "./worker-shared.ts";
 

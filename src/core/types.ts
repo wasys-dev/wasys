@@ -6,23 +6,23 @@
 
 import type { AssetResolverOptions, BackendName } from "@wasys-dev/core";
 import type { DistroArch } from "./binary.ts";
-import type { BluetoothOption } from "./bluetooth.ts";
-import type { CameraOption } from "./camera.ts";
-import type { CommandsOption, HostCommand } from "./commands.ts";
-import type { GlOption } from "./gl.ts";
-import type { ByteDuplex } from "./http.ts";
+import type { BluetoothOption } from "@wasys-dev/unkernel/core/internals";
+import type { CameraOption } from "@wasys-dev/unkernel/core/internals";
+import type { CommandsOption, HostCommand } from "@wasys-dev/unkernel/core/internals";
+import type { GlOption } from "@wasys-dev/unkernel/core/internals";
+import type { ByteDuplex } from "@wasys-dev/unkernel/core/internals";
 import type { KernelJitHandle } from "./jit-host.ts";
 import type { KernelSnapshot } from "./kernel-snapshot.ts";
 import type { NetBackend } from "./net.ts";
 import type { OciPullOptions } from "./oci.ts";
 import type { Fs as PosixFs } from "./posix-fs.ts";
-import type { ProfileOptions, ProfileReport } from "./profile.ts";
+import type { ProfileOptions, ProfileReport } from "@wasys-dev/unkernel/core/internals";
 import type { KernelRuntimeModule } from "./runtime-adapter.ts";
-import type { SerialOption } from "./serial.ts";
+import type { SerialOption } from "@wasys-dev/unkernel/core/internals";
 import type { TailscaleEvent } from "./tailscale/client.ts";
 import type { AttachOptions, Pty as TtyPty, TtySessionSnapshot } from "./tty.ts";
-import type { UsbOption } from "./usb.ts";
-import type { VaOption } from "./va.ts";
+import type { UsbOption } from "@wasys-dev/unkernel/core/internals";
+import type { VaOption } from "@wasys-dev/unkernel/core/internals";
 
 export type { BinaryArch, DistroArch, GuestArch } from "./binary.ts";
 

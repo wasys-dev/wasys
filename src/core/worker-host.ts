@@ -6,8 +6,8 @@ import type { DiskState, SkippedDisk } from "./devices-registry.ts";
 import type { DistroInfo } from "./distro.ts";
 import type { KernelSnapshot } from "./kernel-snapshot.ts";
 import { BootError } from "./load.ts";
-import type { ProfileReport } from "./profile.ts";
-import type { SoundEvent, SoundFormat, SoundState } from "./sound.ts";
+import type { ProfileReport } from "@wasys-dev/unkernel/core/internals";
+import type { SoundEvent, SoundFormat, SoundState } from "@wasys-dev/unkernel/core/internals";
 import type { BootFailStage, CreateKernelOptions, Platform } from "./types.ts";
 import type { DisplayMode, DisplaySize } from "./virtio-display.ts";
 import type {

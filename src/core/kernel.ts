@@ -1,12 +1,12 @@
-import { CommandTable, parseCommands, type HostCommand } from "./commands.ts";
+import { CommandTable, parseCommands, type HostCommand } from "@wasys-dev/unkernel/core/internals";
 import { DisplayHost, GpuHost, InputHost, SoundHost, VkHost, createCodeArenaBridge, type CodeArenaBridge } from "./devices.ts";
 import { MemFs, MountManager } from "./fs.ts";
-import { fetchOver, type ByteDuplex } from "./http.ts";
+import { fetchOver, type ByteDuplex } from "@wasys-dev/unkernel/core/internals";
 import type { KernelJitHandle } from "./jit-host.ts";
 import { BootError, bundledBoot, loadKernelModule, moduleIsMemory64 } from "./load.ts";
 import { pullOciImage } from "./oci.ts";
 import type { Fs as PosixFs } from "./posix-fs.ts";
-import { Profiler, type ProfileOptions, type ProfileReport } from "./profile.ts";
+import { Profiler, type ProfileOptions, type ProfileReport } from "@wasys-dev/unkernel/core/internals";
 import { bootWithRuntime, type AttachedRuntimeHandle } from "./runtime-adapter.ts";
 import { attachOn, type AttachOptions, type Pty as TtyPty, type TtySessionSnapshot } from "./tty.ts";
 import type { Vsock } from "./vsock-protocol.ts";

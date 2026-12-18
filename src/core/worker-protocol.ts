@@ -3,19 +3,19 @@
 // Messages between the thread that owns a WorkerKernel and the worker that runs the kernel.
 
 import type { DiskSpec, DiskState, NetSpec, SkippedDisk } from "./devices-registry.ts";
-import type { NetTunnelConfig } from "./net-tunnel.ts";
+import type { NetTunnelConfig } from "@wasys-dev/unkernel/core/internals";
 import type { DistroInfo } from "./distro.ts";
 import type { DisplayMode, DisplaySize } from "./virtio-display.ts";
-import type { SoundEvent, SoundFormat, SoundState } from "./sound.ts";
-import type { CameraFormat } from "./camera.ts";
-import type { CameraCodec } from "./camera-pixels.ts";
-import type { ShmCall, ShmCallResult, ShmInfo, ShmPlace } from "./shm.ts";
-import type { SerialDown, SerialUp } from "./serial.ts";
-import type { BtDown, BtUp } from "./bluetooth.ts";
-import type { UsbFromWorker, UsbToWorker } from "./usb.ts";
-import type { GpuInit, GpuReply, GpuRequest } from "./gl-gpu.ts";
+import type { SoundEvent, SoundFormat, SoundState } from "@wasys-dev/unkernel/core/internals";
+import type { CameraFormat } from "@wasys-dev/unkernel/core/internals";
+import type { CameraCodec } from "@wasys-dev/unkernel/core/internals";
+import type { ShmCall, ShmCallResult, ShmInfo, ShmPlace } from "@wasys-dev/unkernel/core/internals";
+import type { SerialDown, SerialUp } from "@wasys-dev/unkernel/core/internals";
+import type { BtDown, BtUp } from "@wasys-dev/unkernel/core/internals";
+import type { UsbFromWorker, UsbToWorker } from "@wasys-dev/unkernel/core/internals";
+import type { GpuInit, GpuReply, GpuRequest } from "@wasys-dev/unkernel/core/internals";
 import type { KernelSnapshot } from "./kernel-snapshot.ts";
-import type { ProfileOptions, ProfileReport } from "./profile.ts";
+import type { ProfileOptions, ProfileReport } from "@wasys-dev/unkernel/core/internals";
 
 export type FetchInit = RequestInit & { timeoutMs?: number; retries?: number };
 

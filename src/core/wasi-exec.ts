@@ -78,7 +78,7 @@ function sharedMemoryAvailable(): boolean {
 		ch.port2.close();
 	}
 }
-import { errorText } from "./output.ts";
+import { errorText } from "@wasys-dev/unkernel/core/internals";
 
 export type { WasiFromProgram, WasiProgramEndpoint, WasiProgramPort, WasiToProgram } from "./wasi-program.ts";
 

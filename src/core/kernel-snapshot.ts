@@ -4,20 +4,20 @@
 // takes, and a compact byte encoding of it.
 
 import type { BlockDevice, DiskSnapshotState } from "./block.ts";
-import type { CameraSnapshot } from "./camera.ts";
+import type { CameraSnapshot } from "@wasys-dev/unkernel/core/internals";
 import type { DisplaySnapshot } from "./virtio-display.ts";
 import type { InputSnapshot } from "./virtio-input.ts";
-import type { ShmSnapshot } from "./shm.ts";
-import type { SerialSnapshot } from "./serial.ts";
-import type { BluetoothSnapshot } from "./bluetooth.ts";
-import type { UsbSnapshot } from "./usb.ts";
-import type { SoundSnapshot } from "./sound.ts";
+import type { ShmSnapshot } from "@wasys-dev/unkernel/core/internals";
+import type { SerialSnapshot } from "@wasys-dev/unkernel/core/internals";
+import type { BluetoothSnapshot } from "@wasys-dev/unkernel/core/internals";
+import type { UsbSnapshot } from "@wasys-dev/unkernel/core/internals";
+import type { SoundSnapshot } from "@wasys-dev/unkernel/core/internals";
 import type { TtySessionSnapshot } from "./tty.ts";
-import type { VirtioTransportSnapshot } from "./virtio.ts";
+import type { VirtioTransportSnapshot } from "@wasys-dev/unkernel/core/internals";
 import type { VsockSnapshot } from "./vsock-protocol.ts";
 import { MAX_CPUS } from "./cpu.ts";
-import { hasSimd } from "./simd.ts";
-import { isZeroBytes } from "./zero-scan.ts";
+import { hasSimd } from "@wasys-dev/unkernel/core/internals";
+import { isZeroBytes } from "@wasys-dev/unkernel/core/internals";
 
 /**
  * The host side of each device the machine had. A key is present when the

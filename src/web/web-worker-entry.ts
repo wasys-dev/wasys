@@ -6,7 +6,7 @@ import type { FromWorker, ToWorker } from "../core/worker-protocol.ts";
 import { serveKernel, type ServeKernelPlatform } from "../core/worker-serve.ts";
 import { spawnWebCpu, webCpuBlock } from "./cpu.ts";
 import { webDevices } from "./devices.ts";
-import { openWebUsbByKey } from "./usb.ts";
+import { openWebUsbByKey } from "@wasys-dev/unkernel/web/internals";
 
 export interface WebWorkerEntryScope {
 	postMessage(msg: FromWorker, transfer?: ArrayBuffer[]): void;

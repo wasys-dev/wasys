@@ -36,8 +36,8 @@
 // the host file systems' (mounts.ts), whose counters the snapshot keeps
 // (Connection.saveState(), VsockHost.adopt()).
 
-import type { MountsSnapshot } from "./mounts.ts";
-import { errorText } from "./output.ts";
+import type { MountsSnapshot } from "@wasys-dev/unkernel/core/internals";
+import { errorText } from "@wasys-dev/unkernel/core/internals";
 
 /** The host's CID (VMADDR_CID_HOST). */
 export const VSOCK_HOST_CID = 2;

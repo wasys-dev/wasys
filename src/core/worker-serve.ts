@@ -5,9 +5,9 @@
 import type { DeviceRegistry } from "./devices-registry.ts";
 import { checkJspi } from "./load.ts";
 import type { Platform } from "./types.ts";
-import type { UsbBackend, UsbDeviceKey } from "./usb.ts";
+import type { UsbBackend, UsbDeviceKey } from "@wasys-dev/unkernel/core/internals";
 import type { CpuBlocker, CpuEndpoint, CpuInit } from "./cpu.ts";
-import type { SamplerHandle, SamplerInit } from "./profile.ts";
+import type { SamplerHandle, SamplerInit } from "@wasys-dev/unkernel/core/internals";
 import type {
 	FromWorker,
 	ToWorker,

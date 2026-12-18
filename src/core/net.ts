@@ -59,9 +59,9 @@ export interface NetDevice {
 	close(): void;
 }
 
-import { fold, sum16 } from "./net-checksum.ts";
-import { FRAG_NEEDED, RewrittenFlows, TUNNEL_MTU, newTunnelStats, tunnelEgress, tunnelIngress, tunnelPass, type NetTunnelStats } from "./net-tunnel.ts";
-import { errorText } from "./output.ts";
+import { fold, sum16 } from "@wasys-dev/unkernel/core/internals";
+import { FRAG_NEEDED, RewrittenFlows, TUNNEL_MTU, newTunnelStats, tunnelEgress, tunnelIngress, tunnelPass, type NetTunnelStats } from "@wasys-dev/unkernel/core/internals";
+import { errorText } from "@wasys-dev/unkernel/core/internals";
 
 /** Events a backend reports for one TCP connection. */
 export interface NetConnectionEvents {

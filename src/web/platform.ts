@@ -3,10 +3,10 @@
 // Adapted from pithings/unkernel (MIT) js/web/platform.ts for wasys.
 
 import type { DeviceRegistry, DiskSpec } from "../core/devices-registry.ts";
-import type { GlModuleSource } from "../core/gl.ts";
-import { loadTailscale } from "../core/tailscale-load.ts";
+import type { GlModuleSource } from "@wasys-dev/unkernel/core/internals";
+import { loadTailscale } from "@wasys-dev/unkernel/core/internals";
 import type { Platform } from "../core/types.ts";
-import type { VkPlatform } from "../core/vk.ts";
+import type { VkPlatform } from "@wasys-dev/unkernel/core/internals";
 import { spawnWebCpu, webCpuBlock } from "./cpu.ts";
 import { webDevices } from "./devices.ts";
 import { spawnWebWorker } from "./worker.ts";

@@ -4,9 +4,9 @@
 // same module on the same shared memory, in its own thread.
 
 import { DirectBlocks, type DirectDisk, type DirectReader, type DirectReadSpec } from "./block.ts";
-import { ConsoleRing, type ConsoleBatch, type ConsoleFull } from "./console-ring.ts";
+import { ConsoleRing, type ConsoleBatch, type ConsoleFull } from "@wasys-dev/unkernel/core/internals";
 import { WASI_ERRNO, STACK_DROPPED, dropStack, never, stackDropped, yieldToEventLoop } from "./wasi-host.ts";
-import { errorText } from "./output.ts";
+import { errorText } from "@wasys-dev/unkernel/core/internals";
 
 export const MAX_CPUS = 16;
 

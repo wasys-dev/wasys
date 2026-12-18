@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // Framebuffer pixel helpers (XRGB8888/ARGB8888 -> RGBA, PPM encoding), from unkernel's js/core/display.ts.
 
-import { getSimd } from "./simd.ts";
+import { getSimd } from "@wasys-dev/unkernel/core/internals";
 import type { DisplayFrame } from "./types.ts";
 
 /** DRM fourcc of XRGB8888 ("XR24"): 32-bit pixels, little endian B, G, R, X. */

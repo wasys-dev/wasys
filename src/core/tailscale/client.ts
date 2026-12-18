@@ -79,15 +79,15 @@
 // packets are not sent and are dropped when they arrive; ::/0 is never
 // taken.
 
-import { ControlClient, DEFAULT_CONTROL_URL, type ControlState, type ControlStatus, type DERPMap, type DERPNode, type DERPRegion, type MapResponse, type NetMap, type TailNode } from "./control.ts";
-import { DerpClient, type DerpState, type DerpWebSocketConstructor } from "./derp.ts";
-import { DiscoKey, derpMagicAddr, discoSender, looksLikeDisco } from "./disco.ts";
-import { PacketFilter, parseIp4, parseRange4 } from "./filter.ts";
-import { DEFAULT_RESERVED, PeerTable, findExitNode, hex, offersExit, type PeerEntry, type Route4 } from "./peers.ts";
-import { WgDevice } from "./wireguard.ts";
-import { GuestAddress, type GuestExec, type TailscaleGuestStatus } from "./guest.ts";
+import { ControlClient, DEFAULT_CONTROL_URL, type ControlState, type ControlStatus, type DERPMap, type DERPNode, type DERPRegion, type MapResponse, type NetMap, type TailNode } from "@wasys-dev/unkernel/tailscale";
+import { DerpClient, type DerpState, type DerpWebSocketConstructor } from "@wasys-dev/unkernel/tailscale";
+import { DiscoKey, derpMagicAddr, discoSender, looksLikeDisco } from "@wasys-dev/unkernel/tailscale";
+import { PacketFilter, parseIp4, parseRange4 } from "@wasys-dev/unkernel/tailscale";
+import { DEFAULT_RESERVED, PeerTable, findExitNode, hex, offersExit, type PeerEntry, type Route4 } from "@wasys-dev/unkernel/tailscale";
+import { WgDevice } from "@wasys-dev/unkernel/tailscale";
+import { GuestAddress, type GuestExec, type TailscaleGuestStatus } from "@wasys-dev/unkernel/tailscale";
 import type { NetTunnel, NetTunnelResolver } from "../net.ts";
-import { resolveTunnelName, type NetTunnelConfig } from "../net-tunnel.ts";
+import { resolveTunnelName, type NetTunnelConfig } from "@wasys-dev/unkernel/core/internals";
 export interface TailscaleSpec {
 	controlURL?: string;
 	authKey?: string;
@@ -101,8 +101,8 @@ export interface TailscaleSpec {
 	guestAddress?: boolean;
 }
 
-export type { ControlState, ControlStatus, NetMap } from "./control.ts";
-export type { GuestExec, TailscaleGuestStatus } from "./guest.ts";
+export type { ControlState, ControlStatus, NetMap } from "@wasys-dev/unkernel/tailscale";
+export type { GuestExec, TailscaleGuestStatus } from "@wasys-dev/unkernel/tailscale";
 
 /** Tailscale's tunnel MTU: packets to and from peers are at most this large. */
 export const TAILSCALE_MTU = 1280;

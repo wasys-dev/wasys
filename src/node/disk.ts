@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import { BaseDisk, CowDisk, F_FLUSH, FlushTracker, HttpBase, type BlockDevice, type DirectReadSpec, type DiskBase, type DiskSnapshotState } from "../core/block.ts";
 import { DistroDisk } from "../core/distro.ts";
-import { readKwsparse } from "../core/kwsparse.ts";
+import { readKwsparse } from "@wasys-dev/unkernel/core/internals";
 import { readFd } from "./fd-read.ts";
 
 /** Size rounded down to whole sectors (not `& ~511`: that is 32-bit and breaks at 2 GiB and above). */

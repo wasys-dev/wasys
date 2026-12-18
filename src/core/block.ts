@@ -58,7 +58,7 @@ export interface BlockKernel {
 	wake(): void;
 	log(msg: string): void;
 }
-import { isZeroBlock, kwsparseHeader, type KwsparseImage } from "./kwsparse.ts";
+import { isZeroBlock, kwsparseHeader, type KwsparseImage } from "@wasys-dev/unkernel/core/internals";
 
 export const IRQ_BLOCK = 3;
 

@@ -7,7 +7,7 @@
 // workers; reading a header (getFile()) and removing a disk work anywhere
 // OPFS does.
 
-import { DiskInUseError, decodeHeader, type OpfsDiskDir, type OpfsHeader, type OpfsSyncFile } from "../core/opfs-disk.ts";
+import { DiskInUseError, decodeHeader, type OpfsDiskDir, type OpfsHeader, type OpfsSyncFile } from "@wasys-dev/unkernel/core/internals";
 
 /** OPFS cannot be used here: no navigator.storage.getDirectory(), not a secure context, the browser refused it, or (for an OpfsDisk) not a dedicated worker. */
 export class OpfsUnavailableError extends Error {

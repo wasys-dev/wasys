@@ -8,7 +8,7 @@ import { serveKernel, type ServeKernelPlatform } from "../core/worker-serve.ts";
 import { spawnNodeCpu } from "./cpu.ts";
 import { nodeDevices } from "./devices.ts";
 import { nodeReadFile } from "./platform.ts";
-import { spawnNodeSampler } from "./sampler.ts";
+import { spawnNodeSampler } from "@wasys-dev/unkernel/node/internals";
 
 export interface NodeWorkerEntryPort {
 	postMessage(msg: FromWorker, transfer?: readonly Transferable[]): void;

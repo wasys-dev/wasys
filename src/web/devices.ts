@@ -12,7 +12,7 @@ import {
 	type DeviceRegistry,
 	type HttpDiskSpec,
 } from "../core/devices-registry.ts";
-import { IdbStore, openDataDisk } from "./disk.ts";
+import { IdbStore, openDataDisk } from "@wasys-dev/unkernel/web/internals";
 
 function bundledDatadisk(module: WebAssembly.Module): Uint8Array | undefined {
 	const sections = WebAssembly.Module.customSections(module, "wasys.datadisk");

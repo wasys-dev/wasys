@@ -8,7 +8,7 @@ import { createNodeAssetResolver } from "@wasys-dev/core/node";
 
 import { createKernelWithBackend, ensureWasysBackendRegistered } from "./core/backend.ts";
 import { createKernelOn, type KernelInstance } from "./core/kernel.ts";
-import { decodeKwsparse, gunzipIfNeeded } from "./core/kwsparse.ts";
+import { decodeKwsparse, gunzipIfNeeded } from "@wasys-dev/unkernel/core/internals";
 import { loadBytes as coreLoadBytes, loadKernelModule as coreLoadKernelModule } from "./core/load.ts";
 import type {
 	BlockDevice,
@@ -129,15 +129,15 @@ export function nodeFs(rootDir: string, opts: NodeHostFsOptions = {}): HostFs {
 export const createNodeHostFs = nodeFs;
 
 export { directBackend } from "./node/net.ts";
-export { cliCamera } from "./node/camera.ts";
+export { cliCamera } from "@wasys-dev/unkernel/node/internals";
 export { hostMode as posixHostMode, nodeFs as nodePosixFs } from "./node/posix-nodefs.ts";
-export { WavSink, cliSound, cliSoundIn, readWavMono, samplesSource, toneSource } from "./node/sound.ts";
+export { WavSink, cliSound, cliSoundIn, readWavMono, samplesSource, toneSource } from "@wasys-dev/unkernel/node/internals";
 export { readFd } from "./node/fd-read.ts";
-export { spawnNodeSampler } from "./node/sampler.ts";
+export { spawnNodeSampler } from "@wasys-dev/unkernel/node/internals";
 export { distroFetcher, fetchDistroFrom, isCheckout } from "./node/distro-fetch.ts";
 export type { DistroIndex, DistroIndexEntry } from "./node/distro-fetch.ts";
-export { tailscaleArgs } from "./node/tailscale-args.ts";
-export { serveWasiPrograms } from "./node/wasi.ts";
+export { tailscaleArgs } from "@wasys-dev/unkernel/node/internals";
+export { serveWasiPrograms } from "@wasys-dev/unkernel/node/internals";
 export {
 	FileBase,
 	FileDisk as BlockFileDisk,

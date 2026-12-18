@@ -70,7 +70,8 @@
     "test": "npm --prefix packages/core test && node --test test/*.test.ts"
   },
   "dependencies": {
-    "@wasys-dev/core": "^0.1.0"
+    "@wasys-dev/core": "^0.1.0",
+    "@wasys-dev/unkernel": "^0.3.0"
   },
   "peerDependencies": {
     "@wasys-dev/kernel": "*",

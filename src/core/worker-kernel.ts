@@ -1,12 +1,12 @@
 import { BootError } from "./load.ts";
-import { checkCommandName, type HostCommand } from "./commands.ts";
+import { checkCommandName, type HostCommand } from "@wasys-dev/unkernel/core/internals";
 import { DisplayHost, type InputEvent } from "./devices.ts";
 import { MemoryOverlayStore, type OverlayStore } from "./disk.ts";
 import { MemFs, adaptPosixFsToHostFs, isPosixFs } from "./fs.ts";
 import type { Fs as PosixFs } from "./posix-fs.ts";
 import { HostFsBridge, type HostFsRequest, type HostFsResponse } from "./host-fs.ts";
 import { codeArenaStatsToJitStats, probeJitCapabilities, type KernelJitHandle, type ProbedJitCapabilities } from "./jit-host.ts";
-import type { ProfileOptions, ProfileReport } from "./profile.ts";
+import type { ProfileOptions, ProfileReport } from "@wasys-dev/unkernel/core/internals";
 import { createSnapshot, restoreSnapshot, type VmSnapshot } from "./snapshot.ts";
 import type { AttachOptions, Pty as TtyPty, TtySessionSnapshot } from "./tty.ts";
 import type { VsockStats } from "./vsock.ts";

@@ -7,12 +7,12 @@ import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { DeviceRegistry, DiskSpec } from "../core/devices-registry.ts";
 import { BootError } from "../core/load.ts";
-import type { SamplerHandle, SamplerInit } from "../core/profile.ts";
-import { loadTailscale } from "../core/tailscale-load.ts";
+import type { SamplerHandle, SamplerInit } from "@wasys-dev/unkernel/core/internals";
+import { loadTailscale } from "@wasys-dev/unkernel/core/internals";
 import type { Platform } from "../core/types.ts";
 import { spawnNodeCpu } from "./cpu.ts";
 import { nodeDevices } from "./devices.ts";
-import { spawnNodeSampler } from "./sampler.ts";
+import { spawnNodeSampler } from "@wasys-dev/unkernel/node/internals";
 import { spawnNodeWorker } from "./worker.ts";
 
 export interface NodePlatform extends Platform {

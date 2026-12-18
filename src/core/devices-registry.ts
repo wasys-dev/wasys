@@ -4,12 +4,12 @@
 // they can cross to a kernel worker and be built there, next to the kernel.
 
 import { BaseDisk, CowDisk, F_RO, HttpBase, type BlockDevice, type CowDiskStats } from "./block.ts";
-import { OpfsDisk, type OpfsDiskStats } from "./opfs-disk.ts";
+import { OpfsDisk, type OpfsDiskStats } from "@wasys-dev/unkernel/core/internals";
 import { BootError } from "./load.ts";
 import { NetStack, type NetBackend, type NetTunnel } from "./net.ts";
-import type { ControlState } from "./tailscale/control.ts";
+import type { ControlState } from "@wasys-dev/unkernel/tailscale";
 import type { TailscaleClient, TailscaleEvent } from "./tailscale/client.ts";
-import { fetchRoutes } from "./net-fetch.ts";
+import { fetchRoutes } from "@wasys-dev/unkernel/core/internals";
 import { wispBackend } from "./net-wisp.ts";
 
 /** The spec format. A spec may carry `v`; a factory refuses other versions. */
