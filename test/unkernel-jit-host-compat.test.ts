@@ -398,3 +398,51 @@ test("node and web runtime exports cover Kernel, KernelInstance, JitHost, downlo
 		assert.equal(typeof webMod[fn], "function");
 	}
 });
+
+test("parseCliArgs supports Unkernel-aligned flags for jit, vsock, swap, profile, tailscale, and devices", async () => {
+	const { parseCliArgs } = await import("../src/cli.ts");
+	const parsed = parseCliArgs([
+		"--no-jit", "--no-vsock", "--aslr", "--zram", "--zswap",
+		"--user", "alice", "--data", "data.img", "--data-template", "tpl.img",
+		"--net-mtu", "1400", "--forward", "8080:80", "--input-delay", "50", "--test",
+		"--profile=cpu.prof", "--profile-hz", "99", "--profile-insns", "--profile-root", "/sysroot",
+		"--tailscale-authkey", "tskey-1", "--tailscale-hostname", "vm1",
+		"--tailscale-state", "/tmp/ts", "--tailscale-exit-node", "exit1",
+		"--tailscale-accept-routes", "--tailscale-login-server", "https://hs.example",
+		"--tailscale-rewrite", "a:b",
+		"--serial", "ttyS1", "--bluetooth", "--usb", "1d6b:0002",
+		"--camera=640x480", "--list-formats-ext", "--stream-count", "4", "--stream-mmap", "--stream-to", "out.yuyv",
+		"--sound-wav", "out.wav", "--sound-in-wav", "in.wav",
+		"--shm", "fb:4m", "--wasi", "prog.wasm",
+		"--", "uname", "-a",
+	]);
+	assert.equal(parsed.noJit, true);
+	assert.equal(parsed.noVsock, true);
+	assert.equal(parsed.aslr, true);
+	assert.equal(parsed.zram, true);
+	assert.equal(parsed.zswap, true);
+	assert.equal(parsed.user, "alice");
+	assert.equal(parsed.data, "data.img");
+	assert.equal(parsed.dataTemplate, "tpl.img");
+	assert.equal(parsed.netMtu, 1400);
+	assert.deepEqual(parsed.forwards, ["8080:80"]);
+	assert.equal(parsed.inputDelayMs, 50);
+	assert.equal(parsed.test, true);
+	assert.equal(parsed.profile, "cpu.prof");
+	assert.equal(parsed.profileHz, 99);
+	assert.equal(parsed.profileInsns, true);
+	assert.equal(parsed.profileRoot, "/sysroot");
+	assert.equal(parsed.tailscale, true);
+	assert.equal(parsed.tailscaleAuthkey, "tskey-1");
+	assert.equal(parsed.tailscaleAcceptRoutes, true);
+	assert.deepEqual(parsed.tailscaleRewrites, ["a:b"]);
+	assert.deepEqual(parsed.serials, ["ttyS1"]);
+	assert.equal(parsed.bluetooth, true);
+	assert.deepEqual(parsed.usbs, ["1d6b:0002"]);
+	assert.equal(parsed.camera, "640x480");
+	assert.equal(parsed.sound, true);
+	assert.equal(parsed.soundIn, true);
+	assert.deepEqual(parsed.shms, ["fb:4m"]);
+	assert.deepEqual(parsed.wasis, ["prog.wasm"]);
+	assert.deepEqual(parsed.command, ["uname", "-a"]);
+});

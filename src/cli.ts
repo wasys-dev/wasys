@@ -24,8 +24,20 @@ export interface CliOptions {
 	disks: Array<{ path: string; readOnly?: boolean }>;
 	noNet?: boolean;
 	netWisp?: string;
+	netMtu?: number;
+	forwards: string[];
+	noJit?: boolean;
+	noVsock?: boolean;
+	aslr?: boolean;
+	zram?: boolean;
+	zswap?: boolean;
+	user?: string;
+	data?: string;
+	dataTemplate?: string;
 	timeoutSec?: number;
 	input?: string;
+	inputDelayMs?: number;
+	test?: boolean;
 	size?: { cols: number; rows: number };
 	display?: boolean | { width: number; height: number };
 	gpu?: boolean;
@@ -34,6 +46,32 @@ export interface CliOptions {
 	snapshot?: boolean;
 	restore?: string;
 	exec?: string;
+	profile?: boolean | string;
+	profileHz?: number;
+	profileInsns?: boolean;
+	profileRoot?: string;
+	tailscale?: boolean;
+	tailscaleAuthkey?: string;
+	tailscaleHostname?: string;
+	tailscaleState?: string;
+	tailscaleExitNode?: string;
+	tailscaleAcceptRoutes?: boolean;
+	tailscaleLoginServer?: string;
+	tailscaleRewrites: string[];
+	serials: string[];
+	bluetooth?: boolean;
+	usbs: string[];
+	camera?: boolean | string;
+	listFormatsExt?: boolean;
+	streamCount?: number;
+	streamMmap?: boolean;
+	streamTo?: string;
+	sound?: boolean;
+	soundIn?: boolean;
+	soundWav?: string;
+	soundInWav?: string;
+	shms: string[];
+	wasis: string[];
 	command: string[];
 	help: boolean;
 	version: boolean;
@@ -56,8 +94,20 @@ Options:
   --disk <path[:ro]>            Attach disk image (repeatable)
   --no-net                      Disable networking
   --net-wisp <url>              Connect networking to a Wisp server URL
+  --net-mtu <n>                 Set guest network MTU
+  --forward <spec>              Forward port/socket (repeatable)
+  --no-jit                      Disable dynamic JIT execution
+  --no-vsock                    Disable virtio-vsock
+  --aslr                        Enable guest ASLR
+  --zram                        Enable compressed zram swap
+  --zswap                       Enable zswap backing swap
+  --user <name>                 Guest user name
+  --data <path>                 Persistent data disk image path
+  --data-template <path>        Template data disk image path
   --timeout <seconds>           Stop the guest after N seconds
   --input <text>                Send initial console input
+  --input-delay <ms>            Delay before sending initial input
+  --test                        Run in test mode
   --size <COLSxROWS>            Initial console dimensions
   --display[=WxH]               Enable virtio-display
   --gpu                         Enable virtio-gpu
@@ -66,6 +116,32 @@ Options:
   --snapshot                    Enable snapshot support
   --restore <file>              Restore from a snapshot file
   --exec <path>                 Inspect/execute a guest ELF or Wasm binary
+  --profile[=<path>]            Enable profiler (optional output file)
+  --profile-hz <n>              Profiler sampling frequency
+  --profile-insns               Enable instruction-level profiling
+  --profile-root <dir>          Root directory for symbolization
+  --tailscale                   Enable Tailscale networking
+  --tailscale-authkey <key>     Tailscale auth key
+  --tailscale-hostname <name>   Tailscale node hostname
+  --tailscale-state <path>      Tailscale state path
+  --tailscale-exit-node <node>  Tailscale exit node
+  --tailscale-accept-routes     Accept advertised Tailscale routes
+  --tailscale-login-server <u>  Custom Tailscale control server URL
+  --tailscale-rewrite <spec>    Tailscale DNS/route rewrite (repeatable)
+  --serial <spec>               Attach virtual serial port (repeatable)
+  --bluetooth                   Enable virtual Bluetooth HCI
+  --usb <spec>                  Attach virtual USB device (repeatable)
+  --camera[=<spec>]             Enable virtual camera device
+  --list-formats-ext            List extended camera formats
+  --stream-count <n>            Camera stream frame count
+  --stream-mmap                 Use mmap for camera streaming
+  --stream-to <path>            Write camera stream to path
+  --sound                       Enable virtual audio output
+  --sound-in                    Enable virtual audio input
+  --sound-wav <path>            Write audio output to WAV file
+  --sound-in-wav <path>         Read audio input from WAV file
+  --shm <spec>                  Attach virtio-shm file (repeatable)
+  --wasi <spec>                 Expose WASI program over vsock (repeatable)
   -h, --help                    Show this help message
   -v, --version                 Show version
 `;
@@ -74,6 +150,12 @@ export function parseCliArgs(argv: string[]): CliOptions {
 	const opts: CliOptions = {
 		mounts: [],
 		disks: [],
+		forwards: [],
+		tailscaleRewrites: [],
+		serials: [],
+		usbs: [],
+		shms: [],
+		wasis: [],
 		command: [],
 		help: false,
 		version: false,
@@ -115,6 +197,72 @@ export function parseCliArgs(argv: string[]): CliOptions {
 		}
 		if (arg === "--snapshot") {
 			opts.snapshot = true;
+			continue;
+		}
+		if (arg === "--no-jit") {
+			opts.noJit = true;
+			continue;
+		}
+		if (arg === "--no-vsock") {
+			opts.noVsock = true;
+			continue;
+		}
+		if (arg === "--aslr") {
+			opts.aslr = true;
+			continue;
+		}
+		if (arg === "--zram") {
+			opts.zram = true;
+			continue;
+		}
+		if (arg === "--zswap") {
+			opts.zswap = true;
+			continue;
+		}
+		if (arg === "--test") {
+			opts.test = true;
+			continue;
+		}
+		if (arg === "--profile" || arg.startsWith("--profile=")) {
+			const val = arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : "";
+			opts.profile = val || true;
+			continue;
+		}
+		if (arg === "--profile-insns") {
+			opts.profileInsns = true;
+			continue;
+		}
+		if (arg === "--tailscale") {
+			opts.tailscale = true;
+			continue;
+		}
+		if (arg === "--tailscale-accept-routes") {
+			opts.tailscaleAcceptRoutes = true;
+			continue;
+		}
+		if (arg === "--bluetooth") {
+			opts.bluetooth = true;
+			continue;
+		}
+		if (arg === "--camera" || arg.startsWith("--camera=")) {
+			const val = arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : "";
+			opts.camera = val || true;
+			continue;
+		}
+		if (arg === "--list-formats-ext") {
+			opts.listFormatsExt = true;
+			continue;
+		}
+		if (arg === "--stream-mmap") {
+			opts.streamMmap = true;
+			continue;
+		}
+		if (arg === "--sound") {
+			opts.sound = true;
+			continue;
+		}
+		if (arg === "--sound-in") {
+			opts.soundIn = true;
 			continue;
 		}
 		if (arg === "--display" || arg.startsWith("--display=")) {
@@ -207,6 +355,92 @@ export function parseCliArgs(argv: string[]): CliOptions {
 			case "--exec":
 				opts.exec = next();
 				break;
+			case "--net-mtu": {
+				const n = Number(next());
+				if (!Number.isInteger(n) || n <= 0) throw new Error("Invalid --net-mtu value");
+				opts.netMtu = n;
+				break;
+			}
+			case "--forward":
+				opts.forwards.push(next());
+				break;
+			case "--user":
+				opts.user = next();
+				break;
+			case "--data":
+				opts.data = next();
+				break;
+			case "--data-template":
+				opts.dataTemplate = next();
+				break;
+			case "--input-delay": {
+				const n = Number(next());
+				if (!Number.isFinite(n) || n < 0) throw new Error("Invalid --input-delay value");
+				opts.inputDelayMs = n;
+				break;
+			}
+			case "--profile-hz": {
+				const n = Number(next());
+				if (!Number.isFinite(n) || n <= 0) throw new Error("Invalid --profile-hz value");
+				opts.profileHz = n;
+				break;
+			}
+			case "--profile-root":
+				opts.profileRoot = next();
+				break;
+			case "--tailscale-authkey":
+				opts.tailscale = true;
+				opts.tailscaleAuthkey = next();
+				break;
+			case "--tailscale-hostname":
+				opts.tailscale = true;
+				opts.tailscaleHostname = next();
+				break;
+			case "--tailscale-state":
+				opts.tailscale = true;
+				opts.tailscaleState = next();
+				break;
+			case "--tailscale-exit-node":
+				opts.tailscale = true;
+				opts.tailscaleExitNode = next();
+				break;
+			case "--tailscale-login-server":
+				opts.tailscale = true;
+				opts.tailscaleLoginServer = next();
+				break;
+			case "--tailscale-rewrite":
+				opts.tailscale = true;
+				opts.tailscaleRewrites.push(next());
+				break;
+			case "--serial":
+				opts.serials.push(next());
+				break;
+			case "--usb":
+				opts.usbs.push(next());
+				break;
+			case "--stream-count": {
+				const n = Number(next());
+				if (!Number.isInteger(n) || n <= 0) throw new Error("Invalid --stream-count value");
+				opts.streamCount = n;
+				break;
+			}
+			case "--stream-to":
+				opts.streamTo = next();
+				break;
+			case "--sound-wav":
+				opts.sound = true;
+				opts.soundWav = next();
+				break;
+			case "--sound-in-wav":
+				opts.soundIn = true;
+				opts.soundInWav = next();
+				break;
+			case "--shm":
+				opts.shms.push(next());
+				break;
+			case "--wasi":
+				opts.wasis.push(next());
+				break;
 			default:
 				if (arg.startsWith("-")) {
 					throw new Error(`Unknown option: ${arg}`);
@@ -261,6 +495,18 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
 		cpus: opts.cpus,
 		disks: disks.length > 0 ? disks : undefined,
 		net: opts.noNet ? undefined : opts.netWisp ? { kind: "net", backend: { kind: "wisp", servers: [opts.netWisp] } } : undefined,
+		jit: opts.noJit ? false : undefined,
+		vsock: opts.noVsock ? false : undefined,
+		aslr: opts.aslr,
+		zram: opts.zram,
+		zswap: opts.zswap,
+		sound: opts.sound || opts.soundIn ? true : undefined,
+		bluetooth: opts.bluetooth ? {} : undefined,
+		camera: opts.camera ? true : undefined,
+		serial: opts.serials.length > 0 ? {} : undefined,
+		usb: opts.usbs.length > 0 ? {} : undefined,
+		shm: opts.shms.length > 0 ? true : undefined,
+		wasi: opts.wasis.length > 0 ? true : undefined,
 		display: opts.display,
 		gpu: opts.gpu,
 		consoleSize: opts.size,
