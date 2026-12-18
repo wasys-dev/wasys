@@ -4,6 +4,7 @@ import { MemoryOverlayStore, type OverlayStore } from "./disk.ts";
 import { MemFs } from "./fs.ts";
 import { HostFsBridge, type HostFsRequest, type HostFsResponse } from "./host-fs.ts";
 import { createSnapshot, restoreSnapshot, type VmSnapshot } from "./snapshot.ts";
+import type { VsockStats } from "./vsock.ts";
 import type {
 	CreateKernelOptions,
 	DisplayFrame,
@@ -200,6 +201,7 @@ export function createInProcessWorkerTransport(
 								gpu: kernel.gpu?.stats(),
 								vk: kernel.vk?.stats(),
 								sound: kernel.sound ? { state: kernel.sound.state, playing: kernel.sound.playing } : undefined,
+								vsock: (kernel as { vsock?: { stats(): VsockStats } }).vsock?.stats(),
 							},
 						});
 						break;
@@ -306,12 +308,14 @@ export class WorkerKernel implements KernelHandle {
 	readonly sound: { readonly state: SoundState; readonly playing: boolean } | undefined = undefined;
 	readonly gpu: { stats(): GpuStats } | undefined = undefined;
 	readonly vk: { stats(): VkStats } | undefined = undefined;
+	readonly vsock: { stats(): VsockStats } | undefined = undefined;
 	private cachedGpuStats: GpuStats = { enabled: true, backend: "swrast", virgl: false, framesRendered: 0 };
 	private cachedVkStats: VkStats = { enabled: true, naga: false, commandsSubmitted: 0 };
 	private cachedSoundState: { state: SoundState; playing: boolean } = {
 		state: { rate: 48000, channels: 2, format: "s16le" },
 		playing: false,
 	};
+	private cachedVsockStats: VsockStats = { activeConnections: 0, totalConnections: 0, bytesTx: 0, bytesRx: 0 };
 
 	constructor(transport: WorkerKernelTransport, opts: CreateKernelOptions = {}) {
 		this.transport = transport;
@@ -325,6 +329,9 @@ export class WorkerKernel implements KernelHandle {
 		}
 		if (opts.vk) {
 			this.vk = { stats: () => ({ ...this.cachedVkStats }) };
+		}
+		if (opts.vsock !== false) {
+			this.vsock = { stats: () => ({ ...this.cachedVsockStats }) };
 		}
 		if (opts.sound) {
 			const self = this;
@@ -415,14 +422,15 @@ export class WorkerKernel implements KernelHandle {
 	}
 
 	private async syncDeviceStats(): Promise<void> {
-		if (!this.gpu && !this.vk && !this.sound) return;
+		if (!this.gpu && !this.vk && !this.sound && !this.vsock) return;
 		try {
-			const dev = await this.call<{ gpu?: GpuStats; vk?: VkStats; sound?: { state: SoundState; playing: boolean } }>({
+			const dev = await this.call<{ gpu?: GpuStats; vk?: VkStats; sound?: { state: SoundState; playing: boolean }; vsock?: VsockStats }>({
 				op: "deviceStats",
 			} as Omit<WorkerRpcRequest, "id">);
 			if (dev.gpu) this.cachedGpuStats = dev.gpu;
 			if (dev.vk) this.cachedVkStats = dev.vk;
 			if (dev.sound) this.cachedSoundState = dev.sound;
+			if (dev.vsock) this.cachedVsockStats = dev.vsock;
 		} catch {
 			// Custom transports may omit deviceStats RPC.
 		}
@@ -563,7 +571,7 @@ export class WorkerKernel implements KernelHandle {
 	async mount(path: string, fs: HostFs = new MemFs(), opts: MountOptions = {}): Promise<void> {
 		this.mountsMap.set(path, { fs, readOnly: opts.readOnly ?? false });
 		let initialFiles: Record<string, Uint8Array> | undefined;
-		if (fs instanceof MemFs) {
+		try {
 			initialFiles = {};
 			const walk = async (dir: string) => {
 				for (const name of await fs.readdir(dir)) {
@@ -574,6 +582,8 @@ export class WorkerKernel implements KernelHandle {
 				}
 			};
 			await walk("/");
+		} catch {
+			initialFiles = undefined;
 		}
 		await this.call<void>({
 			op: "mount",

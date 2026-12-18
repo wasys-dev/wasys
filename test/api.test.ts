@@ -155,7 +155,33 @@ test("WorkerKernel replays initial opts.mounts and syncs gpu/vk/sound stats", as
 	assert.equal(wk.gpu?.stats().framesRendered, 0);
 	assert.equal(wk.vk?.stats().commandsSubmitted, 0);
 	assert.equal(wk.sound?.state.rate, 48000);
+	assert.deepEqual(wk.vsock?.stats(), {
+		activeConnections: 0,
+		totalConnections: 0,
+		bytesTx: 0,
+		bytesRx: 0,
+	});
 	await wk.refreshStats();
 	assert.equal(wk.sound?.state.channels, 2);
+	await wk.stop();
+});
+
+test("WorkerKernel forwards arbitrary HostFs mounts (not only MemFs)", async () => {
+	const backing = new MemFs({ "/custom.txt": new TextEncoder().encode("custom-hostfs") });
+	const customFs = {
+		readFile: (p: string) => backing.readFile(p),
+		writeFile: (p: string, d: Uint8Array) => backing.writeFile(p, d),
+		mkdir: (p: string) => backing.mkdir(p),
+		readdir: (p: string) => backing.readdir(p),
+		stat: (p: string) => backing.stat(p),
+		unlink: (p: string) => backing.unlink(p),
+		rename: (a: string, b: string) => backing.rename(a, b),
+	};
+	const transport = createInProcessWorkerTransport((opts) => createKernel(opts));
+	const wk = await createWorkerKernel(transport);
+	await wk.mount("/custom", customFs);
+	const res = await wk.dispatchFs({ op: "read", path: "/custom/custom.txt" });
+	assert.equal(res.ok, true);
+	assert.equal(new TextDecoder().decode(res.data), "custom-hostfs");
 	await wk.stop();
 });
