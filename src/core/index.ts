@@ -1008,3 +1008,4 @@ export { checkWorkerOptions, createWorkerHost } from "./worker-host.ts";
 export type { WorkerHostKernel, WorkerHostOptions } from "./worker-host.ts";
 export { JIT_CAP, createJitHost, emptyJitStats } from "./jit-host.ts";
 export type { JitHost, JitHostImports, JitHostOptions, JitStats, KwemuStats } from "./jit-host.ts";
+export type { MemoryStage, UnkernelBootProgress } from "./boot-types.ts";

@@ -4,12 +4,13 @@
 
 import fs from "node:fs";
 import fsp from "node:fs/promises";
+import * as nodeModule from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { detectBinaryArch } from "./core/binary.ts";
 import type { BinaryArch, GuestArch } from "./core/binary.ts";
-import { createKernel, fetchDistro, nodeFs, openDisk } from "./node.ts";
+
+nodeModule.enableCompileCache?.();
 
 export interface CliOptions {
 	distro?: string;
@@ -229,6 +230,8 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
 		process.stdout.write(`wasys ${pkg.version ?? "0.0.0"}\n`);
 		return 0;
 	}
+
+	const { createKernel, detectBinaryArch, fetchDistro, nodeFs, openDisk } = await import("./node/cli-imports.ts");
 
 	const mounts: Record<string, ReturnType<typeof nodeFs>> = {};
 	for (const m of opts.mounts) {
