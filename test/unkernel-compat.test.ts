@@ -9,11 +9,13 @@ import {
 	ConsoleRouter,
 	DistroFetchError,
 	FOURCC_XRGB8888,
+	FakeGattCentral,
 	FsError,
 	MemoryFs,
 	RELEASE_REPO,
 	SOUND_FORMAT_S16_LE,
 	TtyFrameParser,
+	canonicalUuid,
 	checkJspi,
 	createImageFromKwsparse,
 	createKernel,
@@ -24,14 +26,17 @@ import {
 	encodeKwsparse,
 	encodeTtyFrame,
 	encodeTtyResize,
+	fakeDemoPeripheral,
 	fetchOver,
 	floatToPcm,
+	formatAddress,
 	frameToPpm,
 	isZeroBlock,
 	kwsparseHeader,
+	parseAddress,
 	pcmToFloat32,
 	rgbaToI420,
-	testPattern,
+	shortUuid,
 	wavHeader,
 	xrgbToRgba,
 } from "../src/node.ts";
@@ -169,4 +174,16 @@ test("Unkernel MIT input, display, sound, camera, tty, support & node/web helper
 	assert.equal(isMobile(), false);
 	assert.equal(typeof opfsBlocker(), "string");
 	assert.equal(typeof webCpuBlocker(), "string");
+
+	assert.equal(canonicalUuid(0x180f), "0000180f-0000-1000-8000-00805f9b34fb");
+	assert.equal(shortUuid("0000180f-0000-1000-8000-00805f9b34fb"), 0x180f);
+	const addr = parseAddress("11:22:33:44:55:66");
+	assert.equal(formatAddress(addr), "11:22:33:44:55:66");
+	const central = new FakeGattCentral([fakeDemoPeripheral()]);
+	const devices = await central.devices();
+	assert.equal(devices.length, 1);
+	const conn = await central.connect(devices[0]!.id);
+	const services = await conn.discover();
+	assert.ok(services.length >= 1);
+	conn.disconnect();
 });

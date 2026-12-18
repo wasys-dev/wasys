@@ -23,6 +23,7 @@ The following files in `src/core/` and helpers in `src/node.ts`, `src/web.ts`, a
 - `src/core/camera-h264.ts` (from `js/core/camera-h264.ts`)
 - `src/core/net-checksum.ts` (from `js/core/net-checksum.ts`)
 - `src/core/tty-protocol.ts` (from `js/core/tty.ts`)
+- `src/core/bluetooth-gatt.ts` (from `js/core/bluetooth-gatt.ts`)
 
 ```text
 MIT License

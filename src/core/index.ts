@@ -118,6 +118,41 @@ export {
 } from "./tty-protocol.ts";
 export type { PtyErrorCode, PtySize, PtyStartStage, TtyFrame } from "./tty-protocol.ts";
 export {
+	FAKE_LOOPBACK_CHAR,
+	FAKE_LOOPBACK_SERVICE,
+	FakeGattCentral,
+	GATT_PROP_BROADCAST,
+	GATT_PROP_EXTENDED,
+	GATT_PROP_INDICATE,
+	GATT_PROP_NOTIFY,
+	GATT_PROP_READ,
+	GATT_PROP_SIGNED_WRITE,
+	GATT_PROP_WRITE,
+	GATT_PROP_WRITE_NO_RESPONSE,
+	GattError,
+	canonicalUuid,
+	deviceAddress,
+	fakeDemoPeripheral,
+	formatAddress,
+	parseAddress,
+	shortUuid,
+} from "./bluetooth-gatt.ts";
+export type {
+	FakeCharacteristic,
+	FakeDescriptor,
+	FakeGattCall,
+	FakePeripheral,
+	FakeService,
+	GattCentral,
+	GattCharacteristicInfo,
+	GattConnection,
+	GattDescriptorInfo,
+	GattDeviceInfo,
+	GattErrorKind,
+	GattPath,
+	GattServiceInfo,
+} from "./bluetooth-gatt.ts";
+export {
 	CowDisk,
 	HttpRangeBlockDevice,
 	MemoryOverlayStore,
