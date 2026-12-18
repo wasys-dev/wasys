@@ -1036,6 +1036,7 @@ export type {
 	JitHost,
 	JitHostImports,
 	JitHostOptions,
+	JitStats,
 	JitStats as UnkernelJitStats,
 	KernelJitHandle,
 	KwemuStats,

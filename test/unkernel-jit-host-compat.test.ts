@@ -17,7 +17,7 @@ import {
 	probeJitCapabilities,
 	sumJitStats,
 } from "../src/core/jit-host.ts";
-import { createKernel } from "../src/node.ts";
+import { BootError, createKernel, type JitStats } from "../src/node.ts";
 import type { KernelRuntimeModule } from "../src/core/runtime-adapter.ts";
 
 // Minimal valid Wasm module importing env.memory and exporting f(i32) -> i32 returning arg0 + 41.
@@ -263,5 +263,27 @@ test("createKernel exposes vm.jit.stats() and vm.jit.caps() backed by codeArena"
 	assert.equal(instStats.jit.directHits, 10);
 	assert.equal(instStats.jit.indirectMisses, 2);
 
+	const typedTopLevel: JitStats = jstats;
+	assert.equal(typedTopLevel.compiled, 12);
+
 	await vm.stop();
+});
+
+test("createKernel aligns zram/zswap cmdline flags with Unkernel and rejects enabling both", async () => {
+	const vmZram = await createKernel({ zram: true });
+	assert.ok(vmZram.cmdline.includes("kw.zram=50%"));
+	await vmZram.stop();
+
+	const vmZramSized = await createKernel({ zram: 128 });
+	assert.ok(vmZramSized.cmdline.includes("kw.zram=128"));
+	await vmZramSized.stop();
+
+	const vmZswap = await createKernel({ zswap: true });
+	assert.ok(vmZswap.cmdline.includes("zswap.enabled=1 kw.swapfile=100%"));
+	await vmZswap.stop();
+
+	await assert.rejects(
+		() => createKernel({ zram: true, zswap: true }),
+		(err: unknown) => err instanceof BootError && err.stage === "boot",
+	);
 });

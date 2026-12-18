@@ -88,7 +88,20 @@ class WasysKernelInstance implements KernelInstance {
 		this.compileMs = compileMs;
 		this.memoryMiB = opts.memoryMiB ?? platform.defaultMemoryMiB?.() ?? 256;
 		this.memory64 = opts.memory64 ?? true;
-		this.cmdline = opts.cmdline ?? (opts.aslr ? "console=ttyS0 kw.aslr=1" : "console=ttyS0 kw.aslr=0");
+		if (opts.zram && opts.zswap && !opts.restore) {
+			throw new BootError("boot", "zram and zswap cannot both be enabled");
+		}
+		let cmdline = opts.cmdline ?? (opts.aslr ? "console=ttyS0 kw.aslr=1" : "console=ttyS0 kw.aslr=0");
+		if (!opts.restore) {
+			if (opts.zram && !cmdline.includes("kw.zram=")) {
+				const zramVal = typeof opts.zram === "number" ? String(opts.zram) : "50%";
+				cmdline = `${cmdline} kw.zram=${zramVal}`;
+			} else if (opts.zswap && !cmdline.includes("kw.swapfile=")) {
+				const zswapVal = typeof opts.zswap === "number" ? String(opts.zswap) : "100%";
+				cmdline = `${cmdline} zswap.enabled=1 kw.swapfile=${zswapVal}`;
+			}
+		}
+		this.cmdline = cmdline;
 		this.distro = parseDistroInfo(opts.distro);
 		this.codeArena = createCodeArenaBridge(opts.codeArena);
 		this.jit = {

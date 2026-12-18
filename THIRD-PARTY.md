@@ -118,8 +118,9 @@ The following files in `src/core/` and helpers in `src/node.ts`, `src/web.ts`, a
 - `src/core/worker-host.ts` (adapted from `js/core/worker-host.ts` / `WorkerProtocol`)
 - `src/cli.ts` (adapted from `js/cli.ts`)
 - `src/jspi.d.ts` (from `js/jspi.d.ts`)
-- `src/core/jit-host.ts` (adapted from `js/core/jit.ts`)
+- `src/core/jit-host.ts` (adapted from `js/core/jit.ts`: capability probes, GC nudge tracker, and compile-cost hysteresis)
 - `src/core/boot-types.ts` (adapted from `js/core/instance.ts` / `js/core/create-kernel.ts`)
+- `src/core/kernel.ts` (`zram`/`zswap` boot cmdline alignment from `js/core/instance.ts`)
 - `src/node/cli-imports.ts` (adapted from `js/node/cli-imports.ts`)
 
 ```text

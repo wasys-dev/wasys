@@ -5,12 +5,21 @@
  */
 
 import type { DistroArch } from "./binary.ts";
+import type { BluetoothOption } from "./bluetooth.ts";
+import type { CameraOption } from "./camera.ts";
+import type { CommandsOption } from "./commands.ts";
+import type { GlOption } from "./gl.ts";
 import type { ByteDuplex } from "./http.ts";
 import type { KernelJitHandle } from "./jit-host.ts";
+import type { KernelSnapshot } from "./kernel-snapshot.ts";
 import type { NetBackend } from "./net.ts";
 import type { OciPullOptions } from "./oci.ts";
 import type { Fs as PosixFs } from "./posix-fs.ts";
 import type { KernelRuntimeModule } from "./runtime-adapter.ts";
+import type { SerialOption } from "./serial.ts";
+import type { TailscaleEvent } from "./tailscale/client.ts";
+import type { UsbOption } from "./usb.ts";
+import type { VaOption } from "./va.ts";
 
 export type { BinaryArch, DistroArch, GuestArch } from "./binary.ts";
 
@@ -91,7 +100,7 @@ export interface NetStats {
 	txBytes: number;
 }
 
-export interface JitStats {
+export interface LegacyJitStats {
 	blocksCompiled: number;
 	compileMs: number;
 	indirectMisses: number;
@@ -318,6 +327,38 @@ export interface CreateKernelOptions {
 	onProgress?: (p: BootProgress) => void;
 	signal?: AbortSignal;
 	mounts?: Record<string, HostFs | PosixFs> | MountSpec[];
+	/** Resume a snapshot instead of booting. */
+	restore?: KernelSnapshot;
+	/** HTTP cache mode for `kernel` URL fetches. */
+	kernelFetch?: { cache?: RequestCache };
+	/** Smaller memory sizes to try if `memoryMiB` cannot be allocated. */
+	memoryFallbackMiB?: number[];
+	/** Swap on compressed zram (`kw.zram=...`). */
+	zram?: boolean | number;
+	/** Swap on `/data/swapfile` behind zswap (`zswap.enabled=1 kw.swapfile=...`). */
+	zswap?: boolean | number;
+	/** Host commands exposed on `CMD_PORT`. */
+	commands?: CommandsOption;
+	/** Enable WASI program execution over vsock. */
+	wasi?: boolean;
+	/** Virtual camera device options. */
+	camera?: CameraOption;
+	/** Virtual serial port options. */
+	serial?: SerialOption;
+	/** Virtual USB passthrough options. */
+	usb?: UsbOption;
+	/** Virtual Bluetooth HCI options. */
+	bluetooth?: BluetoothOption;
+	/** Enable shared-memory file device (`virtio-shm`). */
+	shm?: boolean;
+	/** OpenGL / VirGL renderer options. */
+	gl?: GlOption;
+	/** VA-API video decode/encode options. */
+	va?: VaOption;
+	/** Events from a `net.tailscale` node. */
+	onTailscale?: (event: TailscaleEvent) => void;
+	/** Callback when a disk flush fails. */
+	onDiskError?: (index: number, error: unknown) => void;
 	/** `wasys` extension: `@wasys-dev/code-arena` options. */
 	codeArena?: boolean | CodeArenaOption;
 	/** `wasys` extension: explicit Worker import providers forwarded to `@wasys-dev/kernel`. */
@@ -340,7 +381,7 @@ export interface InstanceStats extends KernelStats {
 	compileMs: number;
 	block: BlockStats;
 	net?: NetStats;
-	jit: JitStats;
+	jit: LegacyJitStats;
 }
 
 export interface DistroInfo {
