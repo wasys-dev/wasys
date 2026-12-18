@@ -318,3 +318,34 @@ test("KernelHandle exposes MIT-aligned input, readFrame, sync, addCommand/remove
 	assert.equal(stopped.code, 0);
 	assert.equal(stopped.reason, "done");
 });
+
+test("wasys exports IRQ_SYNC, moduleIsMemory64, bundledBoot, and createTailscaleClient", async () => {
+	const mod = await import("../src/node.ts");
+	assert.equal(mod.IRQ_SYNC, 4);
+	assert.equal(typeof mod.createTailscaleClient, "function");
+
+	// Minimal Wasm module with target_features ("+memory64") and unkernel.cmdline custom sections
+	const enc = new TextEncoder();
+	const sec = (name: string, payload: Uint8Array) => {
+		const nb = enc.encode(name);
+		const body = new Uint8Array(1 + nb.length + payload.length);
+		body[0] = nb.length;
+		body.set(nb, 1);
+		body.set(payload, 1 + nb.length);
+		return [0x00, body.length, ...body];
+	};
+	const tfPayload = new Uint8Array([1, 0x2b, 8, ...enc.encode("memory64")]);
+	const cmdPayload = enc.encode("console=ttyS0");
+	const wasm = new Uint8Array([
+		0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+		...sec("target_features", tfPayload),
+		...sec("unkernel.cmdline", cmdPayload),
+	]);
+	const compiled = await WebAssembly.compile(wasm);
+	assert.equal(mod.moduleIsMemory64(compiled), true);
+	assert.deepEqual(mod.bundledBoot(compiled), {
+		initrd: undefined,
+		cmdline: "console=ttyS0",
+		datadisk: undefined,
+	});
+});

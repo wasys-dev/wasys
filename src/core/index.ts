@@ -1,7 +1,7 @@
 export * from "./types.ts";
 export { detectBinaryArch } from "./binary.ts";
 export type { BinaryArch, DistroArch, GuestArch } from "./binary.ts";
-export { BootError, checkJspi, checkSupport, loadBytes, loadKernelModule } from "./load.ts";
+export { BootError, bundledBoot, checkJspi, checkSupport, loadBytes, loadKernelModule, moduleIsMemory64 } from "./load.ts";
 export { MemFs, MountManager, adaptPosixFsToHostFs, isPosixFs } from "./fs.ts";
 export { FS_DEFAULT_OWNER, FsError } from "./posix-fs.ts";
 export type { Fs, FsAttr, FsDirEntry, FsFile, FsFileType, FsOpenFlags, FsSetAttr, FsStatFs, MaybePromise } from "./posix-fs.ts";
@@ -1047,3 +1047,7 @@ export type {
 	ProbedJitCapabilities,
 } from "./jit-host.ts";
 export type { MemoryStage, UnkernelBootProgress } from "./boot-types.ts";
+export type { DisplayHostOptions, DisplayStats } from "./virtio-display.ts";
+export type { VsockHostOptions } from "./vsock-protocol.ts";
+export type { FetchInit } from "./worker-protocol.ts";
+export { createTailscaleClient } from "./tailscale-load.ts";

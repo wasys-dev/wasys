@@ -135,3 +135,53 @@ export async function checkJspi(timeoutMs = 5000): Promise<{ ok: boolean; why?: 
 		return { ok: false, why: `JSPI test failed: ${(e as Error).message}` };
 	}
 }
+
+const targetFeatureDecoder = new TextDecoder();
+
+function moduleFeature(module: WebAssembly.Module, feature: string): boolean | undefined {
+	const secs = WebAssembly.Module.customSections(module, "target_features");
+	if (!secs.length) return undefined;
+	const b = new Uint8Array(secs[0]!);
+	let p = 0;
+	const leb = () => {
+		let v = 0;
+		let s = 0;
+		let c = 0;
+		do {
+			c = b[p++] ?? 0;
+			v |= (c & 127) << s;
+			s += 7;
+		} while (c & 128);
+		return v;
+	};
+	for (let n = leb(); n > 0 && p < b.length; n--) {
+		const prefix = String.fromCharCode(b[p++] ?? 0);
+		const len = leb();
+		const name = targetFeatureDecoder.decode(b.subarray(p, p + len));
+		p += len;
+		if (name === feature) return prefix !== "-";
+	}
+	return false;
+}
+
+export function moduleIsMemory64(module: WebAssembly.Module): boolean {
+	return moduleFeature(module, "memory64") ?? true;
+}
+
+export function bundledBoot(module: WebAssembly.Module): {
+	initrd?: Uint8Array;
+	cmdline?: string;
+	datadisk?: Uint8Array;
+} {
+	const sec = (name: string) =>
+		WebAssembly.Module.customSections(module, `wasys.${name}`)[0] ??
+		WebAssembly.Module.customSections(module, `unkernel.${name}`)[0];
+	const initrd = sec("initrd");
+	const cmdline = sec("cmdline");
+	const datadisk = sec("datadisk");
+	return {
+		initrd: initrd ? new Uint8Array(initrd) : undefined,
+		cmdline: cmdline ? targetFeatureDecoder.decode(cmdline) : undefined,
+		datadisk: datadisk ? new Uint8Array(datadisk) : undefined,
+	};
+}

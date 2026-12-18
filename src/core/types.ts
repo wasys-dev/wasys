@@ -42,6 +42,10 @@ export type BytesSource =
 	| Response
 	| Promise<Response>;
 
+export const IRQ_SYNC = 4;
+
+export type BootStage = "memory" | "instantiate" | "start" | "exit";
+
 export type BootFailStage =
 	| "download"
 	| "compile"
@@ -369,6 +373,19 @@ export interface CreateKernelOptions {
 	onWorkerMessage?: (provider: string, message: unknown) => void;
 	/** `wasys` extension: `@wasys-dev/web-devices` options. */
 	webDevices?: boolean | WebDevicesOption;
+}
+
+export interface KernelConfig extends Omit<CreateKernelOptions, "initrd"> {
+	/** Compiled `vmlinux` (wasm64) or `vmlinux32.wasm` module. */
+	module?: WebAssembly.Module;
+	/** Initramfs bytes (`null` boots without bundled initrd). */
+	initrd?: BytesSource | Uint8Array | null;
+	/** Called when boot reaches a stage. */
+	onStage?: (stage: BootStage) => void;
+}
+
+export interface WorkerKernelOptions extends CreateKernelOptions {
+	onStage?: (stage: BootStage) => void;
 }
 
 export interface WorkerOption {
