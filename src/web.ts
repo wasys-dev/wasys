@@ -247,3 +247,5 @@ export function createKernel(opts: CreateKernelOptions = {}): Promise<KernelInst
 }
 
 export { webDevices } from "./web/devices.ts";
+export { inlineWorkerUrl, spawnWebWorker } from "./web/worker.ts";
+export { inlineCpuUrl, spawnWebCpu, webCpuBlock, webCpuBlocker as webCpuBlockerInfo } from "./web/cpu.ts";

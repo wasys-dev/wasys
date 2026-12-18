@@ -994,3 +994,11 @@ export {
 	sharedMemoryAvailable,
 } from "./worker-shared.ts";
 export type { KernelTransport, SharedKernelTarget, SharedServerTarget } from "./worker-shared.ts";
+export {
+	CameraBridge,
+	FrameClient,
+	RemoteEvdev,
+	SoundBridge,
+	SoundInBridge,
+	sharedNow,
+} from "./worker-devices.ts";

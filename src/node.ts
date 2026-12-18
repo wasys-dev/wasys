@@ -253,3 +253,5 @@ export function createKernel(opts: CreateKernelOptions = {}): Promise<KernelInst
 }
 
 export { nodeDevices } from "./node/devices.ts";
+export { spawnNodeWorker } from "./node/worker.ts";
+export { spawnNodeCpu } from "./node/cpu.ts";

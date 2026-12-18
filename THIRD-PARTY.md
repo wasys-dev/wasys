@@ -107,6 +107,11 @@ The following files in `src/core/` and helpers in `src/node.ts`, `src/web.ts`, a
 - `src/core/cpu.ts` (from `js/core/cpu.ts`)
 - `src/core/worker-protocol.ts` (from `js/core/worker-protocol.ts`)
 - `src/core/worker-shared.ts` (from `js/core/worker-shared.ts`)
+- `src/core/worker-devices.ts` (from `js/core/worker-devices.ts`)
+- `src/node/worker.ts` (from `js/node/worker.ts`)
+- `src/node/cpu.ts` (from `js/node/cpu.ts`)
+- `src/web/worker.ts` (from `js/web/worker.ts`)
+- `src/web/cpu.ts` (from `js/web/cpu.ts`)
 
 ```text
 MIT License
