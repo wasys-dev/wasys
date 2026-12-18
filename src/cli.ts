@@ -9,7 +9,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { BinaryArch, GuestArch } from "./core/binary.ts";
-import type { BlockDevice, CreateKernelOptions, DistroSource, HostFs } from "./core/types.ts";
+import type { KernelSnapshot } from "./core/kernel-snapshot.ts";
+import type { ControlState } from "./core/tailscale/control.ts";
+import type { BlockDevice, CreateKernelOptions, DistroSource, HostFs, NetSpec } from "./core/types.ts";
 
 nodeModule.enableCompileCache?.();
 
@@ -459,17 +461,46 @@ export function buildKernelOptionsFromCli(
 		distro?: DistroSource;
 		mounts?: Record<string, HostFs>;
 		disks?: BlockDevice[];
+		restore?: KernelSnapshot;
+		tailscaleState?: ControlState;
 	} = {},
 ): CreateKernelOptions {
+	let cmdline = opts.cmdline;
+	if (opts.user && !(cmdline && /(?:^|\s)kw\.user=/.test(cmdline))) {
+		cmdline = cmdline ? `${cmdline} kw.user=${opts.user}` : `kw.user=${opts.user}`;
+	}
+
+	let net: NetSpec | undefined;
+	if (!opts.noNet && (opts.netWisp || opts.netMtu !== undefined || opts.tailscale)) {
+		net = {
+			kind: "net",
+			backend: opts.netWisp ? { kind: "wisp", servers: [opts.netWisp] } : { kind: "direct" },
+			...(opts.netMtu !== undefined ? { mtu: opts.netMtu } : {}),
+			...(opts.tailscale
+				? {
+						tailscale: {
+							authKey: opts.tailscaleAuthkey || process.env.TS_AUTHKEY || undefined,
+							controlURL: opts.tailscaleLoginServer,
+							hostname: opts.tailscaleHostname ?? "unkernel",
+							acceptRoutes: opts.tailscaleAcceptRoutes,
+							exitNode: opts.tailscaleExitNode || undefined,
+							guestAddress: opts.tailscaleRewrites.length === 0,
+							...(extras.tailscaleState ? { state: extras.tailscaleState } : {}),
+						},
+					}
+				: {}),
+		};
+	}
+
 	return {
 		distro: extras.distro,
 		kernel: opts.kernel,
 		initrd: opts.initrd,
-		cmdline: opts.cmdline,
+		cmdline,
 		memoryMiB: opts.memoryMiB,
 		cpus: opts.cpus,
 		disks: extras.disks && extras.disks.length > 0 ? extras.disks : undefined,
-		net: opts.noNet ? undefined : opts.netWisp ? { kind: "net", backend: { kind: "wisp", servers: [opts.netWisp] } } : undefined,
+		net,
 		jit: opts.noJit ? false : undefined,
 		vsock: opts.noVsock ? false : undefined,
 		aslr: opts.aslr,
@@ -486,6 +517,7 @@ export function buildKernelOptionsFromCli(
 		gpu: opts.gpu,
 		consoleSize: opts.size,
 		mounts: extras.mounts && Object.keys(extras.mounts).length > 0 ? extras.mounts : undefined,
+		restore: extras.restore,
 	};
 }
 
@@ -506,6 +538,7 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
 		createInProcessWorkerTransport,
 		createKernel,
 		createWorkerKernel,
+		decodeKernelSnapshot,
 		detectBinaryArch,
 		fetchDistro,
 		formatProfile,
@@ -518,6 +551,20 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
 		mounts[m.guest] = nodeFs(m.host, { readOnly: m.readOnly });
 	}
 	const disks = opts.disks.map((d) => openDisk(d.path, { readOnly: d.readOnly }));
+	if (opts.data) {
+		disks.push(openDisk(opts.data));
+	}
+
+	let restore: KernelSnapshot | undefined;
+	if (opts.restore) {
+		const snapBytes = new Uint8Array(await fsp.readFile(opts.restore));
+		restore = decodeKernelSnapshot(snapBytes);
+	}
+
+	let tailscaleState: ControlState | undefined;
+	if (opts.tailscaleState && fs.existsSync(opts.tailscaleState)) {
+		tailscaleState = JSON.parse(await fsp.readFile(opts.tailscaleState, "utf8")) as ControlState;
+	}
 
 	let detectedArch: BinaryArch | undefined;
 	if (opts.exec) {
@@ -532,7 +579,7 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
 		? await fetchDistro(opts.distro, opts.arch ? { arch: opts.arch as "x86_64" | "arm64" | "riscv64" } : undefined)
 		: undefined;
 
-	const kernelOpts = buildKernelOptionsFromCli(opts, { distro, mounts, disks });
+	const kernelOpts = buildKernelOptionsFromCli(opts, { distro, mounts, disks, restore, tailscaleState });
 	const vm = opts.worker
 		? await createWorkerKernel(createInProcessWorkerTransport((kOpts) => createKernel(kOpts)), kernelOpts)
 		: await createKernel(kernelOpts);
@@ -545,8 +592,15 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
 		}, opts.timeoutSec * 1000);
 	}
 
+	let inputTimer: ReturnType<typeof setTimeout> | undefined;
 	if (opts.input) {
-		vm.write(opts.input);
+		if (opts.inputDelayMs !== undefined && opts.inputDelayMs > 0) {
+			inputTimer = setTimeout(() => {
+				vm.write(opts.input!);
+			}, opts.inputDelayMs);
+		} else {
+			vm.write(opts.input);
+		}
 	}
 	if (opts.command.length > 0) {
 		vm.write(`${opts.command.join(" ")}; poweroff\n`);
@@ -563,6 +617,7 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
 
 	const exit = await vm.exited;
 	if (timer) clearTimeout(timer);
+	if (inputTimer) clearTimeout(inputTimer);
 	if (opts.profile) {
 		try {
 			const prof = await vm.profile?.({ hz: opts.profileHz });

@@ -4,7 +4,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { CLI_HELP, parseCliArgs, runCli } from "../src/cli.ts";
+import { CLI_HELP, buildKernelOptionsFromCli, parseCliArgs, runCli } from "../src/cli.ts";
 import { checkWorkerOptions, createWorkerHost } from "../src/core/worker-host.ts";
 import type { Platform } from "../src/core/types.ts";
 import type { FromWorker, ToWorker, WorkerBootSpec, WorkerEndpoint } from "../src/core/worker-protocol.ts";
@@ -210,4 +210,53 @@ test("runCli --help prints usage and compiled dist/cli.js works through symlinks
 	assert.match(verOut, /^wasys \d+\.\d+\.\d+/);
 	const helpOut = execFileSync(process.execPath, [distCli, "--help"], { encoding: "utf8" });
 	assert.equal(helpOut, CLI_HELP);
+});
+
+test("buildKernelOptionsFromCli wires --user, --net-mtu, --tailscale*, --restore, --input-delay, and --data", () => {
+	const opts = parseCliArgs([
+		"--user",
+		"alice",
+		"--cmdline",
+		"console=ttyS0",
+		"--net-mtu",
+		"1420",
+		"--tailscale-hostname",
+		"my-node",
+		"--tailscale-authkey",
+		"tskey-test",
+		"--tailscale-accept-routes",
+		"--tailscale-exit-node",
+		"exit-1",
+		"--tailscale-login-server",
+		"https://hs.example.com",
+		"--input",
+		"id\n",
+		"--input-delay",
+		"250",
+		"--data",
+		"/tmp/data.ext4",
+		"--restore",
+		"/tmp/snap.bin",
+	]);
+	assert.equal(opts.inputDelayMs, 250);
+	assert.equal(opts.data, "/tmp/data.ext4");
+	assert.equal(opts.restore, "/tmp/snap.bin");
+
+	const fakeRestore = { version: 1 } as never;
+	const kOpts = buildKernelOptionsFromCli(opts, { restore: fakeRestore });
+	assert.equal(kOpts.cmdline, "console=ttyS0 kw.user=alice");
+	assert.equal(kOpts.restore, fakeRestore);
+	assert.deepEqual(kOpts.net, {
+		kind: "net",
+		backend: { kind: "direct" },
+		mtu: 1420,
+		tailscale: {
+			authKey: "tskey-test",
+			controlURL: "https://hs.example.com",
+			hostname: "my-node",
+			acceptRoutes: true,
+			exitNode: "exit-1",
+			guestAddress: true,
+		},
+	});
 });

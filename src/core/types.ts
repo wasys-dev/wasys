@@ -176,7 +176,12 @@ export type DiskSpec =
 export type { NetBackend, NetConnection } from "./net.ts";
 
 export type NetSpec =
-	| { kind: "net"; backend: { kind: "direct" } | { kind: "wisp"; servers: string[] } }
+	| {
+			kind: "net";
+			backend: { kind: "direct" } | { kind: "wisp"; servers: string[] };
+			mtu?: number;
+			tailscale?: import("./tailscale/client.ts").TailscaleSpec;
+	  }
 	| { kind: "wisp"; servers: string[] };
 
 export interface FileStat {
