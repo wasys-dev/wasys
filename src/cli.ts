@@ -9,6 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { BinaryArch, GuestArch } from "./core/binary.ts";
+import type { BlockDevice, CreateKernelOptions, DistroSource, HostFs } from "./core/types.ts";
 
 nodeModule.enableCompileCache?.();
 
@@ -452,6 +453,42 @@ export function parseCliArgs(argv: string[]): CliOptions {
 	return opts;
 }
 
+export function buildKernelOptionsFromCli(
+	opts: CliOptions,
+	extras: {
+		distro?: DistroSource;
+		mounts?: Record<string, HostFs>;
+		disks?: BlockDevice[];
+	} = {},
+): CreateKernelOptions {
+	return {
+		distro: extras.distro,
+		kernel: opts.kernel,
+		initrd: opts.initrd,
+		cmdline: opts.cmdline,
+		memoryMiB: opts.memoryMiB,
+		cpus: opts.cpus,
+		disks: extras.disks && extras.disks.length > 0 ? extras.disks : undefined,
+		net: opts.noNet ? undefined : opts.netWisp ? { kind: "net", backend: { kind: "wisp", servers: [opts.netWisp] } } : undefined,
+		jit: opts.noJit ? false : undefined,
+		vsock: opts.noVsock ? false : undefined,
+		aslr: opts.aslr,
+		zram: opts.zram,
+		zswap: opts.zswap,
+		sound: opts.sound || opts.soundIn ? true : undefined,
+		bluetooth: opts.bluetooth ? {} : undefined,
+		camera: opts.camera ? true : undefined,
+		serial: opts.serials.length > 0 ? {} : undefined,
+		usb: opts.usbs.length > 0 ? {} : undefined,
+		shm: opts.shms.length > 0 ? true : undefined,
+		wasi: opts.wasis.length > 0 ? true : undefined,
+		display: opts.display,
+		gpu: opts.gpu,
+		consoleSize: opts.size,
+		mounts: extras.mounts && Object.keys(extras.mounts).length > 0 ? extras.mounts : undefined,
+	};
+}
+
 export async function runCli(argv: string[] = process.argv.slice(2)): Promise<number> {
 	const opts = parseCliArgs(argv);
 	if (opts.help) {
@@ -465,7 +502,16 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
 		return 0;
 	}
 
-	const { createKernel, detectBinaryArch, fetchDistro, nodeFs, openDisk } = await import("./node/cli-imports.ts");
+	const {
+		createInProcessWorkerTransport,
+		createKernel,
+		createWorkerKernel,
+		detectBinaryArch,
+		fetchDistro,
+		formatProfile,
+		nodeFs,
+		openDisk,
+	} = await import("./node/cli-imports.ts");
 
 	const mounts: Record<string, ReturnType<typeof nodeFs>> = {};
 	for (const m of opts.mounts) {
@@ -486,32 +532,10 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
 		? await fetchDistro(opts.distro, opts.arch ? { arch: opts.arch as "x86_64" | "arm64" | "riscv64" } : undefined)
 		: undefined;
 
-	const vm = await createKernel({
-		distro,
-		kernel: opts.kernel,
-		initrd: opts.initrd,
-		cmdline: opts.cmdline,
-		memoryMiB: opts.memoryMiB,
-		cpus: opts.cpus,
-		disks: disks.length > 0 ? disks : undefined,
-		net: opts.noNet ? undefined : opts.netWisp ? { kind: "net", backend: { kind: "wisp", servers: [opts.netWisp] } } : undefined,
-		jit: opts.noJit ? false : undefined,
-		vsock: opts.noVsock ? false : undefined,
-		aslr: opts.aslr,
-		zram: opts.zram,
-		zswap: opts.zswap,
-		sound: opts.sound || opts.soundIn ? true : undefined,
-		bluetooth: opts.bluetooth ? {} : undefined,
-		camera: opts.camera ? true : undefined,
-		serial: opts.serials.length > 0 ? {} : undefined,
-		usb: opts.usbs.length > 0 ? {} : undefined,
-		shm: opts.shms.length > 0 ? true : undefined,
-		wasi: opts.wasis.length > 0 ? true : undefined,
-		display: opts.display,
-		gpu: opts.gpu,
-		consoleSize: opts.size,
-		mounts: Object.keys(mounts).length > 0 ? mounts : undefined,
-	});
+	const kernelOpts = buildKernelOptionsFromCli(opts, { distro, mounts, disks });
+	const vm = opts.worker
+		? await createWorkerKernel(createInProcessWorkerTransport((kOpts) => createKernel(kOpts)), kernelOpts)
+		: await createKernel(kernelOpts);
 	vm.onOutput((bytes) => process.stdout.write(bytes));
 
 	let timer: ReturnType<typeof setTimeout> | undefined;
@@ -539,6 +563,21 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
 
 	const exit = await vm.exited;
 	if (timer) clearTimeout(timer);
+	if (opts.profile) {
+		try {
+			const prof = await vm.profile?.({ hz: opts.profileHz });
+			if (prof) {
+				const formatted = formatProfile(prof);
+				if (typeof opts.profile === "string") {
+					await fsp.writeFile(opts.profile, formatted);
+				} else {
+					process.stderr.write(`${formatted}\n`);
+				}
+			}
+		} catch {
+			// Kernel already exited without active profiler support.
+		}
+	}
 	if (opts.stats) {
 		process.stderr.write(`[wasys] exit=${exit.code} kind=${exit.kind} reason=${exit.reason}\n`);
 	}

@@ -445,4 +445,19 @@ test("parseCliArgs supports Unkernel-aligned flags for jit, vsock, swap, profile
 	assert.deepEqual(parsed.shms, ["fb:4m"]);
 	assert.deepEqual(parsed.wasis, ["prog.wasm"]);
 	assert.deepEqual(parsed.command, ["uname", "-a"]);
+
+	const { buildKernelOptionsFromCli } = await import("../src/cli.ts");
+	const kOpts = buildKernelOptionsFromCli(parsed);
+	assert.equal(kOpts.jit, false);
+	assert.equal(kOpts.vsock, false);
+	assert.equal(kOpts.aslr, true);
+	assert.equal(kOpts.zram, true);
+	assert.equal(kOpts.zswap, true);
+	assert.equal(kOpts.sound, true);
+	assert.deepEqual(kOpts.bluetooth, {});
+	assert.equal(kOpts.camera, true);
+	assert.deepEqual(kOpts.serial, {});
+	assert.deepEqual(kOpts.usb, {});
+	assert.equal(kOpts.shm, true);
+	assert.equal(kOpts.wasi, true);
 });

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // Lazy-loaded runtime imports for the wasys CLI so `--help` and `--version` stay fast.
 
-export { createKernel, fetchDistro, nodeFs, openDisk } from "../node.ts";
+export { createInProcessWorkerTransport, createKernel, createWorkerKernel, fetchDistro, nodeFs, openDisk } from "../node.ts";
 export { detectBinaryArch } from "../core/binary.ts";
 export {
 	JIT_CAP,
