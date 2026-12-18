@@ -24,6 +24,19 @@ The following files in `src/core/` and helpers in `src/node.ts`, `src/web.ts`, a
 - `src/core/net-checksum.ts` (from `js/core/net-checksum.ts`)
 - `src/core/tty-protocol.ts` (from `js/core/tty.ts`)
 - `src/core/bluetooth-gatt.ts` (from `js/core/bluetooth-gatt.ts`)
+- `src/core/bluetooth.ts` (from `js/core/bluetooth.ts`)
+- `src/core/bluetooth-le.ts` (from `js/core/bluetooth-le.ts`)
+- `src/core/serial.ts` (from `js/core/serial.ts`)
+- `src/core/usb.ts` (from `js/core/usb.ts`)
+- `src/core/usb-fake.ts` (from `js/core/usb-fake.ts`)
+- `src/core/shm.ts` (from `js/core/shm.ts`)
+- `src/core/gl-stream.ts` (from `js/core/gl-stream.ts`)
+- `src/core/ws.ts` (from `js/core/ws.ts`)
+- `src/core/output.ts` (from `js/core/output.ts`)
+- `src/core/profile.ts` (from `js/core/profile.ts`)
+- `src/web/serial.ts` (from `js/web/serial.ts`)
+- `src/web/bluetooth.ts` (from `js/web/bluetooth.ts`)
+- `src/web/usb.ts` (from `js/web/usb.ts`)
 
 ```text
 MIT License

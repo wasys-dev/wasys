@@ -153,6 +153,111 @@ export type {
 	GattServiceInfo,
 } from "./bluetooth-gatt.ts";
 export {
+	BT_RX_WINDOW,
+	BT_TX_WINDOW,
+	BluetoothDevice,
+	BluetoothHost,
+	H4Framer,
+	H4StreamController,
+	IRQ_BT,
+	h4Length,
+} from "./bluetooth.ts";
+export type {
+	Bluetooth,
+	BluetoothBus,
+	BluetoothController,
+	BluetoothDeviceOptions,
+	BluetoothDeviceStats,
+	BluetoothOption,
+	BluetoothSink,
+	BluetoothSnapshot,
+	BluetoothState,
+	BluetoothStats,
+	ByteStream,
+	H4StreamControllerOptions,
+} from "./bluetooth.ts";
+export { ATT_MTU, SCAN_REPEAT_MS, VirtualLeController, advertisingData, randomControllerAddress } from "./bluetooth-le.ts";
+export type { VirtualLeActivity, VirtualLeOptions, VirtualLeStats } from "./bluetooth-le.ts";
+export { FakeSerialBackend, IRQ_SERIAL, SERIAL_MAX_PORTS, SerialDevice, SerialHost, decodeSerialConfig, encodeSerialConfig } from "./serial.ts";
+export type {
+	FakeSerialCall,
+	FakeSerialOptions,
+	Serial,
+	SerialBackend,
+	SerialBackendInfo,
+	SerialConfig,
+	SerialDeviceOptions,
+	SerialDeviceStats,
+	SerialInputSignals,
+	SerialOption,
+	SerialOutputSignals,
+	SerialPhase,
+	SerialPortState,
+	SerialSnapshot,
+	SerialStats,
+} from "./serial.ts";
+export { IRQ_USB, USB_DEFAULT_PORTS, USB_MAX_PORTS, USB_PROTECTED_CLASSES, UsbDevice, UsbHost, deriveSpeed, filterConfig, parseConfig } from "./usb.ts";
+export type {
+	Usb,
+	UsbAttachOptions,
+	UsbBackend,
+	UsbBackendInfo,
+	UsbConfigInfo,
+	UsbControlSetup,
+	UsbDeviceKey,
+	UsbDeviceStats,
+	UsbEndpointInfo,
+	UsbInResult,
+	UsbIsoInResult,
+	UsbIsoOutResult,
+	UsbOption,
+	UsbOutResult,
+	UsbPhase,
+	UsbPortState,
+	UsbSnapshot,
+	UsbSpeed,
+	UsbStats,
+	UsbTransferStatus,
+} from "./usb.ts";
+export { FakeUsbBackend } from "./usb-fake.ts";
+export type { FakeUsbCall, FakeUsbOptions } from "./usb-fake.ts";
+export { SHM_PAGE_SIZE, ShmClient, ShmDevice, ShmError, ShmInPlace, ShmShareServer, inlineShm } from "./shm.ts";
+export type {
+	InlineShmFile,
+	Shm,
+	ShmBackend,
+	ShmCall,
+	ShmCallResult,
+	ShmCloseReason,
+	ShmDeviceOptions,
+	ShmDeviceStats,
+	ShmFile,
+	ShmInfo,
+	ShmLocal,
+	ShmPlace,
+	ShmStats,
+} from "./shm.ts";
+export { Deframer, MUX, StreamHost, frame } from "./gl-stream.ts";
+export type { StreamHostStats, VtestRenderer } from "./gl-stream.ts";
+export { WebSocketHandshakeError, sendableCloseCode, websocketOver } from "./ws.ts";
+export type { GuestWebSocket, WebSocketClose, WebSocketOverOptions } from "./ws.ts";
+export { PROFILE_ANON, PROFILE_UNKNOWN, formatProfile, symbolizeProfile } from "./profile.ts";
+export type {
+	ProfileCpu,
+	ProfileFile,
+	ProfileFileReader,
+	ProfileOptions,
+	ProfilePage,
+	ProfileProcPage,
+	ProfileReport,
+	ProfileRow,
+	ProfileSite,
+	ProfileSymbol,
+	ProfileTier,
+	SamplerHandle,
+	SamplerInit,
+} from "./profile.ts";
+export {
 	CowDisk,
 	HttpRangeBlockDevice,
 	MemoryOverlayStore,
