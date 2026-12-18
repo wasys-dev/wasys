@@ -197,7 +197,7 @@ export function webCpuBlocker(): string | undefined {
 	return undefined;
 }
 
-const webPlatform: Platform = {
+const defaultWebPlatform: Platform = {
 	name: "web",
 	defaultMemoryMiB: autoMemoryMiB,
 };
@@ -243,9 +243,10 @@ export function createWebWorkerTransport(worker: WebWorkerLike): WorkerKernelTra
 }
 
 export function createKernel(opts: CreateKernelOptions = {}): Promise<KernelInstance> {
-	return createKernelOn(webPlatform, opts);
+	return createKernelOn(defaultWebPlatform, opts);
 }
 
 export { webDevices } from "./web/devices.ts";
 export { inlineWorkerUrl, spawnWebWorker } from "./web/worker.ts";
 export { inlineCpuUrl, spawnWebCpu, webCpuBlock, webCpuBlocker as webCpuBlockerInfo } from "./web/cpu.ts";
+export { webPlatform, type WebPlatform } from "./web/platform.ts";

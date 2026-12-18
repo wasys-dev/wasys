@@ -230,7 +230,7 @@ export async function fetchDistro(name: string, opts: FetchDistroOptions = {}): 
 	);
 }
 
-const nodePlatform: Platform = {
+const defaultNodePlatform: Platform = {
 	name: "node",
 	defaultMemoryMiB: () => 256,
 	readFile: async (src: URL | string) => {
@@ -241,17 +241,18 @@ const nodePlatform: Platform = {
 };
 
 export function loadKernelModule(src: KernelSource, opts: LoadOptions = {}): Promise<WebAssembly.Module> {
-	return coreLoadKernelModule(src, { readFile: nodePlatform.readFile, ...opts });
+	return coreLoadKernelModule(src, { readFile: defaultNodePlatform.readFile, ...opts });
 }
 
 export function loadBytes(src: BytesSource, opts: LoadOptions = {}): Promise<Uint8Array> {
-	return coreLoadBytes(src, { readFile: nodePlatform.readFile, ...opts });
+	return coreLoadBytes(src, { readFile: defaultNodePlatform.readFile, ...opts });
 }
 
 export function createKernel(opts: CreateKernelOptions = {}): Promise<KernelInstance> {
-	return createKernelOn(nodePlatform, opts);
+	return createKernelOn(defaultNodePlatform, opts);
 }
 
 export { nodeDevices } from "./node/devices.ts";
+export { nodeDistroSpec, nodePlatform, nodeReadFile, type NodePlatform } from "./node/platform.ts";
 export { spawnNodeWorker } from "./node/worker.ts";
 export { spawnNodeCpu } from "./node/cpu.ts";
