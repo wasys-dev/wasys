@@ -7,6 +7,7 @@ import test from "node:test";
 import {
 	BlockCowDisk,
 	DiskInUseError,
+	F_RO,
 	FlushTracker,
 	SparseBase,
 	VirtioInputHost,
@@ -20,6 +21,7 @@ import {
 	scatter,
 	withoutSmpPatch,
 } from "../src/node.ts";
+import { decodeOverlay, encodeOverlay, isReadOnlyDisk } from "../src/core/block.ts";
 import { opfsDir } from "../src/web.ts";
 
 test("Unkernel MIT ZeroBase, SparseBase, FlushTracker, scatter/gather, and BlockCowDisk", async () => {
@@ -102,4 +104,36 @@ test("Unkernel MIT node distro-fetch isCheckout and distroFetcher", async () => 
 	} finally {
 		await fs.rm(tmpDir, { recursive: true, force: true });
 	}
+});
+
+test("Unkernel MIT CowDisk overlay codec and forkSnapshotSeal CoW isolation", async () => {
+	const base = new ZeroBase(4096 * 4);
+	base.identity = "zero-overlay-test";
+	assert.equal(isReadOnlyDisk({ capacity: 4096, read() {}, write() {}, flush() {}, flags: F_RO }), true);
+	assert.equal(isReadOnlyDisk({ capacity: 4096, read() {}, write() {}, flush() {} }), false);
+
+	const cow = new BlockCowDisk(base);
+	const p0 = new Uint8Array(4096).fill(0x5a);
+	await cow.write(0, [p0]);
+	await cow.write(4096, [new Uint8Array(4096)]); // all zeros -> encoded as zero marker
+
+	const sealed = cow.forkSnapshotSeal();
+	assert.ok(sealed.state.overlay instanceof Map);
+	const sealedBuf = sealed.state.overlay!.get(0)!;
+	assert.equal(sealedBuf[0], 0x5a);
+
+	// Writing after forkSnapshotSeal must copy-on-write and preserve the sealed buffer
+	await cow.write(0, [new Uint8Array(4096).fill(0x11)]);
+	assert.equal(sealedBuf[0], 0x5a);
+
+	const encoded = encodeOverlay(sealed.state.overlay!);
+	const decoded = decodeOverlay(encoded);
+	assert.equal(decoded.get(0)?.[0], 0x5a);
+	assert.equal(decoded.get(1)?.length, 0);
+
+	const checked = cow.checkSnapshotOverlay(decoded);
+	cow.loadSnapshotOverlay(checked);
+	const verify = new Uint8Array(4096);
+	await cow.read(0, [verify]);
+	assert.equal(verify[0], 0x5a);
 });
