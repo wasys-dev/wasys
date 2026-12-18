@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { CLI_HELP, parseCliArgs, runCli } from "../src/cli.ts";
-import { createWorkerHost } from "../src/core/worker-host.ts";
+import { checkWorkerOptions, createWorkerHost } from "../src/core/worker-host.ts";
+import type { Platform } from "../src/core/types.ts";
 import type { FromWorker, ToWorker, WorkerBootSpec, WorkerEndpoint } from "../src/core/worker-protocol.ts";
 
 function makeMockEndpoint(): {
@@ -44,11 +48,27 @@ const dummySpec: WorkerBootSpec = {
 	statsIntervalMs: 1000,
 };
 
-test("createWorkerHost handles ready -> boot -> started -> output/sync/exit", async () => {
+test("checkWorkerOptions validates platform.spawnWorker and non-transferable device objects", () => {
+	const noWorkerPlatform = { name: "node" } as unknown as Platform;
+	assert.throws(() => checkWorkerOptions(noWorkerPlatform, {}), /not supported/);
+
+	const workerPlatform = { name: "node", spawnWorker: () => ({} as never) } as unknown as Platform;
+	assert.doesNotThrow(() => checkWorkerOptions(workerPlatform, { distro: "alpine", net: { kind: "net", backend: { kind: "wisp", servers: ["ws://x"] } } }));
+	assert.throws(
+		() => checkWorkerOptions(workerPlatform, { disks: [{ sectorSize: 512, sizeBytes: 512, read: () => new Uint8Array(), write: () => {} }] }),
+		/disks\[0\]/,
+	);
+});
+
+test("createWorkerHost handles ready -> boot -> started -> output/devices/sync/exit", async () => {
 	const mock = makeMockEndpoint();
 	const outputs: string[] = [];
+	const displayModes: unknown[] = [];
+	const vsockRx: Uint8Array[][] = [];
 	const hostPromise = createWorkerHost(mock.endpoint, dummySpec, {
 		onOutput: (bytes) => outputs.push(new TextDecoder().decode(bytes)),
+		onDisplay: (mode) => displayModes.push(mode),
+		onVsock: (packets) => vsockRx.push(packets),
 	});
 
 	mock.emit({ t: "ready", jspi: true });
@@ -72,8 +92,28 @@ test("createWorkerHost handles ready -> boot -> started -> output/sync/exit", as
 	mock.emit({ t: "output", bytes: new TextEncoder().encode("hello\n") });
 	assert.deepEqual(outputs, ["hello\n"]);
 
+	mock.emit({ t: "display", mode: { width: 800, height: 600, stride: 3200 } });
+	assert.equal(displayModes.length, 1);
+
 	vm.write("uname -a\n");
-	assert.equal(mock.sent[1]?.t, "input");
+	vm.sendEvdev([0, 30, 1]);
+	vm.setDisplaySize({ width: 1024, height: 768 }, true);
+	vm.sendVsock([new Uint8Array([1, 2, 3])]);
+	mock.emit({ t: "vsock", packets: [new Uint8Array([4, 5])] });
+	assert.equal(vsockRx.length, 1);
+
+	const framePromise = vm.requestFrame(true);
+	const frameMsg = mock.sent.find((m) => m.t === "frame-want");
+	assert.ok(frameMsg && frameMsg.t === "frame-want");
+	mock.emit({ t: "frame", id: frameMsg.id, mode: null, data: new Uint8Array([9]) });
+	const frameRes = await framePromise;
+	assert.deepEqual(frameRes.data, new Uint8Array([9]));
+
+	const diskPromise = vm.diskOp(0, "export");
+	const diskMsg = mock.sent.find((m) => m.t === "disk");
+	assert.ok(diskMsg && diskMsg.t === "disk");
+	mock.emit({ t: "disk-result", id: diskMsg.id, ok: true, value: "exported" });
+	assert.equal(await diskPromise, "exported");
 
 	const syncPromise = vm.sync(500);
 	const syncMsg = mock.sent.find((m) => m.t === "sync");
@@ -101,18 +141,31 @@ test("createWorkerHost rejects with BootError on boot-error", async () => {
 	await assert.rejects(hostPromise, /bad wasm/);
 });
 
-test("parseCliArgs parses distro, arch, mounts, exec, and positional command", () => {
+test("parseCliArgs parses Unkernel-compatible and wasys-native flags", () => {
 	const opts = parseCliArgs([
 		"--distro",
 		"alpine",
 		"--arch",
 		"arm64",
-		"--memory",
+		"--mem",
 		"512",
+		"--append",
+		"quiet",
 		"--cpus",
 		"2",
 		"--mount",
-		"/tmp/work:/mnt",
+		"/tmp/work:/mnt:ro",
+		"--disk",
+		"/tmp/root.ext4:ro",
+		"--no-net",
+		"--timeout",
+		"15",
+		"--size",
+		"120x40",
+		"--display=1280x720",
+		"--gpu",
+		"--worker",
+		"--stats",
 		"--exec",
 		"./app.elf",
 		"--",
@@ -122,13 +175,22 @@ test("parseCliArgs parses distro, arch, mounts, exec, and positional command", (
 	assert.equal(opts.distro, "alpine");
 	assert.equal(opts.arch, "arm64");
 	assert.equal(opts.memoryMiB, 512);
+	assert.equal(opts.cmdline, "quiet");
 	assert.equal(opts.cpus, 2);
-	assert.deepEqual(opts.mounts, [{ host: "/tmp/work", guest: "/mnt" }]);
+	assert.deepEqual(opts.mounts, [{ host: "/tmp/work", guest: "/mnt", readOnly: true }]);
+	assert.deepEqual(opts.disks, [{ path: "/tmp/root.ext4", readOnly: true }]);
+	assert.equal(opts.noNet, true);
+	assert.equal(opts.timeoutSec, 15);
+	assert.deepEqual(opts.size, { cols: 120, rows: 40 });
+	assert.deepEqual(opts.display, { width: 1280, height: 720 });
+	assert.equal(opts.gpu, true);
+	assert.equal(opts.worker, true);
+	assert.equal(opts.stats, true);
 	assert.equal(opts.exec, "./app.elf");
 	assert.deepEqual(opts.command, ["uname", "-a"]);
 });
 
-test("runCli --help prints usage and returns 0", async () => {
+test("runCli --help prints usage and compiled dist/cli.js works through symlinks", async () => {
 	let out = "";
 	const origWrite = process.stdout.write.bind(process.stdout);
 	process.stdout.write = ((chunk: string | Uint8Array) => {
@@ -142,4 +204,10 @@ test("runCli --help prints usage and returns 0", async () => {
 	} finally {
 		process.stdout.write = origWrite;
 	}
+
+	const distCli = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../dist/cli.js");
+	const verOut = execFileSync(process.execPath, [distCli, "--version"], { encoding: "utf8" });
+	assert.match(verOut, /^wasys \d+\.\d+\.\d+/);
+	const helpOut = execFileSync(process.execPath, [distCli, "--help"], { encoding: "utf8" });
+	assert.equal(helpOut, CLI_HELP);
 });

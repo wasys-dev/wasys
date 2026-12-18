@@ -1004,5 +1004,5 @@ export {
 } from "./worker-devices.ts";
 export { serveKernel } from "./worker-serve.ts";
 export type { ServeKernelPlatform, ServedKernelInstance, WorkerMessagePort } from "./worker-serve.ts";
-export { createWorkerHost } from "./worker-host.ts";
+export { checkWorkerOptions, createWorkerHost } from "./worker-host.ts";
 export type { WorkerHostKernel, WorkerHostOptions } from "./worker-host.ts";
