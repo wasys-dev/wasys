@@ -3,7 +3,7 @@ import { DisplayHost, GpuHost, InputHost, SoundHost, VkHost, createCodeArenaBrid
 import { MemFs, MountManager } from "./fs.ts";
 import { fetchOver, type ByteDuplex } from "./http.ts";
 import type { KernelJitHandle } from "./jit-host.ts";
-import { BootError, loadKernelModule } from "./load.ts";
+import { BootError, bundledBoot, loadKernelModule, moduleIsMemory64 } from "./load.ts";
 import { pullOciImage } from "./oci.ts";
 import type { Fs as PosixFs } from "./posix-fs.ts";
 import { Profiler, type ProfileOptions, type ProfileReport } from "./profile.ts";
@@ -24,6 +24,7 @@ import type {
 	GpuStats,
 	HostFs,
 	InstanceStats,
+	KernelConfig,
 	KernelInstance,
 	MountOptions,
 	Platform,
@@ -463,13 +464,14 @@ class WasysKernelInstance implements KernelInstance {
 	}
 }
 
-export async function createKernelOn(platform: Platform, opts: CreateKernelOptions = {}): Promise<KernelInstance> {
+export async function createKernelOn(platform: Platform, opts: KernelConfig = {}): Promise<KernelInstance> {
 	if (opts.signal?.aborted) {
 		throw new BootError("aborted", "Kernel boot aborted");
 	}
 	const t0 = performance.now();
 
-	let resolvedOpts = opts;
+	let resolvedOpts: CreateKernelOptions =
+		opts.initrd === null ? { ...opts, initrd: undefined } : (opts as CreateKernelOptions);
 	if (opts.oci) {
 		const ociSpec = typeof opts.oci === "string" ? { reference: opts.oci } : opts.oci;
 		const { reference, mountPath = "/", readOnly, ...pullOpts } = ociSpec;
@@ -485,17 +487,27 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 			mergedMounts = record;
 		}
 		resolvedOpts = {
-			...opts,
+			...resolvedOpts,
 			cmdline: opts.cmdline ?? pulled.plan.cmdline,
 			mounts: mergedMounts,
 		};
 	}
 
-	if (resolvedOpts.kernel) {
-		await loadKernelModule(resolvedOpts.kernel, {
+	const kernelSrc = resolvedOpts.kernel ?? opts.module;
+	if (kernelSrc) {
+		const mod = await loadKernelModule(kernelSrc, {
 			readFile: platform.readFile,
 			signal: resolvedOpts.signal,
 		});
+		const bundled = bundledBoot(mod);
+		const detectedMem64 = moduleIsMemory64(mod);
+		resolvedOpts = {
+			...resolvedOpts,
+			kernel: mod,
+			cmdline: resolvedOpts.cmdline ?? bundled.cmdline,
+			initrd: opts.initrd === null ? undefined : (resolvedOpts.initrd ?? bundled.initrd),
+			memory64: resolvedOpts.memory64 ?? detectedMem64,
+		};
 	}
 
 	const compileMs = performance.now() - t0;

@@ -348,4 +348,14 @@ test("wasys exports IRQ_SYNC, moduleIsMemory64, bundledBoot, and createTailscale
 		cmdline: "console=ttyS0",
 		datadisk: undefined,
 	});
+
+	const vmBundled = await createKernel({ kernel: compiled });
+	assert.equal(vmBundled.cmdline, "console=ttyS0");
+	assert.equal(vmBundled.memory64, true);
+	await vmBundled.stop();
+
+	const vmOverride = await createKernel({ kernel: compiled, cmdline: "quiet", memory64: false });
+	assert.equal(vmOverride.cmdline, "quiet");
+	assert.equal(vmOverride.memory64, false);
+	await vmOverride.stop();
 });
