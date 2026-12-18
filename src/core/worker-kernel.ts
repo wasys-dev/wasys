@@ -1,7 +1,8 @@
 import { BootError } from "./load.ts";
 import { DisplayHost, type InputEvent } from "./devices.ts";
 import { MemoryOverlayStore, type OverlayStore } from "./disk.ts";
-import { MemFs } from "./fs.ts";
+import { MemFs, adaptPosixFsToHostFs, isPosixFs } from "./fs.ts";
+import type { Fs as PosixFs } from "./posix-fs.ts";
 import { HostFsBridge, type HostFsRequest, type HostFsResponse } from "./host-fs.ts";
 import { createSnapshot, restoreSnapshot, type VmSnapshot } from "./snapshot.ts";
 import type { VsockStats } from "./vsock.ts";
@@ -568,17 +569,18 @@ export class WorkerKernel implements KernelHandle {
 		};
 	}
 
-	async mount(path: string, fs: HostFs = new MemFs(), opts: MountOptions = {}): Promise<void> {
-		this.mountsMap.set(path, { fs, readOnly: opts.readOnly ?? false });
+	async mount(path: string, fs: HostFs | PosixFs = new MemFs(), opts: MountOptions = {}): Promise<void> {
+		const hostFs: HostFs = isPosixFs(fs) ? adaptPosixFsToHostFs(fs) : fs;
+		this.mountsMap.set(path, { fs: hostFs, readOnly: opts.readOnly ?? false });
 		let initialFiles: Record<string, Uint8Array> | undefined;
 		try {
 			initialFiles = {};
 			const walk = async (dir: string) => {
-				for (const name of await fs.readdir(dir)) {
+				for (const name of await hostFs.readdir(dir)) {
 					const full = dir === "/" ? `/${name}` : `${dir}/${name}`;
-					const st = await fs.stat(full);
+					const st = await hostFs.stat(full);
 					if (st.type === "dir") await walk(full);
-					else if (st.type === "file") initialFiles![full] = new Uint8Array(await fs.readFile(full));
+					else if (st.type === "file") initialFiles![full] = new Uint8Array(await hostFs.readFile(full));
 				}
 			};
 			await walk("/");

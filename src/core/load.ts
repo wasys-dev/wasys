@@ -96,3 +96,42 @@ export function checkSupport(): SupportReport {
 		atomicsWaitAsync: typeof Atomics !== "undefined" && typeof (Atomics as unknown as Record<string, unknown>).waitAsync === "function",
 	};
 }
+
+// (module (import "m" "f" (func (result i32))) (func (export "g") (result i32) call 0))
+const JSPI_PROBE = new Uint8Array([
+	0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 127, 2, 7, 1, 1, 109, 1, 102, 0, 0,
+	3, 2, 1, 0, 7, 5, 1, 1, 103, 0, 1, 10, 6, 1, 4, 0, 16, 0, 11,
+]);
+
+/** Check JSPI by suspending a tiny module on a timer and resuming it (MIT-adapted from unkernel). */
+export async function checkJspi(timeoutMs = 5000): Promise<{ ok: boolean; why?: string }> {
+	const wa = WebAssembly as unknown as {
+		Suspending?: new (fn: () => Promise<number>) => unknown;
+		promising?: (fn: () => unknown) => () => Promise<unknown>;
+	};
+	const missing: string[] = [];
+	if (typeof wa.Suspending !== "function") missing.push("WebAssembly.Suspending");
+	if (typeof wa.promising !== "function") missing.push("WebAssembly.promising");
+	if (missing.length) return { ok: false, why: `${missing.join(" and ")} not defined (no JSPI)` };
+	try {
+		const Suspending = wa.Suspending!;
+		const promising = wa.promising!;
+		const f = new Suspending(() => new Promise((r) => setTimeout(() => r(42), 0)));
+		const inst = new WebAssembly.Instance(new WebAssembly.Module(JSPI_PROBE), { m: { f } } as unknown as WebAssembly.Imports);
+		const g = promising(inst.exports.g as () => unknown);
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const result = await Promise.race([
+			g().then(
+				(v) => (v === 42 ? { ok: true } : { ok: false, why: `JSPI test returned ${String(v)}` }),
+				(e) => ({ ok: false, why: `JSPI test threw: ${(e as Error).message}` }),
+			),
+			new Promise<{ ok: boolean; why: string }>((r) => {
+				timer = setTimeout(() => r({ ok: false, why: `JSPI test did not resume within ${timeoutMs / 1000} s` }), timeoutMs);
+			}),
+		]);
+		if (timer !== undefined) clearTimeout(timer);
+		return result;
+	} catch (e) {
+		return { ok: false, why: `JSPI test failed: ${(e as Error).message}` };
+	}
+}

@@ -1,7 +1,9 @@
 import { DisplayHost, GpuHost, InputHost, SoundHost, VkHost, createCodeArenaBridge, type CodeArenaBridge } from "./devices.ts";
 import { MemFs, MountManager } from "./fs.ts";
+import { fetchOver, type ByteDuplex } from "./http.ts";
 import { BootError, loadKernelModule } from "./load.ts";
 import { pullOciImage } from "./oci.ts";
+import type { Fs as PosixFs } from "./posix-fs.ts";
 import { bootWithRuntime, type AttachedRuntimeHandle } from "./runtime-adapter.ts";
 import { VsockHost, execSubprocess, spawnPty } from "./vsock.ts";
 import type {
@@ -314,12 +316,62 @@ class WasysKernelInstance implements KernelInstance {
 		return pty;
 	}
 
-	async mount(path: string, fs: HostFs, opts?: MountOptions): Promise<void> {
+	async mount(path: string, fs: HostFs | PosixFs, opts?: MountOptions): Promise<void> {
 		this.mountMgr.mount(path, fs, opts);
 	}
 
 	async umount(path: string): Promise<void> {
 		this.mountMgr.umount(path);
+	}
+
+	async connect(port: number, opts: { signal?: AbortSignal } = {}): Promise<ByteDuplex> {
+		if (!this.vsock) {
+			throw new Error("vsock is disabled on this KernelInstance");
+		}
+		const conn = await this.vsock.connect(port);
+		let closed = false;
+		const readable = new ReadableStream<Uint8Array>({
+			start(controller) {
+				conn.onData((data) => controller.enqueue(data));
+				conn.onClose(() => {
+					if (!closed) {
+						closed = true;
+						try {
+							controller.close();
+						} catch {}
+					}
+				});
+				opts.signal?.addEventListener("abort", () => {
+					if (!closed) {
+						closed = true;
+						conn.close();
+						try {
+							controller.error(opts.signal?.reason ?? new Error("aborted"));
+						} catch {}
+					}
+				}, { once: true });
+			},
+			cancel() {
+				closed = true;
+				conn.close();
+			},
+		});
+		const writable = new WritableStream<Uint8Array>({
+			write(chunk) {
+				conn.write(chunk);
+			},
+			close() {
+				conn.close();
+			},
+			abort() {
+				conn.close();
+			},
+		});
+		return { readable, writable };
+	}
+
+	fetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
+		return fetchOver((port, opts) => this.connect(port, opts), input, init);
 	}
 }
 

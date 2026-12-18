@@ -34,6 +34,7 @@
   "files": [
     "dist",
     "LICENSE",
+    "THIRD-PARTY.md",
     "README.md"
   ],
   "engines": {

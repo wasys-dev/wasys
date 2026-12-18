@@ -1,0 +1,49 @@
+# Third-Party Notices
+
+`wasys` is licensed under the MIT License (`LICENSE`). It reuses only MIT-licensed JavaScript/TypeScript SDK modules from `pithings/unkernel` (`js/`), and ships zero GPL source code or GPL binaries.
+
+## `pithings/unkernel` (MIT License)
+
+The following files in `src/core/` and helpers in `src/node.ts`, `src/web.ts`, and `src/core/load.ts` are reused or adapted from the MIT-licensed JavaScript SDK (`js/`) of [pithings/unkernel](https://github.com/pithings/unkernel):
+
+- `src/core/posix-fs.ts` (from `js/core/fs.ts`)
+- `src/core/memfs.ts` (from `js/core/memfs.ts`)
+- `src/core/simd.ts` (from `js/core/simd.ts`, `Copyright (C) 2026 mizchi`, `Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>`)
+- `src/core/zero-scan.ts` (from `js/core/zero-scan.ts`)
+- `src/core/kwsparse.ts` (from `js/core/kwsparse.ts`)
+- `src/core/console.ts` (from `js/core/console.ts`)
+- `src/core/http.ts` (from `js/core/http.ts`)
+- `src/core/input-codes.ts` (from `js/core/input.ts`)
+- `src/core/display-pixels.ts` (from `js/core/display.ts`)
+- `src/core/sound-pcm.ts` (from `js/core/sound.ts`)
+- `src/core/sound-ring.ts` (from `js/core/sound-ring.ts`)
+- `src/core/sound-in-ring.ts` (from `js/core/sound-in-ring.ts`)
+- `src/core/camera-pixels.ts` (from `js/core/camera-pixels.ts`)
+- `src/core/camera-chunks.ts` (from `js/core/camera-chunks.ts`)
+- `src/core/camera-h264.ts` (from `js/core/camera-h264.ts`)
+- `src/core/net-checksum.ts` (from `js/core/net-checksum.ts`)
+- `src/core/tty-protocol.ts` (from `js/core/tty.ts`)
+
+```text
+MIT License
+
+Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

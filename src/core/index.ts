@@ -1,8 +1,122 @@
 export * from "./types.ts";
 export { detectBinaryArch } from "./binary.ts";
 export type { BinaryArch, DistroArch, GuestArch } from "./binary.ts";
-export { BootError, checkSupport, loadBytes, loadKernelModule } from "./load.ts";
-export { MemFs, MountManager } from "./fs.ts";
+export { BootError, checkJspi, checkSupport, loadBytes, loadKernelModule } from "./load.ts";
+export { MemFs, MountManager, adaptPosixFsToHostFs, isPosixFs } from "./fs.ts";
+export { FS_DEFAULT_OWNER, FsError } from "./posix-fs.ts";
+export type { Fs, FsAttr, FsDirEntry, FsFile, FsFileType, FsOpenFlags, FsSetAttr, FsStatFs, MaybePromise } from "./posix-fs.ts";
+export { MemoryFs } from "./memfs.ts";
+export type { FsTree, FsTreeFile, MemoryFsChange } from "./memfs.ts";
+export { SIMD_SCRATCH_BYTES, getSimd, simdWasm } from "./simd.ts";
+export { isZeroBytes } from "./zero-scan.ts";
+export {
+	KWSPARSE_MAGIC,
+	decodeKwsparse,
+	encodeKwsparse,
+	gunzipIfNeeded,
+	gzipBlob,
+	isZeroBlock,
+	kwsparseHeader,
+	readKwsparse,
+} from "./kwsparse.ts";
+export type { KwsparseImage } from "./kwsparse.ts";
+export { ANSI, ConsoleRouter, IMPORTANT, KSTAMP } from "./console.ts";
+export type { ConsoleRouterOptions, KernelLineInfo } from "./console.ts";
+export { HTTP_MAX_HEADER_BYTES, fetchOver } from "./http.ts";
+export type { ByteDuplex, GuestConnect } from "./http.ts";
+export {
+	ABS_MAX,
+	ABS_X,
+	ABS_Y,
+	BTN_LEFT,
+	BTN_MIDDLE,
+	BTN_RIGHT,
+	DOM_CODE_TO_LINUX,
+	EV_ABS,
+	EV_KEY,
+	EV_REL,
+	EV_SYN,
+	INPUT_KEYBOARD,
+	INPUT_MOUSE,
+	INPUT_TABLET,
+	REL_WHEEL,
+	REL_X,
+	REL_Y,
+	SYN_REPORT,
+	domButtonToLinux,
+	domCodeToLinux,
+} from "./input-codes.ts";
+export { FOURCC_ARGB8888, FOURCC_XRGB8888, frameToPpm, xrgbToRgba } from "./display-pixels.ts";
+export {
+	SOUND_FORMAT_S16_LE,
+	SOUND_FORMAT_U8,
+	convertPcm,
+	floatToPcm,
+	pcmToFloat32,
+	wavHeader,
+} from "./sound-pcm.ts";
+export type { SoundEvent, SoundFormat } from "./sound-pcm.ts";
+export { SoundRingReader, SoundRingWriter, createSoundRing } from "./sound-ring.ts";
+export type { SoundRingRecord } from "./sound-ring.ts";
+export { CAPTURE_MAX_S, CAPTURE_TARGET_S, SoundInQueue, SoundInRingReader, SoundInRingWriter, createSoundInRing } from "./sound-in-ring.ts";
+export {
+	CAMERA_CODECS,
+	CAMERA_FOURCC_H264,
+	CAMERA_FOURCC_I420,
+	CAMERA_FOURCC_NV12,
+	CAMERA_FOURCC_YUYV,
+	blackFrame,
+	cameraCompressed,
+	cameraFourcc,
+	cameraFrameBytes,
+	cameraPixelFormat,
+	rgbaToI420,
+	rgbaToNv12,
+	rgbaToYuyv,
+	testPattern,
+	yuv420To,
+} from "./camera-pixels.ts";
+export type { CameraCodec, CameraPixelFormat, CameraStreamFormat, PlaneLayout } from "./camera-pixels.ts";
+export {
+	CHUNK_CLOCK,
+	CHUNK_QUEUE_BYTES,
+	CHUNK_QUEUE_MAX,
+	CameraChunkQueue,
+	ChunkGate,
+	ChunkRingReader,
+	ChunkRingWriter,
+	createChunkRing,
+} from "./camera-chunks.ts";
+export type { ChunkCounts, ChunkRead } from "./camera-chunks.ts";
+export {
+	H264Pattern,
+	H264_PROFILES,
+	avccToAnnexB,
+	h264Codec,
+	h264Level,
+	nalTypes,
+	nalUnits,
+	parameterSets,
+	withParameterSets,
+} from "./camera-h264.ts";
+export type { H264PatternOptions, H264Profile } from "./camera-h264.ts";
+export { fold, sum16 } from "./net-checksum.ts";
+export {
+	PtyError,
+	TTY_DETACH_TIMEOUT,
+	TTY_FEATURE_CONNECT,
+	TTY_FEATURE_DETACH,
+	TTY_FEATURE_PIPES,
+	TTY_FEATURE_USER,
+	TTY_SIGNALS,
+	TTY_VERSION,
+	TtyFrameParser,
+	encodeTtyAttach,
+	encodeTtyFrame,
+	encodeTtyOpen,
+	encodeTtyResize,
+} from "./tty-protocol.ts";
+export type { PtyErrorCode, PtySize, PtyStartStage, TtyFrame } from "./tty-protocol.ts";
 export {
 	CowDisk,
 	HttpRangeBlockDevice,

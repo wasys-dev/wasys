@@ -5,7 +5,9 @@
  */
 
 import type { DistroArch } from "./binary.ts";
+import type { ByteDuplex } from "./http.ts";
 import type { OciPullOptions } from "./oci.ts";
+import type { Fs as PosixFs } from "./posix-fs.ts";
 import type { KernelRuntimeModule } from "./runtime-adapter.ts";
 
 export type { BinaryArch, DistroArch, GuestArch } from "./binary.ts";
@@ -325,7 +327,7 @@ export interface CreateKernelOptions {
 	log?: (msg: string) => void;
 	onProgress?: (p: BootProgress) => void;
 	signal?: AbortSignal;
-	mounts?: Record<string, HostFs> | MountSpec[];
+	mounts?: Record<string, HostFs | PosixFs> | MountSpec[];
 	/** `wasys` extension: `@wasys-dev/code-arena` options. */
 	codeArena?: boolean | CodeArenaOption;
 	/** `wasys` extension: explicit Worker import providers forwarded to `@wasys-dev/kernel`. */
@@ -385,8 +387,10 @@ export interface KernelHandle {
 	spawn(file: string | undefined, args: readonly string[] | undefined, opts: SpawnOptions & { pty: false }): Promise<Subprocess>;
 	spawn(file?: string, args?: readonly string[], opts?: SpawnOptions): Promise<Pty>;
 
-	mount(path: string, fs: HostFs, opts?: MountOptions): Promise<void>;
+	mount(path: string, fs: HostFs | PosixFs, opts?: MountOptions): Promise<void>;
 	umount(path: string): Promise<void>;
+	connect?(port: number, opts?: { signal?: AbortSignal }): Promise<ByteDuplex>;
+	fetch?(input: string | URL | Request, init?: RequestInit): Promise<Response>;
 }
 
 export interface KernelInstance extends KernelHandle {

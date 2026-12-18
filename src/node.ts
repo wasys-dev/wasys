@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { createKernelOn } from "./core/kernel.ts";
+import { decodeKwsparse, gunzipIfNeeded } from "./core/kwsparse.ts";
 import { loadBytes as coreLoadBytes, loadKernelModule as coreLoadKernelModule } from "./core/load.ts";
 import type {
 	BlockDevice,
@@ -133,12 +134,63 @@ export function directBackend(): NetBackend {
 	};
 }
 
+export const RELEASE_REPO = "wasys-dev/distro";
+
+export interface FetchDistroProgress {
+	stage: "index" | "download" | "verify" | "done";
+	name: string;
+	file?: string;
+	url?: string;
+	path?: string;
+	loaded?: number;
+	total?: number;
+	cached?: boolean;
+}
+
+export class DistroFetchError extends Error {
+	readonly offline: boolean;
+	constructor(message: string, opts?: { offline?: boolean; cause?: unknown }) {
+		super(message, opts?.cause === undefined ? undefined : { cause: opts.cause });
+		this.name = "DistroFetchError";
+		this.offline = !!opts?.offline;
+	}
+}
+
+export function defaultCacheDir(): string {
+	if (process.env.WASYS_CACHE_DIR) return process.env.WASYS_CACHE_DIR;
+	const xdg = process.env.XDG_CACHE_HOME;
+	if (xdg) return path.join(xdg, "wasys");
+	return path.join(os.homedir(), ".cache", "wasys");
+}
+
+export async function createImageFromKwsparse(
+	filePath: string,
+	bytes: Uint8Array | ArrayBuffer,
+): Promise<{ size: number; blocks: number }> {
+	const raw = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+	const unpacked = await gunzipIfNeeded(raw);
+	const img = decodeKwsparse(unpacked);
+	const fh = await fsp.open(filePath, "wx");
+	try {
+		await fh.truncate(img.size);
+		for (let i = 0; i < img.indices.length; i++) {
+			const blk = img.block(i);
+			await fh.write(blk, 0, blk.byteLength, img.indices[i]! * img.blockSize);
+		}
+		return { size: img.size, blocks: img.indices.length };
+	} finally {
+		await fh.close();
+	}
+}
+
 export interface FetchDistroOptions {
 	/** Target rootfs architecture (default: `"x86_64"`). */
 	arch?: DistroArch;
 	cacheDir?: string;
 	/** Optional OCI/EROFS registry base URL (e.g. unoci-compatible endpoint). */
 	baseUrl?: string;
+	onProgress?: (p: FetchDistroProgress) => void;
+	signal?: AbortSignal;
 }
 
 export async function fetchDistro(name: string, opts: FetchDistroOptions = {}): Promise<DistroImage> {
@@ -150,7 +202,7 @@ export async function fetchDistro(name: string, opts: FetchDistroOptions = {}): 
 		const trimmed = opts.baseUrl.replace(/\/+$/, "");
 		return { name, arch, path: `${trimmed}/${name}-${arch}.erofs` };
 	}
-	const cacheDir = opts.cacheDir ?? process.env.WASYS_CACHE_DIR ?? path.join(os.homedir(), ".cache", "wasys");
+	const cacheDir = opts.cacheDir ?? defaultCacheDir();
 	await fsp.mkdir(cacheDir, { recursive: true });
 	const archCandidate = path.join(cacheDir, `${name}-${arch}.erofs`);
 	if (fs.existsSync(archCandidate)) {
@@ -162,7 +214,10 @@ export async function fetchDistro(name: string, opts: FetchDistroOptions = {}): 
 			return { name, arch, path: legacyCandidate };
 		}
 	}
-	throw new Error(`Distro image '${name}' (${arch}) not found in cache (${archCandidate}). Pass a local disk path or URL.`);
+	throw new DistroFetchError(
+		`Distro image '${name}' (${arch}) not found in cache (${archCandidate}). Pass a local disk path or URL.`,
+		{ offline: false },
+	);
 }
 
 const nodePlatform: Platform = {

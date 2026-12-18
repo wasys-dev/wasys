@@ -1,4 +1,93 @@
+import type { Fs as PosixFs } from "./posix-fs.ts";
 import type { FileStat, HostFs, MountOptions } from "./types.ts";
+
+export function isPosixFs(fs: HostFs | PosixFs): fs is PosixFs {
+	return typeof (fs as PosixFs).open === "function" && typeof (fs as HostFs).readFile !== "function";
+}
+
+/**
+ * Adapt an Unkernel-compatible POSIX `Fs` (e.g. `MemoryFs`) into `wasys`'s `HostFs`.
+ */
+export function adaptPosixFsToHostFs(pfs: PosixFs): HostFs {
+	return {
+		async readFile(p: string): Promise<Uint8Array> {
+			const st = await pfs.getattr(p);
+			const file = await pfs.open(p, { read: true, write: false, truncate: false, append: false });
+			try {
+				const total = st.size ?? 0;
+				const out = new Uint8Array(total);
+				let off = 0;
+				while (off < total) {
+					const chunk = await file.read(off, total - off);
+					if (chunk.length === 0) break;
+					out.set(chunk, off);
+					off += chunk.length;
+				}
+				return off === out.length ? out : out.subarray(0, off);
+			} finally {
+				await file.close?.();
+			}
+		},
+		async writeFile(p: string, data: Uint8Array): Promise<void> {
+			let file;
+			try {
+				file = await pfs.open(p, { read: false, write: true, truncate: true, append: false });
+			} catch {
+				if (!pfs.create) throw Object.assign(new Error(`EROFS: ${p}`), { code: "EROFS" });
+				file = await pfs.create(p, 0o644);
+			}
+			try {
+				if (!file.write) throw Object.assign(new Error(`EROFS: ${p}`), { code: "EROFS" });
+				let off = 0;
+				while (off < data.length) {
+					const n = await file.write(off, data.subarray(off));
+					if (n <= 0) break;
+					off += n;
+				}
+			} finally {
+				await file.close?.();
+			}
+		},
+		async mkdir(p: string, opts?: { recursive?: boolean }): Promise<void> {
+			if (!pfs.mkdir) throw Object.assign(new Error(`EROFS: ${p}`), { code: "EROFS" });
+			if (!opts?.recursive) {
+				await pfs.mkdir(p, 0o755);
+				return;
+			}
+			const parts = normalizePath(p).slice(1).split("/").filter(Boolean);
+			let cur = "";
+			for (const part of parts) {
+				cur += "/" + part;
+				try {
+					await pfs.getattr(cur);
+				} catch {
+					await pfs.mkdir(cur, 0o755);
+				}
+			}
+		},
+		async readdir(p: string): Promise<string[]> {
+			const entries = await pfs.readdir(p);
+			return entries.map((e) => e.name);
+		},
+		async stat(p: string): Promise<FileStat> {
+			const st = await pfs.getattr(p);
+			return {
+				type: st.type === "symlink" ? "symlink" : st.type === "dir" ? "dir" : "file",
+				size: st.size ?? 0,
+				mode: st.mode ?? (st.type === "dir" ? 0o755 : 0o644),
+				mtimeMs: st.mtimeMs ?? 0,
+			};
+		},
+		async unlink(p: string): Promise<void> {
+			if (!pfs.remove) throw Object.assign(new Error(`EROFS: ${p}`), { code: "EROFS" });
+			await pfs.remove(p, false);
+		},
+		async rename(oldPath: string, newPath: string): Promise<void> {
+			if (!pfs.rename) throw Object.assign(new Error(`EROFS: ${oldPath}`), { code: "EROFS" });
+			await pfs.rename(oldPath, newPath);
+		},
+	};
+}
 
 interface MemNode {
 	type: "file" | "dir";
@@ -167,9 +256,10 @@ export class MemFs implements HostFs {
 export class MountManager {
 	readonly mounts = new Map<string, { fs: HostFs; readOnly: boolean }>();
 
-	mount(path: string, fs: HostFs, opts: MountOptions = {}): void {
+	mount(path: string, fs: HostFs | PosixFs, opts: MountOptions = {}): void {
 		const norm = normalizePath(path);
-		this.mounts.set(norm, { fs, readOnly: opts.readOnly ?? false });
+		const adapted = isPosixFs(fs) ? adaptPosixFsToHostFs(fs) : fs;
+		this.mounts.set(norm, { fs: adapted, readOnly: opts.readOnly ?? false });
 	}
 
 	umount(path: string): void {

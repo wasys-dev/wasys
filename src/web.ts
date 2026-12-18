@@ -103,6 +103,44 @@ export function autoMemoryMiB(): number {
 	return Math.min(2048, Math.max(256, Math.floor(devMem * 128)));
 }
 
+export function isMobile(): boolean {
+	if (typeof navigator === "undefined") return false;
+	const uaData = (navigator as unknown as { userAgentData?: { mobile?: boolean } }).userAgentData;
+	if (typeof uaData?.mobile === "boolean") return uaData.mobile;
+	return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent ?? "");
+}
+
+export class OpfsUnavailableError extends Error {
+	constructor(message = "OPFS is unavailable in this browser context") {
+		super(message);
+		this.name = "OpfsUnavailableError";
+	}
+}
+
+export function opfsBlocker(): string | undefined {
+	if (typeof window !== "undefined" && !window.isSecureContext) {
+		return "OPFS requires a secure context (HTTPS or localhost)";
+	}
+	if (!opfsAvailable()) {
+		return "Origin Private File System (navigator.storage.getDirectory) is unavailable";
+	}
+	return undefined;
+}
+
+export function opfsDiskBlocker(): string | undefined {
+	return opfsBlocker();
+}
+
+export function webCpuBlocker(): string | undefined {
+	if (typeof Worker === "undefined") {
+		return "Web Workers are required";
+	}
+	if (typeof SharedArrayBuffer === "undefined") {
+		return "SharedArrayBuffer requires Cross-Origin-Opener-Policy and Cross-Origin-Embedder-Policy";
+	}
+	return undefined;
+}
+
 const webPlatform: Platform = {
 	name: "web",
 	defaultMemoryMiB: autoMemoryMiB,
