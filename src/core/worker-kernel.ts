@@ -1,11 +1,14 @@
 import { BootError } from "./load.ts";
+import { checkCommandName, type HostCommand } from "./commands.ts";
 import { DisplayHost, type InputEvent } from "./devices.ts";
 import { MemoryOverlayStore, type OverlayStore } from "./disk.ts";
 import { MemFs, adaptPosixFsToHostFs, isPosixFs } from "./fs.ts";
 import type { Fs as PosixFs } from "./posix-fs.ts";
 import { HostFsBridge, type HostFsRequest, type HostFsResponse } from "./host-fs.ts";
 import { codeArenaStatsToJitStats, probeJitCapabilities, type KernelJitHandle, type ProbedJitCapabilities } from "./jit-host.ts";
+import type { ProfileOptions, ProfileReport } from "./profile.ts";
 import { createSnapshot, restoreSnapshot, type VmSnapshot } from "./snapshot.ts";
+import type { AttachOptions, Pty as TtyPty, TtySessionSnapshot } from "./tty.ts";
 import type { VsockStats } from "./vsock.ts";
 import type {
 	CreateKernelOptions,
@@ -31,7 +34,7 @@ import type {
 
 export type SerializableCreateKernelOptions = Omit<
 	CreateKernelOptions,
-	"signal" | "onOutput" | "onDisplay" | "onInput" | "onProgress" | "onWorkerMessage" | "log" | "mounts" | "runtime"
+	"signal" | "onOutput" | "onDisplay" | "onInput" | "onProgress" | "onWorkerMessage" | "log" | "mounts" | "runtime" | "commands"
 >;
 
 function sanitizeWorkerBootOptions(opts: CreateKernelOptions): SerializableCreateKernelOptions {
@@ -45,6 +48,7 @@ function sanitizeWorkerBootOptions(opts: CreateKernelOptions): SerializableCreat
 		log: _l,
 		mounts: _m,
 		runtime: _r,
+		commands: _c,
 		sound,
 		oci,
 		...rest
@@ -281,6 +285,7 @@ export class WorkerKernel implements KernelHandle {
 	private readonly outputListeners = new Set<(bytes: Uint8Array) => void>();
 	private readonly pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
 	private readonly mountsMap = new Map<string, { fs: HostFs; readOnly: boolean }>();
+	private readonly hostCommands = new Map<string, HostCommand>();
 	private nextId = 1;
 	private bootedOpts: CreateKernelOptions;
 	private exitedResolve!: (res: ExitResult) => void;
@@ -495,6 +500,34 @@ export class WorkerKernel implements KernelHandle {
 
 	frame(out?: Uint8ClampedArray): DisplayFrame | null {
 		return this.displayHost ? this.displayHost.frame(out) : null;
+	}
+
+	readFrame(out?: Uint8ClampedArray): DisplayFrame | null {
+		return this.frame(out);
+	}
+
+	async sync(): Promise<void> {
+		await this.exec("/bin/sync");
+	}
+
+	async addCommand(name: string, fn: HostCommand): Promise<void> {
+		checkCommandName(name);
+		if (typeof fn !== "function") {
+			throw new TypeError(`command ${name}: the handler is not a function`);
+		}
+		this.hostCommands.set(name, fn);
+	}
+
+	async removeCommand(name: string): Promise<void> {
+		this.hostCommands.delete(name);
+	}
+
+	async profile(_opts?: ProfileOptions): Promise<ProfileReport> {
+		throw new BootError("boot", "Profiling is not supported on WorkerKernel RPC transport");
+	}
+
+	async attach(_session: string | TtySessionSnapshot, _opts?: AttachOptions): Promise<TtyPty> {
+		throw new BootError("boot", "PTY attach requires direct vsock access and is not supported over WorkerKernel RPC");
 	}
 
 	async stop(): Promise<ExitResult> {

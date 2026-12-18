@@ -287,3 +287,28 @@ test("createKernel aligns zram/zswap cmdline flags with Unkernel and rejects ena
 		(err: unknown) => err instanceof BootError && err.stage === "boot",
 	);
 });
+
+test("KernelHandle exposes MIT-aligned readFrame, sync, addCommand/removeCommand, profile, and attach", async () => {
+	const vm = await createKernel({
+		display: { width: 64, height: 48 },
+	});
+	const frameA = vm.readFrame();
+	const frameB = vm.frame();
+	assert.deepEqual(frameA, frameB);
+	assert.equal(frameA?.width, 64);
+	assert.equal(frameA?.height, 48);
+	await vm.sync();
+
+	// Invalid command name is rejected synchronously by checkCommandName.
+	await assert.rejects(() => vm.addCommand("bad/name", () => 0));
+	// Valid command without vsock reports ENODEV from CommandTable.
+	await assert.rejects(() => vm.addCommand("ping", () => "pong"));
+	await vm.removeCommand("ping");
+
+	await assert.rejects(() => vm.profile!(), (err: unknown) => err instanceof BootError);
+	await assert.rejects(() => vm.attach!("session-1"));
+
+	await assert.rejects(() => createKernel({ commands: { "bad name": () => 0 } }));
+
+	await vm.stop();
+});

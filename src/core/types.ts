@@ -7,7 +7,7 @@
 import type { DistroArch } from "./binary.ts";
 import type { BluetoothOption } from "./bluetooth.ts";
 import type { CameraOption } from "./camera.ts";
-import type { CommandsOption } from "./commands.ts";
+import type { CommandsOption, HostCommand } from "./commands.ts";
 import type { GlOption } from "./gl.ts";
 import type { ByteDuplex } from "./http.ts";
 import type { KernelJitHandle } from "./jit-host.ts";
@@ -15,9 +15,11 @@ import type { KernelSnapshot } from "./kernel-snapshot.ts";
 import type { NetBackend } from "./net.ts";
 import type { OciPullOptions } from "./oci.ts";
 import type { Fs as PosixFs } from "./posix-fs.ts";
+import type { ProfileOptions, ProfileReport } from "./profile.ts";
 import type { KernelRuntimeModule } from "./runtime-adapter.ts";
 import type { SerialOption } from "./serial.ts";
 import type { TailscaleEvent } from "./tailscale/client.ts";
+import type { AttachOptions, Pty as TtyPty, TtySessionSnapshot } from "./tty.ts";
 import type { UsbOption } from "./usb.ts";
 import type { VaOption } from "./va.ts";
 
@@ -409,6 +411,12 @@ export interface KernelHandle {
 	resize(cols: number, rows: number): void;
 	updateDisplaySize(size?: DisplaySize): void;
 	frame(out?: Uint8ClampedArray): DisplayFrame | null;
+	readFrame(out?: Uint8ClampedArray): DisplayFrame | null;
+	sync(): Promise<void>;
+	addCommand(name: string, fn: HostCommand): Promise<void>;
+	removeCommand(name: string): Promise<void>;
+	profile?(opts?: ProfileOptions): Promise<ProfileReport>;
+	attach?(session: string | TtySessionSnapshot, opts?: AttachOptions): Promise<TtyPty>;
 	stop(): Promise<ExitResult>;
 	stats(): InstanceStats;
 

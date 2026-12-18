@@ -108,6 +108,7 @@ class DuplexEndpoint implements VsockConnection {
 }
 
 export class VsockHost implements Vsock {
+	readonly guestCid = 3;
 	private readonly listeners = new Map<number, Set<(conn: VsockConnection) => void>>();
 	private runtimeDevice?: RuntimeVsockDevice;
 	private activeConnections = 0;
@@ -241,13 +242,14 @@ export class VsockHost implements Vsock {
 		return guestEnd;
 	}
 
-	listen(port: number, handler: (conn: VsockConnection) => void): VsockListener {
+	listen(port: number, handler?: (conn: VsockConnection) => void): VsockListener {
+		const cb = handler ?? (() => {});
 		let set = this.listeners.get(port);
 		if (!set) {
 			set = new Set();
 			this.listeners.set(port, set);
 		}
-		set.add(handler);
+		set.add(cb);
 		let rtListener: RuntimeVsockListener | undefined;
 		let stopped = false;
 		if (this.runtimeDevice) {
@@ -257,27 +259,28 @@ export class VsockHost implements Vsock {
 					while (!stopped && rtListener) {
 						const raw = await rtListener.accept();
 						if (!raw || stopped) break;
-						handler(this.wrapRuntimeConnection(port, raw));
+						cb(this.wrapRuntimeConnection(port, raw));
 					}
 				} catch {
 					// listener closed
 				}
 			})();
 		}
+		const close = () => {
+			stopped = true;
+			set?.delete(cb);
+			if (set && set.size === 0) {
+				this.listeners.delete(port);
+			}
+			try {
+				rtListener?.close();
+			} catch {
+				// ignore
+			}
+		};
 		return {
 			port,
-			close: () => {
-				stopped = true;
-				set?.delete(handler);
-				if (set && set.size === 0) {
-					this.listeners.delete(port);
-				}
-				try {
-					rtListener?.close();
-				} catch {
-					// ignore
-				}
-			},
+			close,
 		};
 	}
 }

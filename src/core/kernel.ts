@@ -1,3 +1,4 @@
+import { CommandTable, parseCommands, type HostCommand } from "./commands.ts";
 import { DisplayHost, GpuHost, InputHost, SoundHost, VkHost, createCodeArenaBridge, type CodeArenaBridge } from "./devices.ts";
 import { MemFs, MountManager } from "./fs.ts";
 import { fetchOver, type ByteDuplex } from "./http.ts";
@@ -5,7 +6,10 @@ import type { KernelJitHandle } from "./jit-host.ts";
 import { BootError, loadKernelModule } from "./load.ts";
 import { pullOciImage } from "./oci.ts";
 import type { Fs as PosixFs } from "./posix-fs.ts";
+import { Profiler, type ProfileOptions, type ProfileReport } from "./profile.ts";
 import { bootWithRuntime, type AttachedRuntimeHandle } from "./runtime-adapter.ts";
+import { attachOn, type AttachOptions, type Pty as TtyPty, type TtySessionSnapshot } from "./tty.ts";
+import type { Vsock } from "./vsock-protocol.ts";
 import { VsockHost, execSubprocess, spawnPty } from "./vsock.ts";
 import type {
 	CreateKernelOptions,
@@ -67,6 +71,9 @@ class WasysKernelInstance implements KernelInstance {
 	private readonly outputListeners = new Set<(bytes: Uint8Array) => void>();
 	private readonly displayHost?: DisplayHost;
 	private readonly soundHost?: SoundHost;
+	private readonly commandTable: CommandTable;
+	private readonly initialCommands: Array<[string, HostCommand]>;
+	private profiler?: Profiler;
 	private runtimeHandle?: AttachedRuntimeHandle;
 	private streamController?: ReadableStreamDefaultController<Uint8Array>;
 	private resolveExited!: (res: ExitResult) => void;
@@ -128,6 +135,11 @@ class WasysKernelInstance implements KernelInstance {
 		if (opts.vsock) {
 			this.vsock = new VsockHost();
 		}
+		this.initialCommands = parseCommands(opts.commands, Boolean(this.vsock));
+		this.commandTable = new CommandTable(this.vsock as unknown as Vsock | undefined, (msg) => {
+			if (opts.log) opts.log(msg);
+			else this.emitOutput(new TextEncoder().encode(`${msg}\n`));
+		});
 		if (opts.mounts) {
 			if (Array.isArray(opts.mounts)) {
 				for (const m of opts.mounts) {
@@ -184,11 +196,16 @@ class WasysKernelInstance implements KernelInstance {
 
 	attachRuntime(handle: AttachedRuntimeHandle): void {
 		this.runtimeHandle = handle;
+		if (this.initialCommands.length > 0) {
+			this.commandTable.addAll(this.initialCommands);
+		}
 	}
 
 	finishWithExit(res: ExitResult): void {
 		if (!this.stopped) {
 			this.stopped = true;
+			this.commandTable.shutdown();
+			this.profiler?.stop();
 			try {
 				this.streamController?.close();
 			} catch {
@@ -208,6 +225,35 @@ class WasysKernelInstance implements KernelInstance {
 
 	frame(out?: Uint8ClampedArray): DisplayFrame | null {
 		return this.displayHost?.frame(out) ?? null;
+	}
+
+	readFrame(out?: Uint8ClampedArray): DisplayFrame | null {
+		return this.frame(out);
+	}
+
+	async sync(): Promise<void> {
+		if (this.vsock && this.runtimeHandle) {
+			await this.commandTable.gate(() => this.exec("/bin/sync"));
+		}
+	}
+
+	async addCommand(name: string, fn: HostCommand): Promise<void> {
+		return this.commandTable.add(name, fn);
+	}
+
+	async removeCommand(name: string): Promise<void> {
+		return this.commandTable.remove(name);
+	}
+
+	async profile(opts: ProfileOptions = {}): Promise<ProfileReport> {
+		if (!this.profiler) {
+			throw new BootError("boot", "Profiling requires an attached runtime with kw_prof sampler support");
+		}
+		return this.profiler.report();
+	}
+
+	async attach(session: string | TtySessionSnapshot, opts?: AttachOptions): Promise<TtyPty> {
+		return attachOn(this.vsock as unknown as Vsock | undefined, session, opts);
 	}
 
 	async stop(): Promise<ExitResult> {
