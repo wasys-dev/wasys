@@ -273,8 +273,225 @@ export type {
 	HttpDiskOptions,
 	OverlayStore,
 } from "./disk.ts";
-export { fetchRoutes, policyBackend, wispBackend } from "./net.ts";
-export type { FetchRoutesOptions, PolicyBackendOptions, WispBackendOptions } from "./net.ts";
+export {
+	DNS_FORWARD_MS,
+	NetStack,
+	UDP_IDLE_MS,
+	UDP_QUEUE,
+	ip4,
+	ip4str,
+} from "./net.ts";
+export type {
+	NetBackend,
+	NetConnection,
+	NetConnectionEvents,
+	NetDatagramEvents,
+	NetDatagramSocket,
+	NetDevice,
+	NetFrameSink,
+	NetStackOptions,
+	NetStats,
+	NetTunnel,
+	NetTunnelResolver,
+} from "./net.ts";
+export {
+	FRAG_NEEDED,
+	RemoteTunnel,
+	RewrittenFlows,
+	TUNNEL_MTU,
+	newTunnelStats,
+	resolveTunnelName,
+	tunnelEgress,
+	tunnelIngress,
+	tunnelPass,
+} from "./net-tunnel.ts";
+export type { NetTunnelConfig, NetTunnelStats } from "./net-tunnel.ts";
+export { policyBackend, sniffHttp, sniffTls } from "./net-policy.ts";
+export type { NetPolicy, NetPolicyInfo, NetPolicyVerdict, PolicyBackend, PolicyBackendOptions, SniffProtocol, Sniffed } from "./net-policy.ts";
+export { fetchRoutes } from "./net-fetch.ts";
+export type { FetchRoute, FetchRoutesBackend, FetchRoutesOptions } from "./net-fetch.ts";
+export { wispBackend } from "./net-wisp.ts";
+export type { WispBackend, WispBackendConfig, WispBackendOptions } from "./net-wisp.ts";
+export {
+	CAMERA_MAX_FRAME_BYTES,
+	CameraFrameStore,
+	CameraFramesReader,
+	CameraFramesWriter,
+	CameraHost,
+	cameraInitBits,
+	cameraSourceCodecs,
+	chunkAt,
+	createCameraFrames,
+	patternSource,
+	prepareCamera,
+} from "./camera.ts";
+export type {
+	CameraChunkReader,
+	CameraChunkSink,
+	CameraFormat,
+	CameraHostOptions,
+	CameraOption,
+	CameraSnapshot,
+	CameraSource,
+	CameraStats,
+	CameraStoredFrame,
+	CameraStoreStats,
+	CameraVideoFrame,
+	PatternSourceOptions,
+} from "./camera.ts";
+export { BitReader, BitWriter, VA_BUF, concat, leb128, sliceRanges } from "./va-codec.ts";
+export type { CodecAdapter, CodecChunk, CodecConfig, CodecMode, VaBuffer, VaPicture } from "./va-codec.ts";
+export {
+	OutputModel,
+	VA_H264_IQ_SIZE,
+	VA_H264_PIC_SIZE,
+	VA_H264_SLICE_SIZE,
+	annexB,
+	annexBUnits,
+	avcC,
+	avcCodecString,
+	h264Adapter,
+	leastReorder,
+	lengthPrefixed,
+	nalUnit,
+	parsePps,
+	parseSliceHeader,
+	parseSps,
+	parseVaH264Iq,
+	parseVaH264PicParams,
+	pickLevel,
+	streamReorder,
+	unescapeRbsp,
+	vaH264Slices,
+	writePps,
+	writeSps,
+} from "./va-h264.ts";
+export type {
+	H264AdapterState,
+	H264Pps,
+	H264Slice,
+	H264Sps,
+	H264VaProfile,
+	H264Vui,
+	ModelPic,
+	ScalingLists,
+	SliceContext,
+	VaH264PicParams,
+	VaH264Slice,
+	VaPicH264,
+} from "./va-h264.ts";
+export {
+	VA_HEVC_IQ_SIZE,
+	VA_HEVC_IQ_USED,
+	VA_HEVC_PIC_SIZE,
+	VA_HEVC_PIC_USED,
+	VA_HEVC_SLICE_SIZE,
+	VA_HEVC_SLICE_USED,
+	escapeRbsp,
+	hevcAdapter,
+	hevcCodecString,
+	hevcLevel,
+	hevcNal,
+	hevcRps,
+	parseHevcSliceHeader,
+	parseVaHevcIq,
+	parseVaHevcPicParams,
+	rewriteHevcSlice,
+	vaHevcSlices,
+	writeHevcPps,
+	writeHevcSps,
+	writeVps,
+} from "./va-hevc.ts";
+export type {
+	HevcAdapterState,
+	HevcScalingLists,
+	HevcSeq,
+	HevcSliceHeader,
+	VaHevcPicParams,
+	VaHevcRef,
+} from "./va-hevc.ts";
+export { showExistingChunk, vp9Adapter, vp9Frames } from "./va-vp9.ts";
+export type { Vp9Frame } from "./va-vp9.ts";
+export {
+	OBU_FRAME_HEADER,
+	OBU_SEQUENCE_HEADER,
+	OBU_TEMPORAL_DELIMITER,
+	OBU_TILE_GROUP,
+	VA_AV1_PIC_SIZE,
+	VA_AV1_PIC_USED,
+	VA_AV1_SLICE_SIZE,
+	VA_AV1_SLICE_USED,
+	av1Adapter,
+	av1CodecString,
+	av1Level,
+	av1TileGroups,
+	obu,
+	parseVaAv1PicParams,
+	showExistingHeader,
+	writeFrameHeader,
+	writeSequenceHeader,
+	writeSignedSubexpWithRef,
+	writeTileGroup,
+} from "./va-av1.ts";
+export type { Av1AdapterState, Av1FrameEnv, Av1GrainParams, Av1Seq, Av1TileGroup, VaAv1PicParams } from "./va-av1.ts";
+export { ENCODERS, VaEncoders, encWebCodecs, encodeStats, probeEncoders } from "./va-enc.ts";
+export type { EncHost, EncSource, EncSupport, VaEncodeContextStats, VaEncodeStats } from "./va-enc.ts";
+export {
+	CAP_BLEND,
+	CAP_COLOR,
+	CAP_DEPTH,
+	CAP_FILTER,
+	CAP_SAMPLED,
+	CAP_STORAGE,
+	CAP_VERTEX,
+	TEXEL_ATOMIC,
+	TEXEL_STORAGE,
+	TEXEL_UNIFORM,
+	formatCaps,
+	formatTable,
+	hasDepth,
+	hasStencil,
+	srgbTwin,
+	texFormatInfo,
+	texelFormat,
+	texelTable,
+	vkFormat,
+} from "./vk-formats.ts";
+export type { VkFormatInfo } from "./vk-formats.ts";
+export {
+	CH_CPU0,
+	CH_DATA,
+	CH_INITIAL,
+	CH_LEN,
+	CH_MAX,
+	CH_REP,
+	CH_REQ,
+	CH_SLEEP,
+	CH_WAITED,
+	CH_WAITING,
+	CPU_BYTES,
+	CPU_DONE,
+	CPU_LIVE,
+	Enc,
+	H_CPU,
+	OP_DATA,
+	OP_END,
+	OP_EXIT,
+	OP_MODULE,
+	OP_REPLY,
+	OP_START,
+	OP_THREAD,
+	WASI_MEMORY,
+	WASI_MODULES,
+	WASI_PROTOCOL_VERSION,
+	WASI_THREAD_SPAWN,
+	WASI_TOKEN_BYTES,
+	channelRoom,
+	hostClockNs,
+	serveWasiProgram,
+	wasiErrno,
+} from "./wasi-program.ts";
+export type { ProgramClock, WasiFromProgram, WasiProgramEndpoint, WasiProgramPort, WasiToProgram } from "./wasi-program.ts";
 export { DEFAULT_DISPLAY_SIZE, DisplayHost, GpuHost, InputHost, SoundHost, VkHost, createCodeArenaBridge } from "./devices.ts";
 export type { CodeArenaBridge } from "./devices.ts";
 export {

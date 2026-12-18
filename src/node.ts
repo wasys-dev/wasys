@@ -18,7 +18,6 @@ import type {
 	KernelInstance,
 	KernelSource,
 	LoadOptions,
-	NetBackend,
 	Platform,
 } from "./core/types.ts";
 
@@ -127,12 +126,9 @@ export function nodeFs(rootDir: string, opts: NodeHostFsOptions = {}): HostFs {
 
 export const createNodeHostFs = nodeFs;
 
-export function directBackend(): NetBackend {
-	return {
-		kind: "direct",
-		async close() {},
-	};
-}
+export { directBackend } from "./node/net.ts";
+export { cliCamera } from "./node/camera.ts";
+export { hostMode as posixHostMode, nodeFs as nodePosixFs } from "./node/posix-nodefs.ts";
 
 export const RELEASE_REPO = "wasys-dev/distro";
 

@@ -6,6 +6,7 @@
 
 import type { DistroArch } from "./binary.ts";
 import type { ByteDuplex } from "./http.ts";
+import type { NetBackend } from "./net.ts";
 import type { OciPullOptions } from "./oci.ts";
 import type { Fs as PosixFs } from "./posix-fs.ts";
 import type { KernelRuntimeModule } from "./runtime-adapter.ts";
@@ -156,19 +157,7 @@ export type DiskSpec =
 	| { kind: "memory"; data?: Uint8Array; sizeBytes?: number; readOnly?: boolean }
 	| { kind: "opfs"; name: string; sizeBytes?: number };
 
-export interface NetConnection {
-	write(data: Uint8Array): void;
-	close(): void;
-	onData(cb: (data: Uint8Array) => void): void;
-	onClose(cb: () => void): void;
-}
-
-export interface NetBackend {
-	readonly kind: string;
-	sendFrame?(frame: Uint8Array): void;
-	onFrame?(cb: (frame: Uint8Array) => void): void;
-	close?(): Promise<void> | void;
-}
+export type { NetBackend, NetConnection } from "./net.ts";
 
 export type NetSpec =
 	| { kind: "net"; backend: { kind: "direct" } | { kind: "wisp"; servers: string[] } }

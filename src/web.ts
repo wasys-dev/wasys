@@ -26,6 +26,22 @@ export {
 export type { WebBluetooth, WebBluetoothCentralOptions, WebBluetoothDevice } from "./web/bluetooth.ts";
 export { WebUsbBackend, openWebUsbByKey, usbDeviceLabel, webUsb, webUsbBackend, webUsbBlocker, webUsbKey } from "./web/usb.ts";
 export type { WebUsb, WebUsbDevice } from "./web/usb.ts";
+export { requestUserMedia, stopUserMedia } from "./web/user-media.ts";
+export type { UserMediaResult } from "./web/user-media.ts";
+export { CAMERA_SIZES, CameraEncoder, DEFAULT_COLOUR, autoBitrate, colourOf, probeH264 } from "./web/camera-encoder.ts";
+export type {
+	CameraColour,
+	CameraEncoderOptions,
+	CameraEncoderStats,
+	EncChunk,
+	EncFrame,
+	EncVideoEncoder,
+	EncWebCodecs,
+	H264Ladders,
+	H264Rung,
+} from "./web/camera-encoder.ts";
+export { createCamera } from "./web/camera.ts";
+export type { Camera, CameraInStats, CameraOptions, CameraState } from "./web/camera.ts";
 
 export const DEFAULT_MEMORY_FALLBACK_MIB = 256;
 
