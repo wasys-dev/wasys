@@ -961,6 +961,14 @@ export class WorkerKernel implements KernelHandle {
 	}
 }
 
+function hasFunctionProp(obj: unknown): boolean {
+	if (!obj || typeof obj !== "object") return false;
+	for (const val of Object.values(obj as Record<string, unknown>)) {
+		if (typeof val === "function") return true;
+	}
+	return false;
+}
+
 function validateWorkerDeviceObjects(opts: CreateKernelOptions): void {
 	if (Array.isArray(opts.disks)) {
 		for (let i = 0; i < opts.disks.length; i++) {
@@ -979,6 +987,50 @@ function validateWorkerDeviceObjects(opts: CreateKernelOptions): void {
 			throw new BootError(
 				"boot",
 				'net is a NetDevice or NetBackend object, which cannot cross to the worker; pass a spec instead: { kind: "net", backend: { kind: "direct" } }',
+			);
+		}
+		if (hasFunctionProp(netRec.tailscale)) {
+			throw new BootError(
+				"boot",
+				"net.tailscale is a non-transferable TailscaleClient object, which cannot cross to the worker; pass a TailscaleSpec instead",
+			);
+		}
+	}
+	if (opts.serial && typeof opts.serial === "object") {
+		const sRec = opts.serial as unknown as Record<string, unknown>;
+		const badAttach = Array.isArray(sRec.attach) && sRec.attach.some((b) => hasFunctionProp(b));
+		if (hasFunctionProp(sRec) || badAttach) {
+			throw new BootError(
+				"boot",
+				"serial contains a non-transferable SerialBackend object, which cannot cross to the worker; pass a spec instead: { ports }",
+			);
+		}
+	}
+	if (opts.usb && typeof opts.usb === "object") {
+		const uRec = opts.usb as unknown as Record<string, unknown>;
+		const badAttach = Array.isArray(uRec.attach) && uRec.attach.some((b) => hasFunctionProp(b));
+		if (hasFunctionProp(uRec) || badAttach) {
+			throw new BootError(
+				"boot",
+				"usb contains a non-transferable UsbBackend object, which cannot cross to the worker; pass a spec instead: { ports }",
+			);
+		}
+	}
+	if (opts.bluetooth && typeof opts.bluetooth === "object") {
+		const bRec = opts.bluetooth as unknown as Record<string, unknown>;
+		if (hasFunctionProp(bRec) || hasFunctionProp(bRec.attach)) {
+			throw new BootError(
+				"boot",
+				"bluetooth contains a non-transferable BluetoothController object, which cannot cross to the worker; pass a spec instead: true",
+			);
+		}
+	}
+	if (opts.camera && typeof opts.camera === "object") {
+		const cRec = opts.camera as unknown as Record<string, unknown>;
+		if (hasFunctionProp(cRec) || hasFunctionProp(cRec.source)) {
+			throw new BootError(
+				"boot",
+				"camera contains a non-transferable CameraSource object, which cannot cross to the worker; pass a spec instead: true",
 			);
 		}
 	}

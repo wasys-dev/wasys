@@ -422,3 +422,27 @@ test("Wave 3 #4: runtime vm.mount() rejects with MountError('ENODEV') when vsock
 		await vm.stop();
 	}
 });
+
+test("Wave 3 polish: createKernel({ worker: true }) rejects raw serial/usb/bluetooth/camera/tailscale objects", async () => {
+	const liveObj = { write() {}, close() {} };
+	await assert.rejects(
+		createKernel({ worker: true, runtime: makeMockRuntime(), serial: { ports: 1, attach: [liveObj as never] } }),
+		(e: Error) => e.name === "BootError" && /serial.*non-transferable.*\{ ports \}/.test(e.message),
+	);
+	await assert.rejects(
+		createKernel({ worker: true, runtime: makeMockRuntime(), usb: { ports: 1, attach: [liveObj as never] } }),
+		(e: Error) => e.name === "BootError" && /usb.*non-transferable.*\{ ports \}/.test(e.message),
+	);
+	await assert.rejects(
+		createKernel({ worker: true, runtime: makeMockRuntime(), bluetooth: { attach: liveObj as never } }),
+		(e: Error) => e.name === "BootError" && /bluetooth.*non-transferable/.test(e.message),
+	);
+	await assert.rejects(
+		createKernel({ worker: true, runtime: makeMockRuntime(), camera: liveObj as never }),
+		(e: Error) => e.name === "BootError" && /camera.*non-transferable/.test(e.message),
+	);
+	await assert.rejects(
+		createKernel({ worker: true, runtime: makeMockRuntime(), net: { kind: "net", backend: { kind: "direct" }, tailscale: liveObj as never } }),
+		(e: Error) => e.name === "BootError" && /net\.tailscale.*non-transferable/.test(e.message),
+	);
+});
