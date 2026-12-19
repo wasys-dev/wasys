@@ -9,7 +9,7 @@ import { MemFs } from "../src/core/fs.ts";
 import { MountManager } from "../src/core/fs.ts";
 import { normalizeDistroArch } from "../src/core/binary.ts";
 import { adaptDiskToBlockDeviceStorage, adaptFsToKernelFS, adaptHostFsToVirtioFS, bootWithRuntime, type KernelRuntimeModule } from "../src/core/runtime-adapter.ts";
-import { fetchDistro, createCodeArenaBridge, NetStack } from "../src/node.ts";
+import { fetchDistro, createCodeArenaBridge, createKernel, NetStack, parseImageReference } from "../src/node.ts";
 import { fetchDistroFrom } from "../src/node/distro-fetch.ts";
 import { CLI_HELP, buildKernelOptionsFromCli, parseCliArgs } from "../src/cli.ts";
 
@@ -161,11 +161,17 @@ test("bootWithRuntime bridges opts.net frames via ethernetNetwork().addPort", as
 			return { kind: "eth", network };
 		},
 		async bootMachine() {
+			let resolveClosed!: () => void;
+			const closed = new Promise<void>((r) => {
+				resolveClosed = r;
+			});
 			return {
 				memory: new WebAssembly.Memory({ initial: 1 }),
 				bootConsole: new ReadableStream({ start(c) { c.close(); } }),
-				closed: new Promise<void>(() => {}),
-				close() {},
+				closed,
+				close() {
+					resolveClosed();
+				},
 			};
 		},
 	};
@@ -289,11 +295,17 @@ test("bootWithRuntime wires NetStack via attach() and answers guest ARP over eth
 			return { kind: "eth", network };
 		},
 		async bootMachine() {
+			let resolveClosed!: () => void;
+			const closed = new Promise<void>((r) => {
+				resolveClosed = r;
+			});
 			return {
 				memory: new WebAssembly.Memory({ initial: 1 }),
 				bootConsole: new ReadableStream({ start(c) { c.close(); } }),
-				closed: new Promise<void>(() => {}),
-				close() {},
+				closed,
+				close() {
+					resolveClosed();
+				},
 			};
 		},
 	};
@@ -331,4 +343,90 @@ test("wasys/unkernel and @wasys-dev/unkernel share @wasys-dev/core registry and 
 	const names = core.listBackends().map((b) => b.name);
 	assert.ok(names.includes("wasys"));
 	assert.ok(names.includes("unkernel"));
+});
+
+test("parseImageReference preserves optional http/https scheme", () => {
+	assert.deepEqual(parseImageReference("http://127.0.0.1:5000/wasys/demo:v1"), {
+		scheme: "http",
+		registry: "127.0.0.1:5000",
+		repository: "wasys/demo",
+		reference: "v1",
+		isDigest: false,
+	});
+	assert.deepEqual(parseImageReference("https://ghcr.io/wasys-dev/alpine:latest"), {
+		scheme: "https",
+		registry: "ghcr.io",
+		repository: "wasys-dev/alpine",
+		reference: "latest",
+		isDigest: false,
+	});
+});
+
+test("createKernel tracks block and net telemetry in vm.stats()", async () => {
+	let guestRx: ((frame: Uint8Array) => void | PromiseLike<void>) | undefined;
+	let blockStorage: { read(off: number, dst: Uint8Array): Promise<number>; write?(off: number, src: Uint8Array): Promise<number> } | undefined;
+	const runtime: KernelRuntimeModule = {
+		blockDevice(storage) {
+			blockStorage = storage as typeof blockStorage;
+			return { kind: "blk" };
+		},
+		ethernetNetwork() {
+			return {
+				addPort(receive) {
+					guestRx = receive;
+					return { async send() {}, close() {} };
+				},
+				close() {},
+			};
+		},
+		ethernetDevice(network) {
+			return { kind: "eth", network };
+		},
+		async bootMachine() {
+			let resolveClosed!: () => void;
+			const closed = new Promise<void>((r) => {
+				resolveClosed = r;
+			});
+			return {
+				memory: new WebAssembly.Memory({ initial: 1 }),
+				bootConsole: new ReadableStream({ start(c) { c.close(); } }),
+				closed,
+				close() {
+					resolveClosed();
+				},
+			};
+		},
+	};
+	const stack = new NetStack({ backend: {} as never });
+	const disk = {
+		sectorSize: 512,
+		sizeBytes: 4096,
+		async read(_o: number, len: number) {
+			return new Uint8Array(len).fill(7);
+		},
+		async write() {},
+	};
+	const vm = await createKernel({
+		runtime,
+		disks: [disk],
+		net: stack as unknown as NonNullable<Parameters<typeof createKernel>[0]["net"]>,
+	});
+	await blockStorage!.read(0, new Uint8Array(512));
+	await blockStorage!.write!(0, new Uint8Array(256));
+	const arp = new Uint8Array(42);
+	arp.fill(0xff, 0, 6);
+	arp.set([0x52, 0x54, 0x00, 0x12, 0x34, 0x56], 6);
+	arp.set([0x08, 0x06, 0x00, 0x01, 0x08, 0x00, 0x06, 0x04, 0x00, 0x01], 12);
+	arp.set([0x52, 0x54, 0x00, 0x12, 0x34, 0x56, 10, 0, 2, 15], 22);
+	arp.set([0, 0, 0, 0, 0, 0, 10, 0, 2, 2], 32);
+	await guestRx?.(arp);
+
+	const st = vm.stats();
+	assert.deepEqual(st.block, { reads: 1, writes: 1, bytesRead: 512, bytesWritten: 256 });
+	assert.equal(st.net?.txPackets, 1);
+	assert.equal(st.net?.txBytes, 42);
+	assert.equal(st.net?.rxPackets, 1);
+	assert.ok((st.net?.rxBytes ?? 0) >= 42);
+	await vm.stop();
+	stack.close();
 });

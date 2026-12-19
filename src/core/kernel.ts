@@ -1,5 +1,6 @@
 import { CommandTable, parseCommands, type HostCommand } from "@wasys-dev/unkernel/core/internals";
 import { DisplayHost, GpuHost, InputHost, SoundHost, VkHost, createCodeArenaBridge, type CodeArenaBridge } from "./devices.ts";
+import { openHttpDisk } from "./disk.ts";
 import { MemFs, MountManager } from "./fs.ts";
 import { fetchOver, type ByteDuplex } from "@wasys-dev/unkernel/core/internals";
 import type { KernelJitHandle } from "./jit-host.ts";
@@ -86,6 +87,8 @@ export class KernelInstance implements KernelHandle {
 	private jitBlocksCompiled = 0;
 	private stdoutBytes = 0;
 	private stderrBytes = 0;
+	private readonly blockStats = { reads: 0, writes: 0, bytesRead: 0, bytesWritten: 0 };
+	private readonly netStats = { rxPackets: 0, txPackets: 0, rxBytes: 0, txBytes: 0 };
 
 	get mounts() {
 		return this.mountMgr.mounts;
@@ -286,6 +289,20 @@ export class KernelInstance implements KernelHandle {
 		return this.exited;
 	}
 
+	recordBlockIo(delta: { reads?: number; writes?: number; bytesRead?: number; bytesWritten?: number }): void {
+		this.blockStats.reads += delta.reads ?? 0;
+		this.blockStats.writes += delta.writes ?? 0;
+		this.blockStats.bytesRead += delta.bytesRead ?? 0;
+		this.blockStats.bytesWritten += delta.bytesWritten ?? 0;
+	}
+
+	recordNetIo(delta: { rxPackets?: number; txPackets?: number; rxBytes?: number; txBytes?: number }): void {
+		this.netStats.rxPackets += delta.rxPackets ?? 0;
+		this.netStats.txPackets += delta.txPackets ?? 0;
+		this.netStats.rxBytes += delta.rxBytes ?? 0;
+		this.netStats.txBytes += delta.txBytes ?? 0;
+	}
+
 	stats(): InstanceStats {
 		const arenaJit = this.codeArena.jitStats();
 		const rawStats = this.codeArena.stats;
@@ -306,7 +323,10 @@ export class KernelInstance implements KernelHandle {
 			jitExecutions: 0,
 			stdoutBytes: this.stdoutBytes,
 			stderrBytes: this.stderrBytes,
-			block: { reads: 0, writes: 0, bytesRead: 0, bytesWritten: 0 },
+			block: { ...this.blockStats },
+			...(this.opts.net || this.netStats.rxPackets > 0 || this.netStats.txPackets > 0
+				? { net: { ...this.netStats } }
+				: {}),
 			jit: {
 				blocksCompiled,
 				compileMs: arenaJit.compileMs > 0 ? arenaJit.compileMs : this.compileMs,
@@ -526,12 +546,12 @@ export async function createKernelOn(platform: Platform, opts: KernelConfig = {}
 	const vm = new KernelInstance(platform, resolvedOpts, compileMs);
 	if (resolvedOpts.runtime) {
 		const runtimeMod = resolvedOpts.runtime;
-		if (resolvedOpts.distro && (!resolvedOpts.disks || resolvedOpts.disks.length === 0) && platform.openDisk) {
+		if (resolvedOpts.distro && (!resolvedOpts.disks || resolvedOpts.disks.length === 0)) {
 			let distroPath: string | undefined;
 			if (typeof resolvedOpts.distro === "string") {
 				distroPath = resolvedOpts.distro;
-			} else if (resolvedOpts.distro instanceof URL && resolvedOpts.distro.protocol === "file:") {
-				distroPath = resolvedOpts.distro.pathname;
+			} else if (resolvedOpts.distro instanceof URL) {
+				distroPath = resolvedOpts.distro.protocol === "file:" ? resolvedOpts.distro.pathname : resolvedOpts.distro.href;
 			} else if (
 				typeof resolvedOpts.distro === "object" &&
 				"path" in resolvedOpts.distro &&
@@ -539,12 +559,17 @@ export async function createKernelOn(platform: Platform, opts: KernelConfig = {}
 			) {
 				distroPath = (resolvedOpts.distro as DistroImage).path;
 			}
-			if (distroPath && !distroPath.startsWith("http://") && !distroPath.startsWith("https://")) {
+			if (distroPath) {
 				try {
-					const disk = await platform.openDisk(distroPath, { readOnly: true });
-					resolvedOpts = { ...resolvedOpts, disks: [disk] };
+					if (distroPath.startsWith("http://") || distroPath.startsWith("https://")) {
+						const disk = await openHttpDisk(distroPath);
+						resolvedOpts = { ...resolvedOpts, disks: [disk] };
+					} else if (platform.openDisk) {
+						const disk = await platform.openDisk(distroPath, { readOnly: true });
+						resolvedOpts = { ...resolvedOpts, disks: [disk] };
+					}
 				} catch {
-					// If distro is a name rather than a local file path, leave disks unchanged.
+					// If distro is a name rather than a reachable local file or HTTP Range URL, leave disks unchanged.
 				}
 			}
 		}
@@ -569,6 +594,8 @@ export async function createKernelOn(platform: Platform, opts: KernelConfig = {}
 				gpu: vm.gpu as GpuHost | undefined,
 				sound: vm.sound as SoundHost | undefined,
 				vsock: vm.vsock,
+				onBlockStats: (d) => vm.recordBlockIo(d),
+				onNetStats: (d) => vm.recordNetIo(d),
 			},
 		);
 		vm.attachRuntime(handle);

@@ -285,6 +285,7 @@ export function planOciContainerBoot(
 }
 
 export interface ParsedImageReference {
+	scheme?: "http" | "https";
 	registry: string;
 	repository: string;
 	reference: string;
@@ -326,6 +327,14 @@ export function parseImageReference(ref: string): ParsedImageReference {
 	if (!rest) {
 		throw new Error("OCI image reference must be non-empty");
 	}
+	let scheme: "http" | "https" | undefined;
+	if (rest.startsWith("http://")) {
+		scheme = "http";
+		rest = rest.slice("http://".length);
+	} else if (rest.startsWith("https://")) {
+		scheme = "https";
+		rest = rest.slice("https://".length);
+	}
 	let reference = "latest";
 	let isDigest = false;
 	const atIdx = rest.indexOf("@");
@@ -354,7 +363,7 @@ export function parseImageReference(ref: string): ParsedImageReference {
 			repository = rest.slice(firstSlash + 1);
 		}
 	}
-	return { registry, repository, reference, isDigest };
+	return { ...(scheme ? { scheme } : {}), registry, repository, reference, isDigest };
 }
 
 function parseBearerChallenge(header: string | null): { realm: string; service?: string; scope?: string } | undefined {
@@ -428,7 +437,7 @@ export async function pullOciImage(ref: string, opts: OciPullOptions = {}): Prom
 	const parsed = parseImageReference(ref);
 	const baseHeaders = opts.headers ?? {};
 	const tokenCache: { token?: string } = {};
-	const protocol = parsed.registry === "localhost" || parsed.registry.startsWith("127.0.0.1") ? "http" : "https";
+	const protocol = parsed.scheme ?? (parsed.registry === "localhost" || parsed.registry.startsWith("127.0.0.1") ? "http" : "https");
 	const apiBase = `${protocol}://${parsed.registry}/v2/${parsed.repository}`;
 
 	opts.onProgress?.({ stage: "manifest", digest: parsed.reference });

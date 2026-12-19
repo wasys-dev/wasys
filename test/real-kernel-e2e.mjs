@@ -513,3 +513,65 @@ test(
 		}
 	},
 );
+
+test(
+	"Real-kernel E2E: createKernel({ distro: httpUrl, runtime }) streams HTTP Range image as virtio_blk [vda]",
+	{ skip: !hasRuntime || !fs.existsSync(ABI_INITCPIO) },
+	async () => {
+		const runtime = await import(RUNTIME_PATH);
+		const initcpio = new Uint8Array(await fsp.readFile(ABI_INITCPIO));
+		const img = new Uint8Array(64 * 1024);
+		img.set(new TextEncoder().encode("HTTP_RANGE_EROFS"), 0);
+		const server = http.createServer((req, res) => {
+			if (req.method === "HEAD") {
+				res.writeHead(200, {
+					"content-length": String(img.byteLength),
+					"accept-ranges": "bytes",
+				});
+				res.end();
+				return;
+			}
+			const range = req.headers.range;
+			if (range) {
+				const m = /bytes=(\d+)-(\d+)/.exec(range);
+				if (m) {
+					const start = Number(m[1]);
+					const end = Math.min(img.byteLength - 1, Number(m[2]));
+					const slice = img.subarray(start, end + 1);
+					res.writeHead(206, {
+						"content-range": `bytes ${start}-${end}/${img.byteLength}`,
+						"content-length": String(slice.byteLength),
+						"accept-ranges": "bytes",
+					});
+					res.end(slice);
+					return;
+				}
+			}
+			res.writeHead(200, { "content-length": String(img.byteLength), "accept-ranges": "bytes" });
+			res.end(img);
+		});
+		await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+		const addr = server.address();
+		const port = typeof addr === "object" && addr ? addr.port : 0;
+		try {
+			const { vm, output } = await collectOutput(
+				(onOut) =>
+					createKernel({
+						runtime,
+						cpus: 1,
+						initcpio,
+						cmdline: "console=hvc0",
+						distro: `http://127.0.0.1:${port}/alpine-x86_64.erofs`,
+						onOutput: onOut,
+					}),
+				(out) => out.includes("NEW_KERNEL_ABI_PASS"),
+			);
+			assert.match(output, /virtio_blk virtio\d+: \[vda\] 128 512-byte logical blocks/);
+			assert.match(output, /NEW_KERNEL_ABI_PASS/);
+			const st = vm.stats();
+			assert.ok(st.block.reads >= 0 && st.block.bytesRead >= 0);
+		} finally {
+			server.close();
+		}
+	},
+);

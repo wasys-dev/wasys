@@ -603,12 +603,21 @@ async function resolveInitcpio(
 	return undefined;
 }
 
+export interface NetIoStatsUpdate {
+	rxPackets?: number;
+	txPackets?: number;
+	rxBytes?: number;
+	txBytes?: number;
+}
+
 export interface RuntimeDeviceHosts {
 	display?: DisplayHost;
 	input?: InputHost;
 	gpu?: GpuHost;
 	sound?: SoundHost;
 	vsock?: VsockHost;
+	onBlockStats?: (delta: BlockIoStatsUpdate) => void;
+	onNetStats?: (delta: NetIoStatsUpdate) => void;
 }
 
 export async function bootWithRuntime(
@@ -663,7 +672,7 @@ export async function bootWithRuntime(
 	}
 	if (diskEntries.length > 0 && runtime.blockDevice) {
 		for (const disk of diskEntries) {
-			plugins.push(runtime.blockDevice(adaptDiskToBlockDeviceStorage(disk)));
+			plugins.push(runtime.blockDevice(adaptDiskToBlockDeviceStorage(disk, devices?.onBlockStats)));
 		}
 	}
 	if (opts.gpu && runtime.gpuDevice) {
@@ -776,10 +785,20 @@ export async function bootWithRuntime(
 					typeof netObj.attach === "function" ||
 					typeof netObj.attachPort === "function")
 			) {
-				ethPort = ethNet.addPort((frame) => {
+				const rawPort = ethNet.addPort((frame) => {
+					devices?.onNetStats?.({ txPackets: 1, txBytes: frame.byteLength });
 					if (typeof netObj.sendFrame === "function") return netObj.sendFrame(frame);
 					if (typeof netObj.send === "function") return netObj.send(frame);
 				});
+				ethPort = {
+					send(frame: Uint8Array) {
+						devices?.onNetStats?.({ rxPackets: 1, rxBytes: frame.byteLength });
+						return rawPort.send(frame);
+					},
+					close() {
+						rawPort.close();
+					},
+				};
 				if (typeof netObj.attachPort === "function") {
 					netObj.attachPort(ethPort, (frame) => void ethPort?.send(frame));
 				} else if (typeof netObj.attach === "function") {
