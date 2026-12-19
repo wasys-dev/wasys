@@ -701,7 +701,7 @@ test("gui bridge provider: opt-in only, zero-overhead without gui imports, entry
 	// A module without wasm_display/wasm_gpu imports gets no imports: zero overhead.
 	const plain = provider.createInstance({ module: importsOnlyWasm([["env", "noop", 1]]), memory: new WebAssembly.Memory({ initial: 1 }), address: "i64" });
 	assert.deepEqual(plain.imports, {});
-	assert.deepEqual(plain.stats(), { surfaces: 0, presents: 0, presentPixels: 0, contexts: 0, submits: 0, queuedEvents: 0 });
+	assert.deepEqual(plain.stats(), { surfaces: 0, presents: 0, presentPixels: 0, contexts: 0, submits: 0, queuedEvents: 0, clipboardSets: 0, clipboardGets: 0, readbacks: 0, audioStreams: 0, audioWrites: 0, audioBytes: 0, audioPauses: 0, audioCloses: 0 });
 	// Non-wasm64 addresses are rejected loudly (the guest ABI is wasm64).
 	const displayModule = importsOnlyWasm([["wasm_display", "surface_present", 6]]);
 	assert.throws(() => provider.createInstance({ module: displayModule, memory: new WebAssembly.Memory({ initial: 1 }), address: "i32" }), /wasm64/);
@@ -757,7 +757,7 @@ test("gui bridge provider: surface present flows into DisplayHost (frame compose
 	assert.equal(instance.imports.wasm_display.surface_present(handle, 0, 0, 16, 8, 0), 0);
 	assert.equal(bridge.stats().framesDelivered, 2);
 	assert.equal(display.frame().data[4], 200);
-	assert.deepEqual(instance.stats(), { surfaces: 1, presents: 2, presentPixels: 16 * 8 * 4 * 2, contexts: 0, submits: 0, queuedEvents: 0 });
+	assert.deepEqual(instance.stats(), { surfaces: 1, presents: 2, presentPixels: 16 * 8 * 4 * 2, contexts: 0, submits: 0, queuedEvents: 0, clipboardSets: 0, clipboardGets: 0, readbacks: 0, audioStreams: 0, audioWrites: 0, audioBytes: 0, audioPauses: 0, audioCloses: 0 });
 
 	// Destroy frees the surface and detaches the display (kwfb close parity).
 	assert.equal(instance.imports.wasm_display.surface_destroy(handle), 0);
@@ -789,7 +789,7 @@ test("gui bridge provider: gpu context/submit dispatch stats into GpuHost", () =
 	assert.equal(instance.imports.wasm_gpu.submit(999, 0, 0), -9, "unknown contexts are EBADF");
 	assert.equal(instance.imports.wasm_gpu.context_destroy(ctx), 0);
 	assert.equal(instance.imports.wasm_gpu.context_destroy(ctx), -9);
-	assert.deepEqual(instance.stats(), { surfaces: 0, presents: 0, presentPixels: 0, contexts: 1, submits: 1, queuedEvents: 0 });
+	assert.deepEqual(instance.stats(), { surfaces: 0, presents: 0, presentPixels: 0, contexts: 1, submits: 1, queuedEvents: 0, clipboardSets: 0, clipboardGets: 0, readbacks: 0, audioStreams: 0, audioWrites: 0, audioBytes: 0, audioPauses: 0, audioCloses: 0 });
 	provider.close();
 });
 
@@ -893,6 +893,104 @@ test("gui bridge provider fixes: >=4GiB/unaligned ring pointers rejected without
 	bridge.handleMessage({ type: "gui_surface_destroy", handle: handleA });
 	assert.deepEqual(display.stats, { attaches: 0, detaches: 1 }, "only the last destroy detaches");
 	assert.equal(bridge.stats().destroyed, 2);
+	provider.close();
+});
+
+test("gui bridge provider full ABI: clipboard set/get, gpu buffer_readback (OOB bounds), wasm_audio stream -> SoundHost", () => {
+	const memory = new WebAssembly.Memory({ initial: 1 });
+	const fullModule = importsOnlyWasm([
+		["wasm_display", "clipboard_set", 2],
+		["wasm_display", "clipboard_get", 2],
+		["wasm_gpu", "buffer_readback", 5],
+		["wasm_audio", "stream_open", 5],
+		["wasm_audio", "stream_write_notify", 2],
+		["wasm_audio", "stream_pause", 2],
+		["wasm_audio", "stream_close", 1],
+	]);
+	const events = [];
+	const sound = new SoundHost({ onState: (playing) => events.push(playing) });
+	const bridge = createGuiEventBridge({ sound, onClipboardSet: (text) => events.push(`clip:${text}`) });
+	const onMessage = (m) => bridge.handleMessage(m);
+	let routeToBridge = null;
+	const provider = createGuiWorkerImportProvider({
+		emit: (m) => routeToBridge?.(m),
+		clipboardText: "host-hello",
+		gpuReadBuffer: (bufferId, offset, size) => {
+			assert.equal(bufferId, 7);
+			const out = new Uint8Array(size);
+			for (let i = 0; i < size; i++) out[i] = (offset + i) & 0xff;
+			return out;
+		},
+	});
+	const instance = provider.createInstance({ module: fullModule, memory, address: "i64" });
+	routeToBridge = onMessage;
+
+	// --- wasm_display clipboard: guest set -> bridge sink; guest get of the host text ---
+	const guest = new Uint8Array(memory.buffer);
+	const SET = 8192;
+	guest.set(Buffer.from("guest-text"), SET);
+	assert.equal(instance.imports.wasm_display.clipboard_set(BigInt(SET), 10), 0);
+	assert.equal(instance.stats().clipboardSets, 1);
+	const clip = instance.imports.wasm_display.clipboard_get(BigInt(SET), 0); // size probe
+	assert.equal(clip, 10);
+	// The provider's clipboard is instance state (a set overwrites the initial host text);
+	// the provider emit already routed the guest's push through the bridge to the sink.
+	assert.deepEqual(events.includes("clip:guest-text"), true);
+	assert.equal(bridge.stats().clipboardSets, 1);
+	// Bounds: past-the-end buffers are EINVAL, not a RangeError.
+	assert.equal(instance.imports.wasm_display.clipboard_set(BigInt(65536), 4), -22);
+	assert.equal(instance.imports.wasm_display.clipboard_get(BigInt(65530), 16), -22);
+
+	// --- wasm_gpu buffer_readback: writes the backend bytes into guest memory; OOB is EINVAL ---
+	const gpuModuleCtx = importsOnlyWasm([
+		["wasm_gpu", "context_create", 5],
+		["wasm_gpu", "buffer_readback", 5],
+	]);
+	const gpuProvider = createGuiWorkerImportProvider({ gpuReadBuffer: (bufferId, offset, size) => {
+		assert.equal(bufferId, 7);
+		const out = new Uint8Array(size);
+		for (let i = 0; i < size; i++) out[i] = (offset + i) & 0xff;
+		return out;
+	} });
+	const gpuInstance = gpuProvider.createInstance({ module: gpuModuleCtx, memory, address: "i64" });
+	const ctx = gpuInstance.imports.wasm_gpu.context_create(0, BigInt(0), 0, BigInt(0), 0);
+	const RB = 12288;
+	assert.equal(gpuInstance.imports.wasm_gpu.buffer_readback(ctx, 7, 300, BigInt(RB), 8), 0);
+	assert.deepEqual([...guest.slice(RB, RB + 8)], [300 & 0xff, 301 & 0xff, 302 & 0xff, 303 & 0xff, 304 & 0xff, 305 & 0xff, 306 & 0xff, 307 & 0xff]);
+	assert.equal(gpuInstance.stats().readbacks, 1);
+	// OOB destination is EINVAL (no throw inside the import).
+	assert.equal(gpuInstance.imports.wasm_gpu.buffer_readback(ctx, 7, 0, BigInt(65530), 16), -22);
+	assert.equal(gpuInstance.imports.wasm_gpu.buffer_readback(999, 7, 0, BigInt(RB), 8), -9, "unknown context is EBADF");
+	// Without a backend the import answers ENOSYS rather than throwing.
+	const noBackend = createGuiWorkerImportProvider().createInstance({ module: gpuModuleCtx, memory, address: "i64" });
+	const ctx2 = noBackend.imports.wasm_gpu.context_create(0, BigInt(0), 0, BigInt(0), 0);
+	assert.equal(noBackend.imports.wasm_gpu.buffer_readback(ctx2, 7, 0, BigInt(RB), 8), -38);
+	// size 0 is a no-op success.
+	assert.equal(gpuInstance.imports.wasm_gpu.buffer_readback(ctx, 7, 0, BigInt(RB), 0), 0);
+	gpuProvider.close();
+
+	// --- wasm_audio: stream lifecycle lands in SoundHost ---
+	const ah = instance.imports.wasm_audio.stream_open(48000, 2, 2, BigInt(20480), 65536);
+	assert.equal(ah >= 1, true);
+	assert.equal(instance.stats().audioStreams, 1);
+	assert.deepEqual(events, ["clip:guest-text", true], "the guest clipboard push landed and stream open started the SoundHost stream");
+	assert.equal(instance.imports.wasm_audio.stream_write_notify(ah, 19200), 0);
+	assert.equal(instance.imports.wasm_audio.stream_write_notify(ah, 9600), 0);
+	assert.deepEqual(instance.stats().audioWrites, 2);
+	assert.deepEqual(instance.stats().audioBytes, 28800);
+	assert.equal(instance.imports.wasm_audio.stream_pause(ah, 1), 0);
+	assert.deepEqual(events.slice(-2), [true, false], "pause stops the SoundHost stream");
+	assert.equal(instance.imports.wasm_audio.stream_pause(ah, 0), 0);
+	assert.deepEqual(events.slice(-3), [true, false, true], "resume restarts it");
+	assert.equal(instance.imports.wasm_audio.stream_close(ah), 0);
+	assert.equal(instance.imports.wasm_audio.stream_close(ah), -9, "double close is EBADF");
+	assert.equal(sound.playing, false);
+	assert.equal(sound.lastEvent, "close");
+	assert.equal(sound.stats.opens, 1);
+	assert.equal(sound.stats.starts, 2, "open + resume");
+	assert.equal(sound.stats.stops, 1);
+	// The provider's own emits already routed the whole lifecycle through the bridge.
+	assert.deepEqual([bridge.stats().audioStreams, bridge.stats().audioWrites, bridge.stats().audioBytes, bridge.stats().audioPauses, bridge.stats().audioCloses], [1, 2, 28800, 2, 1]);
 	provider.close();
 });
 

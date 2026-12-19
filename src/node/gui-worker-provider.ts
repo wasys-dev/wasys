@@ -37,9 +37,16 @@ export const GUI_WORKER_IMPORT_FUNCTIONS = [
 	{ module: "wasm_display", name: "surface_destroy", parameters: [I32], results: [I32] },
 	{ module: "wasm_display", name: "surface_present", parameters: [I32, I32, I32, I32, I32, I32], results: [I32] },
 	{ module: "wasm_display", name: "poll_events", parameters: [I32, I64, I32], results: [I32] },
+	{ module: "wasm_display", name: "clipboard_set", parameters: [I64, I32], results: [I32] },
+	{ module: "wasm_display", name: "clipboard_get", parameters: [I64, I32], results: [I32] },
 	{ module: "wasm_gpu", name: "context_create", parameters: [I32, I64, I32, I64, I32], results: [I32] },
 	{ module: "wasm_gpu", name: "context_destroy", parameters: [I32], results: [I32] },
 	{ module: "wasm_gpu", name: "submit", parameters: [I32, I32, I32], results: [I32] },
+	{ module: "wasm_gpu", name: "buffer_readback", parameters: [I32, I32, I32, I64, I32], results: [I32] },
+	{ module: "wasm_audio", name: "stream_open", parameters: [I32, I32, I32, I64, I32], results: [I32] },
+	{ module: "wasm_audio", name: "stream_write_notify", parameters: [I32, I32], results: [I32] },
+	{ module: "wasm_audio", name: "stream_pause", parameters: [I32, I32], results: [I32] },
+	{ module: "wasm_audio", name: "stream_close", parameters: [I32], results: [I32] },
 ] as const;
 
 // Guest input-event ring (the wafex-wasm64-gui FexDispEventRing layout):
@@ -73,6 +80,11 @@ export type GuiBridgeMessage =
 	| { type: "gui_gpu_ctx_create"; handle: number; count: number }
 	| { type: "gui_gpu_ctx_destroy"; handle: number }
 	| { type: "gui_gpu_submit"; handle: number; count: number }
+	| { type: "gui_clipboard_set"; bytes: number; text: string }
+	| { type: "gui_audio_open"; handle: number; rate: number; channels: number; format: number; capacityBytes: number }
+	| { type: "gui_audio_write"; handle: number; bytes: number; total: number }
+	| { type: "gui_audio_pause"; handle: number; paused: boolean }
+	| { type: "gui_audio_close"; handle: number }
 	| { type: "gui_input_stats"; queuedEvents: number };
 
 export type GuiEmit = (message: GuiBridgeMessage) => void;
@@ -84,6 +96,10 @@ export interface GuiWorkerImportProviderOptions {
 	inputEvents?: GuiInputEvent[];
 	/** Cap on queued input events (oldest dropped past it). */
 	maxQueuedEvents?: number;
+	/** Starting clipboard text (wasm_display clipboard_get answers with it). */
+	clipboardText?: string;
+	/** Backend for wasm_gpu buffer_readback: (bufferId, offset, size) -> bytes, or null for ENOSYS. */
+	gpuReadBuffer?: (bufferId: number, offset: number, size: number) => Uint8Array | null;
 }
 
 export interface GuiInputEvent {
@@ -101,7 +117,22 @@ export interface GuiProviderInstance {
 	imports: Record<string, Record<string, (...args: unknown[]) => number>>;
 	retire(): void;
 	pushEvent(event: GuiInputEvent): boolean;
-	stats(): { surfaces: number; presents: number; presentPixels: number; contexts: number; submits: number; queuedEvents: number };
+	stats(): {
+		surfaces: number;
+		presents: number;
+		presentPixels: number;
+		contexts: number;
+		submits: number;
+		queuedEvents: number;
+		clipboardSets: number;
+		clipboardGets: number;
+		readbacks: number;
+		audioStreams: number;
+		audioWrites: number;
+		audioBytes: number;
+		audioPauses: number;
+		audioCloses: number;
+	};
 }
 
 export interface GuiWorkerImportProvider {
@@ -112,6 +143,7 @@ export interface GuiWorkerImportProvider {
 
 const E_INVAL = -22;
 const E_BADF = -9;
+const E_NOSYS = -38;
 
 /**
  * The worker-side provider factory. Self-contained: it implements the
@@ -131,7 +163,15 @@ export function createGuiWorkerImportProvider(options: GuiWorkerImportProviderOp
 			const imps = WebAssembly.Module.imports(module);
 			const wantsDisplay = imps.some((e) => e.module === "wasm_display");
 			const wantsGpu = imps.some((e) => e.module === "wasm_gpu");
-			if (!wantsDisplay && !wantsGpu) return { imports: {}, retire() {}, pushEvent: () => false, stats: () => ({ surfaces: 0, presents: 0, presentPixels: 0, contexts: 0, submits: 0, queuedEvents: 0 }) };
+			const wantsAudio = imps.some((e) => e.module === "wasm_audio");
+			if (!wantsDisplay && !wantsGpu && !wantsAudio) {
+				return {
+					imports: {},
+					retire() {},
+					pushEvent: () => false,
+					stats: () => ({ surfaces: 0, presents: 0, presentPixels: 0, contexts: 0, submits: 0, queuedEvents: 0, clipboardSets: 0, clipboardGets: 0, readbacks: 0, audioStreams: 0, audioWrites: 0, audioBytes: 0, audioPauses: 0, audioCloses: 0 }),
+				};
+			}
 			if (address !== "i64") throw new TypeError("wasys-gui worker imports require wasm64");
 
 			let retired = false;
@@ -141,8 +181,18 @@ export function createGuiWorkerImportProvider(options: GuiWorkerImportProviderOp
 			let presentPixels = 0;
 			let contexts = 0;
 			let submits = 0;
+			let clipboardSets = 0;
+			let clipboardGets = 0;
+			let readbacks = 0;
+			let audioStreams = 0;
+			let audioWrites = 0;
+			let audioBytes = 0;
+			let audioPauses = 0;
+			let audioCloses = 0;
+			let clipboardText = options.clipboardText ?? "";
 			const surfaceById = new Map<number, { width: number; height: number; format: number; strideBytes: number; shmAddr: number }>();
 			const contextById = new Set<number>();
+			const audioById = new Map<number, { rate: number; channels: number; format: number; capacityBytes: number; ringPtr: number; paused: boolean; total: number }>();
 			const eventQueue: GuiInputEvent[] = [];
 			let u32: Uint32Array | null = null;
 			let u32Buffer: ArrayBuffer | SharedArrayBuffer | null = null;
@@ -231,6 +281,38 @@ export function createGuiWorkerImportProvider(options: GuiWorkerImportProviderOp
 				return 0;
 			};
 
+			/** The guest pushed text into the host clipboard (UTF-8 at ptr, len bytes). */
+			const clipboardSet = (utf8Ptr: unknown, utf8Len: unknown): number => {
+				if (retired) return E_BADF;
+				const addr = Number(toBig(utf8Ptr));
+				const len = toNum(utf8Len);
+				if (!Number.isSafeInteger(addr) || addr < 0) return E_INVAL;
+				if (!Number.isSafeInteger(len) || len < 0 || len > 0x7fffffff) return E_INVAL;
+				const guest = new Uint8Array(memory.buffer);
+				if (addr + len > guest.byteLength) return E_INVAL;
+				clipboardText = new TextDecoder().decode(guest.subarray(addr, addr + len));
+				clipboardSets++;
+				emit({ type: "gui_clipboard_set", bytes: len, text: clipboardText });
+				return 0;
+			};
+
+			/** The guest pulled clipboard text: written bytes, or the needed size when cap is 0. */
+			const clipboardGet = (outPtr: unknown, outCap: unknown): number => {
+				if (retired) return E_BADF;
+				const addr = Number(toBig(outPtr));
+				const cap = toNum(outCap);
+				if (!Number.isSafeInteger(addr) || addr < 0) return E_INVAL;
+				if (!Number.isSafeInteger(cap) || cap < 0 || cap > 0x7fffffff) return E_INVAL;
+				const encoded = new TextEncoder().encode(clipboardText);
+				clipboardGets++;
+				if (cap === 0) return encoded.byteLength;
+				const writeLen = Math.min(cap, encoded.byteLength);
+				const guest = new Uint8Array(memory.buffer);
+				if (addr + writeLen > guest.byteLength) return E_INVAL;
+				guest.set(encoded.subarray(0, writeLen), addr);
+				return writeLen;
+			};
+
 			/** Write queued host events into the guest's event ring; returns how many landed. */
 			const pollEvents = (handle: unknown, ringPtr: unknown, maxEvents: unknown): number => {
 				if (retired) return E_BADF;
@@ -304,27 +386,108 @@ export function createGuiWorkerImportProvider(options: GuiWorkerImportProviderOp
 				return 0;
 			};
 
+			/** Read a renderer buffer back into guest memory (bounds-checked; ENOSYS without a backend). */
+			const bufferReadback = (ctxHandle: unknown, bufferId: unknown, offset: unknown, dstPtr: unknown, sizeBytes: unknown): number => {
+				if (retired) return E_BADF;
+				const id = toNum(ctxHandle);
+				if (!contextById.has(id)) return E_BADF;
+				const bufferIdNum = toNum(bufferId);
+				const off = toNum(offset);
+				const size = toNum(sizeBytes);
+				if (!Number.isSafeInteger(bufferIdNum) || bufferIdNum <= 0) return E_INVAL;
+				if (!Number.isSafeInteger(off) || off < 0 || !Number.isSafeInteger(size) || size < 0) return E_INVAL;
+				const dstAddr = Number(toBig(dstPtr));
+				if (!Number.isSafeInteger(dstAddr) || dstAddr < 0 || !Number.isSafeInteger(dstAddr + size)) return E_INVAL;
+				if (size === 0) return 0;
+				const read = typeof options.gpuReadBuffer === "function" ? options.gpuReadBuffer(bufferIdNum, off, size) : null;
+				if (!read) return E_NOSYS;
+				const guest = new Uint8Array(memory.buffer);
+				if (dstAddr + size > guest.byteLength) return E_INVAL;
+				guest.set(read.subarray(0, Math.min(size, read.byteLength)), dstAddr);
+				readbacks++;
+				return 0;
+			};
+
 			const displayFns: Record<string, (...args: unknown[]) => number> = {
 				surface_create: surfaceCreate,
 				surface_destroy: surfaceDestroy,
 				surface_present: surfacePresent,
 				poll_events: pollEvents,
+				clipboard_set: clipboardSet,
+				clipboard_get: clipboardGet,
 			};
 			const gpuFns: Record<string, (...args: unknown[]) => number> = {
 				context_create: contextCreate,
 				context_destroy: contextDestroy,
 				submit: submit,
+				buffer_readback: bufferReadback,
+			};
+			/** The guest opened a PCM stream over its own shared ring. */
+			const audioStreamOpen = (rate: unknown, channels: unknown, format: unknown, ringPtr: unknown, capBytes: unknown): number => {
+				if (retired) return E_BADF;
+				const r = toNum(rate);
+				const ch = toNum(channels);
+				if (r <= 0 || ch <= 0) return E_INVAL;
+				const handle = nextHandle++;
+				const cap = toNum(capBytes);
+				audioById.set(handle, { rate: r, channels: ch, format: toNum(format), capacityBytes: cap, ringPtr: Number(toBig(ringPtr)), paused: false, total: 0 });
+				audioStreams++;
+				emit({ type: "gui_audio_open", handle, rate: r, channels: ch, format: toNum(format), capacityBytes: cap });
+				return handle;
+			};
+
+			const audioWriteNotify = (handle: unknown, bytesWritten: unknown): number => {
+				if (retired) return E_BADF;
+				const id = toNum(handle);
+				const stream = audioById.get(id);
+				if (!stream) return E_BADF;
+				const bytes = toNum(bytesWritten);
+				if (bytes < 0) return E_INVAL;
+				stream.total += bytes;
+				audioWrites++;
+				audioBytes += bytes;
+				emit({ type: "gui_audio_write", handle: id, bytes, total: stream.total });
+				return 0;
+			};
+
+			const audioStreamPause = (handle: unknown, paused: unknown): number => {
+				if (retired) return E_BADF;
+				const id = toNum(handle);
+				const stream = audioById.get(id);
+				if (!stream) return E_BADF;
+				stream.paused = Boolean(paused);
+				audioPauses++;
+				emit({ type: "gui_audio_pause", handle: id, paused: stream.paused });
+				return 0;
+			};
+
+			const audioStreamClose = (handle: unknown): number => {
+				if (retired) return E_BADF;
+				const id = toNum(handle);
+				if (!audioById.delete(id)) return E_BADF;
+				audioCloses++;
+				emit({ type: "gui_audio_close", handle: id });
+				return 0;
+			};
+
+			const audioFns: Record<string, (...args: unknown[]) => number> = {
+				stream_open: audioStreamOpen,
+				stream_write_notify: audioWriteNotify,
+				stream_pause: audioStreamPause,
+				stream_close: audioStreamClose,
 			};
 
 			const imports: Record<string, Record<string, (...args: unknown[]) => number>> = {};
 			if (wantsDisplay) imports.wasm_display = displayFns;
 			if (wantsGpu) imports.wasm_gpu = gpuFns;
+			if (wantsAudio) imports.wasm_audio = audioFns;
 
 			const retire = () => {
 				if (retired) return;
 				retired = true;
 				surfaceById.clear();
 				contextById.clear();
+				audioById.clear();
 				eventQueue.length = 0;
 				instances.delete(retire);
 			};
@@ -340,7 +503,22 @@ export function createGuiWorkerImportProvider(options: GuiWorkerImportProviderOp
 					eventQueue.push(event);
 					return true;
 				},
-				stats: () => ({ surfaces, presents, presentPixels, contexts, submits, queuedEvents: eventQueue.length }),
+				stats: () => ({
+					surfaces,
+					presents,
+					presentPixels,
+					contexts,
+					submits,
+					queuedEvents: eventQueue.length,
+					clipboardSets,
+					clipboardGets,
+					readbacks,
+					audioStreams,
+					audioWrites,
+					audioBytes,
+					audioPauses,
+					audioCloses,
+				}),
 			};
 		},
 		close() {
@@ -359,9 +537,11 @@ export const guiWorkerProviderEntry = {
 export interface GuiEventBridgeOptions {
 	display?: { pushFrame(frame: { width: number; height: number; data: Uint8ClampedArray }): void; detach(): void } | undefined;
 	gpu?: { submitFrame(): void } | undefined;
-	sound?: { push(pcm: Uint8Array): void } | undefined;
+	sound?: { markOpen(): void; markStart(): void; markStop(): void; close(): void; push(pcm: Uint8Array): void } | undefined;
 	evdev?: { onEvent(listener: (event: { kind: string; args: number[] }) => void): () => void } | undefined;
 	log?: (message: string) => void;
+	/** Host clipboard sink for gui_clipboard_set messages. */
+	onClipboardSet?: (text: string) => void;
 }
 
 /** Compose the latest presented dirty rect of a surface into a full frame. */
@@ -383,7 +563,19 @@ function composeSurfaceFrame(surface: { width: number; height: number; format: n
  */
 export function createGuiEventBridge(options: GuiEventBridgeOptions = {}) {
 	const surfaces = new Map<number, { width: number; height: number; format: number; latest: Uint8ClampedArray | null }>();
-	const stats = { surfaces: 0, presents: 0, framesDelivered: 0, submits: 0, destroyed: 0 };
+	const stats = {
+		surfaces: 0,
+		presents: 0,
+		framesDelivered: 0,
+		submits: 0,
+		destroyed: 0,
+		clipboardSets: 0,
+		audioStreams: 0,
+		audioWrites: 0,
+		audioBytes: 0,
+		audioPauses: 0,
+		audioCloses: 0,
+	};
 	let hosts = options;
 
 	const attach = (next: GuiEventBridgeOptions): void => {
@@ -433,6 +625,37 @@ export function createGuiEventBridge(options: GuiEventBridgeOptions = {}) {
 			case "gui_gpu_submit": {
 				stats.submits++;
 				hosts.gpu?.submitFrame();
+				return true;
+			}
+			case "gui_clipboard_set": {
+				const m = message as Extract<GuiBridgeMessage, { type: "gui_clipboard_set" }>;
+				stats.clipboardSets++;
+				hosts.onClipboardSet?.(m.text);
+				return true;
+			}
+			case "gui_audio_open": {
+				const m = message as Extract<GuiBridgeMessage, { type: "gui_audio_open" }>;
+				stats.audioStreams++;
+				hosts.sound?.markOpen();
+				hosts.sound?.markStart();
+				return true;
+			}
+			case "gui_audio_write": {
+				const m = message as Extract<GuiBridgeMessage, { type: "gui_audio_write" }>;
+				stats.audioWrites++;
+				stats.audioBytes += m.bytes;
+				return true;
+			}
+			case "gui_audio_pause": {
+				const m = message as Extract<GuiBridgeMessage, { type: "gui_audio_pause" }>;
+				stats.audioPauses++;
+				if (m.paused) hosts.sound?.markStop();
+				else hosts.sound?.markStart();
+				return true;
+			}
+			case "gui_audio_close": {
+				stats.audioCloses++;
+				hosts.sound?.close();
 				return true;
 			}
 			default:
