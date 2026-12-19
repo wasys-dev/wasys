@@ -572,3 +572,56 @@ test("KernelInstance restore grows WebAssembly.Memory when snapshot exceeds init
 	await vm1.stop();
 	await vm2.stop();
 });
+
+test("createKernel materializes NetStack for NetSpec (wisp) and boolean net:true", async () => {
+	let guestRx: ((frame: Uint8Array) => void | PromiseLike<void>) | undefined;
+	const txToGuest: Uint8Array[] = [];
+	const runtime: KernelRuntimeModule = {
+		ethernetNetwork() {
+			return {
+				addPort(receive) {
+					guestRx = receive;
+					return {
+						async send(frame: Uint8Array) {
+							txToGuest.push(new Uint8Array(frame));
+						},
+						close() {},
+					};
+				},
+				close() {},
+			};
+		},
+		ethernetDevice(network) {
+			return { kind: "eth", network };
+		},
+		async bootMachine() {
+			let resolveClosed!: () => void;
+			const closed = new Promise<void>((r) => {
+				resolveClosed = r;
+			});
+			return {
+				memory: new WebAssembly.Memory({ initial: 1 }),
+				bootConsole: new ReadableStream({ start(c) { c.close(); } }),
+				closed,
+				close() {
+					resolveClosed();
+				},
+			};
+		},
+	};
+	const vm = await createKernel({
+		runtime,
+		net: { kind: "net", backend: { kind: "wisp", servers: ["ws://127.0.0.1:9"] }, mtu: 1400 },
+	});
+	const arp = new Uint8Array(42);
+	arp.fill(0xff, 0, 6);
+	arp.set([0x52, 0x54, 0x00, 0x12, 0x34, 0x56], 6);
+	arp.set([0x08, 0x06, 0x00, 0x01, 0x08, 0x00, 0x06, 0x04, 0x00, 0x01], 12);
+	arp.set([0x52, 0x54, 0x00, 0x12, 0x34, 0x56, 10, 0, 2, 15], 22);
+	arp.set([0, 0, 0, 0, 0, 0, 10, 0, 2, 2], 32);
+	await guestRx?.(arp);
+	assert.ok(txToGuest.length >= 1, "materialized NetStack should answer ARP");
+	assert.equal(vm.stats().net.txPackets, 1);
+	assert.equal(vm.stats().net.rxPackets, 1);
+	await vm.stop();
+});

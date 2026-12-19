@@ -1,5 +1,7 @@
 import type { CodeArenaBridge, DisplayHost, GpuHost, InputHost, SoundHost } from "./devices.ts";
 import type { MountManager } from "./fs.ts";
+import { NetStack, type NetBackend } from "./net.ts";
+import { wispBackend } from "./net-wisp.ts";
 import type { BlockDevice, CreateKernelOptions, ExitResult, HostFs } from "./types.ts";
 import type { RuntimeVsockDevice, VsockHost } from "./vsock.ts";
 
@@ -767,10 +769,27 @@ export async function bootWithRuntime(
 	}
 	let ethNet: { addPort?(receive: (frame: Uint8Array) => void | PromiseLike<void>): { send(frame: Uint8Array): Promise<void>; close(): void }; close(): void } | undefined;
 	let ethPort: { send(frame: Uint8Array): Promise<void>; close(): void } | undefined;
+	let ownedNetStack: { close(): void } | undefined;
 	if (opts.net && runtime.ethernetDevice) {
 		if (runtime.ethernetNetwork) {
 			ethNet = runtime.ethernetNetwork();
-			const netObj = opts.net as {
+			let resolvedNet: unknown = opts.net;
+			if (
+				(opts.net as unknown) === true ||
+				(typeof opts.net === "object" && opts.net !== null && (opts.net as { kind?: unknown }).kind === "net")
+			) {
+				const spec = (opts.net as unknown) === true
+					? {}
+					: (opts.net as { backend?: { kind?: string; servers?: readonly string[] }; mtu?: number });
+				const backend: NetBackend =
+					spec.backend?.kind === "wisp" && Array.isArray(spec.backend.servers) && spec.backend.servers.length > 0
+						? wispBackend(spec.backend.servers)
+						: ({} as NetBackend);
+				const stack = new NetStack({ backend, ...(spec.mtu !== undefined ? { mtu: spec.mtu } : {}) });
+				ownedNetStack = stack;
+				resolvedNet = stack;
+			}
+			const netObj = resolvedNet as {
 				onFrame?: (cb: (frame: Uint8Array) => void) => void;
 				sendFrame?: (frame: Uint8Array) => Promise<void> | void;
 				send?: (frame: Uint8Array) => Promise<void> | void;
@@ -904,6 +923,11 @@ export async function bootWithRuntime(
 			unsubInput?.();
 			try {
 				vsockDev?.close?.();
+			} catch {
+				// ignore
+			}
+			try {
+				ownedNetStack?.close();
 			} catch {
 				// ignore
 			}
