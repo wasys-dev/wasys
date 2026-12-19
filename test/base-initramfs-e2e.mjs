@@ -302,12 +302,13 @@ test(
 			await vm.removeCommand("dynarm");
 			assert.equal(await vm.sync(), true);
 
-			if (process.env.WASYS_TEST_ARM64_FORK === "1") {
-				// Requires wafex >= 0190a244 (multi-arch clone/GuestFork/Thread/Dispatcher fixes).
-				const procRes = await vm.exec("/bin/wasys-arm64-proc-test");
-				assert.equal(procRes.code, 0, `procRes=${JSON.stringify(procRes)}`);
-				assert.match(procRes.stdout, /ARM64_EXEC_OK/);
-				assert.match(procRes.stdout, /ARM64_PROC_ALL_OK/);
+			const procArgs = process.env.WASYS_TEST_ARM64_SIGNAL === "1" ? ["--with-signal"] : [];
+			const procRes = await vm.exec("/bin/wasys-arm64-proc-test", procArgs);
+			assert.equal(procRes.code, 0, `procRes=${JSON.stringify(procRes)}`);
+			assert.match(procRes.stdout, /ARM64_EXEC_OK/);
+			assert.match(procRes.stdout, /ARM64_PROC_ALL_OK/);
+			if (process.env.WASYS_TEST_ARM64_SIGNAL === "1") {
+				assert.match(procRes.stdout, /ARM64_SIG_OK/);
 			}
 		} finally {
 			httpd?.kill();

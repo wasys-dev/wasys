@@ -871,6 +871,7 @@ int main(int argc, char **argv) {
 const WASYS_ARM64_PROC_TEST_C = String.raw`#define _GNU_SOURCE
 #include <fcntl.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -881,6 +882,13 @@ const WASYS_ARM64_PROC_TEST_C = String.raw`#define _GNU_SOURCE
 #include <unistd.h>
 
 static __thread int tls_val = 7;
+static volatile sig_atomic_t sig_got = 0;
+
+static void sigusr1_handler(int sig, siginfo_t *si, void *uc) {
+	(void)si;
+	(void)uc;
+	sig_got = sig;
+}
 
 static void *thread_fn(void *arg) {
 	int add = (int)(intptr_t)arg;
@@ -888,7 +896,8 @@ static void *thread_fn(void *arg) {
 	return (void *)(intptr_t)tls_val;
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+	int with_signal = (argc > 1 && strcmp(argv[1], "--with-signal") == 0);
 	int pfd[2];
 	if (pipe2(pfd, O_CLOEXEC) != 0) return 10;
 	pid_t pid = fork();
@@ -930,6 +939,17 @@ int main(void) {
 	if (epoll_wait(ep, out, 2, 1000) != 1 || out[0].data.fd != ev) return 42;
 	close(ev);
 	close(ep);
+
+	if (with_signal) {
+		struct sigaction sa;
+		memset(&sa, 0, sizeof(sa));
+		sa.sa_sigaction = sigusr1_handler;
+		sa.sa_flags = SA_SIGINFO;
+		if (sigaction(SIGUSR1, &sa, NULL) != 0) return 50;
+		if (raise(SIGUSR1) != 0) return 51;
+		if (sig_got != SIGUSR1) return 52;
+		printf("ARM64_SIG_OK\n");
+	}
 
 	printf("ARM64_PROC_ALL_OK\n");
 	return 0;
