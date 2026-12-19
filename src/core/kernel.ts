@@ -295,6 +295,7 @@ export class KernelInstance implements KernelHandle {
 	}
 
 	async stop(res?: { code?: number; reason?: string }): Promise<ExitResult> {
+		this.commandTable.shutdown();
 		if (this.runtimeHandle) {
 			this.runtimeHandle.close();
 			return this.exited;

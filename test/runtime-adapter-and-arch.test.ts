@@ -831,3 +831,39 @@ test("createKernel wires runtime.vsockDevice() to VsockHost and closes both vsoc
 	netHandle.close();
 	assert.equal(netBackendClosed, 1);
 });
+
+test("VsockConnection exposes readable/writable/closed/reset compatible with CommandTable", async () => {
+	const { VsockHost } = await import("../src/core/vsock.ts");
+	const { CommandTable, encodeTtyFrame, TtyFrameParser } = await import("@wasys-dev/unkernel/core/internals");
+	const host = new VsockHost();
+	const table = new CommandTable(host as never, () => {});
+	table.addAll([["echoarg", (c) => `CMD:${c.args.join(",")}`]]);
+
+	const guestConn = await host.acceptFromGuest(1020);
+	const writer = guestConn.writable.getWriter();
+	await writer.write(encodeTtyFrame(10, new TextEncoder().encode("echoarg")));
+	await writer.write(encodeTtyFrame(10, new TextEncoder().encode("ping42")));
+	const startPayload = new Uint8Array(21);
+	const dv = new DataView(startPayload.buffer);
+	dv.setUint16(0, 1, true);
+	startPayload[20] = 0x2f; // "/"
+	await writer.write(encodeTtyFrame(1, startPayload));
+
+	const parser = new TtyFrameParser();
+	const reader = guestConn.readable.getReader();
+	let dataText = "";
+	let exitCode = -1;
+	while (true) {
+		const { value, done } = await reader.read();
+		if (done) break;
+		parser.push(value);
+		for (let f = parser.next(); f; f = parser.next()) {
+			if (f.type === 2) dataText += new TextDecoder().decode(f.payload);
+			if (f.type === 4) exitCode = f.payload[1] ?? -1;
+		}
+	}
+	await guestConn.closed;
+	assert.equal(dataText, "CMD:ping42");
+	assert.equal(exitCode, 0);
+	table.shutdown();
+});

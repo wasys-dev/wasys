@@ -2547,3 +2547,162 @@ test(
 		}
 	},
 );
+
+async function runHostCommandE2E(arch) {
+	const runtime = await import(RUNTIME_PATH);
+	const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), `wasys-cmd-${arch}-`));
+	try {
+		const rootfsDir = path.join(tmpDir, "rootfs");
+		await fsp.cp(ARM64_ROOTFS_DIR, rootfsDir, { recursive: true });
+		const srcPath = path.join(tmpDir, `guest_cmd_${arch}.c`);
+		const elfPath = path.join(rootfsDir, "x86-write-exit.elf");
+		await fsp.writeFile(
+			srcPath,
+			`#include <errno.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#define AF_VSOCK_VAL 40
+#define VMADDR_CID_HOST_VAL 2
+
+struct sockaddr_vm_raw {
+	uint16_t svm_family;
+	uint16_t svm_reserved1;
+	uint32_t svm_port;
+	uint32_t svm_cid;
+	uint8_t svm_zero[4];
+};
+
+static int send_frame(int fd, uint8_t type, const void *payload, uint16_t len) {
+	uint8_t hdr[4];
+	hdr[0] = type;
+	hdr[1] = 0;
+	hdr[2] = (uint8_t)(len & 0xff);
+	hdr[3] = (uint8_t)((len >> 8) & 0xff);
+	if (write(fd, hdr, 4) != 4) return -1;
+	if (len > 0 && write(fd, payload, len) != len) return -1;
+	return 0;
+}
+
+int main(void) {
+	int fd = socket(AF_VSOCK_VAL, SOCK_STREAM, 0);
+	if (fd < 0) return 1;
+	struct sockaddr_vm_raw addr;
+	memset(&addr, 0, sizeof(addr));
+	addr.svm_family = AF_VSOCK_VAL;
+	addr.svm_port = 1020;
+	addr.svm_cid = VMADDR_CID_HOST_VAL;
+	int rc = -1;
+	for (int i = 0; i < 40; i++) {
+		rc = connect(fd, (struct sockaddr *)&addr, sizeof(addr));
+		if (rc == 0) break;
+		usleep(50000);
+	}
+	if (rc != 0) {
+		printf("CMD_CONNECT_ERR=%d\\n", errno);
+		fflush(stdout);
+		close(fd);
+		return 2;
+	}
+	if (send_frame(fd, 10, "hostecho", 8) != 0) return 3;
+	if (send_frame(fd, 10, "from_guest", 10) != 0) return 4;
+	uint8_t start[21];
+	memset(start, 0, sizeof(start));
+	start[0] = 1; /* version=1 */
+	start[4] = 24; /* rows=24 */
+	start[6] = 80; /* cols=80 */
+	start[8] = 1; /* pid=1 */
+	start[20] = '/';
+	if (send_frame(fd, 1, start, sizeof(start)) != 0) return 5;
+
+	uint8_t buf[512];
+	size_t off = 0;
+	int got_data = 0;
+	int got_exit = 0;
+	while (off < sizeof(buf) - 1) {
+		ssize_t n = read(fd, buf + off, sizeof(buf) - 1 - off);
+		if (n <= 0) break;
+		off += (size_t)n;
+		size_t pos = 0;
+		while (pos + 4 <= off) {
+			uint8_t ftype = buf[pos];
+			uint16_t flen = (uint16_t)(buf[pos + 2] | (buf[pos + 3] << 8));
+			if (pos + 4 + flen > off) break;
+			if (ftype == 2 && flen > 0) {
+				char msg[256] = {0};
+				size_t cp = flen < sizeof(msg) - 1 ? flen : sizeof(msg) - 1;
+				memcpy(msg, buf + pos + 4, cp);
+				if (strstr(msg, "HOST_CMD_OK:from_guest")) got_data = 1;
+			}
+			if (ftype == 4 && flen >= 2 && buf[pos + 4] == 0 && buf[pos + 5] == 0) {
+				got_exit = 1;
+			}
+			pos += 4 + flen;
+		}
+		if (got_data && got_exit) break;
+	}
+	close(fd);
+	if (!got_data || !got_exit) {
+		printf("CMD_BAD data=%d exit=%d off=%zu\\n", got_data, got_exit, off);
+		fflush(stdout);
+		return 6;
+	}
+	printf("HOST_CMD_E2E_PASS\\n");
+	fflush(stdout);
+	return 0;
+}
+`,
+		);
+		const cc = arch === "arm64" ? "aarch64-linux-gnu-gcc" : "gcc";
+		const flags = arch === "arm64" ? ["-O2", "-static"] : ["-O2", "-static-pie"];
+		execFileSync(cc, [...flags, srcPath, "-o", elfPath], { stdio: "pipe" });
+		const cpioPath = path.join(tmpDir, "initramfs.cpio");
+		execFileSync("sh", ["-c", `cd "${rootfsDir}" && find . -print0 | cpio --null -o --format=newc --quiet > "${cpioPath}"`]);
+		const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
+
+		let output = "";
+		const vm = await createKernel({
+			runtime,
+			cpus: 1,
+			initcpio,
+			vsock: true,
+			commands: {
+				hostecho: (c) => `HOST_CMD_OK:${c.args.join(":")}\n`,
+			},
+			onOutput: (chunk) => {
+				output += new TextDecoder().decode(chunk);
+			},
+		});
+		try {
+			const deadline = Date.now() + 20000;
+			while (
+				Date.now() < deadline &&
+				!output.includes("HOST_CMD_E2E_PASS") &&
+				!output.includes("::vm-test::") &&
+				!output.includes("exitcode=")
+			) {
+				await new Promise((r) => setTimeout(r, 50));
+			}
+			assert.match(output, /HOST_CMD_E2E_PASS/, `output=${output}`);
+		} finally {
+			await vm.stop().catch(() => {});
+		}
+	} finally {
+		await fsp.rm(tmpDir, { recursive: true, force: true });
+	}
+}
+
+test(
+	"Real-kernel E2E: live arm64 guest invokes host CommandTable (opts.commands) over AF_VSOCK port 1020",
+	{ skip: !hasRuntime || !fs.existsSync(ARM64_ROOTFS_DIR) || !hasAarch64Gcc },
+	async () => runHostCommandE2E("arm64"),
+);
+
+test(
+	"Real-kernel E2E: live x86_64 guest invokes host CommandTable (opts.commands) over AF_VSOCK port 1020",
+	{ skip: !hasRuntime || !fs.existsSync(ARM64_ROOTFS_DIR) },
+	async () => runHostCommandE2E("x86_64"),
+);
