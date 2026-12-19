@@ -625,3 +625,40 @@ test("createKernel materializes NetStack for NetSpec (wisp) and boolean net:true
 	assert.equal(vm.stats().net.rxPackets, 1);
 	await vm.stop();
 });
+
+test("createKernel unwraps { fs, readOnly } descriptor objects in Record opts.mounts", async () => {
+	let capturedFs: { root: unknown; getattr(n: unknown): Promise<{ mode: number; size: bigint }>; lookup(p: unknown, name: string): Promise<unknown> } | undefined;
+	const runtime: KernelRuntimeModule = {
+		fileSystemDevice(fsArg) {
+			capturedFs = fsArg as typeof capturedFs;
+			return { kind: "fs" };
+		},
+		async bootMachine() {
+			let resolveClosed!: () => void;
+			const closed = new Promise<void>((r) => {
+				resolveClosed = r;
+			});
+			return {
+				memory: new WebAssembly.Memory({ initial: 1 }),
+				bootConsole: new ReadableStream({ start(c) { c.close(); } }),
+				closed,
+				close() {
+					resolveClosed();
+				},
+			};
+		},
+	};
+	const hostFs = new MemFs({ "/hello.txt": new TextEncoder().encode("hi\n") });
+	const vm = await createKernel({
+		runtime,
+		mounts: { "/mnt/host": { fs: hostFs, readOnly: false } } as unknown as NonNullable<Parameters<typeof createKernel>[0]["mounts"]>,
+	});
+	assert.ok(capturedFs);
+	const rootAttr = await capturedFs.getattr(capturedFs.root);
+	assert.equal(rootAttr.mode, 0o040755);
+	const child = await capturedFs.lookup(capturedFs.root, "hello.txt");
+	assert.ok(child);
+	const fileAttr = await capturedFs.getattr(child);
+	assert.equal(fileAttr.size, 3n);
+	await vm.stop();
+});

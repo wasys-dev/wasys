@@ -832,3 +832,200 @@ test(
 		}
 	},
 );
+
+function hasTool(cmd) {
+	try {
+		execFileSync("which", [cmd], { stdio: "ignore" });
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+const hasAarch64Gcc = hasTool("aarch64-linux-gnu-gcc");
+const hasHostGcc = hasTool("gcc");
+
+async function runGuestIoE2e({ arch, compiler, compilerArgs, expectVirtioFs }) {
+	const runtime = await import(RUNTIME_PATH);
+	const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), `wasys-guest-io-${arch}-`));
+	try {
+		const rootfsDir = path.join(tmpDir, "rootfs");
+		await fsp.cp(ARM64_ROOTFS_DIR, rootfsDir, { recursive: true });
+		const srcPath = path.join(tmpDir, "guest_io.c");
+		const elfPath = path.join(rootfsDir, "x86-write-exit.elf");
+		await fsp.writeFile(
+			srcPath,
+			`#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/mount.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+int main(void) {
+	mkdir("/mnt", 0755);
+	mkdir("/mnt/host", 0755);
+	if (mount("mnt_host", "/mnt/host", "virtiofs", 0, NULL) != 0) {
+		if (errno == ENOSYS) {
+			printf("VIRTIOFS_MOUNT_ENOSYS=1\\n");
+		} else {
+			printf("VIRTIOFS_MOUNT_ERR=%d\\n", errno);
+			fflush(stdout);
+			return 1;
+		}
+	} else {
+		int rfd = open("/mnt/host/hello.txt", O_RDONLY);
+		if (rfd < 0) {
+			printf("VIRTIOFS_OPEN_READ_ERR=%d\\n", errno);
+			fflush(stdout);
+			return 2;
+		}
+		char rbuf[128] = {0};
+		ssize_t rn = read(rfd, rbuf, sizeof(rbuf) - 1);
+		close(rfd);
+		if (rn <= 0) {
+			printf("VIRTIOFS_READ_ERR=%d\\n", errno);
+			fflush(stdout);
+			return 3;
+		}
+		while (rn > 0 && (rbuf[rn - 1] == '\\n' || rbuf[rn - 1] == '\\r')) rbuf[--rn] = '\\0';
+		printf("VIRTIOFS_READ=%s\\n", rbuf);
+
+		int wfd = open("/mnt/host/guest-wrote.txt", O_CREAT | O_WRONLY | O_TRUNC, 0644);
+		if (wfd < 0) {
+			printf("VIRTIOFS_OPEN_WRITE_ERR=%d\\n", errno);
+			fflush(stdout);
+			return 4;
+		}
+		const char *msg = "written-by-guest-${arch}\\n";
+		ssize_t wn = write(wfd, msg, strlen(msg));
+		fsync(wfd);
+		close(wfd);
+		if (wn != (ssize_t)strlen(msg)) {
+			printf("VIRTIOFS_WRITE_ERR=%d\\n", errno);
+			fflush(stdout);
+			return 5;
+		}
+		printf("VIRTIOFS_WRITE=ok\\n");
+	}
+
+	int bfd = open("/dev/vda", O_RDWR | O_SYNC);
+	if (bfd < 0) {
+		printf("VIRTIOBLK_OPEN_ERR=%d\\n", errno);
+		fflush(stdout);
+		return 6;
+	}
+	unsigned char sec0[512];
+	if (read(bfd, sec0, sizeof(sec0)) != sizeof(sec0) || memcmp(sec0, "WASYSBLK", 8) != 0) {
+		printf("VIRTIOBLK_READ_ERR=%d\\n", errno);
+		close(bfd);
+		fflush(stdout);
+		return 7;
+	}
+	printf("VIRTIOBLK_READ=ok\\n");
+
+	unsigned char sec1[512];
+	memset(sec1, 0, sizeof(sec1));
+	memcpy(sec1, "GUEST_COW_SECTOR1", 17);
+	if (lseek(bfd, 512, SEEK_SET) != 512 || write(bfd, sec1, sizeof(sec1)) != sizeof(sec1)) {
+		printf("VIRTIOBLK_WRITE_ERR=%d\\n", errno);
+		close(bfd);
+		fflush(stdout);
+		return 8;
+	}
+	close(bfd);
+	printf("VIRTIOBLK_WRITE=ok\\n");
+	printf("GUEST_IO_E2E_PASS\\n");
+	fflush(stdout);
+	return 0;
+}
+`,
+		);
+		execFileSync(compiler, [...compilerArgs, srcPath, "-o", elfPath], { stdio: "pipe" });
+		const cpioPath = path.join(tmpDir, "initramfs.cpio");
+		execFileSync("sh", ["-c", `cd "${rootfsDir}" && find . -print0 | cpio --null -o --format=newc --quiet > "${cpioPath}"`]);
+		const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
+
+		const hostFs = new MemFs({ "/hello.txt": new TextEncoder().encode("from-wasys-virtio-fs\n") });
+		const baseBacking = new Uint8Array(64 * 1024);
+		baseBacking.set(new TextEncoder().encode("WASYSBLK"), 0);
+		const baseDisk = {
+			sectorSize: 512,
+			sizeBytes: baseBacking.byteLength,
+			readOnly: true,
+			async read(offset, length) {
+				return baseBacking.subarray(offset, offset + length);
+			},
+		};
+		const cow = new CowDisk(baseDisk, new MemoryOverlayStore());
+
+		let output = "";
+		const vm = await createKernel({
+			runtime,
+			cpus: 1,
+			initcpio,
+			disks: [cow],
+			mounts: { "/mnt/host": { fs: hostFs, readOnly: false } },
+			onOutput: (chunk) => {
+				output += new TextDecoder().decode(chunk);
+			},
+		});
+		try {
+			const deadline = Date.now() + 20000;
+			while (
+				Date.now() < deadline &&
+				!output.includes("GUEST_IO_E2E_PASS") &&
+				!output.includes("::vm-test::") &&
+				!output.includes("exitcode=")
+			) {
+				await new Promise((r) => setTimeout(r, 50));
+			}
+			if (expectVirtioFs || !output.includes("VIRTIOFS_MOUNT_ENOSYS=1")) {
+				assert.match(output, /VIRTIOFS_READ=from-wasys-virtio-fs/, `output=${output}`);
+				assert.match(output, /VIRTIOFS_WRITE=ok/, `output=${output}`);
+				assert.equal(new TextDecoder().decode(hostFs.readFile("/guest-wrote.txt")), `written-by-guest-${arch}\n`);
+			}
+			assert.match(output, /VIRTIOBLK_READ=ok/, `output=${output}`);
+			assert.match(output, /VIRTIOBLK_WRITE=ok/, `output=${output}`);
+			assert.match(output, /GUEST_IO_E2E_PASS/, `output=${output}`);
+
+			assert.equal(new TextDecoder().decode(await cow.read(512, 17)), "GUEST_COW_SECTOR1");
+			assert.equal(baseBacking[512], 0, "base disk must remain untouched by CowDisk writes");
+			const st = vm.stats();
+			assert.ok(st.block.reads > 0, `expected block reads > 0, got ${st.block.reads}`);
+			assert.ok(st.block.writes > 0, `expected block writes > 0, got ${st.block.writes}`);
+			assert.ok(st.block.bytesWritten >= 512, `expected bytesWritten >= 512, got ${st.block.bytesWritten}`);
+		} finally {
+			await vm.stop().catch(() => {});
+		}
+	} finally {
+		await fsp.rm(tmpDir, { recursive: true, force: true });
+	}
+}
+
+test(
+	"Real-kernel E2E: live arm64 guest reads/writes virtio-fs (/mnt/host) and virtio-blk (/dev/vda CowDisk) inside vmlinux.wasm",
+	{ skip: !hasRuntime || !fs.existsSync(ARM64_ROOTFS_DIR) || !hasAarch64Gcc },
+	async () => {
+		await runGuestIoE2e({
+			arch: "arm64",
+			compiler: "aarch64-linux-gnu-gcc",
+			compilerArgs: ["-O2", "-static"],
+			expectVirtioFs: false,
+		});
+	},
+);
+
+test(
+	"Real-kernel E2E: live x86_64 guest reads/writes virtio-fs (/mnt/host) and virtio-blk (/dev/vda CowDisk) inside vmlinux.wasm",
+	{ skip: !hasRuntime || !fs.existsSync(ARM64_ROOTFS_DIR) || !hasHostGcc },
+	async () => {
+		await runGuestIoE2e({
+			arch: "x86_64",
+			compiler: "gcc",
+			compilerArgs: ["-O2", "-static-pie"],
+			expectVirtioFs: true,
+		});
+	},
+);

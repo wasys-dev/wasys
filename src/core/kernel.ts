@@ -151,8 +151,13 @@ export class KernelInstance implements KernelHandle {
 					this.mountMgr.mount(m.path, m.fs, { readOnly: m.readOnly });
 				}
 			} else {
-				for (const [p, fs] of Object.entries(opts.mounts)) {
-					this.mountMgr.mount(p, fs);
+				for (const [p, entry] of Object.entries(opts.mounts)) {
+					if (entry && typeof entry === "object" && "fs" in entry && (entry as { fs?: unknown }).fs) {
+						const m = entry as { fs: HostFs | PosixFs; readOnly?: boolean };
+						this.mountMgr.mount(p, m.fs, { readOnly: m.readOnly });
+					} else {
+						this.mountMgr.mount(p, entry as HostFs | PosixFs);
+					}
 				}
 			}
 		}
