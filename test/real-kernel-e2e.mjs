@@ -1852,3 +1852,524 @@ int main(void) {
 		}
 	},
 );
+
+function startMockWispServer() {
+	const encodeWsBinary = (payload) => {
+		const len = payload.byteLength;
+		if (len < 126) {
+			const out = new Uint8Array(2 + len);
+			out[0] = 0x82;
+			out[1] = len;
+			out.set(payload, 2);
+			return out;
+		}
+		const out = new Uint8Array(4 + len);
+		out[0] = 0x82;
+		out[1] = 126;
+		new DataView(out.buffer).setUint16(2, len, false);
+		out.set(payload, 4);
+		return out;
+	};
+	const makeWispPacket = (type, streamId, payload) => {
+		const out = new Uint8Array(5 + (payload ? payload.byteLength : 0));
+		out[0] = type;
+		new DataView(out.buffer).setUint32(1, streamId, true);
+		if (payload) out.set(payload, 5);
+		return out;
+	};
+
+	const sockets = new Set();
+	const server = http.createServer((_req, res) => {
+		res.writeHead(426);
+		res.end();
+	});
+	server.on("close", () => {
+		for (const s of sockets) s.destroy();
+		sockets.clear();
+	});
+	server.on("upgrade", (req, socket) => {
+		sockets.add(socket);
+		socket.on("close", () => sockets.delete(socket));
+		const key = req.headers["sec-websocket-key"];
+		if (typeof key !== "string") {
+			socket.destroy();
+			return;
+		}
+		const accept = createHash("sha1")
+			.update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+			.digest("base64");
+		socket.write(
+			`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
+		);
+		const credit = new Uint8Array(4);
+		new DataView(credit.buffer).setUint32(0, 32, true);
+		socket.write(encodeWsBinary(makeWispPacket(0x03, 0, credit)));
+
+		let buf = Buffer.alloc(0);
+		socket.on("data", (chunk) => {
+			buf = Buffer.concat([buf, chunk]);
+			while (buf.length >= 2) {
+				const opcode = buf[0] & 0x0f;
+				const masked = (buf[1] & 0x80) !== 0;
+				let len = buf[1] & 0x7f;
+				let off = 2;
+				if (len === 126) {
+					if (buf.length < 4) return;
+					len = buf.readUInt16BE(2);
+					off = 4;
+				} else if (len === 127) {
+					if (buf.length < 10) return;
+					len = Number(buf.readBigUInt64BE(2));
+					off = 10;
+				}
+				const maskLen = masked ? 4 : 0;
+				if (buf.length < off + maskLen + len) return;
+				const mask = masked ? buf.subarray(off, off + 4) : null;
+				const raw = Buffer.from(buf.subarray(off + maskLen, off + maskLen + len));
+				buf = buf.subarray(off + maskLen + len);
+				if (mask) {
+					for (let i = 0; i < raw.length; i++) raw[i] ^= mask[i & 3];
+				}
+				if (opcode === 0x08) {
+					socket.end();
+					return;
+				}
+				if (opcode === 0x02 && raw.length >= 5) {
+					const pktType = raw[0];
+					const streamId = raw.readUInt32LE(1);
+					if (pktType === 0x02) {
+						const reply = new TextEncoder().encode("HTTP/1.0 200 OK\r\n\r\nWISP_TUNNEL_OK\n");
+						socket.write(encodeWsBinary(makeWispPacket(0x02, streamId, reply)));
+						socket.write(encodeWsBinary(makeWispPacket(0x04, streamId, Uint8Array.of(0x02))));
+					}
+				}
+			}
+		});
+	});
+	server.closeAll = () => {
+		for (const s of sockets) s.destroy();
+		sockets.clear();
+		server.closeAllConnections?.();
+		server.close();
+	};
+	return server;
+}
+
+test(
+	"Real-kernel E2E: live x86_64 guest TCP round-trip through NetSpec wispBackend over WebSocket",
+	{ skip: !hasRuntime || !fs.existsSync(ARM64_ROOTFS_DIR) || !hasHostGcc },
+	async () => {
+		const runtime = await import(RUNTIME_PATH);
+		const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "wasys-wisp-e2e-"));
+		const wispServer = startMockWispServer();
+		await new Promise((resolve) => wispServer.listen(0, "127.0.0.1", resolve));
+		const addr = wispServer.address();
+		const wispPort = typeof addr === "object" && addr ? addr.port : 0;
+
+		try {
+			const rootfsDir = path.join(tmpDir, "rootfs");
+			await fsp.cp(ARM64_ROOTFS_DIR, rootfsDir, { recursive: true });
+			const srcPath = path.join(tmpDir, "guest_wisp.c");
+			const elfPath = path.join(rootfsDir, "x86-write-exit.elf");
+			await fsp.writeFile(
+				srcPath,
+				`#include <arpa/inet.h>
+#include <errno.h>
+#include <net/if.h>
+#include <net/route.h>
+#include <netinet/in.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+int main(void) {
+	int sfd = socket(AF_INET, SOCK_DGRAM, 0);
+	struct ifreq ifr;
+	memset(&ifr, 0, sizeof(ifr));
+	strncpy(ifr.ifr_name, "eth0", IFNAMSIZ - 1);
+	struct sockaddr_in *sin = (struct sockaddr_in *)&ifr.ifr_addr;
+	sin->sin_family = AF_INET;
+	sin->sin_addr.s_addr = inet_addr("10.0.2.15");
+	ioctl(sfd, SIOCSIFADDR, &ifr);
+	sin->sin_addr.s_addr = inet_addr("255.255.255.0");
+	ioctl(sfd, SIOCSIFNETMASK, &ifr);
+	if (ioctl(sfd, SIOCGIFFLAGS, &ifr) == 0) {
+		ifr.ifr_flags |= IFF_UP | IFF_RUNNING;
+		ioctl(sfd, SIOCSIFFLAGS, &ifr);
+	}
+	int tfd = socket(AF_INET, SOCK_STREAM, 0);
+	struct sockaddr_in dst;
+	memset(&dst, 0, sizeof(dst));
+	dst.sin_family = AF_INET;
+	dst.sin_port = htons(8080);
+	dst.sin_addr.s_addr = inet_addr("10.0.2.2");
+	if (connect(tfd, (struct sockaddr *)&dst, sizeof(dst)) != 0) {
+		printf("WISP_CONNECT_ERR=%d\\n", errno);
+		close(tfd);
+		fflush(stdout);
+		return 1;
+	}
+	const char *req = "GET /wisp HTTP/1.0\\r\\n\\r\\n";
+	write(tfd, req, strlen(req));
+	char buf[256];
+	size_t off = 0;
+	for (;;) {
+		ssize_t n = read(tfd, buf + off, sizeof(buf) - 1 - off);
+		if (n <= 0) break;
+		off += (size_t)n;
+		if (off >= sizeof(buf) - 1) break;
+	}
+	buf[off] = '\\0';
+	close(tfd);
+	if (!strstr(buf, "WISP_TUNNEL_OK")) {
+		printf("WISP_BAD=%s\\n", buf);
+		fflush(stdout);
+		return 2;
+	}
+	printf("WISP_E2E_PASS\\n");
+	fflush(stdout);
+	return 0;
+}
+`,
+			);
+			execFileSync("gcc", ["-O2", "-static-pie", srcPath, "-o", elfPath], { stdio: "pipe" });
+			const cpioPath = path.join(tmpDir, "initramfs.cpio");
+			execFileSync("sh", ["-c", `cd "${rootfsDir}" && find . -print0 | cpio --null -o --format=newc --quiet > "${cpioPath}"`]);
+			const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
+
+			let output = "";
+			const vm = await createKernel({
+				runtime,
+				cpus: 1,
+				initcpio,
+				net: { kind: "net", backend: { kind: "wisp", servers: [`ws://127.0.0.1:${wispPort}`] }, hostLoopback: true },
+				onOutput: (chunk) => {
+					output += new TextDecoder().decode(chunk);
+				},
+			});
+			try {
+				const deadline = Date.now() + 20000;
+				while (
+					Date.now() < deadline &&
+					!output.includes("WISP_E2E_PASS") &&
+					!output.includes("::vm-test::") &&
+					!output.includes("exitcode=")
+				) {
+					await new Promise((r) => setTimeout(r, 50));
+				}
+				assert.match(output, /WISP_E2E_PASS/, `output=${output}`);
+				const st = vm.stats().net;
+				assert.ok(st.txPackets > 0 && st.rxPackets > 0);
+			} finally {
+				await vm.stop().catch(() => {});
+			}
+		} finally {
+			wispServer.closeAll?.();
+			await fsp.rm(tmpDir, { recursive: true, force: true });
+		}
+	},
+);
+
+test(
+	"Real-kernel E2E: live arm64 guest passes pipe2, /dev/urandom, uname, clock_gettime, and /dev/ptmx PTY with display+gpu+sound+input",
+	{ skip: !hasRuntime || !fs.existsSync(ARM64_ROOTFS_DIR) || !hasAarch64Gcc },
+	async () => {
+		const runtime = await import(RUNTIME_PATH);
+		const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "wasys-arm64-posix-e2e-"));
+		try {
+			const rootfsDir = path.join(tmpDir, "rootfs");
+			await fsp.cp(ARM64_ROOTFS_DIR, rootfsDir, { recursive: true });
+			const srcPath = path.join(tmpDir, "guest_arm64_posix.c");
+			const elfPath = path.join(rootfsDir, "x86-write-exit.elf");
+			await fsp.writeFile(
+				srcPath,
+				`#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/utsname.h>
+#include <termios.h>
+#include <time.h>
+#include <unistd.h>
+
+int main(void) {
+	int pfd[2];
+	if (pipe2(pfd, 0) != 0) {
+		printf("ARM64_PIPE_ERR=%d\\n", errno);
+		return 1;
+	}
+	const char *msg = "ARM64_PIPE";
+	write(pfd[1], msg, strlen(msg));
+	char pbuf[32] = {0};
+	ssize_t pn = read(pfd[0], pbuf, sizeof(pbuf) - 1);
+	close(pfd[0]);
+	close(pfd[1]);
+	if (pn <= 0 || strcmp(pbuf, "ARM64_PIPE") != 0) {
+		printf("ARM64_PIPE_FAIL pn=%zd\\n", pn);
+		return 2;
+	}
+	printf("ARM64_PIPE=ok\\n");
+	fflush(stdout);
+
+	int rfd = open("/dev/urandom", O_RDONLY);
+	unsigned char rnd[16];
+	if (rfd < 0 || read(rfd, rnd, sizeof(rnd)) != sizeof(rnd)) {
+		printf("ARM64_RNG_ERR=%d\\n", errno);
+		fflush(stdout);
+		return 5;
+	}
+	close(rfd);
+	printf("ARM64_RNG=ok\\n");
+	fflush(stdout);
+
+	int mfd = open("/dev/ptmx", O_RDWR | O_NOCTTY);
+	int unlock = 0;
+	int ptyno = -1;
+	if (mfd < 0 || ioctl(mfd, TIOCSPTLCK, &unlock) != 0 || ioctl(mfd, TIOCGPTN, &ptyno) != 0 || ptyno < 0) {
+		printf("ARM64_PTMX_ERR=%d\\n", errno);
+		fflush(stdout);
+		return 6;
+	}
+	char pts_path[64];
+	snprintf(pts_path, sizeof(pts_path), "/dev/pts/%d", ptyno);
+	int sfd = open(pts_path, O_RDWR | O_NOCTTY);
+	if (sfd < 0) {
+		printf("ARM64_PTS_ERR=%d\\n", errno);
+		fflush(stdout);
+		return 7;
+	}
+	struct termios tio;
+	if (tcgetattr(sfd, &tio) == 0) {
+		cfmakeraw(&tio);
+		tcsetattr(sfd, TCSANOW, &tio);
+	}
+	write(mfd, "ARM_PTY", 7);
+	char tbuf[16] = {0};
+	ssize_t tn = read(sfd, tbuf, 7);
+	close(sfd);
+	close(mfd);
+	if (tn != 7 || memcmp(tbuf, "ARM_PTY", 7) != 0) {
+		printf("ARM64_PTY_ERR=%zd\\n", tn);
+		fflush(stdout);
+		return 8;
+	}
+	printf("ARM64_PTY=ok\\n");
+	fflush(stdout);
+
+	struct utsname uts;
+	if (uname(&uts) != 0 || strcmp(uts.sysname, "Linux") != 0) {
+		printf("ARM64_UNAME_ERR=%d\\n", errno);
+		fflush(stdout);
+		return 4;
+	}
+	struct timespec ts;
+	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+		printf("ARM64_CLOCK_ERR=%d\\n", errno);
+		fflush(stdout);
+		return 9;
+	}
+	printf("ARM64_UNAME=ok\\nARM64_CLOCK=ok\\n");
+	fflush(stdout);
+
+	printf("ARM64_POSIX_PTY_PASS\\n");
+	fflush(stdout);
+	return 0;
+}
+`,
+			);
+			execFileSync("aarch64-linux-gnu-gcc", ["-O2", "-static", srcPath, "-o", elfPath], { stdio: "pipe" });
+			const cpioPath = path.join(tmpDir, "initramfs.cpio");
+			execFileSync("sh", ["-c", `cd "${rootfsDir}" && find . -print0 | cpio --null -o --format=newc --quiet > "${cpioPath}"`]);
+			const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
+
+			let output = "";
+			const vm = await createKernel({
+				runtime,
+				cpus: 1,
+				initcpio,
+				display: true,
+				gpu: true,
+				sound: true,
+				onOutput: (chunk) => {
+					output += new TextDecoder().decode(chunk);
+				},
+			});
+			try {
+				const deadline = Date.now() + 20000;
+				while (
+					Date.now() < deadline &&
+					!output.includes("ARM64_POSIX_PTY_PASS") &&
+					!output.includes("::vm-test::") &&
+					!output.includes("exitcode=")
+				) {
+					await new Promise((r) => setTimeout(r, 50));
+				}
+				assert.match(output, /input: Wasm Virtio Input/, `output=${output}`);
+				assert.match(output, /ARM64_PIPE=ok/, `output=${output}`);
+				assert.match(output, /ARM64_RNG=ok/, `output=${output}`);
+				assert.match(output, /ARM64_PTY=ok/, `output=${output}`);
+				assert.match(output, /ARM64_UNAME=ok/, `output=${output}`);
+				assert.match(output, /ARM64_CLOCK=ok/, `output=${output}`);
+				assert.match(output, /ARM64_POSIX_PTY_PASS/, `output=${output}`);
+				vm.evdev?.key(30, true);
+				vm.evdev?.key(30, false);
+				assert.ok(vm.gpu?.stats() !== undefined);
+				assert.equal(vm.sound?.state.rate, 48000);
+				assert.equal(vm.sound?.state.channels, 2);
+			} finally {
+				await vm.stop().catch(() => {});
+			}
+		} finally {
+			await fsp.rm(tmpDir, { recursive: true, force: true });
+		}
+	},
+);
+
+async function runVsockE2E(arch, { probeInput = false } = {}) {
+	const runtime = await import(RUNTIME_PATH);
+	const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), `wasys-vsock-${arch}-`));
+	try {
+		const rootfsDir = path.join(tmpDir, "rootfs");
+		await fsp.cp(ARM64_ROOTFS_DIR, rootfsDir, { recursive: true });
+		const srcPath = path.join(tmpDir, `guest_vsock_${arch}.c`);
+		const elfPath = path.join(rootfsDir, "x86-write-exit.elf");
+		await fsp.writeFile(
+			srcPath,
+			`#include <errno.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#define AF_VSOCK_VAL 40
+#define VMADDR_CID_HOST_VAL 2
+
+struct sockaddr_vm_raw {
+	uint16_t svm_family;
+	uint16_t svm_reserved1;
+	uint32_t svm_port;
+	uint32_t svm_cid;
+	uint8_t svm_zero[4];
+};
+
+int main(void) {
+${probeInput ? `
+	int ifd = open("/dev/input/event0", O_RDONLY | O_NONBLOCK);
+	if (ifd >= 0) {
+		printf("INPUT_EVENT0=ok\\n");
+		close(ifd);
+	} else {
+		printf("INPUT_EVENT0_ERR=%d\\n", errno);
+	}
+	fflush(stdout);
+` : ""}
+	int fd = socket(AF_VSOCK_VAL, SOCK_STREAM, 0);
+	if (fd < 0) {
+		printf("VSOCK_SOCKET_ERR=%d\\n", errno);
+		fflush(stdout);
+		return 1;
+	}
+	struct sockaddr_vm_raw addr;
+	memset(&addr, 0, sizeof(addr));
+	addr.svm_family = AF_VSOCK_VAL;
+	addr.svm_port = 4242;
+	addr.svm_cid = VMADDR_CID_HOST_VAL;
+	int rc = -1;
+	for (int i = 0; i < 40; i++) {
+		rc = connect(fd, (struct sockaddr *)&addr, sizeof(addr));
+		if (rc == 0) break;
+		usleep(50000);
+	}
+	if (rc != 0) {
+		printf("VSOCK_CONNECT_ERR=%d\\n", errno);
+		fflush(stdout);
+		close(fd);
+		return 2;
+	}
+	const char *msg = "PING_VSOCK";
+	if (write(fd, msg, strlen(msg)) != (ssize_t)strlen(msg)) {
+		printf("VSOCK_WRITE_ERR=%d\\n", errno);
+		fflush(stdout);
+		close(fd);
+		return 3;
+	}
+	char buf[64] = {0};
+	ssize_t n = read(fd, buf, sizeof(buf) - 1);
+	close(fd);
+	if (n <= 0 || strcmp(buf, "PONG:PING_VSOCK") != 0) {
+		printf("VSOCK_READ_BAD=%zd:%s\\n", n, buf);
+		fflush(stdout);
+		return 4;
+	}
+	printf("VSOCK_E2E_PASS\\n");
+	fflush(stdout);
+	return 0;
+}
+`,
+		);
+		const cc = arch === "arm64" ? "aarch64-linux-gnu-gcc" : "gcc";
+		const flags = arch === "arm64" ? ["-O2", "-static"] : ["-O2", "-static-pie"];
+		execFileSync(cc, [...flags, srcPath, "-o", elfPath], { stdio: "pipe" });
+		const cpioPath = path.join(tmpDir, "initramfs.cpio");
+		execFileSync("sh", ["-c", `cd "${rootfsDir}" && find . -print0 | cpio --null -o --format=newc --quiet > "${cpioPath}"`]);
+		const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
+
+		let output = "";
+		const vm = await createKernel({
+			runtime,
+			cpus: 1,
+			initcpio,
+			vsock: true,
+			...(probeInput ? { display: true } : {}),
+			onOutput: (chunk) => {
+				output += new TextDecoder().decode(chunk);
+			},
+		});
+		const listener = vm.vsock?.listen(4242, (conn) => {
+			conn.onData((chunk) => {
+				const text = new TextDecoder().decode(chunk);
+				conn.write(new TextEncoder().encode(`PONG:${text}`));
+			});
+		});
+		try {
+			const deadline = Date.now() + 20000;
+			while (
+				Date.now() < deadline &&
+				!output.includes("VSOCK_E2E_PASS") &&
+				!output.includes("::vm-test::") &&
+				!output.includes("exitcode=")
+			) {
+				await new Promise((r) => setTimeout(r, 50));
+			}
+			assert.match(output, /VSOCK_E2E_PASS/, `output=${output}`);
+			if (probeInput) {
+				assert.match(output, /INPUT_EVENT0=ok/, `output=${output}`);
+			}
+			const st = vm.vsock?.stats();
+			assert.ok(st && st.bytesTx > 0 && st.bytesRx > 0, `vsock stats=${JSON.stringify(st)}`);
+		} finally {
+			listener?.close();
+			await vm.stop().catch(() => {});
+		}
+	} finally {
+		await fsp.rm(tmpDir, { recursive: true, force: true });
+	}
+}
+
+test(
+	"Real-kernel E2E: live arm64 guest round-trips data with host over AF_VSOCK (virtio_vsock)",
+	{ skip: !hasRuntime || !fs.existsSync(ARM64_ROOTFS_DIR) || !hasAarch64Gcc },
+	async () => runVsockE2E("arm64"),
+);
+
+test(
+	"Real-kernel E2E: live x86_64 guest round-trips data with host over AF_VSOCK (virtio_vsock) and probes /dev/input/event0",
+	{ skip: !hasRuntime || !fs.existsSync(ARM64_ROOTFS_DIR) },
+	async () => runVsockE2E("x86_64", { probeInput: true }),
+);

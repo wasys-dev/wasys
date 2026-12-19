@@ -715,3 +715,119 @@ test("createKernel materializes NetSpec directBackend + policyBackend and answer
 	assert.equal(vm.stats().net.rxPackets, 1);
 	await vm.stop();
 });
+
+test("createKernel wires runtime.vsockDevice() to VsockHost and closes both vsockDev and ownedNetBackend on stop()", async () => {
+	let vsockClosed = 0;
+	let netBackendClosed = 0;
+	let writtenToGuest: Uint8Array | undefined;
+	const runtime: KernelRuntimeModule = {
+		vsockDevice() {
+			let accepted = false;
+			return {
+				async connect() {
+					throw new Error("unused");
+				},
+				listen(_port: number) {
+					return {
+						async accept() {
+							if (accepted) return null;
+							accepted = true;
+							let reads = 0;
+							return {
+								async read() {
+									if (reads++ === 0) return new TextEncoder().encode("HELLO_VSOCK");
+									return new Uint8Array(0);
+								},
+								async write(data: Uint8Array) {
+									writtenToGuest = new Uint8Array(data);
+								},
+								close() {},
+							};
+						},
+						close() {},
+					};
+				},
+				close() {
+					vsockClosed++;
+				},
+			};
+		},
+		ethernetNetwork() {
+			return {
+				addPort() {
+					return { async send() {}, close() {} };
+				},
+				close() {},
+			};
+		},
+		ethernetDevice(network) {
+			return { kind: "eth", network };
+		},
+		async bootMachine() {
+			let resolveClosed!: () => void;
+			const closed = new Promise<void>((r) => {
+				resolveClosed = r;
+			});
+			return {
+				memory: new WebAssembly.Memory({ initial: 1 }),
+				bootConsole: new ReadableStream({ start(c) { c.close(); } }),
+				closed,
+				close() {
+					resolveClosed();
+				},
+			};
+		},
+	};
+	const vm = await createKernel({
+		runtime,
+		vsock: true,
+	});
+
+	const received = await new Promise<string>((resolve) => {
+		const listener = vm.vsock?.listen(4242, (conn) => {
+			conn.onData((chunk) => {
+				const text = new TextDecoder().decode(chunk);
+				conn.write(new TextEncoder().encode(`ACK:${text}`));
+				listener?.close();
+				resolve(text);
+			});
+		});
+	});
+	assert.equal(received, "HELLO_VSOCK");
+	await new Promise((r) => setTimeout(r, 10));
+	assert.equal(new TextDecoder().decode(writtenToGuest), "ACK:HELLO_VSOCK");
+	assert.ok((vm.vsock?.stats().bytesRx ?? 0) > 0);
+	assert.ok((vm.vsock?.stats().bytesTx ?? 0) > 0);
+
+	await vm.stop();
+	assert.equal(vsockClosed, 1);
+
+	const netHandle = await bootWithRuntime(
+		runtime,
+		{
+			net: {
+				kind: "net",
+				policy: { allow: ["127.0.0.1"] },
+			} as unknown as NonNullable<Parameters<typeof createKernel>[0]["net"]>,
+		},
+		new MountManager(),
+		createCodeArenaBridge(),
+		() => {},
+		() => {},
+		{
+			createNetBackend: () => ({
+				connect() {
+					throw new Error("unused");
+				},
+				async lookup() {
+					return [];
+				},
+				close() {
+					netBackendClosed++;
+				},
+			}),
+		},
+	);
+	netHandle.close();
+	assert.equal(netBackendClosed, 1);
+});

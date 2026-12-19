@@ -772,6 +772,7 @@ export async function bootWithRuntime(
 	let ethNet: { addPort?(receive: (frame: Uint8Array) => void | PromiseLike<void>): { send(frame: Uint8Array): Promise<void>; close(): void }; close(): void } | undefined;
 	let ethPort: { send(frame: Uint8Array): Promise<void>; close(): void } | undefined;
 	let ownedNetStack: { close(): void } | undefined;
+	let ownedNetBackend: NetBackend | undefined;
 	if (opts.net && runtime.ethernetDevice) {
 		if (runtime.ethernetNetwork) {
 			ethNet = runtime.ethernetNetwork();
@@ -797,6 +798,7 @@ export async function bootWithRuntime(
 				if (spec.policy) {
 					backend = policyBackend(backend, spec.policy);
 				}
+				ownedNetBackend = backend;
 				const stack = new NetStack({
 					backend,
 					...(spec.mtu !== undefined ? { mtu: spec.mtu } : {}),
@@ -944,6 +946,11 @@ export async function bootWithRuntime(
 			}
 			try {
 				ownedNetStack?.close();
+			} catch {
+				// ignore
+			}
+			try {
+				ownedNetBackend?.close?.();
 			} catch {
 				// ignore
 			}
