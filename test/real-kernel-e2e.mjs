@@ -3522,3 +3522,188 @@ int main(void) {
 		}
 	},
 );
+
+test(
+	"Real-kernel E2E: aslr:true cmdline and readOnly:true virtiofs mount rejects guest writes on vmlinux.wasm",
+	{ skip: !hasRuntime || !fs.existsSync(ARM64_ROOTFS_DIR) || !hasHostGcc },
+	async () => {
+		const runtime = await import(RUNTIME_PATH);
+		const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "wasys-ro-aslr-"));
+		try {
+			const rootfsDir = path.join(tmpDir, "rootfs");
+			await fsp.cp(ARM64_ROOTFS_DIR, rootfsDir, { recursive: true });
+			const srcPath = path.join(tmpDir, "guest_ro_aslr.c");
+			const elfPath = path.join(rootfsDir, "x86-write-exit.elf");
+			await fsp.writeFile(
+				srcPath,
+				`#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/mount.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+int main(void) {
+	int cfd = open("/proc/cmdline", O_RDONLY);
+	char cmdline[512] = {0};
+	if (cfd >= 0) {
+		read(cfd, cmdline, sizeof(cmdline) - 1);
+		close(cfd);
+	}
+	mkdir("/mnt", 0755);
+	mkdir("/mnt/ro", 0755);
+	if (mount("mnt_ro", "/mnt/ro", "virtiofs", 0, NULL) != 0) return 1;
+	int rfd = open("/mnt/ro/ro.txt", O_RDONLY);
+	char buf[32] = {0};
+	if (rfd >= 0) {
+		read(rfd, buf, sizeof(buf) - 1);
+		close(rfd);
+	}
+	int wfd = open("/mnt/ro/blocked.txt", O_WRONLY | O_CREAT, 0644);
+	int werr = (wfd < 0) ? errno : 0;
+	if (wfd >= 0) close(wfd);
+	if (!strstr(cmdline, "kw.aslr=1") || strcmp(buf, "READONLY_OK") != 0 || wfd >= 0) {
+		printf("RO_ASLR_BAD cmdline=%s buf=%s wfd=%d werr=%d\\n", cmdline, buf, wfd, werr);
+		fflush(stdout);
+		return 2;
+	}
+	printf("RO_ASLR_PASS werr=%d\\n", werr);
+	fflush(stdout);
+	return 0;
+}
+`,
+			);
+			execFileSync("gcc", ["-O2", "-static-pie", srcPath, "-o", elfPath], { stdio: "pipe" });
+			const cpioPath = path.join(tmpDir, "initramfs.cpio");
+			execFileSync("sh", ["-c", `cd "${rootfsDir}" && find . -print0 | cpio --null -o --format=newc --quiet > "${cpioPath}"`]);
+			const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
+
+			const roFs = new MemFs({ "/ro.txt": new TextEncoder().encode("READONLY_OK") });
+			let output = "";
+			const vm = await createKernel({
+				runtime,
+				cpus: 1,
+				initcpio,
+				aslr: true,
+				mounts: { "/mnt/ro": { fs: roFs, readOnly: true } },
+				onOutput: (chunk) => {
+					output += new TextDecoder().decode(chunk);
+				},
+			});
+			try {
+				const deadline = Date.now() + 20000;
+				while (
+					Date.now() < deadline &&
+					!output.includes("RO_ASLR_PASS") &&
+					!output.includes("::vm-test::") &&
+					!output.includes("exitcode=")
+				) {
+					await new Promise((r) => setTimeout(r, 50));
+				}
+				assert.match(output, /RO_ASLR_PASS werr=\d+/, `output=${output}`);
+			} finally {
+				await vm.stop().catch(() => {});
+			}
+		} finally {
+			await fsp.rm(tmpDir, { recursive: true, force: true });
+		}
+	},
+);
+
+test(
+	"Real-kernel E2E: WorkerKernel forwards MemFs virtio-fs mount and NetStack to vmlinux.wasm",
+	{ skip: !hasRuntime || !fs.existsSync(ARM64_ROOTFS_DIR) || !hasHostGcc },
+	async () => {
+		const runtime = await import(RUNTIME_PATH);
+		const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "wasys-worker-vfs-"));
+		try {
+			const rootfsDir = path.join(tmpDir, "rootfs");
+			await fsp.cp(ARM64_ROOTFS_DIR, rootfsDir, { recursive: true });
+			const srcPath = path.join(tmpDir, "guest_worker_vfs.c");
+			const elfPath = path.join(rootfsDir, "x86-write-exit.elf");
+			await fsp.writeFile(
+				srcPath,
+				`#include <fcntl.h>
+#include <net/if.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/mount.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+int main(void) {
+	mkdir("/mnt", 0755);
+	mkdir("/mnt/host", 0755);
+	if (mount("mnt_host", "/mnt/host", "virtiofs", 0, NULL) != 0) return 1;
+	int fd = open("/mnt/host/worker.txt", O_RDONLY);
+	char buf[64] = {0};
+	if (fd >= 0) {
+		read(fd, buf, sizeof(buf) - 1);
+		close(fd);
+	}
+	int s = socket(AF_INET, SOCK_DGRAM, 0);
+	struct ifreq ifr;
+	memset(&ifr, 0, sizeof(ifr));
+	strncpy(ifr.ifr_name, "eth0", IFNAMSIZ - 1);
+	int has_eth0 = (s >= 0 && ioctl(s, SIOCGIFFLAGS, &ifr) == 0);
+	if (s >= 0) close(s);
+	if (strcmp(buf, "WORKER_VFS_OK") != 0 || !has_eth0) {
+		printf("WORKER_VFS_BAD buf=%s eth0=%d\\n", buf, has_eth0);
+		fflush(stdout);
+		return 2;
+	}
+	printf("WORKER_VFS_NET_PASS\\n");
+	fflush(stdout);
+	return 0;
+}
+`,
+			);
+			execFileSync("gcc", ["-O2", "-static-pie", srcPath, "-o", elfPath], { stdio: "pipe" });
+			const cpioPath = path.join(tmpDir, "initramfs.cpio");
+			execFileSync("sh", ["-c", `cd "${rootfsDir}" && find . -print0 | cpio --null -o --format=newc --quiet > "${cpioPath}"`]);
+			const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
+
+			const mem = new MemFs({ "/worker.txt": new TextEncoder().encode("WORKER_VFS_OK") });
+			const worker = new WorkerKernel(
+				createInProcessWorkerTransport((bootSpec) =>
+					createKernel({
+						...bootSpec,
+						runtime,
+						mounts: { "/mnt/host": mem },
+						net: { kind: "net", backend: { kind: "direct" } },
+					}),
+				),
+				{
+					initcpio,
+					mounts: { "/mnt/host": mem },
+					net: { kind: "net", backend: { kind: "direct" } },
+				},
+			);
+			let output = "";
+			const unsub = worker.onOutput((chunk) => {
+				output += new TextDecoder().decode(chunk);
+			});
+			await worker.boot();
+			try {
+				const deadline = Date.now() + 20000;
+				while (
+					Date.now() < deadline &&
+					!output.includes("WORKER_VFS_NET_PASS") &&
+					!output.includes("::vm-test::") &&
+					!output.includes("exitcode=")
+				) {
+					await new Promise((r) => setTimeout(r, 50));
+				}
+				assert.match(output, /WORKER_VFS_NET_PASS/, `output=${output}`);
+			} finally {
+				unsub();
+				await worker.stop().catch(() => {});
+			}
+		} finally {
+			await fsp.rm(tmpDir, { recursive: true, force: true });
+		}
+	},
+);
