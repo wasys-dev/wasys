@@ -132,7 +132,7 @@ export const createNodeHostFs = nodeFs;
 
 export { directBackend } from "./node/net.ts";
 export { cliCamera } from "@wasys-dev/unkernel/node/internals";
-export { hostMode as posixHostMode, nodeFs as nodePosixFs } from "./node/posix-nodefs.ts";
+export { hostMode as posixHostMode, nodeFs as nodePosixFs } from "@wasys-dev/unkernel/node/internals";
 export { WavSink, cliSound, cliSoundIn, readWavMono, samplesSource, toneSource } from "@wasys-dev/unkernel/node/internals";
 export { readFd } from "@wasys-dev/unkernel/node/internals";
 export { spawnNodeSampler } from "@wasys-dev/unkernel/node/internals";

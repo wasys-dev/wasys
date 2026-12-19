@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // Adapted from pithings/unkernel (MIT) js/web/platform.ts for wasys.
 
-import type { DeviceRegistry, DiskSpec } from "../core/devices-registry.ts";
+import type { DeviceRegistry, DiskSpec } from "@wasys-dev/unkernel/core/internals";
 import type { GlModuleSource } from "@wasys-dev/unkernel/core/internals";
 import { loadTailscale } from "@wasys-dev/unkernel/core/internals";
 import type { Platform } from "../core/types.ts";

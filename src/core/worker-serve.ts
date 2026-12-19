@@ -2,12 +2,18 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // Adapted from pithings/unkernel (MIT) js/core/worker-serve.ts for wasys.
 
-import type { DeviceRegistry } from "./devices-registry.ts";
+import type {
+	CpuBlocker,
+	CpuEndpoint,
+	CpuInit,
+	DeviceRegistry,
+	SamplerHandle,
+	SamplerInit,
+	UsbBackend,
+	UsbDeviceKey,
+} from "@wasys-dev/unkernel/core/internals";
 import { checkJspi } from "./load.ts";
 import type { Platform } from "./types.ts";
-import type { UsbBackend, UsbDeviceKey } from "@wasys-dev/unkernel/core/internals";
-import type { CpuBlocker, CpuEndpoint, CpuInit } from "./cpu.ts";
-import type { SamplerHandle, SamplerInit } from "@wasys-dev/unkernel/core/internals";
 import type {
 	FromWorker,
 	ToWorker,

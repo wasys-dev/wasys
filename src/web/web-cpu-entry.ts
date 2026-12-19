@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // Adapted from pithings/unkernel (MIT) js/web/web-cpu-entry.ts for wasys.
 
-import { runCpu, type CpuInit, type CpuMessage } from "../core/cpu.ts";
+import { runCpu, type CpuInit, type CpuMessage } from "@wasys-dev/unkernel/core/internals";
 import { errorText } from "@wasys-dev/unkernel/core/internals";
 
 export interface WebCpuEntryScope {

@@ -5,7 +5,7 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import type { DeviceRegistry, DiskSpec } from "../core/devices-registry.ts";
+import type { DeviceRegistry, DiskSpec } from "@wasys-dev/unkernel/core/internals";
 import { BootError } from "../core/load.ts";
 import type { SamplerHandle, SamplerInit } from "@wasys-dev/unkernel/core/internals";
 import { loadTailscale } from "@wasys-dev/unkernel/core/internals";

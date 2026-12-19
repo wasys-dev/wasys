@@ -3,7 +3,7 @@
 // Start a secondary CPU of an SMP kernel on a worker_threads Worker.
 
 import { Worker } from "node:worker_threads";
-import type { CpuEndpoint, CpuInit, CpuMessage } from "../core/cpu.ts";
+import type { CpuEndpoint, CpuInit, CpuMessage } from "@wasys-dev/unkernel/core/internals";
 
 export function spawnNodeCpu(init: CpuInit, entryUrl: URL | string = new URL("./cpu-entry.js", import.meta.url)): CpuEndpoint {
 	const w = new Worker(entryUrl);

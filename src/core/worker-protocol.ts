@@ -2,20 +2,37 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // Messages between the thread that owns a WorkerKernel and the worker that runs the kernel.
 
-import type { DiskSpec, DiskState, NetSpec, SkippedDisk } from "./devices-registry.ts";
-import type { NetTunnelConfig } from "@wasys-dev/unkernel/core/internals";
+import type {
+	BtDown,
+	BtUp,
+	CameraCodec,
+	CameraFormat,
+	DiskSpec,
+	DiskState,
+	DisplayMode,
+	DisplaySize,
+	GpuInit,
+	GpuReply,
+	GpuRequest,
+	KernelSnapshot,
+	NetSpec,
+	NetTunnelConfig,
+	ProfileOptions,
+	ProfileReport,
+	SerialDown,
+	SerialUp,
+	ShmCall,
+	ShmCallResult,
+	ShmInfo,
+	ShmPlace,
+	SkippedDisk,
+	SoundEvent,
+	SoundFormat,
+	SoundState,
+	UsbFromWorker,
+	UsbToWorker,
+} from "@wasys-dev/unkernel/core/internals";
 import type { DistroInfo } from "./distro.ts";
-import type { DisplayMode, DisplaySize } from "./virtio-display.ts";
-import type { SoundEvent, SoundFormat, SoundState } from "@wasys-dev/unkernel/core/internals";
-import type { CameraFormat } from "@wasys-dev/unkernel/core/internals";
-import type { CameraCodec } from "@wasys-dev/unkernel/core/internals";
-import type { ShmCall, ShmCallResult, ShmInfo, ShmPlace } from "@wasys-dev/unkernel/core/internals";
-import type { SerialDown, SerialUp } from "@wasys-dev/unkernel/core/internals";
-import type { BtDown, BtUp } from "@wasys-dev/unkernel/core/internals";
-import type { UsbFromWorker, UsbToWorker } from "@wasys-dev/unkernel/core/internals";
-import type { GpuInit, GpuReply, GpuRequest } from "@wasys-dev/unkernel/core/internals";
-import type { KernelSnapshot } from "./kernel-snapshot.ts";
-import type { ProfileOptions, ProfileReport } from "@wasys-dev/unkernel/core/internals";
 
 export type FetchInit = RequestInit & { timeoutMs?: number; retries?: number };
 

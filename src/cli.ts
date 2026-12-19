@@ -12,7 +12,7 @@ import type { BackendName } from "@wasys-dev/core";
 import { normalizeDistroArch, type BinaryArch, type GuestArch } from "./core/binary.ts";
 import type { BluetoothOption } from "@wasys-dev/unkernel/core/internals";
 import type { CameraOption } from "@wasys-dev/unkernel/core/internals";
-import type { KernelSnapshot } from "./core/kernel-snapshot.ts";
+import type { KernelSnapshot } from "@wasys-dev/unkernel/core/internals";
 import type { SerialOption } from "@wasys-dev/unkernel/core/internals";
 import type { ControlState } from "@wasys-dev/unkernel/tailscale";
 import type { BlockDevice, CreateKernelOptions, DiskSpec, DistroSource, HostFs, NetSpec, SoundOption } from "./core/types.ts";

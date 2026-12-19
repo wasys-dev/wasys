@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: MIT
 // Host-side controller for running a kernel instance over a WorkerEndpoint.
 
-import { isDiskSpec, isNetSpec } from "./devices-registry.ts";
-import type { DiskState, SkippedDisk } from "./devices-registry.ts";
+import {
+	isDiskSpec,
+	isNetSpec,
+	type DiskState,
+	type DisplayMode,
+	type DisplaySize,
+	type KernelSnapshot,
+	type ProfileReport,
+	type SkippedDisk,
+	type SoundEvent,
+	type SoundFormat,
+	type SoundState,
+} from "@wasys-dev/unkernel/core/internals";
 import type { DistroInfo } from "./distro.ts";
-import type { KernelSnapshot } from "./kernel-snapshot.ts";
 import { BootError } from "./load.ts";
-import type { ProfileReport } from "@wasys-dev/unkernel/core/internals";
-import type { SoundEvent, SoundFormat, SoundState } from "@wasys-dev/unkernel/core/internals";
 import type { BootFailStage, CreateKernelOptions, Platform } from "./types.ts";
-import type { DisplayMode, DisplaySize } from "./virtio-display.ts";
 import type {
 	FromWorker,
 	WorkerBootProgress,

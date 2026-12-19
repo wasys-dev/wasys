@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // The Node device kinds: "file" disks and "direct" networking over host sockets.
 
-import { coreDevices, extendDevices, type DeviceContext, type DeviceRegistry, type FileDiskSpec } from "../core/devices-registry.ts";
+import { coreDevices, extendDevices, type DeviceContext, type DeviceRegistry, type FileDiskSpec } from "@wasys-dev/unkernel/core/internals";
 import { CowDisk } from "../core/block.ts";
 import { FileBase, FileDisk } from "./disk.ts";
 import { directBackend } from "./net.ts";

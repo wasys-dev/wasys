@@ -27,5 +27,5 @@ export {
 	probeJitCapabilities,
 } from "../core/jit-host.ts";
 export { checkWorkerOptions, createWorkerHost } from "../core/worker-host.ts";
-export { encodeKernelSnapshot, decodeKernelSnapshot } from "../core/kernel-snapshot.ts";
+export { encodeSnapshot as encodeKernelSnapshot, decodeSnapshot as decodeKernelSnapshot } from "@wasys-dev/unkernel/core/internals";
 export { formatProfile } from "@wasys-dev/unkernel/core/internals";

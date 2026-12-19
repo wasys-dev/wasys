@@ -1,27 +1,24 @@
-// Re-exported from @wasys-dev/unkernel (pure MIT) + local devices-registry types.
+// Re-exported from @wasys-dev/unkernel (pure MIT).
 export {
+	DEVICE_SPEC_VERSION,
 	DistroDisk,
+	buildDisks,
+	closeDisk,
 	distroSpecOf,
+	isDiskSpec,
 	openDisks,
 	openDistro,
 	probeDistro,
 	readOnlySpec,
-	type DistroIndex,
-	type DistroIndexEntry,
-	type DistroInfo,
-	type DistroSource,
-} from "@wasys-dev/unkernel/core/internals";
-
-export {
-	DEVICE_SPEC_VERSION,
-	buildDisks,
-	closeDisk,
-	isDiskSpec,
 	type DataDiskSpec,
 	type DeviceContext,
 	type DeviceRegistry,
 	type DiskSpec,
+	type DistroIndex,
+	type DistroIndexEntry,
+	type DistroInfo,
+	type DistroSource,
 	type FileDiskSpec,
 	type HttpDiskSpec,
 	type SkippedDisk,
-} from "./devices-registry.ts";
+} from "@wasys-dev/unkernel/core/internals";

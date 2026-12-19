@@ -11,7 +11,7 @@ import {
 	type DeviceContext,
 	type DeviceRegistry,
 	type HttpDiskSpec,
-} from "../core/devices-registry.ts";
+} from "@wasys-dev/unkernel/core/internals";
 import { IdbStore, openDataDisk } from "@wasys-dev/unkernel/web/internals";
 
 function bundledDatadisk(module: WebAssembly.Module): Uint8Array | undefined {

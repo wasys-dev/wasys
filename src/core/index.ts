@@ -45,17 +45,18 @@ export {
 	SYN_REPORT,
 	domButtonToLinux,
 	domCodeToLinux,
-} from "./input-codes.ts";
-export { FOURCC_ARGB8888, FOURCC_XRGB8888, frameToPpm, xrgbToRgba } from "./display-pixels.ts";
-export {
+	FOURCC_ARGB8888,
+	FOURCC_XRGB8888,
+	frameToPpm,
+	xrgbToRgba,
 	SOUND_FORMAT_S16_LE,
 	SOUND_FORMAT_U8,
 	convertPcm,
 	floatToPcm,
 	pcmToFloat32,
 	wavHeader,
-} from "./sound-pcm.ts";
-export type { SoundEvent, SoundFormat } from "./sound-pcm.ts";
+} from "@wasys-dev/unkernel/core/internals";
+export type { SoundEvent, SoundFormat } from "@wasys-dev/unkernel/core/internals";
 export { SoundRingReader, SoundRingWriter, createSoundRing } from "@wasys-dev/unkernel/core/internals";
 export type { SoundRingRecord } from "@wasys-dev/unkernel/core/internals";
 export { CAPTURE_MAX_S, CAPTURE_TARGET_S, SoundInQueue, SoundInRingReader, SoundInRingWriter, createSoundInRing } from "@wasys-dev/unkernel/core/internals";
@@ -115,8 +116,8 @@ export {
 	encodeTtyFrame,
 	encodeTtyOpen,
 	encodeTtyResize,
-} from "./tty-protocol.ts";
-export type { PtyErrorCode, PtySize, PtyStartStage, TtyFrame } from "./tty-protocol.ts";
+} from "@wasys-dev/unkernel/core/internals";
+export type { PtyErrorCode, PtySize, PtyStartStage, TtyFrame } from "@wasys-dev/unkernel/core/internals";
 export {
 	FAKE_LOOPBACK_CHAR,
 	FAKE_LOOPBACK_SERVICE,
@@ -695,8 +696,8 @@ export type {
 	OpfsHeader,
 	OpfsSyncFile,
 } from "@wasys-dev/unkernel/core/internals";
-export { InputHost as VirtioInputHost } from "./virtio-input.ts";
-export type { InputHostOptions, InputSnapshot, InputState, InputStats } from "./virtio-input.ts";
+export { InputHost as VirtioInputHost } from "@wasys-dev/unkernel/core/internals";
+export type { InputHostOptions, InputSnapshot, InputState, InputStats } from "@wasys-dev/unkernel/core/internals";
 export { applyRemap, decodeRemap, mapData, moduleSections, walkBody } from "@wasys-dev/unkernel/core/internals";
 export type { ImmKind, Remap } from "@wasys-dev/unkernel/core/internals";
 export {
@@ -726,7 +727,7 @@ export {
 	decodeVsockHeader,
 	encodeVsockPacket,
 	saveVsockConnection,
-} from "./vsock-protocol.ts";
+} from "@wasys-dev/unkernel/core/internals";
 export type {
 	Vsock as StreamVsock,
 	VsockConnSnapshot,
@@ -737,7 +738,7 @@ export type {
 	VsockListener as StreamVsockListener,
 	VsockSnapshot,
 	VsockStats as StreamVsockStats,
-} from "./vsock-protocol.ts";
+} from "@wasys-dev/unkernel/core/internals";
 export {
 	TTY_MAX_PAYLOAD,
 	TTY_MAX_WRITE,
@@ -905,7 +906,37 @@ export {
 	isDiskSpec,
 	isNetSpec,
 	startTailscale,
-} from "./devices-registry.ts";
+	HOLD_CLOCK_LAG_MS,
+	SHARED_SNAPSHOT_BYTES,
+	SNAPSHOT_COMMIT_TIMEOUT_MS,
+	SnapshotCommitError,
+	awakeTimeout,
+	copySnapshotMemory,
+	decodeSnapshot as decodeKernelSnapshot,
+	decodeSnapshot,
+	encodeSnapshot as encodeKernelSnapshot,
+	encodeSnapshot,
+	newSnapshotMemory,
+	receivedSnapshot,
+	restoreSnapshotMemory,
+	sentSnapshot,
+	snapshotCpuMismatch,
+	snapshotDeviceMismatch,
+	snapshotDiskMismatch,
+	snapshotTransfer,
+	EXIT_PANIC,
+	STACK_DROPPED,
+	WasiHost,
+	dropStack,
+	never,
+	nowNs,
+	stackDropped,
+	yieldToEventLoop,
+	ConsoleOrder,
+	MAX_CPUS,
+	runCpu,
+	runCpu as runSecondaryCpu,
+} from "@wasys-dev/unkernel/core/internals";
 export type {
 	DataDiskSpec,
 	DeviceContext,
@@ -918,48 +949,13 @@ export type {
 	NetSpec,
 	SkippedDisk,
 	TailscaleSpec as DeviceTailscaleSpec,
-} from "./devices-registry.ts";
-export {
-	HOLD_CLOCK_LAG_MS,
-	SHARED_SNAPSHOT_BYTES,
-	SNAPSHOT_COMMIT_TIMEOUT_MS,
-	SnapshotCommitError,
-	awakeTimeout,
-	copySnapshotMemory,
-	decodeKernelSnapshot,
-	decodeSnapshot,
-	encodeKernelSnapshot,
-	encodeSnapshot,
-	newSnapshotMemory,
-	receivedSnapshot,
-	restoreSnapshotMemory,
-	sentSnapshot,
-	snapshotCpuMismatch,
-	snapshotDeviceMismatch,
-	snapshotDiskMismatch,
-	snapshotTransfer,
-} from "./kernel-snapshot.ts";
-export type {
 	DeviceKind,
 	DeviceSnapshots,
 	KernelSnapshot,
 	SnapshotHoldDecision,
 	SnapshotOptions,
-} from "./kernel-snapshot.ts";
-export {
-	EXIT_PANIC,
-	STACK_DROPPED,
-	WASI_ERRNO,
-	WasiHost,
-	dropStack,
-	never,
-	nowNs,
-	stackDropped,
-	yieldToEventLoop,
-} from "./wasi-host.ts";
-export type { WasiHostOptions, WasiKernelTarget } from "./wasi-host.ts";
-export { ConsoleOrder, MAX_CPUS, runCpu, runSecondaryCpu } from "./cpu.ts";
-export type {
+	WasiHostOptions,
+	WasiHostOptions as WasiKernelTarget,
 	CpuBlocker,
 	CpuEndpoint,
 	CpuHooks,
@@ -968,8 +964,8 @@ export type {
 	CpuLimitReason,
 	CpuMessage,
 	CpuPort,
-	SecondaryJitHost,
-} from "./cpu.ts";
+	JitHostOptions as SecondaryJitHost,
+} from "@wasys-dev/unkernel/core/internals";
 export { EVDEV_OP } from "./worker-protocol.ts";
 export type {
 	FromWorker,
@@ -983,25 +979,34 @@ export type {
 	WorkerPort,
 	WorkerSource,
 } from "./worker-protocol.ts";
+export const WASI_ERRNO = {
+	SUCCESS: 0,
+	BADF: 8,
+	INVAL: 28,
+	NOSYS: 52,
+} as const;
+
 export {
 	SharedFrames,
 	SharedOwner,
 	SharedServer,
-	SharedTransportHost,
-	SharedTransportWorker,
+	SharedOwner as SharedTransportHost,
+	SharedServer as SharedTransportWorker,
 	applyEvdev,
 	newSharedControl,
 	sharedMemoryAvailable,
-} from "./worker-shared.ts";
-export type { KernelTransport, SharedKernelTarget, SharedServerTarget } from "./worker-shared.ts";
-export {
 	CameraBridge,
 	FrameClient,
 	RemoteEvdev,
 	SoundBridge,
 	SoundInBridge,
 	sharedNow,
-} from "./worker-devices.ts";
+} from "@wasys-dev/unkernel/core/internals";
+export type {
+	KernelTransport,
+	SharedServerTarget as SharedKernelTarget,
+	SharedServerTarget,
+} from "@wasys-dev/unkernel/core/internals";
 export { serveKernel } from "./worker-serve.ts";
 export type { ServeKernelPlatform, ServedKernelInstance, WorkerMessagePort } from "./worker-serve.ts";
 export { checkWorkerOptions, createWorkerHost } from "./worker-host.ts";
@@ -1048,8 +1053,7 @@ export type {
 	ProbedJitCapabilities,
 } from "./jit-host.ts";
 export type { MemoryStage, UnkernelBootProgress } from "./boot-types.ts";
-export type { DisplayHostOptions, DisplayStats } from "./virtio-display.ts";
-export type { VsockHostOptions } from "./vsock-protocol.ts";
+export type { DisplayHostOptions, DisplayStats, VsockHostOptions } from "@wasys-dev/unkernel/core/internals";
 export type { FetchInit } from "./worker-protocol.ts";
 export { createTailscaleClient } from "@wasys-dev/unkernel/core/internals";
 export * from "@wasys-dev/core";

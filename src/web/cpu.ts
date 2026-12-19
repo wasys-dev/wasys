@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // Start a secondary CPU of an SMP kernel on a module Web Worker.
 
-import type { CpuBlocker, CpuEndpoint, CpuInit, CpuMessage } from "../core/cpu.ts";
+import type { CpuBlocker, CpuEndpoint, CpuInit, CpuMessage } from "@wasys-dev/unkernel/core/internals";
 
 let blobUrl: string | undefined;
 

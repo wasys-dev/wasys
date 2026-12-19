@@ -12,7 +12,7 @@ import type { CommandsOption, HostCommand } from "@wasys-dev/unkernel/core/inter
 import type { GlOption } from "@wasys-dev/unkernel/core/internals";
 import type { ByteDuplex } from "@wasys-dev/unkernel/core/internals";
 import type { KernelJitHandle } from "./jit-host.ts";
-import type { KernelSnapshot } from "./kernel-snapshot.ts";
+import type { KernelSnapshot } from "@wasys-dev/unkernel/core/internals";
 import type { NetBackend } from "./net.ts";
 import type { OciPullOptions } from "./oci.ts";
 import type { Fs as PosixFs } from "./posix-fs.ts";

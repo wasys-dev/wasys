@@ -3,7 +3,7 @@
 // Adapted from pithings/unkernel (MIT) js/node/cpu-entry.ts for wasys.
 
 import { parentPort, type Transferable } from "node:worker_threads";
-import { runCpu, type CpuHooks, type CpuInit, type CpuMessage } from "../core/cpu.ts";
+import { runCpu, type CpuHooks, type CpuInit, type CpuMessage } from "@wasys-dev/unkernel/core/internals";
 import { readFd } from "@wasys-dev/unkernel/node/internals";
 
 export interface NodeCpuEntryPort {

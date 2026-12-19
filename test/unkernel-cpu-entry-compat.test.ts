@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import type { CpuHooks, CpuInit, CpuMessage } from "../src/core/cpu.ts";
+import type { CpuHooks, CpuInit, CpuMessage } from "@wasys-dev/unkernel/core/internals";
 import { bindNodeCpuEntry } from "../src/node/cpu-entry.ts";
 import { bindWebCpuEntry } from "../src/web/web-cpu-entry.ts";
 
