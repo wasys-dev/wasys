@@ -339,3 +339,86 @@ test("Low nit: xrgbToRgba handles unaligned src.byteOffset and zeroes tail rows 
 	assert.deepEqual([...res.subarray(0, 8)], [0x11, 0x22, 0x33, 0xff, 0x44, 0x55, 0x66, 0xff]);
 	assert.deepEqual([...res.subarray(8, 16)], [0, 0, 0, 0, 0, 0, 0, 0]);
 });
+
+test("Wave 3 #1: loadKernelModule() refuses HTML pages with BootError('download', ...)", async () => {
+	const { BootError, loadKernelModule } = await import("../src/core/load.ts");
+	const page = "\uFEFF\n  <!doctype html><html><body></body></html>\n";
+	await assert.rejects(
+		loadKernelModule(new TextEncoder().encode(page)),
+		(e: Error) => e instanceof BootError && e.stage === "download" && /The kernel's bytes are an HTML page, not the kernel/.test(e.message),
+	);
+	await assert.rejects(
+		loadKernelModule(new Response(page, { headers: { "content-type": "text/html" } })),
+		(e: Error) => e instanceof BootError && e.stage === "download" && /an HTML page, not the kernel/.test(e.message),
+	);
+	const viteUrl = "http://127.0.0.1:5173/node_modules/.vite/deps/unkernel.wasm";
+	const origFetch = globalThis.fetch;
+	globalThis.fetch = async () => new Response(page, { headers: { "content-type": "text/html" } });
+	try {
+		await assert.rejects(
+			loadKernelModule(viteUrl),
+			(e: Error) => e instanceof BootError && e.stage === "download" && /an HTML page, not the kernel.*optimizeDeps\.exclude/.test(e.message),
+		);
+	} finally {
+		globalThis.fetch = origFetch;
+	}
+});
+
+test("Wave 3 #2: WorkerKernel.sync({ timeout }) round-trips and resolves false on timeout", async () => {
+	const { WorkerKernel } = await import("../src/core/worker-kernel.ts");
+	let handler: ((msg: unknown) => void) | undefined;
+	const transport = {
+		postMessage(req: { id: number; op: string }) {
+			if (req.op === "boot") {
+				queueMicrotask(() => handler?.({ type: "reply", id: req.id, ok: true, result: { cmdline: "", memoryMiB: 64, memory64: false } }));
+			} else if (req.op === "deviceStats") {
+				queueMicrotask(() => handler?.({ type: "reply", id: req.id, ok: true, result: {} }));
+			}
+			// intentionally never reply to "sync" to trigger timeout
+		},
+		onMessage(cb: (msg: unknown) => void) {
+			handler = cb;
+			return () => { handler = undefined; };
+		},
+		terminate() {},
+	};
+	const wk = new WorkerKernel(transport as never);
+	await wk.boot();
+	const timedOut = await wk.sync({ timeout: 25 });
+	assert.equal(timedOut, false);
+});
+
+test("Wave 3 #3: createKernel({ worker: true }) rejects non-transferable device objects naming spec alternative", async () => {
+	const disk = { sectorSize: 512, sizeBytes: 1 << 20, read: () => new Uint8Array(0) };
+	await assert.rejects(
+		createKernel({ worker: true, runtime: makeMockRuntime(), disks: [{ kind: "file", path: "/nonexistent" }, disk] }),
+		(e: Error) =>
+			e.name === "BootError" &&
+			/disks\[1\] is a BlockDevice object, which cannot cross to the worker; pass a spec instead: \{ kind: "file", path \}/.test(e.message),
+	);
+	const backend = { sendFrame() {}, onFrame() { return () => {}; }, close() {} };
+	await assert.rejects(
+		createKernel({ worker: true, runtime: makeMockRuntime(), net: backend as never }),
+		(e: Error) =>
+			e.name === "BootError" &&
+			/net is a NetDevice or NetBackend object.*\{ kind: "net", backend: \{ kind: "direct" \} \}/.test(e.message),
+	);
+});
+
+test("Wave 3 #4: runtime vm.mount() rejects with MountError('ENODEV') when vsock: false", async () => {
+	const { MountError } = await import("@wasys-dev/unkernel/core/internals");
+	const vm = await createKernel({
+		runtime: makeMockRuntime(),
+		vsock: false,
+		mounts: { "/mnt/boot": new MemFs({ "/ok.txt": new TextEncoder().encode("boot") }) },
+	});
+	try {
+		assert.ok(vm.mounts.has("/mnt/boot"), "boot-time virtiofs mount still works with vsock: false");
+		await assert.rejects(
+			vm.mount("/mnt/late", new MemFs()),
+			(e: Error & { code?: string }) => e instanceof MountError && e.code === "ENODEV",
+		);
+	} finally {
+		await vm.stop();
+	}
+});

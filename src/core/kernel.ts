@@ -1009,6 +1009,9 @@ export class KernelInstance implements KernelHandle {
 		if (this.stopped) {
 			throw new MountError("ECONNABORTED", "mount() on a stopped kernel");
 		}
+		if (!this.vsock && this.runtimeHandle) {
+			throw new MountError("ENODEV", "mount() requires vsock");
+		}
 		const normPath = path === "/" ? "/" : `/${path.replace(/^\/+|\/+$/g, "")}`;
 		if (this.mountMgr.mounts.has(normPath)) {
 			throw new MountError("EBUSY", `${normPath} is already mounted`);

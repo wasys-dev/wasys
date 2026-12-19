@@ -722,7 +722,21 @@ export class WorkerKernel implements KernelHandle {
 	}
 
 	async sync(opts?: { timeout?: number }): Promise<boolean> {
-		return this.call<boolean>({ op: "sync", opts } as Omit<WorkerRpcRequest, "id">);
+		const call = this.call<boolean>({ op: "sync", opts } as Omit<WorkerRpcRequest, "id">);
+		if (opts?.timeout == null) {
+			return call;
+		}
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		try {
+			return await Promise.race([
+				call,
+				new Promise<boolean>((resolve) => {
+					timer = setTimeout(() => resolve(false), opts.timeout);
+				}),
+			]);
+		} finally {
+			if (timer !== undefined) clearTimeout(timer);
+		}
 	}
 
 	async addCommand(name: string, fn: HostCommand, opts?: { timeout?: number }): Promise<void> {
@@ -947,10 +961,34 @@ export class WorkerKernel implements KernelHandle {
 	}
 }
 
+function validateWorkerDeviceObjects(opts: CreateKernelOptions): void {
+	if (Array.isArray(opts.disks)) {
+		for (let i = 0; i < opts.disks.length; i++) {
+			const d = opts.disks[i] as unknown as Record<string, unknown> | undefined;
+			if (d && typeof d === "object" && typeof d.kind !== "string") {
+				throw new BootError(
+					"boot",
+					`disks[${i}] is a BlockDevice object, which cannot cross to the worker; pass a spec instead: { kind: "file", path }`,
+				);
+			}
+		}
+	}
+	if (opts.net && typeof opts.net === "object") {
+		const netRec = opts.net as unknown as Record<string, unknown>;
+		if (typeof netRec.kind !== "string") {
+			throw new BootError(
+				"boot",
+				'net is a NetDevice or NetBackend object, which cannot cross to the worker; pass a spec instead: { kind: "net", backend: { kind: "direct" } }',
+			);
+		}
+	}
+}
+
 export async function createWorkerKernel(
 	transport: WorkerKernelTransport,
 	opts: CreateKernelOptions & WorkerOption = {}
 ): Promise<WorkerKernel> {
+	validateWorkerDeviceObjects(opts);
 	const wk = new WorkerKernel(transport, opts);
 	return wk.boot();
 }

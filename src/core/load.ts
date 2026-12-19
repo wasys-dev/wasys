@@ -54,12 +54,60 @@ export async function download(url: string | URL, opts: LoadOptions = {}): Promi
 	return loadBytes(url, opts);
 }
 
+function looksLikeHtml(bytes: Uint8Array): boolean {
+	let i = 0;
+	if (bytes.byteLength >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+		i = 3;
+	}
+	while (i < bytes.byteLength && i < 256) {
+		const c = bytes[i]!;
+		if (c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d) {
+			i++;
+			continue;
+		}
+		break;
+	}
+	if (i >= bytes.byteLength) return false;
+	const head = new TextDecoder().decode(bytes.subarray(i, Math.min(bytes.byteLength, i + 32))).toLowerCase();
+	return head.startsWith("<!doctype html") || head.startsWith("<html");
+}
+
+function htmlKernelError(src: KernelSource): BootError {
+	if (typeof src === "string" || src instanceof URL) {
+		const url = String(src);
+		if (url.includes("/.vite/deps/")) {
+			return new BootError(
+				"download",
+				`${url} is an HTML page, not the kernel: exclude the package from optimizeDeps.exclude in Vite`,
+			);
+		}
+		return new BootError(
+			"download",
+			`${url} is an HTML page, not the kernel (a dev server fallback for a file it does not have)`,
+		);
+	}
+	if (src instanceof Response) {
+		const what = src.url || "The kernel response";
+		return new BootError(
+			"download",
+			`${what} is an HTML page, not the kernel (a dev server fallback for a file it does not have)`,
+		);
+	}
+	return new BootError(
+		"download",
+		"The kernel's bytes are an HTML page, not the kernel (a dev server fallback for a file it does not have)",
+	);
+}
+
 export async function loadKernelModule(src: KernelSource, opts: LoadOptions = {}): Promise<WebAssembly.Module> {
 	if (src instanceof WebAssembly.Module) {
 		return src;
 	}
 	try {
 		const bytes = await loadBytes(src as BytesSource, opts);
+		if (looksLikeHtml(bytes)) {
+			throw htmlKernelError(src);
+		}
 		return await WebAssembly.compile(bytes as BufferSource);
 	} catch (err) {
 		if (err instanceof BootError) throw err;
