@@ -562,6 +562,7 @@ export class KernelInstance implements KernelHandle {
 			return {
 				...ptyHandle,
 				exited,
+				close: () => ptyHandle.close(),
 				write: (d: string | Uint8Array) => {
 					void ptyHandle.write(d);
 				},

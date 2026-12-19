@@ -50,6 +50,7 @@ const WASYS_AGENT_C = String.raw`#define _GNU_SOURCE
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <termios.h>
+#include <time.h>
 #include <unistd.h>
 
 extern char **environ;
@@ -77,6 +78,14 @@ extern char **environ;
 #define TTY_OPT_PIPES 5
 #define TTY_OPT_CONNECT 6
 #define TTY_OPT_USER 7
+#define TTY_OPT_DETACH 8
+#define TTY_OPT_ATTACH 9
+#define TTY_OPT_REPLAY 10
+
+#define TTY_FEATURE_PIPES 1
+#define TTY_FEATURE_CONNECT 2
+#define TTY_FEATURE_DETACH 8
+#define TTY_FEATURES_ALL (TTY_FEATURE_PIPES | TTY_FEATURE_CONNECT | TTY_FEATURE_DETACH)
 
 #define CMD_START 1
 #define CMD_DATA 2
@@ -198,7 +207,7 @@ static void relay_tcp_connect(int cfd, uint16_t port) {
 	uint8_t opened[14];
 	memset(opened, 0, sizeof(opened));
 	opened[0] = 1; // version = 1
-	opened[2] = 3; // TTY_FEATURE_PIPES (1) | TTY_FEATURE_CONNECT (2)
+	opened[2] = TTY_FEATURES_ALL;
 	opened[10] = 0xff; opened[11] = 0xff; opened[12] = 0xff; opened[13] = 0xff;
 	if (send_frame(cfd, TTY_OPENED, opened, sizeof(opened)) != 0) {
 		close(tfd);
@@ -293,7 +302,7 @@ static void send_tty_opened(int cfd, pid_t pid) {
 	uint8_t opened[14];
 	memset(opened, 0, sizeof(opened));
 	opened[0] = 1; // version = 1
-	opened[2] = 3; // features = TTY_FEATURE_PIPES (1) | TTY_FEATURE_CONNECT (2)
+	opened[2] = TTY_FEATURES_ALL;
 	uint32_t upid = (uint32_t)pid;
 	opened[6] = (uint8_t)(upid & 0xff);
 	opened[7] = (uint8_t)((upid >> 8) & 0xff);
@@ -301,6 +310,83 @@ static void send_tty_opened(int cfd, pid_t pid) {
 	opened[9] = (uint8_t)((upid >> 24) & 0xff);
 	opened[10] = 0xff; opened[11] = 0xff; opened[12] = 0xff; opened[13] = 0xff;
 	send_frame(cfd, TTY_OPENED, opened, sizeof(opened));
+}
+
+static void send_tty_opened_attach(int cfd, pid_t pid, uint32_t pts, uint32_t replay_bytes) {
+	uint8_t opened[18];
+	memset(opened, 0, sizeof(opened));
+	opened[0] = 1;
+	opened[2] = TTY_FEATURES_ALL;
+	uint32_t upid = (uint32_t)pid;
+	memcpy(opened + 6, &upid, 4);
+	memcpy(opened + 10, &pts, 4);
+	memcpy(opened + 14, &replay_bytes, 4);
+	send_frame(cfd, TTY_OPENED, opened, sizeof(opened));
+}
+
+#define MAX_DETACH_SESSIONS 16
+#define REPLAY_RING_CAP 16384
+
+struct detach_session {
+	int in_use;
+	char id[65];
+	pid_t pid;
+	uint32_t pts;
+	int pty_master;
+	int cfd;
+	int wake_pipe[2];
+	uint32_t detach_timeout_ms;
+	uint8_t replay_ring[REPLAY_RING_CAP];
+	size_t replay_head;
+	size_t replay_len;
+	int exited;
+	uint8_t exit_kind;
+	uint8_t exit_code;
+};
+
+static struct detach_session detach_sessions[MAX_DETACH_SESSIONS];
+static pthread_mutex_t detach_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static uint64_t monotonic_ms(void) {
+	struct timespec ts;
+	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+	return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000ULL);
+}
+
+static void replay_append(struct detach_session *s, const uint8_t *data, size_t len) {
+	if (!s || !data || len == 0) return;
+	if (len >= REPLAY_RING_CAP) {
+		data += (len - REPLAY_RING_CAP);
+		len = REPLAY_RING_CAP;
+		memcpy(s->replay_ring, data, len);
+		s->replay_head = 0;
+		s->replay_len = REPLAY_RING_CAP;
+		return;
+	}
+	for (size_t i = 0; i < len; i++) {
+		size_t pos = (s->replay_head + s->replay_len) % REPLAY_RING_CAP;
+		if (s->replay_len == REPLAY_RING_CAP) {
+			s->replay_ring[s->replay_head] = data[i];
+			s->replay_head = (s->replay_head + 1) % REPLAY_RING_CAP;
+		} else {
+			s->replay_ring[pos] = data[i];
+			s->replay_len++;
+		}
+	}
+}
+
+static void replay_send(int cfd, const struct detach_session *s) {
+	if (!s || s->replay_len == 0) return;
+	size_t sent = 0;
+	while (sent < s->replay_len) {
+		size_t idx = (s->replay_head + sent) % REPLAY_RING_CAP;
+		size_t contig = REPLAY_RING_CAP - idx;
+		size_t rem = s->replay_len - sent;
+		size_t chunk = rem < contig ? rem : contig;
+		if (chunk > 4096) chunk = 4096;
+		if (send_frame(cfd, TTY_DATA, s->replay_ring + idx, (uint16_t)chunk) != 0) break;
+		sent += chunk;
+	}
 }
 
 static void send_tty_exit(int cfd, uint8_t kind, uint8_t code) {
@@ -577,6 +663,10 @@ static void handle_client(int cfd) {
 	char term[128] = "xterm-256color";
 	int use_pipes = 0;
 	uint16_t connect_port = 0;
+	char detach_id[65] = "";
+	uint32_t detach_timeout_ms = 60000;
+	char attach_id[65] = "";
+	int want_replay = 0;
 
 	size_t pos = 10;
 	while (pos + 3 <= flen) {
@@ -604,10 +694,69 @@ static void handle_client(int cfd) {
 			use_pipes = 1;
 		} else if (tag == TTY_OPT_CONNECT && tlen >= 2) {
 			connect_port = (uint16_t)(payload[pos] | (payload[pos + 1] << 8));
+		} else if (tag == TTY_OPT_DETACH && tlen >= 5 && tlen - 4 < sizeof(detach_id)) {
+			uint32_t tm = 0;
+			memcpy(&tm, payload + pos, 4);
+			detach_timeout_ms = tm > 0 ? tm : 60000;
+			memcpy(detach_id, payload + pos + 4, tlen - 4);
+			detach_id[tlen - 4] = 0;
+		} else if (tag == TTY_OPT_ATTACH && tlen >= 1 && tlen < sizeof(attach_id)) {
+			memcpy(attach_id, payload + pos, tlen);
+			attach_id[tlen] = 0;
+		} else if (tag == TTY_OPT_REPLAY) {
+			want_replay = 1;
 		}
 		pos += tlen;
 	}
 	free(payload);
+
+	if (attach_id[0] != '\0') {
+		for (int i = 0; i < argc; i++) free(argv_buf[i]);
+		for (int i = 0; i < envc; i++) free(env_buf[i]);
+		pthread_mutex_lock(&detach_lock);
+		struct detach_session *found = NULL;
+		for (int i = 0; i < MAX_DETACH_SESSIONS; i++) {
+			if (detach_sessions[i].in_use && strcmp(detach_sessions[i].id, attach_id) == 0) {
+				found = &detach_sessions[i];
+				break;
+			}
+		}
+		if (!found) {
+			pthread_mutex_unlock(&detach_lock);
+			send_error(cfd, "ENOENT: no such session");
+			shutdown(cfd, SHUT_WR);
+			close(cfd);
+			return;
+		}
+		if (found->cfd >= 0) {
+			shutdown(found->cfd, SHUT_RDWR);
+			close(found->cfd);
+			found->cfd = -1;
+		}
+		if (found->pty_master >= 0) {
+			struct winsize ws = {rows, cols, 0, 0};
+			ioctl(found->pty_master, TIOCSWINSZ, &ws);
+		}
+		uint32_t rbytes = want_replay ? (uint32_t)found->replay_len : 0;
+		send_tty_opened_attach(cfd, found->pid, found->pts, rbytes);
+		if (want_replay && found->replay_len > 0) {
+			replay_send(cfd, found);
+		}
+		if (found->exited) {
+			send_tty_exit(cfd, found->exit_kind, found->exit_code);
+			shutdown(cfd, SHUT_WR);
+			close(cfd);
+			if (found->wake_pipe[0] >= 0) close(found->wake_pipe[0]);
+			if (found->wake_pipe[1] >= 0) close(found->wake_pipe[1]);
+			found->in_use = 0;
+		} else {
+			found->cfd = cfd;
+			uint8_t b = 1;
+			if (found->wake_pipe[1] >= 0) write(found->wake_pipe[1], &b, 1);
+		}
+		pthread_mutex_unlock(&detach_lock);
+		return;
+	}
 
 	if (connect_port > 0) {
 		for (int i = 0; i < argc; i++) free(argv_buf[i]);
@@ -739,17 +888,58 @@ static void handle_client(int cfd) {
 		close(pty_slave);
 	}
 
+	uint32_t pts_num = 0xffffffffU;
+	if (!use_pipes) {
+		int ptn = -1;
+		if (ioctl(pty_master, TIOCGPTN, &ptn) == 0 && ptn >= 0) {
+			pts_num = (uint32_t)ptn;
+		}
+	}
+
+	struct detach_session *dsess = NULL;
+	if (!use_pipes && detach_id[0] != '\0') {
+		pthread_mutex_lock(&detach_lock);
+		for (int i = 0; i < MAX_DETACH_SESSIONS; i++) {
+			if (!detach_sessions[i].in_use) {
+				dsess = &detach_sessions[i];
+				memset(dsess, 0, sizeof(*dsess));
+				dsess->in_use = 1;
+				snprintf(dsess->id, sizeof(dsess->id), "%s", detach_id);
+				dsess->pid = pid;
+				dsess->pts = pts_num;
+				dsess->pty_master = pty_master;
+				dsess->cfd = cfd;
+				dsess->detach_timeout_ms = detach_timeout_ms;
+				dsess->wake_pipe[0] = -1;
+				dsess->wake_pipe[1] = -1;
+				if (pipe2(dsess->wake_pipe, O_NONBLOCK | O_CLOEXEC) != 0) {
+					dsess->in_use = 0;
+					dsess = NULL;
+				}
+				break;
+			}
+		}
+		pthread_mutex_unlock(&detach_lock);
+	}
+
 	uint8_t opened[14];
 	memset(opened, 0, sizeof(opened));
 	opened[0] = 1; // version = 1
-	opened[2] = 3; // features = TTY_FEATURE_PIPES (1) | TTY_FEATURE_CONNECT (2)
+	opened[2] = TTY_FEATURES_ALL;
 	uint32_t upid = (uint32_t)pid;
 	opened[6] = (uint8_t)(upid & 0xff);
 	opened[7] = (uint8_t)((upid >> 8) & 0xff);
 	opened[8] = (uint8_t)((upid >> 16) & 0xff);
 	opened[9] = (uint8_t)((upid >> 24) & 0xff);
-	opened[10] = 0xff; opened[11] = 0xff; opened[12] = 0xff; opened[13] = 0xff;
+	memcpy(opened + 10, &pts_num, 4);
 	if (send_frame(cfd, TTY_OPENED, opened, sizeof(opened)) != 0) {
+		if (dsess) {
+			pthread_mutex_lock(&detach_lock);
+			if (dsess->wake_pipe[0] >= 0) close(dsess->wake_pipe[0]);
+			if (dsess->wake_pipe[1] >= 0) close(dsess->wake_pipe[1]);
+			dsess->in_use = 0;
+			pthread_mutex_unlock(&detach_lock);
+		}
 		close(cfd);
 		return;
 	}
@@ -757,6 +947,8 @@ static void handle_client(int cfd) {
 	int fd_out = use_pipes ? out_pipe[0] : pty_master;
 	int fd_err = use_pipes ? err_pipe[0] : -1;
 	int fd_in = use_pipes ? in_pipe[1] : pty_master;
+	int cur_cfd = cfd;
+	uint64_t detached_at_ms = 0;
 
 	uint8_t rxbuf[8192];
 	size_t rxoff = 0;
@@ -765,12 +957,12 @@ static void handle_client(int cfd) {
 	int child_done = 0;
 
 	while (fd_out >= 0 || fd_err >= 0) {
-		struct pollfd pfds[3];
+		struct pollfd pfds[4];
 		int nfds = 0;
-		int idx_sock = -1, idx_out = -1, idx_err = -1;
-		if (!sock_eof) {
+		int idx_sock = -1, idx_out = -1, idx_err = -1, idx_wake = -1;
+		if (cur_cfd >= 0 && !sock_eof) {
 			idx_sock = nfds;
-			pfds[nfds].fd = cfd;
+			pfds[nfds].fd = cur_cfd;
 			pfds[nfds].events = POLLIN;
 			nfds++;
 		}
@@ -786,14 +978,39 @@ static void handle_client(int cfd) {
 			pfds[nfds].events = POLLIN;
 			nfds++;
 		}
+		if (dsess && dsess->wake_pipe[0] >= 0) {
+			idx_wake = nfds;
+			pfds[nfds].fd = dsess->wake_pipe[0];
+			pfds[nfds].events = POLLIN;
+			nfds++;
+		}
 		int pr = poll(pfds, nfds, 50);
 		if (pr < 0 && errno == EINTR) continue;
+
+		if (idx_wake >= 0 && (pfds[idx_wake].revents & POLLIN)) {
+			uint8_t wbuf[32];
+			while (read(dsess->wake_pipe[0], wbuf, sizeof(wbuf)) > 0) {}
+			pthread_mutex_lock(&detach_lock);
+			cur_cfd = dsess->cfd;
+			pthread_mutex_unlock(&detach_lock);
+			rxoff = 0;
+			sock_eof = 0;
+			detached_at_ms = 0;
+		}
 
 		if (idx_out >= 0 && (pfds[idx_out].revents & (POLLIN | POLLHUP | POLLERR))) {
 			uint8_t obuf[4096];
 			ssize_t n = read(fd_out, obuf, sizeof(obuf));
 			if (n > 0) {
-				send_frame(cfd, TTY_DATA, obuf, (uint16_t)n);
+				if (dsess) {
+					pthread_mutex_lock(&detach_lock);
+					replay_append(dsess, obuf, (size_t)n);
+					cur_cfd = dsess->cfd;
+					pthread_mutex_unlock(&detach_lock);
+				}
+				if (cur_cfd >= 0) {
+					send_frame(cur_cfd, TTY_DATA, obuf, (uint16_t)n);
+				}
 			} else {
 				close(fd_out);
 				fd_out = -1;
@@ -804,19 +1021,34 @@ static void handle_client(int cfd) {
 			uint8_t ebuf[4096];
 			ssize_t n = read(fd_err, ebuf, sizeof(ebuf));
 			if (n > 0) {
-				send_frame(cfd, TTY_STDERR, ebuf, (uint16_t)n);
+				if (cur_cfd >= 0) send_frame(cur_cfd, TTY_STDERR, ebuf, (uint16_t)n);
 			} else {
 				close(fd_err);
 				fd_err = -1;
 			}
 		}
 		if (idx_sock >= 0 && (pfds[idx_sock].revents & (POLLIN | POLLHUP | POLLERR))) {
-			ssize_t n = read(cfd, rxbuf + rxoff, sizeof(rxbuf) - rxoff);
+			ssize_t n = read(cur_cfd, rxbuf + rxoff, sizeof(rxbuf) - rxoff);
 			if (n <= 0) {
-				sock_eof = 1;
-				if (use_pipes && fd_in >= 0) {
-					close(fd_in);
-					fd_in = -1;
+				if (dsess) {
+					pthread_mutex_lock(&detach_lock);
+					if (dsess->cfd == cur_cfd) {
+						close(cur_cfd);
+						dsess->cfd = -1;
+					}
+					cur_cfd = dsess->cfd;
+					pthread_mutex_unlock(&detach_lock);
+					if (cur_cfd < 0) {
+						detached_at_ms = monotonic_ms();
+						sock_eof = 0;
+						rxoff = 0;
+					}
+				} else {
+					sock_eof = 1;
+					if (use_pipes && fd_in >= 0) {
+						close(fd_in);
+						fd_in = -1;
+					}
 				}
 			} else {
 				rxoff += (size_t)n;
@@ -849,6 +1081,13 @@ static void handle_client(int cfd) {
 				}
 			}
 		}
+		if (dsess && cur_cfd < 0 && detached_at_ms > 0) {
+			uint64_t now = monotonic_ms();
+			if (now >= detached_at_ms && now - detached_at_ms >= dsess->detach_timeout_ms) {
+				kill(pid, SIGHUP);
+				break;
+			}
+		}
 		if (!child_done) {
 			pid_t w = waitpid(pid, &status, WNOHANG);
 			if (w == pid) child_done = 1;
@@ -866,8 +1105,26 @@ static void handle_client(int cfd) {
 		ex[0] = 1;
 		ex[1] = (uint8_t)WTERMSIG(status);
 	}
-	send_frame(cfd, TTY_EXIT, ex, 3);
-	close(cfd);
+	if (dsess) {
+		pthread_mutex_lock(&detach_lock);
+		dsess->exited = 1;
+		dsess->exit_kind = ex[0];
+		dsess->exit_code = ex[1];
+		cur_cfd = dsess->cfd;
+		if (cur_cfd >= 0) {
+			send_frame(cur_cfd, TTY_EXIT, ex, 3);
+			shutdown(cur_cfd, SHUT_WR);
+			close(cur_cfd);
+			dsess->cfd = -1;
+		}
+		if (dsess->wake_pipe[0] >= 0) close(dsess->wake_pipe[0]);
+		if (dsess->wake_pipe[1] >= 0) close(dsess->wake_pipe[1]);
+		dsess->in_use = 0;
+		pthread_mutex_unlock(&detach_lock);
+	} else {
+		send_frame(cur_cfd, TTY_EXIT, ex, 3);
+		close(cur_cfd);
+	}
 	for (int i = 0; i < argc; i++) free(argv_buf[i]);
 	for (int i = 0; i < envc; i++) free(env_buf[i]);
 }

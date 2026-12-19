@@ -130,6 +130,48 @@ test(
 			unsubPty();
 			assert.match(ptyChunks.join(""), /PTY_OK/);
 
+			// 3b. Detachable PTY + vm.attach() + replay + ENOENT
+			const detPty = await vm.spawn("/bin/sh", [], { detachable: true, detachTimeout: 10000 });
+			assert.ok(detPty.sessionId, "detachable PTY should expose sessionId");
+			let detOut = "";
+			const unsubDet = detPty.onData((d) => {
+				detOut += new TextDecoder().decode(d);
+			});
+			detPty.write("echo DETACH_MARKER_42\n");
+			const detDeadline = Date.now() + 10000;
+			while (!detOut.includes("DETACH_MARKER_42") && Date.now() < detDeadline) {
+				await new Promise((r) => setTimeout(r, 50));
+			}
+			assert.match(detOut, /DETACH_MARKER_42/);
+			unsubDet();
+
+			const attPty = await vm.attach(detPty.sessionId, { replay: true });
+			assert.ok((attPty.replayBytes ?? 0) > 0, `expected replayBytes > 0, got ${attPty.replayBytes}`);
+			let attOut = "";
+			const attReader = attPty.output.getReader();
+			const attPump = (async () => {
+				for (;;) {
+					const { done, value } = await attReader.read();
+					if (done) break;
+					attOut += new TextDecoder().decode(value);
+				}
+			})();
+			const repDeadline = Date.now() + 10000;
+			while (!attOut.includes("DETACH_MARKER_42") && Date.now() < repDeadline) {
+				await new Promise((r) => setTimeout(r, 50));
+			}
+			assert.match(attOut, /DETACH_MARKER_42/, `replayed output=${attOut}`);
+			await attPty.write("echo AFTER_ATTACH_OK\nexit\n");
+			const attEnd = await attPty.ended;
+			await attPump;
+			assert.deepEqual(attEnd, { type: "exit", code: 0 });
+			assert.match(attOut, /AFTER_ATTACH_OK/);
+
+			await assert.rejects(
+				() => vm.attach("nonexistent-session-id"),
+				(err) => err && err.code === "ENOENT",
+			);
+
 			// 4. Concurrent guest TCP/HTTP server + vm.connect() + vm.fetch() + ECONNREFUSED
 			await assert.rejects(
 				() => vm.connect(18081),

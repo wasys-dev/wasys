@@ -1510,12 +1510,10 @@ int main(void) {
 const hasMksquashfs = hasTool("mksquashfs");
 const hasMkfsExt4 = hasTool("mkfs.ext4");
 
-test(
-	"Real-kernel E2E: live x86_64 guest mounts squashfs ([vda]) and RW ext4 CowDisk ([vdb]) inside vmlinux.wasm",
-	{ skip: !hasRuntime || !fs.existsSync(ARM64_ROOTFS_DIR) || !hasHostGcc || !hasMksquashfs || !hasMkfsExt4 },
-	async () => {
+async function runFsMountE2E(arch) {
+		const cc = arch === "arm64" ? "aarch64-linux-gnu-gcc" : "gcc";
 		const runtime = await import(RUNTIME_PATH);
-		const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "wasys-sq-ext4-e2e-"));
+		const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), `wasys-sq-ext4-${arch}-e2e-`));
 		try {
 			const sqSrc = path.join(tmpDir, "sq-src");
 			await fsp.mkdir(sqSrc, { recursive: true });
@@ -1631,7 +1629,7 @@ int main(void) {
 }
 `,
 			);
-			execFileSync("gcc", ["-O2", "-static-pie", srcPath, "-o", elfPath], { stdio: "pipe" });
+			execFileSync(cc, ["-O2", "-static-pie", srcPath, "-o", elfPath], { stdio: "pipe" });
 			const cpioPath = path.join(tmpDir, "initramfs.cpio");
 			execFileSync("sh", ["-c", `cd "${rootfsDir}" && find . -print0 | cpio --null -o --format=newc --quiet > "${cpioPath}"`]);
 			const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
@@ -1669,7 +1667,18 @@ int main(void) {
 		} finally {
 			await fsp.rm(tmpDir, { recursive: true, force: true });
 		}
-	},
+}
+
+test(
+	"Real-kernel E2E: live x86_64 guest mounts squashfs ([vda]) and RW ext4 CowDisk ([vdb]) inside vmlinux.wasm",
+	{ skip: !hasRuntime || !fs.existsSync(ARM64_ROOTFS_DIR) || !hasHostGcc || !hasMksquashfs || !hasMkfsExt4 },
+	async () => runFsMountE2E("x86_64"),
+);
+
+test(
+	"Real-kernel E2E: live arm64 guest mounts squashfs ([vda]) and RW ext4 CowDisk ([vdb]) inside vmlinux.wasm",
+	{ skip: !hasRuntime || !fs.existsSync(ARM64_ROOTFS_DIR) || !hasAarch64Gcc || !hasMksquashfs || !hasMkfsExt4 },
+	async () => runFsMountE2E("arm64"),
 );
 
 test(
@@ -1955,12 +1964,10 @@ function startMockWispServer() {
 	return server;
 }
 
-test(
-	"Real-kernel E2E: live x86_64 guest TCP round-trip through NetSpec wispBackend over WebSocket",
-	{ skip: !hasRuntime || !fs.existsSync(ARM64_ROOTFS_DIR) || !hasHostGcc },
-	async () => {
+async function runWispE2E(arch) {
+		const cc = arch === "arm64" ? "aarch64-linux-gnu-gcc" : "gcc";
 		const runtime = await import(RUNTIME_PATH);
-		const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "wasys-wisp-e2e-"));
+		const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), `wasys-wisp-${arch}-e2e-`));
 		const wispServer = startMockWispServer();
 		await new Promise((resolve) => wispServer.listen(0, "127.0.0.1", resolve));
 		const addr = wispServer.address();
@@ -2034,7 +2041,7 @@ int main(void) {
 }
 `,
 			);
-			execFileSync("gcc", ["-O2", "-static-pie", srcPath, "-o", elfPath], { stdio: "pipe" });
+			execFileSync(cc, ["-O2", "-static-pie", srcPath, "-o", elfPath], { stdio: "pipe" });
 			const cpioPath = path.join(tmpDir, "initramfs.cpio");
 			execFileSync("sh", ["-c", `cd "${rootfsDir}" && find . -print0 | cpio --null -o --format=newc --quiet > "${cpioPath}"`]);
 			const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
@@ -2069,7 +2076,18 @@ int main(void) {
 			wispServer.closeAll?.();
 			await fsp.rm(tmpDir, { recursive: true, force: true });
 		}
-	},
+}
+
+test(
+	"Real-kernel E2E: live x86_64 guest TCP round-trip through NetSpec wispBackend over WebSocket",
+	{ skip: !hasRuntime || !fs.existsSync(ARM64_ROOTFS_DIR) || !hasHostGcc },
+	async () => runWispE2E("x86_64"),
+);
+
+test(
+	"Real-kernel E2E: live arm64 guest TCP round-trip through NetSpec wispBackend over WebSocket",
+	{ skip: !hasRuntime || !fs.existsSync(ARM64_ROOTFS_DIR) || !hasAarch64Gcc },
+	async () => runWispE2E("arm64"),
 );
 
 test(
@@ -3353,6 +3371,12 @@ test(
 	"Real-kernel E2E: live x86_64 guest round-trips L3 IPv4 UDP through NetTunnel (100.64.0.2)",
 	{ skip: !hasRuntime || !fs.existsSync(ARM64_ROOTFS_DIR) || !hasHostGcc },
 	async () => runNetTunnelE2E("x86_64"),
+);
+
+test(
+	"Real-kernel E2E: live arm64 guest round-trips L3 IPv4 UDP through NetTunnel (100.64.0.2)",
+	{ skip: !hasRuntime || !fs.existsSync(ARM64_ROOTFS_DIR) || !hasAarch64Gcc },
+	async () => runNetTunnelE2E("arm64"),
 );
 
 test(
