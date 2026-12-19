@@ -229,7 +229,7 @@ static void relay_tcp_connect(int cfd, uint16_t port) {
 	int tfl = fcntl(tfd, F_GETFL, 0);
 	if (tfl >= 0) fcntl(tfd, F_SETFL, tfl | O_NONBLOCK);
 
-	const size_t BUF_CAP = 32768;
+	const size_t BUF_CAP = 65536;
 	uint8_t *c2t = (uint8_t *)malloc(BUF_CAP);
 	uint8_t *t2c = (uint8_t *)malloc(BUF_CAP);
 	if (!c2t || !t2c) {
@@ -1088,6 +1088,11 @@ static void handle_client(int cfd) {
 			close(cfd);
 			return;
 		}
+#ifdef F_SETPIPE_SZ
+		fcntl(in_pipe[1], F_SETPIPE_SZ, 1024 * 1024);
+		fcntl(out_pipe[0], F_SETPIPE_SZ, 1024 * 1024);
+		fcntl(err_pipe[0], F_SETPIPE_SZ, 1024 * 1024);
+#endif
 	} else {
 		struct winsize ws = {rows, cols, 0, 0};
 		if (openpty(&pty_master, &pty_slave, NULL, NULL, &ws) != 0) {
@@ -1193,6 +1198,10 @@ static void handle_client(int cfd) {
 		close(in_pipe[0]);
 		close(out_pipe[1]);
 		close(err_pipe[1]);
+		int ofl = fcntl(out_pipe[0], F_GETFL, 0);
+		if (ofl >= 0) fcntl(out_pipe[0], F_SETFL, ofl | O_NONBLOCK);
+		int efl = fcntl(err_pipe[0], F_GETFL, 0);
+		if (efl >= 0) fcntl(err_pipe[0], F_SETFL, efl | O_NONBLOCK);
 	} else {
 		close(pty_slave);
 	}
@@ -1259,12 +1268,29 @@ static void handle_client(int cfd) {
 	int cur_cfd = cfd;
 	uint64_t detached_at_ms = 0;
 
+	const size_t FRAME_MAX = 61440;
+	uint8_t *io_frame = (uint8_t *)malloc(4 + FRAME_MAX);
 	uint8_t rxbuf[8192];
 	size_t rxoff = 0;
 	int sock_eof = 0;
 	int status = 0;
 	int child_done = 0;
 	int pg_killed = 0;
+	if (!io_frame) {
+		send_error(cfd, "oom");
+		shutdown(cfd, SHUT_WR);
+		close(cfd);
+		if (use_pipes) {
+			if (fd_in >= 0) close(fd_in);
+			if (fd_out >= 0) close(fd_out);
+			if (fd_err >= 0) close(fd_err);
+		} else if (fd_out >= 0) {
+			close(fd_out);
+		}
+		for (int i = 0; i < argc; i++) free(argv_buf[i]);
+		for (int i = 0; i < envc; i++) free(env_buf[i]);
+		return;
+	}
 
 	while (fd_out >= 0 || fd_err >= 0) {
 		struct pollfd pfds[4];
@@ -1309,32 +1335,58 @@ static void handle_client(int cfd) {
 		}
 
 		if (idx_out >= 0 && (pfds[idx_out].revents & (POLLIN | POLLHUP | POLLERR))) {
-			uint8_t obuf[16384];
-			ssize_t n = read(fd_out, obuf, sizeof(obuf));
-			if (n > 0) {
-				if (dsess) {
-					pthread_mutex_lock(&detach_lock);
-					replay_append(dsess, obuf, (size_t)n);
-					cur_cfd = dsess->cfd;
-					pthread_mutex_unlock(&detach_lock);
+			int max_reads = use_pipes ? 16 : 1;
+			for (int ri = 0; ri < max_reads && fd_out >= 0; ri++) {
+				ssize_t n = read(fd_out, io_frame + 4, FRAME_MAX);
+				if (n > 0) {
+					if (dsess) {
+						pthread_mutex_lock(&detach_lock);
+						replay_append(dsess, io_frame + 4, (size_t)n);
+						cur_cfd = dsess->cfd;
+						pthread_mutex_unlock(&detach_lock);
+					}
+					if (cur_cfd >= 0) {
+						io_frame[0] = TTY_DATA;
+						io_frame[1] = 0;
+						io_frame[2] = (uint8_t)(n & 0xff);
+						io_frame[3] = (uint8_t)((n >> 8) & 0xff);
+						write_all(cur_cfd, io_frame, 4 + (size_t)n);
+					}
+					if ((size_t)n < FRAME_MAX) break;
+				} else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+					break;
+				} else if (n < 0 && errno == EINTR) {
+					continue;
+				} else {
+					close(fd_out);
+					fd_out = -1;
+					if (!use_pipes) fd_in = -1;
+					break;
 				}
-				if (cur_cfd >= 0) {
-					send_frame(cur_cfd, TTY_DATA, obuf, (uint16_t)n);
-				}
-			} else {
-				close(fd_out);
-				fd_out = -1;
-				if (!use_pipes) fd_in = -1;
 			}
 		}
 		if (idx_err >= 0 && (pfds[idx_err].revents & (POLLIN | POLLHUP | POLLERR))) {
-			uint8_t ebuf[16384];
-			ssize_t n = read(fd_err, ebuf, sizeof(ebuf));
-			if (n > 0) {
-				if (cur_cfd >= 0) send_frame(cur_cfd, TTY_STDERR, ebuf, (uint16_t)n);
-			} else {
-				close(fd_err);
-				fd_err = -1;
+			int max_reads = use_pipes ? 16 : 1;
+			for (int ri = 0; ri < max_reads && fd_err >= 0; ri++) {
+				ssize_t n = read(fd_err, io_frame + 4, FRAME_MAX);
+				if (n > 0) {
+					if (cur_cfd >= 0) {
+						io_frame[0] = TTY_STDERR;
+						io_frame[1] = 0;
+						io_frame[2] = (uint8_t)(n & 0xff);
+						io_frame[3] = (uint8_t)((n >> 8) & 0xff);
+						write_all(cur_cfd, io_frame, 4 + (size_t)n);
+					}
+					if ((size_t)n < FRAME_MAX) break;
+				} else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+					break;
+				} else if (n < 0 && errno == EINTR) {
+					continue;
+				} else {
+					close(fd_err);
+					fd_err = -1;
+					break;
+				}
 			}
 		}
 		if (idx_sock >= 0 && (pfds[idx_sock].revents & (POLLIN | POLLHUP | POLLERR))) {
@@ -1478,6 +1530,7 @@ static void handle_client(int cfd) {
 		shutdown(cur_cfd, SHUT_WR);
 		close(cur_cfd);
 	}
+	free(io_frame);
 	for (int i = 0; i < argc; i++) free(argv_buf[i]);
 	for (int i = 0; i < envc; i++) free(env_buf[i]);
 }
@@ -1862,7 +1915,7 @@ static int relay_stdio_vsock(int sfd) {
 	int sfl = fcntl(sfd, F_GETFL, 0);
 	if (sfl >= 0) fcntl(sfd, F_SETFL, sfl | O_NONBLOCK);
 
-	const size_t BUF_CAP = 32768;
+	const size_t BUF_CAP = 65536;
 	uint8_t *in2s = (uint8_t *)malloc(BUF_CAP);
 	uint8_t *s2out = (uint8_t *)malloc(BUF_CAP);
 	if (!in2s || !s2out) {
