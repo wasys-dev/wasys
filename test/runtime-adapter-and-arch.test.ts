@@ -9,9 +9,9 @@ import { MemFs } from "../src/core/fs.ts";
 import { MountManager } from "../src/core/fs.ts";
 import { normalizeDistroArch } from "../src/core/binary.ts";
 import { adaptDiskToBlockDeviceStorage, adaptFsToKernelFS, adaptHostFsToVirtioFS, bootWithRuntime, type KernelRuntimeModule } from "../src/core/runtime-adapter.ts";
-import { fetchDistro, createCodeArenaBridge } from "../src/node.ts";
+import { fetchDistro, createCodeArenaBridge, NetStack } from "../src/node.ts";
 import { fetchDistroFrom } from "../src/node/distro-fetch.ts";
-import { buildKernelOptionsFromCli, parseCliArgs } from "../src/cli.ts";
+import { CLI_HELP, buildKernelOptionsFromCli, parseCliArgs } from "../src/cli.ts";
 
 test("normalizeDistroArch defaults to x86_64 and maps aliases", () => {
 	assert.equal(normalizeDistroArch(), "x86_64");
@@ -257,6 +257,7 @@ test("fetchDistroFrom defaults to x86_64 and selects arm64 when requested", asyn
 });
 
 test("CLI --oci defaults to x86_64 and supports explicit arm64/aarch64", () => {
+	assert.match(CLI_HELP, /--oci <image>/);
 	const defaultCli = parseCliArgs(["--oci", "alpine:latest"]);
 	const defaultKernelOpts = buildKernelOptionsFromCli(defaultCli);
 	assert.deepEqual(defaultKernelOpts.oci, { reference: "alpine:latest", arch: "x86_64" });
@@ -264,6 +265,61 @@ test("CLI --oci defaults to x86_64 and supports explicit arm64/aarch64", () => {
 	const armCli = parseCliArgs(["--oci", "ubuntu:24.04", "--arch", "aarch64"]);
 	const armKernelOpts = buildKernelOptionsFromCli(armCli);
 	assert.deepEqual(armKernelOpts.oci, { reference: "ubuntu:24.04", arch: "arm64" });
+});
+
+test("bootWithRuntime wires NetStack via attach() and answers guest ARP over ethernetNetwork", async () => {
+	const toGuestFrames: Uint8Array[] = [];
+	let guestRx: ((frame: Uint8Array) => void | PromiseLike<void>) | undefined;
+	const runtime: KernelRuntimeModule = {
+		ethernetNetwork() {
+			return {
+				addPort(receive) {
+					guestRx = receive;
+					return {
+						async send(frame) {
+							toGuestFrames.push(new Uint8Array(frame));
+						},
+						close() {},
+					};
+				},
+				close() {},
+			};
+		},
+		ethernetDevice(network) {
+			return { kind: "eth", network };
+		},
+		async bootMachine() {
+			return {
+				memory: new WebAssembly.Memory({ initial: 1 }),
+				bootConsole: new ReadableStream({ start(c) { c.close(); } }),
+				closed: new Promise<void>(() => {}),
+				close() {},
+			};
+		},
+	};
+	const stack = new NetStack({ backend: {} as never });
+	const handle = await bootWithRuntime(
+		runtime,
+		{ net: stack as unknown as NonNullable<Parameters<typeof bootWithRuntime>[1]["net"]> },
+		new MountManager(),
+		createCodeArenaBridge(),
+		() => {},
+		() => {},
+	);
+	// Build an ARP Who-Has 10.0.2.2 (gateway) request from 10.0.2.15
+	const arp = new Uint8Array(42);
+	arp.fill(0xff, 0, 6);
+	arp.set([0x52, 0x54, 0x00, 0x12, 0x34, 0x56], 6);
+	arp.set([0x08, 0x06, 0x00, 0x01, 0x08, 0x00, 0x06, 0x04, 0x00, 0x01], 12);
+	arp.set([0x52, 0x54, 0x00, 0x12, 0x34, 0x56, 10, 0, 2, 15], 22);
+	arp.set([0, 0, 0, 0, 0, 0, 10, 0, 2, 2], 32);
+	await guestRx?.(arp);
+	assert.equal(toGuestFrames.length, 1);
+	assert.equal(toGuestFrames[0]![12], 0x08);
+	assert.equal(toGuestFrames[0]![13], 0x06);
+	assert.equal(toGuestFrames[0]![21], 2); // ARP reply opcode
+	handle.close();
+	stack.close();
 });
 
 test("wasys/unkernel and @wasys-dev/unkernel share @wasys-dev/core registry and default to wasys", async () => {

@@ -765,6 +765,7 @@ export async function bootWithRuntime(
 				onFrame?: (cb: (frame: Uint8Array) => void) => void;
 				sendFrame?: (frame: Uint8Array) => Promise<void> | void;
 				send?: (frame: Uint8Array) => Promise<void> | void;
+				attach?: (target: { receiveFrame(frame: Uint8Array): void }) => void;
 				attachPort?: (port: { send(frame: Uint8Array): Promise<void>; close(): void }, receive: (frame: Uint8Array) => void) => void;
 			};
 			if (
@@ -772,6 +773,7 @@ export async function bootWithRuntime(
 				(typeof netObj.onFrame === "function" ||
 					typeof netObj.sendFrame === "function" ||
 					typeof netObj.send === "function" ||
+					typeof netObj.attach === "function" ||
 					typeof netObj.attachPort === "function")
 			) {
 				ethPort = ethNet.addPort((frame) => {
@@ -780,6 +782,12 @@ export async function bootWithRuntime(
 				});
 				if (typeof netObj.attachPort === "function") {
 					netObj.attachPort(ethPort, (frame) => void ethPort?.send(frame));
+				} else if (typeof netObj.attach === "function") {
+					netObj.attach({
+						receiveFrame(frame: Uint8Array) {
+							void ethPort?.send(frame);
+						},
+					});
 				} else if (typeof netObj.onFrame === "function") {
 					netObj.onFrame((frame) => void ethPort?.send(frame));
 				}
