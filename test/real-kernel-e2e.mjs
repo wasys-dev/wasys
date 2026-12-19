@@ -9,7 +9,17 @@ import path from "node:path";
 import test from "node:test";
 import { gzipSync } from "node:zlib";
 
-import { createKernel, decodeKernelSnapshot, encodeKernelSnapshot, MemFs, NetStack } from "../dist/node.js";
+import {
+	CowDisk,
+	createInProcessWorkerTransport,
+	createKernel,
+	decodeKernelSnapshot,
+	encodeKernelSnapshot,
+	MemFs,
+	MemoryOverlayStore,
+	NetStack,
+	WorkerKernel,
+} from "../dist/node.js";
 import { createKernel as createWasysUnkernel } from "../dist/unkernel-node.js";
 import { createKernel as createUnkernel } from "@wasys-dev/unkernel";
 
@@ -624,5 +634,76 @@ test(
 			await vm.stop().catch(() => {});
 			stack.close();
 		}
+	},
+);
+
+test(
+	"Real-kernel E2E: WorkerKernel + CowDisk over vmlinux.wasm forwards block stats and live snapshot()",
+	{ skip: !hasRuntime || !fs.existsSync(ABI_INITCPIO) },
+	async () => {
+		const runtime = await import(RUNTIME_PATH);
+		const initcpio = new Uint8Array(await fsp.readFile(ABI_INITCPIO));
+		const backing = new Uint8Array(64 * 1024);
+		backing.set(new TextEncoder().encode("COW_E2E_BLK"), 0);
+		const baseDisk = {
+			sectorSize: 512,
+			sizeBytes: backing.byteLength,
+			readOnly: true,
+			async read(offset, length) {
+				return backing.subarray(offset, offset + length);
+			},
+		};
+		const cow = new CowDisk(baseDisk, new MemoryOverlayStore());
+		const transport = createInProcessWorkerTransport((opts) =>
+			createKernel({
+				...opts,
+				runtime,
+				initcpio,
+				disks: [cow],
+			}),
+		);
+		const worker = new WorkerKernel(transport);
+		let output = "";
+		const unsub = worker.onOutput((chunk) => {
+			output += new TextDecoder().decode(chunk);
+		});
+		try {
+			await worker.boot({ cpus: 1, cmdline: "console=hvc0" });
+			const deadline = Date.now() + 15000;
+			while (Date.now() < deadline && !output.includes("NEW_KERNEL_ABI_PASS")) {
+				await new Promise((r) => setTimeout(r, 50));
+			}
+			assert.match(output, /virtio_blk virtio\d+: \[vda\] 128 512-byte logical blocks/);
+			assert.match(output, /NEW_KERNEL_ABI_PASS/);
+			const st = await worker.refreshStats();
+			assert.ok(st.block.reads >= 0);
+			const snap = await worker.snapshot();
+			assert.equal(snap.version, 1);
+			assert.ok(snap.memory.byteLength > 0);
+		} finally {
+			unsub();
+			await worker.stop().catch(() => {});
+		}
+	},
+);
+
+test(
+	"Real-kernel E2E: @wasys-dev/unkernel default 'wasys' backend executes arm64 ELF via wafex on vmlinux.wasm",
+	{ skip: !hasRuntime || !fs.existsSync(ARM64_INITCPIO) },
+	async () => {
+		const runtime = await import(RUNTIME_PATH);
+		const initcpio = new Uint8Array(await fsp.readFile(ARM64_INITCPIO));
+		const { output } = await collectOutput(
+			(onOut) =>
+				createUnkernel({
+					runtime,
+					cpus: 1,
+					initcpio,
+					onOutput: onOut,
+				}),
+			(out) => out.includes("BENCH syscall_getpid") && out.includes("=== PASS 2 ==="),
+		);
+		assert.match(output, /BENCH int_sieve\s+ms=.*chk=0x00000000000245c5/);
+		assert.match(output, /BENCH syscall_getpid\s+ms=.*chk=0x0000000000186a00/);
 	},
 );

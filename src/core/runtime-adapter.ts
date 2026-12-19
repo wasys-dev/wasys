@@ -842,8 +842,18 @@ export async function bootWithRuntime(
 		initcpio,
 	});
 
-	if (opts.restore?.memory && opts.restore.memory.byteLength > 0 && machine.memory.buffer.byteLength >= opts.restore.memory.byteLength) {
-		new Uint8Array(machine.memory.buffer).set(opts.restore.memory);
+	if (opts.restore?.memory && opts.restore.memory.byteLength > 0) {
+		if (machine.memory.buffer.byteLength < opts.restore.memory.byteLength) {
+			const pages = Math.ceil((opts.restore.memory.byteLength - machine.memory.buffer.byteLength) / 65536);
+			try {
+				machine.memory.grow(pages);
+			} catch {
+				// Ignore grow failure if host memory has a fixed maximum below snapshot size.
+			}
+		}
+		if (machine.memory.buffer.byteLength >= opts.restore.memory.byteLength) {
+			new Uint8Array(machine.memory.buffer).set(opts.restore.memory);
+		}
 	}
 
 	let closedByCaller = false;

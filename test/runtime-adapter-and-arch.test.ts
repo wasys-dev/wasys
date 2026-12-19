@@ -543,3 +543,32 @@ test("WorkerKernel forwards refreshStats().block/.net and snapshot() over RPC", 
 	await worker.stop();
 	stack.close();
 });
+
+test("KernelInstance restore grows WebAssembly.Memory when snapshot exceeds initial pages", async () => {
+	const mem1 = new WebAssembly.Memory({ initial: 2 });
+	new Uint8Array(mem1.buffer).set([0x11, 0x22, 0x33, 0x44], 65536 + 16);
+	const mem2 = new WebAssembly.Memory({ initial: 1, maximum: 4 });
+	const makeRuntime = (memory: WebAssembly.Memory): KernelRuntimeModule => ({
+		async bootMachine() {
+			let resolveClosed!: () => void;
+			const closed = new Promise<void>((r) => {
+				resolveClosed = r;
+			});
+			return {
+				memory,
+				bootConsole: new ReadableStream({ start(c) { c.close(); } }),
+				closed,
+				close() {
+					resolveClosed();
+				},
+			};
+		},
+	});
+	const vm1 = await createKernel({ runtime: makeRuntime(mem1), cpus: 1, memory64: false });
+	const snap = await vm1.snapshot!();
+	const vm2 = await createKernel({ runtime: makeRuntime(mem2), restore: snap });
+	assert.equal(mem2.buffer.byteLength, 2 * 65536);
+	assert.deepEqual([...new Uint8Array(mem2.buffer, 65536 + 16, 4)], [0x11, 0x22, 0x33, 0x44]);
+	await vm1.stop();
+	await vm2.stop();
+});

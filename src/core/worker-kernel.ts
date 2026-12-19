@@ -125,11 +125,15 @@ export function createInProcessWorkerTransport(
 	const bootInternal = async (
 		opts: SerializableCreateKernelOptions
 	) => {
+		let postBoot = false;
 		kernel = await factory({
 			...opts,
-			onOutput: (bytes) => emit({ type: "output", bytes }),
+			onOutput: (bytes) => {
+				if (!postBoot) emit({ type: "output", bytes });
+			},
 			onDisplay: (mode) => emit({ type: "displayMode", mode }),
 		});
+		postBoot = true;
 		unsubOutput?.();
 		unsubOutput = kernel.onOutput((bytes) => emit({ type: "output", bytes }));
 		unsubDisplayFrame?.();
