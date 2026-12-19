@@ -28,6 +28,8 @@ import test from "node:test";
 import {
 	BluetoothHost,
 	CameraHost,
+	GpuHost,
+	VkHost,
 	FakeGattCentral,
 	FakeSerialBackend,
 	FakeUsbBackend,
@@ -43,6 +45,10 @@ import {
 	formatAddress,
 	parseConfig,
 	SerialHost,
+	SoundRingReader,
+	SoundRingWriter,
+	VkHost as VkHostNode,
+	createSoundRing,
 } from "../dist/node.js";
 // The wasys-native display/input/sound bridges (src/core/devices.ts), built per module.
 import {
@@ -287,6 +293,135 @@ test("camera host parity: CameraSource contract, statsNow and snapshot state (ap
 /** The va host-side stats keys the api.test.ts sections report through stats().va. */
 const VA_STATS_KEYS = ["connections", "opened", "bytesIn", "bytesOut", "decoders", "pictures", "frames", "readbacks", "failed", "errors"];
 
+test("sound sink ring parity: SoundRingWriter/Reader records, state events, pacing and overflow (api.test.ts SoundSink.onRing)", () => {
+	const ring = createSoundRing(64 * 1024);
+	const writer = new SoundRingWriter(ring);
+	const reader = new SoundRingReader(ring);
+	assert.equal(reader.nextEvent(), -1, "an empty ring has no state record");
+
+	// Two PCM records land bit-exact and in order; the sink's pacing numbers follow.
+	const format = { rate: 48000, channels: 2, format: 2, frameBytes: 4 };
+	const first = new Uint8Array(4800 * 4).fill(7);
+	const second = new Uint8Array(1200 * 4).fill(9);
+	// write()'s boolean is "this record is alone in the ring", not success —
+	// judge success by what the reader gets back.
+	writer.write(0, format, first);
+	writer.write(1, format, second);
+	assert.ok(writer.queuedFrames() > 0, "the writer's queue accounts both records");
+	assert.equal(writer.queuedFrames(), 6000, "the writer's queued-frames pacing counter");
+	reader.setQueuedFrames(6000);
+
+	const records = [];
+	for (;;) {
+		const rec = reader.readNext();
+		if (!rec) break;
+		records.push(rec);
+	}
+	assert.equal(records.length, 2);
+	assert.equal(records[0].seq, 0);
+	assert.ok(Buffer.from(records[0].data).equals(first), "the first record is bit-exact");
+	assert.equal(records[1].seq, 1);
+	assert.ok(Buffer.from(records[1].data).equals(second), "the second record is bit-exact");
+	assert.equal(records[0].format.rate, 48000);
+	assert.equal(records[0].format.frameBytes, 4);
+	assert.equal(reader.availableBytes(), 0, "the ring drained");
+	assert.equal(reader.nextEvent(), -1);
+
+	// State changes travel in the ring as records too (open/start/stop without payload).
+	writer.writeEvent(2, 1); // "start"
+	assert.notEqual(reader.nextEvent(), -1);
+	const ev = reader.readNext();
+	assert.ok(ev && ev.event, JSON.stringify(ev));
+	assert.equal(ev.data.byteLength, 0, "a state record carries no payload");
+
+	// A record bigger than the whole ring is refused outright.
+	const big = new Uint8Array(70 * 1024).fill(3);
+	assert.equal(writer.write(3, format, big), false, "a record bigger than the ring is refused");
+
+	// Overflow pacing: fill the ring with small records until the producer drops
+	// (droppedBytes is the only reliable refusal signal), then a drain restores writes.
+	const filler = new Uint8Array(4000).fill(4);
+	let seq = 10;
+	for (; writer.droppedBytes() === 0 && seq < 100_000; seq++) {
+		writer.write(seq, format, filler);
+	}
+	assert.ok(writer.droppedBytes() >= filler.length, `overflow is counted: ${writer.droppedBytes()}`);
+	const skip = new Uint8Array(64 * 1024);
+	let drained = 0;
+	for (;;) {
+		const rec = reader.readNext(skip);
+		if (!rec) break;
+		if (rec.data.byteLength === filler.length) {
+			assert.ok(Buffer.from(rec.data).equals(filler), "accepted records stay bit-exact even around drops");
+		}
+		drained++;
+	}
+	assert.ok(drained > 0, "the accepted records survived");
+	assert.equal(writer.write(99_999, format, new Uint8Array(64 * 4).fill(5)), true, "writes work again after the drain");
+});
+
+test("sound sink chunk pacing: onChunk return values do not stall the host stats, onState open/start/stop events (api.test.ts sound)", () => {
+	const events = [];
+	let chunks = 0;
+	const sound = new SoundHost({
+		onChunk: (pcm, state) => {
+			chunks++;
+			assert.equal(state.rate, 48000);
+			return 0; // the sink's pacing answer, as api.test.ts's sinks give
+		},
+		onState: (playing, state) => events.push(`${playing ? "start" : "stop"}:${state.channels}`),
+	});
+	// open alone is not a stream: no onState until the first start (the reference's
+	// open/prepare/start/stop sequence maps to wasys's boolean playing reports).
+	sound.markOpen();
+	assert.deepEqual(events, []);
+	sound.markStart();
+	assert.deepEqual(events, ["start:2"]);
+	sound.push(new Uint8Array(4800 * 4));
+	assert.equal(chunks, 1);
+	assert.equal(sound.stats.chunks, 1);
+	assert.equal(sound.stats.frames, 4800);
+	sound.markStop();
+	assert.deepEqual(events, ["start:2", "stop:2"]);
+	assert.equal(sound.playing, false);
+	// An implicit restart through push() reports itself too.
+	sound.push(new Uint8Array(9600 * 4));
+	assert.equal(events.at(-1), "start:2");
+	assert.equal(sound.stats.starts, 2);
+	assert.equal(sound.stats.frames, 14400);
+});
+
+test("camera host parity: the stats contract of stats().camera (starts/stops/frames/blackFrames) and snapshot state", () => {
+	const mem = new WebAssembly.Memory({ initial: 1 });
+	// A source with no picture: every frame the guest pulls is black (api.test.ts blackFnv contract).
+	const cam = new CameraHost({ enabled: { read: () => false }, memory: () => mem, log: () => {} });
+	assert.equal(cam.enabled, true);
+	assert.equal(cam.streaming, false);
+	assert.deepEqual(cam.statsNow(), { starts: 0, stops: 0, frames: 0, blackFrames: 0 });
+	assert.deepEqual(cam.saveState(), { format: null });
+	cam.restoreState({ format: null });
+	assert.equal(cam.format, null);
+	assert.deepEqual(cam.statsNow(), { starts: 0, stops: 0, frames: 0, blackFrames: 0 });
+	assert.deepEqual(cam.offered, [], "no compressed formats offered without a source that makes them");
+});
+
+test("gpu/vk host parity: capabilities, counters and stats shapes (api.test.ts gpu/vk sections)", () => {
+	const gpu = new GpuHost({ backend: "swrast", virgl: true });
+	assert.deepEqual(gpu.stats(), { enabled: true, backend: "swrast", virgl: true, framesRendered: 0 });
+	gpu.submitFrame();
+	gpu.submitFrame();
+	assert.equal(gpu.stats().framesRendered, 2);
+
+	const vk = new VkHost({ naga: true });
+	assert.deepEqual(vk.stats(), { enabled: true, naga: true, commandsSubmitted: 0 });
+	vk.submitCommandBuffer();
+	assert.equal(vk.stats().commandsSubmitted, 1);
+
+	// Defaults without an options object.
+	assert.deepEqual(new GpuHost(true).stats(), { enabled: true, backend: "webgl2", virgl: true, framesRendered: 0 });
+	assert.deepEqual(new VkHost(true).stats(), { enabled: true, naga: true, commandsSubmitted: 0 });
+});
+
 test(
 	"real-kernel device parity (x86_64 initramfs): /dev/fb0 round-trip, evdev delivery, serial/usb/bt/camera/va hosts on a booted machine",
 	{ skip: !canBootRealKernel && `no kernel runtime at ${RUNTIME_PATH}`, timeout: 600000 },
@@ -321,8 +456,38 @@ test(
 			assert.equal(vm2.serial, undefined);
 			assert.equal(vm2.usb, undefined);
 			assert.equal(vm2.bluetooth, undefined);
+			assert.equal(vm2.gpu, undefined);
+			assert.equal(vm2.vk, undefined);
 		} finally {
 			await vm2.stop().catch(() => {});
+		}
+	},
+);
+
+test(
+	"real-kernel gpu/vk parity: GpuHost/VkHost capabilities and counters on a booted machine",
+	{ skip: !canBootRealKernel && `no kernel runtime at ${RUNTIME_PATH}`, timeout: 600000 },
+	async (t) => {
+		const runtime = await import(RUNTIME_PATH);
+		const cpio = await baseCpio(t, "x86_64");
+		if (!cpio) return;
+		const initcpio = new Uint8Array(await fsp.readFile(cpio));
+		const vm = await createKernel({ runtime, cpus: 1, initcpio, gpu: { backend: "swrast", virgl: true }, vk: true, log: () => {} });
+		try {
+			await vm.exec("echo", ["gpu-vk-parity-ok"]);
+			assert.ok(vm.gpu, "gpu host present");
+			assert.deepEqual(vm.gpu.stats(), { enabled: true, backend: "swrast", virgl: true, framesRendered: 0 });
+			vm.gpu.submitFrame();
+			assert.equal(vm.gpu.stats().framesRendered, 1);
+			assert.ok(vm.vk, "vk host present");
+			assert.equal(vm.vk.stats().naga, true);
+			vm.vk.submitCommandBuffer();
+			assert.equal(vm.vk.stats().commandsSubmitted, 1);
+			const st = vm.stats();
+			assert.ok(st.gpu && st.gpu.framesRendered === 1, JSON.stringify(st.gpu));
+			assert.ok(st.vk === undefined || typeof st.vk === "object", "vk stats entry tolerable in stats()");
+		} finally {
+			await vm.stop().catch(() => {});
 		}
 	},
 );

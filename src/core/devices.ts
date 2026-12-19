@@ -306,17 +306,26 @@ export class SoundHost {
 	markStart(): void {
 		this.stats.starts++;
 		this.playing = true;
+		this.emitState();
 	}
 
 	markStop(): void {
 		this.stats.stops++;
 		this.playing = false;
+		this.emitState();
+	}
+
+	private emitState(): void {
+		if (typeof this.opt === "object" && this.opt !== null) {
+			this.opt.onState?.(this.playing, this.state);
+		}
 	}
 
 	push(pcm: Uint8Array): void {
 		if (!this.playing) {
 			this.stats.starts++;
 			this.playing = true;
+			this.emitState();
 		}
 		this.stats.chunks++;
 		// s16le frames: 2 bytes per sample per channel.
