@@ -444,6 +444,10 @@ export class WorkerKernel implements KernelHandle {
 	get commands(): ReadonlyMap<string, HostCommand> {
 		return this.hostCommands;
 	}
+
+	get mounts(): ReadonlyMap<string, { fs: HostFs; readOnly: boolean }> {
+		return this.mountsMap;
+	}
 	private readonly jitCapabilities: ProbedJitCapabilities;
 	private cachedGpuStats: GpuStats = { enabled: true, backend: "swrast", virgl: false, framesRendered: 0 };
 	private cachedVkStats: VkStats = { enabled: true, naga: false, commandsSubmitted: 0 };

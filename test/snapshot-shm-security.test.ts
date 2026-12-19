@@ -523,3 +523,55 @@ test("Wave 9: AbortSignal cancellation on exec/connect (inline & worker), stats(
 	await assert.rejects(cow.write(Number.NaN, new Uint8Array(4)), RangeError);
 	await assert.rejects(cow.write(1.5, new Uint8Array(4)), RangeError);
 });
+
+test("Wave 10: ShmHost export parity, WorkerKernel.mounts getter, and full node/web unkernel export diff", async () => {
+	const INTERNAL_SWITCH_HELPERS = new Set([
+		"UNKERNEL_BACKEND_CAPABILITIES",
+		"applyOnDemandUnkernelAssetOptions",
+		"createKernelWithWasysSwitch",
+		"registerUnkernelBackend",
+	]);
+	const unkernelNode = await import("@wasys-dev/unkernel/node");
+	const unkernelWeb = await import("@wasys-dev/unkernel/web");
+	const wasysNode = await import("../dist/node.js");
+	const wasysWeb = await import("../dist/web.js");
+
+	assert.equal(typeof wasysNode.ShmHost, "function");
+	assert.equal(typeof wasysWeb.ShmHost, "function");
+
+	for (const k of Object.keys(unkernelNode)) {
+		if (INTERNAL_SWITCH_HELPERS.has(k)) continue;
+		assert.ok(k in wasysNode, `missing @wasys-dev/unkernel/node export in wasys/node: ${k}`);
+	}
+	for (const k of Object.keys(unkernelWeb)) {
+		if (INTERNAL_SWITCH_HELPERS.has(k)) continue;
+		assert.ok(k in wasysWeb, `missing @wasys-dev/unkernel/web export in wasys/web: ${k}`);
+	}
+
+	// WorkerKernel.mounts getter reflects mounted paths
+	const { WorkerKernel } = await import("../src/core/worker-kernel.ts");
+	let handler: ((msg: unknown) => void) | undefined;
+	const transport = {
+		postMessage(req: { id: number; op: string }) {
+			if (req.op === "boot") {
+				queueMicrotask(() => handler?.({ type: "reply", id: req.id, ok: true, result: { cmdline: "", memoryMiB: 64, memory64: false } }));
+			} else if (req.op === "deviceStats") {
+				queueMicrotask(() => handler?.({ type: "reply", id: req.id, ok: true, result: {} }));
+			} else if (req.op === "mount" || req.op === "umount") {
+				queueMicrotask(() => handler?.({ type: "reply", id: req.id, ok: true }));
+			}
+		},
+		onMessage(cb: (msg: unknown) => void) {
+			handler = cb;
+			return () => { handler = undefined; };
+		},
+		terminate() {},
+	};
+	const wk = new WorkerKernel(transport as never);
+	await wk.boot();
+	assert.equal(wk.mounts.size, 0);
+	const h = await wk.mount("/mnt/test", new MemFs());
+	assert.equal(wk.mounts.has("/mnt/test"), true);
+	await h.unmount();
+	assert.equal(wk.mounts.has("/mnt/test"), false);
+});

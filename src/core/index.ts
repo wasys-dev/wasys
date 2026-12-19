@@ -1056,6 +1056,8 @@ export type { MemoryStage, UnkernelBootProgress } from "./boot-types.ts";
 export type { DisplayHostOptions, DisplayStats, VsockHostOptions } from "@wasys-dev/unkernel/core/internals";
 export type { FetchInit } from "./worker-protocol.ts";
 export { createTailscaleClient } from "@wasys-dev/unkernel/core/internals";
+export { ShmHost } from "./shm.ts";
+export type { ShmGuestBridge } from "./shm.ts";
 export * from "@wasys-dev/core";
 export {
 	WASYS_BACKEND_CAPABILITIES,
