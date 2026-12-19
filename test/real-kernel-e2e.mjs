@@ -9,7 +9,7 @@ import path from "node:path";
 import test from "node:test";
 import { gzipSync } from "node:zlib";
 
-import { createKernel, MemFs } from "../dist/node.js";
+import { createKernel, decodeKernelSnapshot, encodeKernelSnapshot, MemFs, NetStack } from "../dist/node.js";
 import { createKernel as createWasysUnkernel } from "../dist/unkernel-node.js";
 import { createKernel as createUnkernel } from "@wasys-dev/unkernel";
 
@@ -572,6 +572,57 @@ test(
 			assert.ok(st.block.reads >= 0 && st.block.bytesRead >= 0);
 		} finally {
 			server.close();
+		}
+	},
+);
+
+test(
+	"Real-kernel E2E: live vm.snapshot() + encodeKernelSnapshot/decodeKernelSnapshot + NetStack + vm.stats()",
+	{ skip: !hasRuntime || !fs.existsSync(ABI_INITCPIO) },
+	async () => {
+		const runtime = await import(RUNTIME_PATH);
+		const initcpio = new Uint8Array(await fsp.readFile(ABI_INITCPIO));
+		const stack = new NetStack({ backend: {} });
+		const diskBacking = new Uint8Array(64 * 1024);
+		diskBacking.set(new TextEncoder().encode("SNAP_E2E_BLK"), 0);
+		const blk = {
+			sectorSize: 512,
+			sizeBytes: diskBacking.byteLength,
+			readOnly: true,
+			async read(offset, length) {
+				return diskBacking.subarray(offset, offset + length);
+			},
+		};
+		let output = "";
+		const vm = await createKernel({
+			runtime,
+			cpus: 1,
+			initcpio,
+			cmdline: "console=hvc0",
+			disks: [blk],
+			net: stack,
+			onOutput: (chunk) => {
+				output += new TextDecoder().decode(chunk);
+			},
+		});
+		try {
+			const deadline = Date.now() + 15000;
+			while (Date.now() < deadline && !output.includes("NEW_KERNEL_ABI_PASS")) {
+				await new Promise((r) => setTimeout(r, 50));
+			}
+			assert.match(output, /NEW_KERNEL_ABI_PASS/);
+			const snap = await vm.snapshot();
+			assert.equal(snap.version, 1);
+			assert.ok(snap.memory.byteLength > 0);
+			const roundTripped = decodeKernelSnapshot(encodeKernelSnapshot(snap));
+			assert.equal(roundTripped.version, 1);
+			assert.equal(roundTripped.memory.byteLength, snap.memory.byteLength);
+			const st = vm.stats();
+			assert.ok(st.block.reads >= 0);
+			assert.ok(st.net.txPackets >= 0);
+		} finally {
+			await vm.stop().catch(() => {});
+			stack.close();
 		}
 	},
 );

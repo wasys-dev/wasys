@@ -10,6 +10,7 @@ import { MountManager } from "../src/core/fs.ts";
 import { normalizeDistroArch } from "../src/core/binary.ts";
 import { adaptDiskToBlockDeviceStorage, adaptFsToKernelFS, adaptHostFsToVirtioFS, bootWithRuntime, type KernelRuntimeModule } from "../src/core/runtime-adapter.ts";
 import { fetchDistro, createCodeArenaBridge, createKernel, decodeKernelSnapshot, encodeKernelSnapshot, NetStack, parseImageReference } from "../src/node.ts";
+import { WorkerKernel, createInProcessWorkerTransport } from "../src/core/worker-kernel.ts";
 import { fetchDistroFrom } from "../src/node/distro-fetch.ts";
 import { CLI_HELP, buildKernelOptionsFromCli, parseCliArgs } from "../src/cli.ts";
 
@@ -460,4 +461,85 @@ test("KernelInstance.snapshot() captures memory and round-trips through createKe
 	assert.deepEqual([...new Uint8Array(mem2.buffer, 64, 4)], [0xde, 0xad, 0xbe, 0xef]);
 	await vm1.stop();
 	await vm2.stop();
+});
+
+test("WorkerKernel forwards refreshStats().block/.net and snapshot() over RPC", async () => {
+	let blockStorage: { read(offset: number, buf: Uint8Array): Promise<number> } | undefined;
+	let guestRx: ((frame: Uint8Array) => void | PromiseLike<void>) | undefined;
+	const mem = new WebAssembly.Memory({ initial: 1 });
+	new Uint8Array(mem.buffer).set([0xca, 0xfe, 0xba, 0xbe], 64);
+
+	const runtime: KernelRuntimeModule = {
+		blockDevice(storage) {
+			blockStorage = storage as typeof blockStorage;
+			return { kind: "blk" };
+		},
+		ethernetNetwork() {
+			return {
+				addPort(receive) {
+					guestRx = receive;
+					return { async send() {}, close() {} };
+				},
+				close() {},
+			};
+		},
+		ethernetDevice(network) {
+			return { kind: "eth", network };
+		},
+		async bootMachine() {
+			let resolveClosed!: () => void;
+			const closed = new Promise<void>((r) => {
+				resolveClosed = r;
+			});
+			return {
+				memory: mem,
+				bootConsole: new ReadableStream({ start(c) { c.close(); } }),
+				closed,
+				close() {
+					resolveClosed();
+				},
+			};
+		},
+	};
+
+	const stack = new NetStack({ backend: {} as never });
+	const disk = {
+		sectorSize: 512,
+		sizeBytes: 4096,
+		async read(_o: number, len: number) {
+			return new Uint8Array(len).fill(9);
+		},
+	};
+	const transport = createInProcessWorkerTransport((opts) =>
+		createKernel({
+			...opts,
+			runtime,
+			disks: [disk],
+			net: stack as unknown as NonNullable<Parameters<typeof createKernel>[0]["net"]>,
+		}),
+	);
+	const worker = new WorkerKernel(transport);
+	await worker.boot({ cpus: 1, memory64: false });
+
+	await blockStorage!.read(0, new Uint8Array(512));
+	const arp = new Uint8Array(42);
+	arp.fill(0xff, 0, 6);
+	arp.set([0x52, 0x54, 0x00, 0x12, 0x34, 0x56], 6);
+	arp.set([0x08, 0x06, 0x00, 0x01, 0x08, 0x00, 0x06, 0x04, 0x00, 0x01], 12);
+	arp.set([0x52, 0x54, 0x00, 0x12, 0x34, 0x56, 10, 0, 2, 15], 22);
+	arp.set([0, 0, 0, 0, 0, 0, 10, 0, 2, 2], 32);
+	await guestRx?.(arp);
+
+	const st = await worker.refreshStats();
+	assert.deepEqual(st.block, { reads: 1, writes: 0, bytesRead: 512, bytesWritten: 0 });
+	assert.equal(st.net?.txPackets, 1);
+	assert.equal(st.net?.txBytes, 42);
+	assert.equal(st.net?.rxPackets, 1);
+
+	const snap = await worker.snapshot();
+	assert.equal(snap.version, 1);
+	assert.deepEqual([...snap.memory.subarray(64, 68)], [0xca, 0xfe, 0xba, 0xbe]);
+
+	await worker.stop();
+	stack.close();
 });

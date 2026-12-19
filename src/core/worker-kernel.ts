@@ -6,7 +6,7 @@ import { MemFs, adaptPosixFsToHostFs, isPosixFs } from "./fs.ts";
 import type { Fs as PosixFs } from "./posix-fs.ts";
 import { HostFsBridge, type HostFsRequest, type HostFsResponse } from "./host-fs.ts";
 import { codeArenaStatsToJitStats, probeJitCapabilities, type KernelJitHandle, type ProbedJitCapabilities } from "./jit-host.ts";
-import type { ProfileOptions, ProfileReport } from "@wasys-dev/unkernel/core/internals";
+import type { ProfileOptions, ProfileReport, KernelSnapshot } from "@wasys-dev/unkernel/core/internals";
 import { createSnapshot, restoreSnapshot, type VmSnapshot } from "./snapshot.ts";
 import type { AttachOptions, Pty as TtyPty, TtySessionSnapshot } from "@wasys-dev/unkernel/core/internals";
 import type { VsockStats } from "./vsock.ts";
@@ -74,6 +74,7 @@ export type WorkerRpcRequest =
 	| { id: number; op: "stop"; res?: { code?: number; reason?: string } }
 	| { id: number; op: "stats" }
 	| { id: number; op: "saveSnapshot" }
+	| { id: number; op: "kernelSnapshot" }
 	| { id: number; op: "restoreSnapshot"; snapshot: VmSnapshot }
 	| { id: number; op: "mount"; path: string; readOnly?: boolean; initialFiles?: Record<string, Uint8Array> }
 	| { id: number; op: "umount"; path: string }
@@ -229,6 +230,13 @@ export function createInProcessWorkerTransport(
 							cmdline: kernel?.cmdline ?? "",
 							overlay,
 						});
+						emit({ type: "reply", id: req.id, ok: true, result: snap });
+						break;
+					}
+					case "kernelSnapshot": {
+						if (!kernel) throw new BootError("boot", "Worker kernel not booted");
+						if (!kernel.snapshot) throw new BootError("boot", "Worker kernel does not support snapshot");
+						const snap = await kernel.snapshot();
 						emit({ type: "reply", id: req.id, ok: true, result: snap });
 						break;
 					}
@@ -580,6 +588,10 @@ export class WorkerKernel implements KernelHandle {
 
 	async saveSnapshot(): Promise<VmSnapshot> {
 		return this.call<VmSnapshot>({ op: "saveSnapshot" } as Omit<WorkerRpcRequest, "id">);
+	}
+
+	async snapshot(): Promise<KernelSnapshot> {
+		return this.call<KernelSnapshot>({ op: "kernelSnapshot" } as Omit<WorkerRpcRequest, "id">);
 	}
 
 	async restoreSnapshot(snapshot: VmSnapshot): Promise<void> {
