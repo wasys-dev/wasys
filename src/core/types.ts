@@ -274,6 +274,7 @@ export interface MountSpec {
 export interface ExecOptions {
 	env?: Record<string, string>;
 	cwd?: string;
+	user?: string;
 	input?: string | Uint8Array;
 	encoding?: "utf8" | "buffer";
 	signal?: AbortSignal;
@@ -288,6 +289,7 @@ export interface ExecResult<T extends string | Uint8Array = string> {
 export interface SpawnOptions {
 	env?: Record<string, string>;
 	cwd?: string;
+	user?: string;
 	cols?: number;
 	rows?: number;
 	pty?: boolean;
@@ -439,6 +441,8 @@ export interface CreateKernelOptions {
 	va?: VaOption;
 	/** Sampling profiler options. */
 	profile?: boolean | ProfileOptions;
+	/** Default guest user account for `exec()`/`spawn()` when not overridden. */
+	user?: string;
 	/** Events from a `net.tailscale` node. */
 	onTailscale?: (event: TailscaleEvent) => void;
 	/** Callback when a disk flush fails. */

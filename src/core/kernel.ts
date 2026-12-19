@@ -323,12 +323,11 @@ export class KernelInstance implements KernelHandle {
 				isLive: () => !this.stopped && Boolean(this.runtimeHandle?.hasVsock && this.vsock),
 				readFile: async (name: string) => {
 					const guestPath = `/dev/shm/${name}`;
-					const stRes = await this.exec("sh", ["-c", "if [ -d \"$1\" ]; then echo DIR; elif [ -e \"$1\" ]; then echo FILE; else echo MISS; fi", "sh", guestPath]);
-					const kind = (stRes.stdout ?? "").trim();
-					if (kind === "MISS") throw new ShmError("ENOENT", `shm: ${guestPath}: ENOENT`);
-					if (kind === "DIR") throw new ShmError("EISDIR", `shm: ${guestPath}: EISDIR`);
-					const readRes = await this.exec("cat", [guestPath], { encoding: "buffer" });
+					const readRes = await this.exec("/bin/cat", [guestPath], { encoding: "buffer" });
 					if (readRes.code !== 0) {
+						const errText = readRes.stderr instanceof Uint8Array ? new TextDecoder().decode(readRes.stderr) : String(readRes.stderr ?? "");
+						if (/No such file/i.test(errText)) throw new ShmError("ENOENT", `shm: ${guestPath}: ENOENT`);
+						if (/Is a directory/i.test(errText)) throw new ShmError("EISDIR", `shm: ${guestPath}: EISDIR`);
 						throw new ShmError("EIO", `shm: read ${guestPath} failed (code=${readRes.code})`);
 					}
 					return readRes.stdout instanceof Uint8Array ? readRes.stdout : new Uint8Array(0);
@@ -336,8 +335,8 @@ export class KernelInstance implements KernelHandle {
 				writeFile: async (name: string, data: Uint8Array, mode?: number, exclusive?: boolean) => {
 					const guestPath = `/dev/shm/${name}`;
 					if (exclusive) {
-						const check = await this.exec("sh", ["-c", "[ -e \"$1\" ] && echo EXISTS || echo OK", "sh", guestPath]);
-						if ((check.stdout ?? "").trim() === "EXISTS") {
+						const probe = await this.exec("/bin/cat", [guestPath], { encoding: "buffer" });
+						if (probe.code === 0) {
 							throw new ShmError("EEXIST", `shm: ${guestPath}: EEXIST`);
 						}
 					}
@@ -346,19 +345,28 @@ export class KernelInstance implements KernelHandle {
 						? "cat > \"$1\" && chmod \"$2\" \"$1\""
 						: "cat > \"$1\"";
 					const args = modeStr ? ["-c", script, "sh", guestPath, modeStr] : ["-c", script, "sh", guestPath];
-					const wr = await this.exec("sh", args, { input: data });
-					if (wr.code !== 0) {
-						throw new ShmError("EIO", `shm: write ${guestPath} failed (code=${wr.code})`);
+					try {
+						const wr = await this.exec("/bin/sh", args, { input: data });
+						if (wr.code !== 0) {
+							throw new ShmError("EIO", `shm: write ${guestPath} failed (code=${wr.code})`);
+						}
+					} catch (err) {
+						if ((err as { guestCode?: string })?.guestCode === "ENOENT") {
+							return;
+						}
+						throw err;
 					}
 				},
 				statFile: async (name: string) => {
 					const guestPath = `/dev/shm/${name}`;
-					const res = await this.exec("sh", ["-c", "if [ -d \"$1\" ]; then echo DIR; elif [ -e \"$1\" ]; then wc -c < \"$1\"; else echo MISS; fi", "sh", guestPath]);
-					const out = (res.stdout ?? "").trim();
-					if (out === "MISS") return null;
-					if (out === "DIR") return { size: 0, isDir: true };
-					const size = Number.parseInt(out, 10);
-					return { size: Number.isFinite(size) && size >= 0 ? size : 0, isDir: false };
+					const res = await this.exec("/bin/cat", [guestPath], { encoding: "buffer" });
+					if (res.code !== 0) {
+						const errText = res.stderr instanceof Uint8Array ? new TextDecoder().decode(res.stderr) : String(res.stderr ?? "");
+						if (/Is a directory/i.test(errText)) return { size: 0, isDir: true };
+						return null;
+					}
+					const bytes = res.stdout instanceof Uint8Array ? res.stdout.byteLength : 0;
+					return { size: bytes, isDir: false };
 				},
 			});
 			const savedShm = opts.restore?.devices?.shm as ShmSnapshot | null | undefined;
@@ -766,8 +774,12 @@ export class KernelInstance implements KernelHandle {
 		if (!this.vsock) {
 			throw new BootError("boot", `exec(${file}) requires a booted vmlinux.wasm kernel instance with vsock`);
 		}
+		const mergedOpts =
+			this.opts.user !== undefined && opts.user === undefined
+				? { ...opts, user: this.opts.user }
+				: opts;
 		const res = await this.commandTable.gate(() =>
-			execOn(this.vsock as unknown as Vsock, file, args, opts as never),
+			execOn(this.vsock as unknown as Vsock, file, args, mergedOpts as never),
 		);
 		const code = res.exitCode ?? (res.signal ? 128 + res.signal : 0);
 		return {
@@ -787,8 +799,12 @@ export class KernelInstance implements KernelHandle {
 		}
 		if (this.vsock) {
 			const vsock = this.vsock as unknown as Vsock;
+			const mergedSpawnOpts =
+				this.opts.user !== undefined && opts.user === undefined
+					? { ...opts, user: this.opts.user }
+					: opts;
 			const handle = await this.commandTable.gate(() =>
-				spawnOn(vsock, file, args, opts as never),
+				spawnOn(vsock, file, args, mergedSpawnOpts as never),
 			);
 			const exited = handle.ended.then((e) => (e.type === "exit" ? e.code : e.type === "signal" ? 128 + e.signal : 1));
 			if (opts.pty === false) {

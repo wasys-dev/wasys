@@ -393,6 +393,7 @@ export class WorkerKernel implements KernelHandle {
 	private readonly mountsMap = new Map<string, { fs: HostFs; readOnly: boolean }>();
 	private readonly hostCommands = new Map<string, HostCommand>();
 	private nextId = 1;
+	private stopPromise?: Promise<ExitResult>;
 	private bootedOpts: CreateKernelOptions;
 	private exitedResolve!: (res: ExitResult) => void;
 	private streamController?: ReadableStreamDefaultController<Uint8Array>;
@@ -756,10 +757,14 @@ export class WorkerKernel implements KernelHandle {
 	}
 
 	async stop(res?: { code?: number; reason?: string }): Promise<ExitResult> {
-		const exitRes = await this.call<ExitResult>({ op: "stop", res } as Omit<WorkerRpcRequest, "id">);
-		this.exitedResolve(exitRes);
-		await this.rpcTransport.terminate();
-		return exitRes;
+		if (this.stopPromise) return this.stopPromise;
+		this.stopPromise = (async () => {
+			const exitRes = await this.call<ExitResult>({ op: "stop", res } as Omit<WorkerRpcRequest, "id">);
+			this.exitedResolve(exitRes);
+			await this.rpcTransport.terminate();
+			return exitRes;
+		})();
+		return this.stopPromise;
 	}
 
 	async restart(): Promise<this> {
