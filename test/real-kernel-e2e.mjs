@@ -2373,3 +2373,177 @@ test(
 	{ skip: !hasRuntime || !fs.existsSync(ARM64_ROOTFS_DIR) },
 	async () => runVsockE2E("x86_64", { probeInput: true }),
 );
+
+async function runVsockHostConnectE2E(arch) {
+	const runtime = await import(RUNTIME_PATH);
+	const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), `wasys-vsock-accept-${arch}-`));
+	try {
+		const rootfsDir = path.join(tmpDir, "rootfs");
+		await fsp.cp(ARM64_ROOTFS_DIR, rootfsDir, { recursive: true });
+		const srcPath = path.join(tmpDir, `guest_vsock_srv_${arch}.c`);
+		const elfPath = path.join(rootfsDir, "x86-write-exit.elf");
+		await fsp.writeFile(
+			srcPath,
+			`#include <errno.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#define AF_VSOCK_VAL 40
+#define VMADDR_CID_ANY_VAL 0xffffffffU
+
+struct sockaddr_vm_raw {
+	uint16_t svm_family;
+	uint16_t svm_reserved1;
+	uint32_t svm_port;
+	uint32_t svm_cid;
+	uint8_t svm_zero[4];
+};
+
+int main(void) {
+	int lfd = socket(AF_VSOCK_VAL, SOCK_STREAM, 0);
+	if (lfd < 0) {
+		printf("VSOCK_SRV_SOCK_ERR=%d\\n", errno);
+		fflush(stdout);
+		return 1;
+	}
+	struct sockaddr_vm_raw addr;
+	memset(&addr, 0, sizeof(addr));
+	addr.svm_family = AF_VSOCK_VAL;
+	addr.svm_port = 5050;
+	addr.svm_cid = VMADDR_CID_ANY_VAL;
+	if (bind(lfd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+		printf("VSOCK_SRV_BIND_ERR=%d\\n", errno);
+		fflush(stdout);
+		close(lfd);
+		return 2;
+	}
+	if (listen(lfd, 1) != 0) {
+		printf("VSOCK_SRV_LISTEN_ERR=%d\\n", errno);
+		fflush(stdout);
+		close(lfd);
+		return 3;
+	}
+	printf("VSOCK_LISTEN_READY\\n");
+	fflush(stdout);
+
+	int cfd = accept(lfd, NULL, NULL);
+	if (cfd < 0) {
+		printf("VSOCK_SRV_ACCEPT_ERR=%d\\n", errno);
+		fflush(stdout);
+		close(lfd);
+		return 4;
+	}
+	char buf[64] = {0};
+	ssize_t n = read(cfd, buf, sizeof(buf) - 1);
+	if (n <= 0 || strcmp(buf, "HOST_PING") != 0) {
+		printf("VSOCK_SRV_READ_BAD=%zd:%s\\n", n, buf);
+		fflush(stdout);
+		close(cfd);
+		close(lfd);
+		return 5;
+	}
+	const char *reply = "GUEST_PONG:HOST_PING";
+	write(cfd, reply, strlen(reply));
+	close(cfd);
+	close(lfd);
+	printf("VSOCK_HOST_CONNECT_PASS\\n");
+	fflush(stdout);
+	return 0;
+}
+`,
+		);
+		const cc = arch === "arm64" ? "aarch64-linux-gnu-gcc" : "gcc";
+		const flags = arch === "arm64" ? ["-O2", "-static"] : ["-O2", "-static-pie"];
+		execFileSync(cc, [...flags, srcPath, "-o", elfPath], { stdio: "pipe" });
+		const cpioPath = path.join(tmpDir, "initramfs.cpio");
+		execFileSync("sh", ["-c", `cd "${rootfsDir}" && find . -print0 | cpio --null -o --format=newc --quiet > "${cpioPath}"`]);
+		const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
+
+		let output = "";
+		const vm = await createKernel({
+			runtime,
+			cpus: 1,
+			initcpio,
+			vsock: true,
+			onOutput: (chunk) => {
+				output += new TextDecoder().decode(chunk);
+			},
+		});
+		try {
+			const deadline = Date.now() + 20000;
+			let conn;
+			while (Date.now() < deadline && !output.includes("::vm-test::") && !output.includes("exitcode=")) {
+				try {
+					conn = await vm.vsock.connect(5050);
+					break;
+				} catch {
+					await new Promise((r) => setTimeout(r, 200));
+				}
+			}
+			assert.ok(conn, `expected vm.vsock.connect(5050) to succeed; output=${output}`);
+
+			const replyPromise = new Promise((resolve) => {
+				conn.onData((chunk) => resolve(new TextDecoder().decode(chunk)));
+			});
+			conn.write(new TextEncoder().encode("HOST_PING"));
+			const reply = await replyPromise;
+			assert.equal(reply, "GUEST_PONG:HOST_PING");
+			conn.close();
+
+			const doneDeadline = Date.now() + 10000;
+			while (
+				Date.now() < doneDeadline &&
+				!output.includes("VSOCK_HOST_CONNECT_PASS") &&
+				!output.includes("::vm-test::") &&
+				!output.includes("exitcode=")
+			) {
+				await new Promise((r) => setTimeout(r, 50));
+			}
+			assert.match(output, /VSOCK_HOST_CONNECT_PASS/, `output=${output}`);
+		} finally {
+			await vm.stop().catch(() => {});
+		}
+	} finally {
+		await fsp.rm(tmpDir, { recursive: true, force: true });
+	}
+}
+
+test(
+	"Real-kernel E2E: host vm.vsock.connect() reaches listening x86_64 guest over AF_VSOCK",
+	{ skip: !hasRuntime || !fs.existsSync(ARM64_ROOTFS_DIR) },
+	async () => runVsockHostConnectE2E("x86_64"),
+);
+
+test(
+	"Real-kernel E2E: createKernel({ cpus: 2 }) boots SMP vmlinux.wasm and executes arm64 guest",
+	{ skip: !hasRuntime || !fs.existsSync(ARM64_INITCPIO) },
+	async () => {
+		const runtime = await import(RUNTIME_PATH);
+		const initcpio = new Uint8Array(await fsp.readFile(ARM64_INITCPIO));
+		let output = "";
+		const vm = await createKernel({
+			runtime,
+			cpus: 2,
+			initcpio,
+			onOutput: (chunk) => {
+				output += new TextDecoder().decode(chunk);
+			},
+		});
+		try {
+			const deadline = Date.now() + 20000;
+			while (Date.now() < deadline && !output.includes("BENCH syscall_getpid") && !output.includes("::vm-test::")) {
+				await new Promise((r) => setTimeout(r, 50));
+			}
+			assert.match(output, /Core count: 2/, `output=${output}`);
+			assert.match(output, /Hello from cpu 1!/, `output=${output}`);
+			assert.match(output, /Brought up 1 node, 2 CPUs/, `output=${output}`);
+			assert.match(output, /BENCH int_sieve/, `output=${output}`);
+			assert.equal(vm.stats().cpus, 2);
+		} finally {
+			await vm.stop().catch(() => {});
+		}
+	},
+);
