@@ -1647,9 +1647,9 @@ static int run_init(void) {
 		return 3;
 	}
 
-	// Spawn 1 worker eagerly so WASYS_BASE_READY + accept() happen immediately;
-	// remaining pool slots grow lazily on demand as concurrent clients arrive.
-	{
+	// Spawn 2 workers eagerly so WASYS_BASE_READY + accept() happen quickly without
+	// starving the first concurrent exec; remaining pool slots grow lazily up to WASYS_POOL_SIZE.
+	for (int i = 0; i < 2; i++) {
 		pthread_t th;
 		pthread_attr_t pattr;
 		pthread_attr_init(&pattr);
@@ -1658,9 +1658,9 @@ static int run_init(void) {
 		int prc = pthread_create(&th, &pattr, pool_worker, NULL);
 		pthread_attr_destroy(&pattr);
 		if (prc == 0) {
-			pool_total = 1;
+			pool_total++;
 		} else {
-			fprintf(stderr, "wasys-agent: pool pthread_create(0) failed rc=%d\n", prc);
+			fprintf(stderr, "wasys-agent: pool pthread_create(%d) failed rc=%d\n", i, prc);
 		}
 	}
 
@@ -2260,7 +2260,14 @@ export async function buildBaseInitramfs(opts = {}) {
 	const cc = arch === "arm64" ? "aarch64-linux-gnu-gcc" : "gcc";
 	const rootfsTemplate = opts.rootfsTemplate ?? DEFAULT_ROOTFS_TEMPLATE;
 	const busyboxPath = opts.busyboxPath ?? DEFAULT_BUSYBOX;
-	const outPath = opts.outPath ?? process.env.WASYS_BASE_CPIO_OUT ?? `/tmp/wasys-base-initramfs/wasys-base-${arch}.cpio`;
+	const envOut = process.env.WASYS_BASE_CPIO_OUT;
+	const outPath =
+		opts.outPath ??
+		(envOut
+			? arch === "arm64"
+				? envOut.replace(/(\.cpio(?:\.gz)?)$/, "-arm64$1")
+				: envOut
+			: `/tmp/wasys-base-initramfs/wasys-base-${arch}.cpio`);
 
 	if (!fs.existsSync(rootfsTemplate)) {
 		throw new Error(`rootfs template not found: ${rootfsTemplate}`);
