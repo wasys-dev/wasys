@@ -1490,6 +1490,7 @@ static int pool_head = 0;
 static int pool_tail = 0;
 static int pool_count = 0;
 static int pool_busy = 0;
+static int pool_total = 0;
 static pthread_mutex_t pool_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t pool_cond = PTHREAD_COND_INITIALIZER;
 
@@ -1646,7 +1647,9 @@ static int run_init(void) {
 		return 3;
 	}
 
-	for (int i = 0; i < WASYS_POOL_SIZE; i++) {
+	// Spawn 1 worker eagerly so WASYS_BASE_READY + accept() happen immediately;
+	// remaining pool slots grow lazily on demand as concurrent clients arrive.
+	{
 		pthread_t th;
 		pthread_attr_t pattr;
 		pthread_attr_init(&pattr);
@@ -1654,8 +1657,10 @@ static int run_init(void) {
 		pthread_attr_setstacksize(&pattr, 256 * 1024);
 		int prc = pthread_create(&th, &pattr, pool_worker, NULL);
 		pthread_attr_destroy(&pattr);
-		if (prc != 0) {
-			fprintf(stderr, "wasys-agent: pool pthread_create(%d) failed rc=%d\n", i, prc);
+		if (prc == 0) {
+			pool_total = 1;
+		} else {
+			fprintf(stderr, "wasys-agent: pool pthread_create(0) failed rc=%d\n", prc);
 		}
 	}
 
@@ -1669,15 +1674,38 @@ static int run_init(void) {
 			break;
 		}
 		int dispatched = 0;
+		int spawn_pool = 0;
 		pthread_mutex_lock(&pool_lock);
-		if (pool_busy + pool_count < WASYS_POOL_SIZE && pool_count < WASYS_POOL_QUEUE_CAP) {
+		if (pool_busy + pool_count < pool_total && pool_count < WASYS_POOL_QUEUE_CAP) {
 			pool_q[pool_tail] = cfd;
 			pool_tail = (pool_tail + 1) % WASYS_POOL_QUEUE_CAP;
 			pool_count++;
 			pthread_cond_signal(&pool_cond);
 			dispatched = 1;
+		} else if (pool_total < WASYS_POOL_SIZE && pool_count < WASYS_POOL_QUEUE_CAP) {
+			pool_q[pool_tail] = cfd;
+			pool_tail = (pool_tail + 1) % WASYS_POOL_QUEUE_CAP;
+			pool_count++;
+			pool_total++;
+			spawn_pool = 1;
+			dispatched = 1;
 		}
 		pthread_mutex_unlock(&pool_lock);
+		if (spawn_pool) {
+			pthread_t th;
+			pthread_attr_t pattr;
+			pthread_attr_init(&pattr);
+			pthread_attr_setdetachstate(&pattr, PTHREAD_CREATE_DETACHED);
+			pthread_attr_setstacksize(&pattr, 256 * 1024);
+			int prc = pthread_create(&th, &pattr, pool_worker, NULL);
+			pthread_attr_destroy(&pattr);
+			if (prc != 0) {
+				pthread_mutex_lock(&pool_lock);
+				pool_total--;
+				pthread_mutex_unlock(&pool_lock);
+				fprintf(stderr, "wasys-agent: lazy pool pthread_create failed rc=%d\n", prc);
+			}
+		}
 		if (!dispatched) {
 			pthread_t th;
 			pthread_attr_t pattr;
@@ -2345,11 +2373,11 @@ export async function buildBaseInitramfs(opts = {}) {
 		}
 	}
 
-	execFileSync(
-		"sh",
-		["-c", `cd "${rootfsDir}" && find . -print0 | cpio --null -o --format=newc --quiet > "${outPath}"`],
-		{ stdio: "pipe" },
-	);
+	const compress = opts.compress ?? process.env.WASYS_BASE_CPIO_COMPRESS !== "0";
+	const packCmd = compress
+		? `cd "${rootfsDir}" && find . -print0 | cpio --null -o --format=newc --quiet | gzip -1 > "${outPath}"`
+		: `cd "${rootfsDir}" && find . -print0 | cpio --null -o --format=newc --quiet > "${outPath}"`;
+	execFileSync("sh", ["-c", packCmd], { stdio: "pipe" });
 	return outPath;
 }
 
