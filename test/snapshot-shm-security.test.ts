@@ -712,12 +712,78 @@ test("Wave 24b: HostFs openRead/readRange fast path eliminates O(N^2) virtio-fs 
 		router.register("slot0", hfs, true);
 		const rs = await router.readRange("/slot0/data.bin", 256, 32);
 		assert.deepEqual(rs, payload.subarray(256, 288));
+		assert.equal(rs.byteOffset, 0);
+		assert.equal(rs.buffer.byteLength, rs.byteLength);
 		const rh = await router.openRead("/slot0/data.bin");
 		try {
-			assert.deepEqual(await rh.read(512, 32), payload.subarray(512, 544));
+			const r2 = await rh.read(512, 32);
+			assert.deepEqual(r2, payload.subarray(512, 544));
+			assert.equal(r2.byteOffset, 0);
+			assert.equal(r2.buffer.byteLength, r2.byteLength);
 		} finally {
 			await rh.close();
 		}
+
+		// Turn 33 (a): dedicated non-pooled ArrayBuffer on short read
+		const tail = await hfs.readRange!("/data.bin", payload.length - 8, 64);
+		assert.equal(tail.byteLength, 8);
+		assert.equal(tail.byteOffset, 0);
+		assert.equal(tail.buffer.byteLength, 8);
+
+		// Turn 33 (b): write-only (chmod 0200) file succeeds at open() and only fails on read()
+		const woPath = path.join(dir, "writeonly.bin");
+		await fsp.writeFile(woPath, "wo");
+		await fsp.chmod(woPath, 0o200);
+		const woNode = await vfs.lookup(vfs.root, "writeonly.bin");
+		assert.ok(woNode);
+		const woHandle = await vfs.open!(woNode);
+		if (typeof process.getuid === "function" && process.getuid() !== 0) {
+			await assert.rejects(() => vfs.read!(woNode, woHandle, 0n, 2), /EACCES|EPERM/);
+		}
+		await vfs.release!(woNode, woHandle);
+
+		// Turn 33 (c): bounded LRU eviction (>64 open handles without release) transparently re-opens
+		const lruDir = path.join(dir, "lru");
+		await fsp.mkdir(lruDir);
+		const handles: Array<{ rh: Awaited<ReturnType<NonNullable<typeof hfs.openRead>>>; expected: number }> = [];
+		const lruFs = nodeFs(lruDir, { readOnly: true, maxOpenReadHandles: 64 });
+		for (let i = 0; i < 70; i++) {
+			await fsp.writeFile(path.join(lruDir, `f${i}.bin`), new Uint8Array([i]));
+		}
+		for (let i = 0; i < 70; i++) {
+			const h = await lruFs.openRead!(`/f${i}.bin`);
+			handles.push({ rh: h, expected: i });
+			const b = await h.read(0, 1);
+			assert.equal(b[0], i);
+			assert.equal(b.byteOffset, 0);
+			assert.equal(b.buffer.byteLength, 1);
+		}
+		// Evicted handle #0 must transparently re-open and return the right byte
+		const reopened = await handles[0]!.rh.read(0, 1);
+		assert.equal(reopened[0], 0);
+		for (const item of handles) await item.rh.close();
+
+		// Turn 33 (d): closeAllHandles() tears down unreleased handles
+		let leakedCloseCalls = 0;
+		const leakFs = {
+			...hfs,
+			async openRead(p: string) {
+				const inner = await hfs.openRead!(p);
+				return {
+					read: (off: number, len: number) => inner.read(off, len),
+					close: async () => {
+						leakedCloseCalls++;
+						await inner.close();
+					},
+				};
+			},
+		};
+		const leakVfs = adaptHostFsToVirtioFS(leakFs, true);
+		const ln = await leakVfs.lookup(leakVfs.root, "data.bin");
+		assert.ok(ln);
+		await leakVfs.open!(ln);
+		await leakVfs.closeAllHandles!();
+		assert.equal(leakedCloseCalls, 1);
 	} finally {
 		await fsp.rm(dir, { recursive: true, force: true });
 		await fsp.rm(outside, { recursive: true, force: true });

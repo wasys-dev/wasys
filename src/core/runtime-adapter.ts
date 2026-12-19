@@ -41,6 +41,7 @@ export interface KernelFSContract {
 	flush?(): Promise<void>;
 	fsync?(): Promise<void>;
 	release?(node?: string, handle?: KernelFSAdapterHandle): Promise<void>;
+	closeAllHandles?(): Promise<void>;
 	opendir?(node: string): Promise<KernelFSAdapterHandle>;
 	readdir?(node: string): Promise<KernelFSDirectoryEntry[]>;
 	releasedir?(): Promise<void>;
@@ -194,6 +195,7 @@ function joinChildPath(parent: string, name: string): string {
  * `virtio-fs` `FS<string, handle>` contract.
  */
 export function adaptHostFsToKernelFS(hostFs: HostFs, readOnly = false): KernelFSContract {
+	const liveReadHandles = new Set<HostFsReadHandle>();
 	const getattr = async (node: string): Promise<KernelFSAttributes> => {
 		try {
 			const st = await hostFs.stat(node);
@@ -234,6 +236,7 @@ export function adaptHostFsToKernelFS(hostFs: HostFs, readOnly = false): KernelF
 			const st = await hostFs.stat(node);
 			if (st.type === "file" && hostFs.openRead) {
 				const readHandle = await hostFs.openRead(node);
+				liveReadHandles.add(readHandle);
 				return { path: node, readHandle };
 			}
 			return { path: node };
@@ -255,8 +258,15 @@ export function adaptHostFsToKernelFS(hostFs: HostFs, readOnly = false): KernelF
 		},
 		async release(_node?: string, handle?: KernelFSAdapterHandle): Promise<void> {
 			if (handle?.readHandle) {
+				liveReadHandles.delete(handle.readHandle);
 				await handle.readHandle.close();
 			}
+		},
+		async closeAllHandles(): Promise<void> {
+			if (liveReadHandles.size === 0) return;
+			const pending = [...liveReadHandles];
+			liveReadHandles.clear();
+			await Promise.allSettled(pending.map((h) => Promise.resolve(h.close())));
 		},
 		async opendir(node: string): Promise<KernelFSAdapterHandle> {
 			await hostFs.stat(node);
@@ -387,6 +397,7 @@ export interface VirtioFSContract {
 	flush?(): Promise<void>;
 	fsync?(): Promise<void>;
 	release?(node?: VirtioFsNode, handle?: KernelFSAdapterHandle): Promise<void>;
+	closeAllHandles?(): Promise<void>;
 	opendir?(node: VirtioFsNode): Promise<KernelFSAdapterHandle>;
 	readdir?(node: VirtioFsNode): Promise<Array<{ name: string; node: VirtioFsNode; type?: "file" | "directory" | "symlink" }>>;
 	releasedir?(): Promise<void>;
@@ -458,6 +469,11 @@ export function adaptHostFsToVirtioFS(
 		async release(node?: VirtioFsNode, handle?: KernelFSAdapterHandle) {
 			if (strFs.release) {
 				await strFs.release(node?.path, handle);
+			}
+		},
+		async closeAllHandles() {
+			if (strFs.closeAllHandles) {
+				await strFs.closeAllHandles();
 			}
 		},
 		async opendir(node) {
@@ -838,11 +854,13 @@ export async function bootWithRuntime(
 		plugins.push(runtime.entropyDevice());
 	}
 	const wasysMounts: string[] = [];
+	const adaptedMounts: VirtioFSContract[] = [];
 	const dynRouter = new DynamicMountRouterFs();
 	if (runtime.fileSystemDevice) {
 		for (const [mountPath, entry] of mountMgr.mounts) {
 			const tag = mountPath === "/" ? "root" : mountPath.replace(/^\/+|\/+$/g, "").replace(/[^a-zA-Z0-9._-]+/g, "_") || "fs";
 			const adapted = adaptHostFsToVirtioFS(entry.fs, entry.readOnly, runtime.FSError);
+			adaptedMounts.push(adapted);
 			plugins.push(runtime.fileSystemDevice(adapted as unknown as HostFs, { tag, mountPath, readOnly: entry.readOnly }));
 			if (mountPath !== "/") {
 				wasysMounts.push(`${tag}:${mountPath}:${entry.readOnly ? "ro" : "rw"}`);
@@ -850,6 +868,7 @@ export async function bootWithRuntime(
 		}
 		if (opts.vsock !== false && runtime.vsockDevice) {
 			const dynAdapted = adaptHostFsToVirtioFS(dynRouter, false, runtime.FSError);
+			adaptedMounts.push(dynAdapted);
 			plugins.push(runtime.fileSystemDevice(dynAdapted as unknown as HostFs, { tag: "wasys_dyn", cache: false }));
 		}
 	}
@@ -1226,6 +1245,13 @@ export async function bootWithRuntime(
 				stdinController?.close();
 			} catch {
 				// Already closed
+			}
+			for (const adapted of adaptedMounts) {
+				try {
+					void adapted.closeAllHandles?.();
+				} catch {
+					// ignore
+				}
 			}
 			machine.close();
 		},

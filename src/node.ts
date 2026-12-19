@@ -79,6 +79,8 @@ export function openDisk(filePath: string, opts?: OpenDiskOptions): FileDisk {
 
 export interface NodeHostFsOptions {
 	readOnly?: boolean;
+	/** Maximum simultaneously open host FileHandles for lazy openRead() LRU caching (default 64). */
+	maxOpenReadHandles?: number;
 }
 
 /**
@@ -87,6 +89,8 @@ export interface NodeHostFsOptions {
 export function nodeFs(rootDir: string, opts: NodeHostFsOptions = {}): HostFs {
 	const root = path.resolve(rootDir);
 	const readOnly = opts.readOnly ?? false;
+	const maxOpenReadHandles = Math.max(1, Math.floor(opts.maxOpenReadHandles ?? 64));
+	const openReadLru = new Map<object, { fh?: fsp.FileHandle; closeRaw(): Promise<void> }>();
 	const ensureWritable = () => {
 		if (readOnly) {
 			throw Object.assign(new Error(`EROFS: read-only host mount ${rootDir}`), { code: "EROFS" });
@@ -180,30 +184,82 @@ export function nodeFs(rootDir: string, opts: NodeHostFsOptions = {}): HostFs {
 			const full = await resolveRealWithinRoot(resolveSafe(p), true);
 			const fh = await fsp.open(full, "r");
 			try {
-				const buf = Buffer.allocUnsafe(len);
+				const buf = new Uint8Array(len);
 				const { bytesRead } = await fh.read(buf, 0, len, off);
-				return new Uint8Array(buf.buffer, buf.byteOffset, bytesRead);
+				return bytesRead === len ? buf : buf.slice(0, bytesRead);
 			} finally {
 				await fh.close();
 			}
 		},
 		async openRead(p: string) {
-			const full = await resolveRealWithinRoot(resolveSafe(p), true);
-			const fh = await fsp.open(full, "r");
+			// Validate containment upfront (C1) without calling fsp.open() eagerly so
+			// write-only (chmod 0200 / O_WRONLY) files succeed at open() time.
+			await resolveRealWithinRoot(resolveSafe(p), true);
 			let closed = false;
+			let pendingOpen: Promise<fsp.FileHandle> | undefined;
+			const entry: { fh?: fsp.FileHandle; closeRaw(): Promise<void> } = {
+				fh: undefined,
+				async closeRaw() {
+					const fh = entry.fh;
+					entry.fh = undefined;
+					if (fh) {
+						await fh.close().catch(() => {});
+					}
+				},
+			};
+			const evictIfNeeded = async () => {
+				while (openReadLru.size >= maxOpenReadHandles) {
+					const oldestKey = openReadLru.keys().next().value;
+					if (oldestKey === undefined) break;
+					const oldest = openReadLru.get(oldestKey);
+					openReadLru.delete(oldestKey);
+					if (oldest) {
+						await oldest.closeRaw();
+					}
+				}
+			};
+			const ensureOpen = async (): Promise<fsp.FileHandle> => {
+				if (closed) {
+					throw Object.assign(new Error(`EBADF: read handle closed for ${p}`), { code: "EBADF" });
+				}
+				if (entry.fh) {
+					openReadLru.delete(entry);
+					openReadLru.set(entry, entry);
+					return entry.fh;
+				}
+				if (!pendingOpen) {
+					pendingOpen = (async () => {
+						const full = await resolveRealWithinRoot(resolveSafe(p), true);
+						await evictIfNeeded();
+						const fh = await fsp.open(full, "r");
+						if (closed) {
+							await fh.close().catch(() => {});
+							throw Object.assign(new Error(`EBADF: read handle closed for ${p}`), { code: "EBADF" });
+						}
+						entry.fh = fh;
+						openReadLru.set(entry, entry);
+						return fh;
+					})().finally(() => {
+						pendingOpen = undefined;
+					});
+				}
+				return pendingOpen;
+			};
 			return {
 				async read(offset: number, length: number): Promise<Uint8Array> {
 					const off = Math.max(0, Math.floor(offset));
 					const len = Math.max(0, Math.floor(length));
 					if (len === 0) return new Uint8Array(0);
-					const buf = Buffer.allocUnsafe(len);
+					const fh = await ensureOpen();
+					const buf = new Uint8Array(len);
 					const { bytesRead } = await fh.read(buf, 0, len, off);
-					return new Uint8Array(buf.buffer, buf.byteOffset, bytesRead);
+					return bytesRead === len ? buf : buf.slice(0, bytesRead);
 				},
 				async close(): Promise<void> {
 					if (closed) return;
 					closed = true;
-					await fh.close();
+					openReadLru.delete(entry);
+					await entry.closeRaw();
 				},
 			};
 		},
