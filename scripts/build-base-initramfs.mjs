@@ -1157,6 +1157,21 @@ static void handle_client(int cfd) {
 		snprintf(term_env, sizeof(term_env), "TERM=%s", term);
 		child_env[cenvc++] = term_env;
 	}
+	char block_cache_env[512];
+	int has_block_cache_override = 0;
+	for (int i = 0; i < envc; i++) {
+		if (strncmp(env_buf[i], "WAFEX_PERSISTENT_BLOCK_CACHE_DIR=", 33) == 0) {
+			has_block_cache_override = 1;
+			break;
+		}
+	}
+	if (!has_block_cache_override && cenvc < 79) {
+		const char *bcache_dir = getenv("WAFEX_PERSISTENT_BLOCK_CACHE_DIR");
+		if (bcache_dir && bcache_dir[0]) {
+			snprintf(block_cache_env, sizeof(block_cache_env), "WAFEX_PERSISTENT_BLOCK_CACHE_DIR=%s", bcache_dir);
+			child_env[cenvc++] = block_cache_env;
+		}
+	}
 	for (int i = 0; i < envc && cenvc < 79; i++) {
 		child_env[cenvc++] = env_buf[i];
 	}
@@ -1700,23 +1715,8 @@ static int run_init(void) {
 		return 3;
 	}
 
-	// Spawn 2 workers eagerly so WASYS_BASE_READY + accept() happen quickly without
-	// starving the first concurrent exec; remaining pool slots grow lazily up to WASYS_POOL_SIZE.
-	for (int i = 0; i < 2; i++) {
-		pthread_t th;
-		pthread_attr_t pattr;
-		pthread_attr_init(&pattr);
-		pthread_attr_setdetachstate(&pattr, PTHREAD_CREATE_DETACHED);
-		pthread_attr_setstacksize(&pattr, 256 * 1024);
-		int prc = pthread_create(&th, &pattr, pool_worker, NULL);
-		pthread_attr_destroy(&pattr);
-		if (prc == 0) {
-			pool_total++;
-		} else {
-			fprintf(stderr, "wasys-agent: pool pthread_create(%d) failed rc=%d\n", i, prc);
-		}
-	}
-
+	// Emit WASYS_BASE_READY immediately (~4.6 ms after /init entry); pool workers
+	// spawn lazily on first accept() so cold boot never stalls on eager pthread_create.
 	printf("WASYS_BASE_READY\n");
 	fflush(stdout);
 
@@ -1753,10 +1753,24 @@ static int run_init(void) {
 			int prc = pthread_create(&th, &pattr, pool_worker, NULL);
 			pthread_attr_destroy(&pattr);
 			if (prc != 0) {
+				int need_fallback = 0;
 				pthread_mutex_lock(&pool_lock);
 				pool_total--;
+				if (pool_total > 0) {
+					pthread_cond_signal(&pool_cond);
+				} else {
+					need_fallback = 1;
+					// Remove the queued cfd if no pool worker exists yet.
+					if (pool_count > 0) {
+						pool_tail = (pool_tail + WASYS_POOL_QUEUE_CAP - 1) % WASYS_POOL_QUEUE_CAP;
+						pool_count--;
+					}
+				}
 				pthread_mutex_unlock(&pool_lock);
 				fprintf(stderr, "wasys-agent: lazy pool pthread_create failed rc=%d\n", prc);
+				if (need_fallback) {
+					handle_client(cfd);
+				}
 			}
 		}
 		if (!dispatched) {
