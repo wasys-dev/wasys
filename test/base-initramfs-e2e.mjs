@@ -165,6 +165,9 @@ test(
 			assert.equal(dynRes.code, 0, `dynRes=${JSON.stringify(dynRes)}`);
 			assert.equal(dynRes.stdout, "sum:42\n");
 			await vm.removeCommand("dynadd");
+			assert.equal(await vm.sync(), true);
+			const st = vm.stats();
+			assert.ok(st.uptimeMs > 0 && st.vsock && st.vsock.totalConnections > 0 && st.vsock.bytesTx > 0);
 		} finally {
 			httpd?.kill();
 			await vm.stop().catch(() => {});
@@ -296,8 +299,49 @@ test(
 			assert.equal(dynRes.code, 0, `dynRes=${JSON.stringify(dynRes)}`);
 			assert.equal(dynRes.stdout, "arm64-sum:42\n");
 			await vm.removeCommand("dynarm");
+			assert.equal(await vm.sync(), true);
 		} finally {
 			httpd?.kill();
+			await vm.stop().catch(() => {});
+		}
+	},
+);
+
+test(
+	"Base initramfs E2E (@wasys-dev/unkernel compat): default wasys backend runs exec, FsTree, and host commands on vmlinux.wasm",
+	{ skip: !canRun },
+	async () => {
+		const runtime = await import(RUNTIME_PATH);
+		const { createKernel: unkernelCreateKernel } = await import("@wasys-dev/unkernel");
+		const cpioPath = await buildBaseInitramfs({ arch: "arm64" });
+		const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
+
+		const vm = await unkernelCreateKernel({
+			runtime,
+			cpus: 1,
+			initcpio,
+			mounts: {
+				"/mnt/host": {
+					"compat.txt": "unkernel-compat-ok\n",
+				},
+			},
+			commands: {
+				hostcompat: (ctx) => `compat:${ctx.args.join("+")}\n`,
+			},
+		});
+		try {
+			const echoRes = await vm.exec("/bin/echo", ["via-unkernel-pkg"]);
+			assert.equal(echoRes.code, 0);
+			assert.equal(echoRes.stdout.trim(), "via-unkernel-pkg");
+
+			const catRes = await vm.exec("/bin/cat", ["/mnt/host/compat.txt"]);
+			assert.equal(catRes.code, 0);
+			assert.equal(catRes.stdout.trim(), "unkernel-compat-ok");
+
+			const cmdRes = await vm.exec("hostcompat", ["arm64", "wasm64"]);
+			assert.equal(cmdRes.code, 0);
+			assert.equal(cmdRes.stdout, "compat:arm64+wasm64\n");
+		} finally {
 			await vm.stop().catch(() => {});
 		}
 	},
