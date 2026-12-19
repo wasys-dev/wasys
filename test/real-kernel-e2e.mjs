@@ -506,14 +506,18 @@ test(
 			});
 
 		try {
-			const resX64 = await runDistroCli([]);
+			const resX64 = await runDistroCli(["--mount", `${cacheDir}:/mnt/host:ro`]);
 			assert.equal(requestedFiles[0], "alpine-x86_64.erofs");
+			assert.match(resX64.stdout, /virtiofs virtio\d+: discovered new tag: mnt_host/, `stderr=${resX64.stderr}`);
 			assert.match(resX64.stdout, /virtio_blk virtio\d+: \[vda\] 128 512-byte logical blocks/, `stderr=${resX64.stderr}`);
 			assert.match(resX64.stdout, /NEW_KERNEL_ABI_PASS/);
 
-			const resArm = await runDistroCli(["--arch", "arm64"]);
+			const dataImg = path.join(cacheDir, "data.img");
+			await fsp.writeFile(dataImg, new Uint8Array(32 * 1024));
+			const resArm = await runDistroCli(["--arch", "arm64", "--data", dataImg]);
 			assert.equal(requestedFiles[1], "alpine-arm64.erofs");
 			assert.match(resArm.stdout, /virtio_blk virtio\d+: \[vda\] 128 512-byte logical blocks/, `stderr=${resArm.stderr}`);
+			assert.match(resArm.stdout, /virtio_blk virtio\d+: \[vdb\] 64 512-byte logical blocks/, `stderr=${resArm.stderr}`);
 			assert.match(resArm.stdout, /NEW_KERNEL_ABI_PASS/);
 		} finally {
 			server.close();
