@@ -134,6 +134,7 @@ export class KernelInstance implements KernelHandle {
 	private stderrBytes = 0;
 	private readonly blockStats = { reads: 0, writes: 0, bytesRead: 0, bytesWritten: 0 };
 	private readonly netStats = { rxPackets: 0, txPackets: 0, rxBytes: 0, txBytes: 0 };
+	private readonly detachablePtys = new Set<TtySessionSnapshot>();
 
 	get mounts() {
 		return this.mountMgr.mounts;
@@ -400,10 +401,14 @@ export class KernelInstance implements KernelHandle {
 			input: new Uint8Array(0),
 			disks: [],
 			devices: {},
+			...(this.detachablePtys.size > 0 ? { ttys: [...this.detachablePtys] } : {}),
 		};
 	}
 
 	async attach(session: string | TtySessionSnapshot, opts?: AttachOptions): Promise<TtyPty> {
+		if (this.stopped) {
+			throw new PtyError("ECONNABORTED", "attach() on a stopped kernel");
+		}
 		return attachOn(this.vsock as unknown as Vsock | undefined, session, opts);
 	}
 
@@ -485,6 +490,9 @@ export class KernelInstance implements KernelHandle {
 	async exec(file: string, args?: readonly string[], opts?: ExecOptions & { encoding?: "utf8" }): Promise<ExecResult<string>>;
 	async exec(file: string, args: readonly string[] | undefined, opts: ExecOptions & { encoding: "buffer" }): Promise<ExecResult<Uint8Array>>;
 	async exec(file: string, args: readonly string[] = [], opts: ExecOptions = {}): Promise<ExecResult<string> | ExecResult<Uint8Array>> {
+		if (this.stopped) {
+			throw new PtyError("ECONNABORTED", "exec() on a stopped kernel");
+		}
 		if (!this.vsock) {
 			throw new BootError("boot", `exec(${file}) requires a booted vmlinux.wasm kernel instance with vsock`);
 		}
@@ -501,6 +509,9 @@ export class KernelInstance implements KernelHandle {
 	async spawn(file: string | undefined, args: readonly string[] | undefined, opts: SpawnOptions & { pty: false }): Promise<Subprocess>;
 	async spawn(file?: string, args?: readonly string[], opts?: SpawnOptions): Promise<Pty>;
 	async spawn(file?: string, args: readonly string[] = [], opts: SpawnOptions = {}): Promise<Pty | Subprocess> {
+		if (this.stopped) {
+			throw new PtyError("ECONNABORTED", "spawn() on a stopped kernel");
+		}
 		if (this.vsock) {
 			const vsock = this.vsock as unknown as Vsock;
 			const handle = await this.commandTable.gate(() =>
@@ -561,6 +572,23 @@ export class KernelInstance implements KernelHandle {
 				} as unknown as Subprocess;
 			}
 			const ptyHandle = handle as TtyPty;
+			if (ptyHandle.sessionId) {
+				const snapEntry: TtySessionSnapshot = {
+					id: ptyHandle.sessionId,
+					pid: ptyHandle.pid,
+					pts: ptyHandle.pts,
+					cols: opts.cols ?? 80,
+					rows: opts.rows ?? 24,
+				};
+				this.detachablePtys.add(snapEntry);
+				void ptyHandle.ended.then((ev) => {
+					if (ev.type === "exit" || ev.type === "signal" || ev.type === "closed") {
+						this.detachablePtys.delete(snapEntry);
+					}
+				}).catch(() => {
+					this.detachablePtys.delete(snapEntry);
+				});
+			}
 			return {
 				...ptyHandle,
 				exited,
@@ -647,14 +675,23 @@ export class KernelInstance implements KernelHandle {
 	}
 
 	async mount(path: string, fs: HostFs | PosixFs | FsTree, opts?: MountOptions): Promise<void> {
+		if (this.stopped) {
+			throw new PtyError("ECONNABORTED", "mount() on a stopped kernel");
+		}
 		this.mountMgr.mount(path, normalizeMountFs(fs), opts);
 	}
 
 	async umount(path: string): Promise<void> {
+		if (this.stopped) {
+			throw new PtyError("ECONNABORTED", "umount() on a stopped kernel");
+		}
 		this.mountMgr.umount(path);
 	}
 
 	async connect(port: number, opts: { signal?: AbortSignal } = {}): Promise<ByteDuplex> {
+		if (this.stopped) {
+			throw new PtyError("ECONNABORTED", "connect() on a stopped kernel");
+		}
 		if (!this.vsock) {
 			throw new PtyError("ENODEV", "connect() requires vsock");
 		}

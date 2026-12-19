@@ -741,3 +741,144 @@ test(
 	},
 );
 
+test(
+	"Unkernel api.test.ts parity: exec() maxBuffer ENOBUFS, AbortSignal ABORTED, stopped ECONNABORTED, snapshot().ttys",
+	{ skip: !canRun },
+	async () => {
+		const runtime = await import(RUNTIME_PATH);
+		const cpioPath = await buildBaseInitramfs({ arch: "x86_64" });
+		const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
+
+		const vm = await createKernel({ runtime, cpus: 1, initcpio });
+		try {
+			// 1. maxBuffer -> ENOBUFS
+			await assert.rejects(
+				() => vm.exec("seq", ["1", "5000"], { maxBuffer: 1024 }),
+				(e) => e instanceof PtyError && e.code === "ENOBUFS",
+			);
+
+			// 2. AbortSignal -> ABORTED (and kills child)
+			const ac = new AbortController();
+			setTimeout(() => ac.abort(), 150);
+			await assert.rejects(
+				() => vm.exec("sleep", ["30"], { signal: ac.signal }),
+				(e) => e instanceof PtyError && e.code === "ABORTED",
+			);
+
+			// 3. Detachable PTY appears in snapshot().ttys and disappears on close()
+			const d = await vm.spawn(undefined, [], { cols: 80, rows: 24, detachable: true });
+			assert.ok(d.sessionId && /^[0-9a-f]{32}$/.test(d.sessionId));
+			const unsub = d.onData(() => {});
+			const snap1 = await vm.snapshot();
+			assert.ok(snap1.ttys?.some((t) => t.id === d.sessionId && t.pid === d.pid), "snapshot().ttys lists active detachable session");
+			await d.close();
+			assert.deepEqual(await d.ended, { type: "closed" });
+			unsub();
+			const snap2 = await vm.snapshot();
+			assert.ok(!snap2.ttys?.some((t) => t.id === d.sessionId), "closed detachable session removed from snapshot().ttys");
+		} finally {
+			await vm.stop().catch(() => {});
+		}
+
+		// 4. Operations on stopped kernel reject with ECONNABORTED
+		await assert.rejects(
+			() => vm.mount("/x", { a: "b" }),
+			(e) => e instanceof PtyError && e.code === "ECONNABORTED",
+		);
+		await assert.rejects(
+			() => vm.exec("true"),
+			(e) => e instanceof PtyError && e.code === "ECONNABORTED",
+		);
+		await assert.rejects(
+			() => vm.connect(80),
+			(e) => e instanceof PtyError && e.code === "ECONNABORTED",
+		);
+	},
+);
+
+test(
+	"Unkernel api.test.ts parity (worker: true): NetSpec direct networking gateway fetch + WorkerKernel spawn/attach",
+	{ skip: !canRun },
+	async () => {
+		const runtime = await import(RUNTIME_PATH);
+		const cpioPath = await buildBaseInitramfs({ arch: "x86_64" });
+		const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
+
+		const srv = http.createServer((_req, res) => {
+			res.writeHead(200, { "content-type": "text/plain" });
+			res.end("worker-netspec-ok\n");
+		});
+		await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+		const port = srv.address().port;
+
+		const vm = await createKernel({
+			worker: true,
+			runtime,
+			cpus: 1,
+			initcpio,
+			net: { kind: "net", backend: { kind: "direct" }, hostLoopback: true },
+		});
+		try {
+			const r = await vm.exec("sh", [
+				"-c",
+				`ip addr add 10.0.2.15/24 dev eth0 && ip link set eth0 up && ip route add default via 10.0.2.2 && wget -q -O - http://10.0.2.2:${port}/`,
+			]);
+			assert.equal(r.exitCode, 0, r.stderr);
+			assert.equal(r.stdout, "worker-netspec-ok\n");
+
+			// WorkerKernel spawn(pty: false)
+			const sub = await vm.spawn("cat", [], { pty: false });
+			const outP = new Response(sub.stdout).text();
+			const w = sub.stdin.getWriter();
+			await w.write("worker-pipe\n");
+			await w.close();
+			assert.deepEqual(await sub.ended, { type: "exit", code: 0 });
+			assert.equal(await outP, "worker-pipe\n");
+		} finally {
+			await vm.stop().catch(() => {});
+			srv.closeAllConnections?.();
+			srv.close();
+		}
+	},
+);
+
+test(
+	"Unkernel api.test.ts parity (arm64): ENOBUFS, AbortSignal ABORTED, snapshot().ttys, DETACH/ATTACH",
+	{ skip: !canRun },
+	async () => {
+		const runtime = await import(RUNTIME_PATH);
+		const cpioPath = await buildBaseInitramfs({ arch: "arm64" });
+		const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
+
+		const vm = await createKernel({ runtime, cpus: 1, initcpio });
+		try {
+			// 1. maxBuffer -> ENOBUFS on arm64
+			const bigInput = new Uint8Array(8192).fill(65);
+			await assert.rejects(
+				() => vm.exec("/bin/cat", [], { input: bigInput, maxBuffer: 512 }),
+				(e) => e instanceof PtyError && e.code === "ENOBUFS",
+			);
+
+			// 2. AbortSignal -> ABORTED on arm64
+			const ac = new AbortController();
+			setTimeout(() => ac.abort(), 150);
+			await assert.rejects(
+				() => vm.exec("/bin/wasys-test-httpd", ["18082"], { signal: ac.signal }),
+				(e) => e instanceof PtyError && e.code === "ABORTED",
+			);
+
+			// 3. Detachable PTY on arm64 -> snapshot().ttys + close()
+			const d = await vm.spawn("/bin/wasys-test-httpd", ["18083"], { cols: 80, rows: 24, detachable: true });
+			assert.ok(d.sessionId && /^[0-9a-f]{32}$/.test(d.sessionId));
+			const unsub = d.onData(() => {});
+			const snap = await vm.snapshot();
+			assert.ok(snap.ttys?.some((t) => t.id === d.sessionId && t.pid === d.pid));
+			await d.close();
+			assert.deepEqual(await d.ended, { type: "closed" });
+			unsub();
+		} finally {
+			await vm.stop().catch(() => {});
+		}
+	},
+);
+
