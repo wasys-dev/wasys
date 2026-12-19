@@ -251,6 +251,8 @@ static void relay_tcp_connect(int cfd, uint16_t port) {
 	close(cfd);
 }
 
+static pthread_mutex_t spawn_lock = PTHREAD_MUTEX_INITIALIZER;
+
 static void handle_client(int cfd) {
 	uint8_t hdr[4];
 	if (read_all(cfd, hdr, 4) != 0) {
@@ -395,7 +397,15 @@ static void handle_client(int cfd) {
 	}
 	child_env[cenvc] = NULL;
 
-	int sp_rc = posix_spawnp(&pid, argv_buf[0], &fa, &attr, argv_buf, child_env);
+	int sp_rc = 0;
+	for (int attempt = 0; attempt < 3; attempt++) {
+		pthread_mutex_lock(&spawn_lock);
+		sp_rc = posix_spawnp(&pid, argv_buf[0], &fa, &attr, argv_buf, child_env);
+		pthread_mutex_unlock(&spawn_lock);
+		if (sp_rc == 0 && pid > 0) break;
+		if (sp_rc != EAGAIN && sp_rc != EOPNOTSUPP) break;
+		usleep(5000);
+	}
 	posix_spawn_file_actions_destroy(&fa);
 	posix_spawnattr_destroy(&attr);
 	if (sp_rc != 0 || pid <= 0) {
@@ -626,10 +636,13 @@ static int run_init(void) {
 			break;
 		}
 		pthread_t th;
-		int prc = pthread_create(&th, NULL, client_thread, (void *)(intptr_t)cfd);
-		if (prc == 0) {
-			pthread_detach(th);
-		} else {
+		pthread_attr_t pattr;
+		pthread_attr_init(&pattr);
+		pthread_attr_setdetachstate(&pattr, PTHREAD_CREATE_DETACHED);
+		pthread_attr_setstacksize(&pattr, 256 * 1024);
+		int prc = pthread_create(&th, &pattr, client_thread, (void *)(intptr_t)cfd);
+		pthread_attr_destroy(&pattr);
+		if (prc != 0) {
 			fprintf(stderr, "wasys-agent: pthread_create failed rc=%d\n", prc);
 			close(cfd);
 		}
@@ -855,6 +868,74 @@ int main(int argc, char **argv) {
 }
 `;
 
+const WASYS_ARM64_PROC_TEST_C = String.raw`#define _GNU_SOURCE
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+static __thread int tls_val = 7;
+
+static void *thread_fn(void *arg) {
+	int add = (int)(intptr_t)arg;
+	tls_val += add;
+	return (void *)(intptr_t)tls_val;
+}
+
+int main(void) {
+	int pfd[2];
+	if (pipe2(pfd, O_CLOEXEC) != 0) return 10;
+	pid_t pid = fork();
+	if (pid < 0) return 11;
+	if (pid == 0) {
+		close(pfd[0]);
+		const char *msg = "ARM64_FORK_OK";
+		write(pfd[1], msg, strlen(msg));
+		close(pfd[1]);
+		_exit(42);
+	}
+	close(pfd[1]);
+	char buf[32] = {0};
+	ssize_t n = read(pfd[0], buf, sizeof(buf) - 1);
+	close(pfd[0]);
+	int st = 0;
+	if (waitpid(pid, &st, 0) != pid) return 12;
+	if (!WIFEXITED(st) || WEXITSTATUS(st) != 42 || n <= 0 || strcmp(buf, "ARM64_FORK_OK") != 0) return 13;
+
+	pid_t epid = fork();
+	if (epid < 0) return 20;
+	if (epid == 0) {
+		execl("/bin/echo", "echo", "ARM64_EXEC_OK", NULL);
+		_exit(127);
+	}
+	if (waitpid(epid, &st, 0) != epid || !WIFEXITED(st) || WEXITSTATUS(st) != 0) return 21;
+
+	pthread_t th;
+	if (pthread_create(&th, NULL, thread_fn, (void *)(intptr_t)35) != 0) return 30;
+	void *ret = NULL;
+	if (pthread_join(th, &ret) != 0 || (int)(intptr_t)ret != 42 || tls_val != 7) return 31;
+
+	int ep = epoll_create1(EPOLL_CLOEXEC);
+	int ev = eventfd(1, EFD_NONBLOCK | EFD_CLOEXEC);
+	if (ep < 0 || ev < 0) return 40;
+	struct epoll_event e = { .events = EPOLLIN, .data.fd = ev };
+	if (epoll_ctl(ep, EPOLL_CTL_ADD, ev, &e) != 0) return 41;
+	struct epoll_event out[2];
+	if (epoll_wait(ep, out, 2, 1000) != 1 || out[0].data.fd != ev) return 42;
+	close(ev);
+	close(ep);
+
+	printf("ARM64_PROC_ALL_OK\n");
+	return 0;
+}
+`;
+
 export async function buildBaseInitramfs(opts = {}) {
 	const arch = opts.arch === "arm64" || opts.arch === "aarch64" ? "arm64" : "x86_64";
 	const cc = arch === "arm64" ? "aarch64-linux-gnu-gcc" : "gcc";
@@ -903,6 +984,10 @@ export async function buildBaseInitramfs(opts = {}) {
 			} catch {}
 			await fsp.symlink("wasys-tools", linkPath);
 		}
+		const procTestSrc = path.join(workDir, "wasys-arm64-proc-test.c");
+		const procTestBin = path.join(binDir, "wasys-arm64-proc-test");
+		await fsp.writeFile(procTestSrc, WASYS_ARM64_PROC_TEST_C, "utf8");
+		execFileSync(cc, ["-O2", "-static-pie", "-pthread", procTestSrc, "-o", procTestBin], { stdio: "pipe" });
 	}
 
 	const httpdSrc = path.join(workDir, "wasys-test-httpd.c");

@@ -345,18 +345,22 @@ export class KernelInstance implements KernelHandle {
 	}
 
 	async sync(opts?: { timeout?: number }): Promise<boolean> {
-		if (this.stopped) return false;
+		if (this.stopped) return true;
 		if (this.vsock && this.runtimeHandle) {
 			const execOpts = opts?.timeout != null ? { signal: AbortSignal.timeout(opts.timeout) } : undefined;
-			return this.commandTable.gate(async () => {
-				const res = await this.exec("kwbox", ["sync"], execOpts);
-				if (res.code === 0) return true;
-				if (res.code === 127) {
-					const fallback = await this.exec("/bin/sync", [], execOpts);
-					return fallback.code === 0;
-				}
-				return false;
-			});
+			try {
+				return await this.commandTable.gate(async () => {
+					const res = await this.exec("kwbox", ["sync"], execOpts);
+					if (res.code === 0) return true;
+					if (res.code === 127) {
+						const fallback = await this.exec("/bin/sync", [], execOpts);
+						return fallback.code === 0;
+					}
+					return false;
+				});
+			} catch {
+				return this.stopped;
+			}
 		}
 		return true;
 	}

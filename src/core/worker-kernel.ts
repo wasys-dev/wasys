@@ -200,7 +200,7 @@ export function createInProcessWorkerTransport(
 						break;
 					}
 					case "sync": {
-						const ok = kernel ? await kernel.sync(req.opts) : false;
+						const ok = kernel ? await kernel.sync(req.opts) : true;
 						emit({ type: "reply", id: req.id, ok: true, result: ok });
 						break;
 					}
