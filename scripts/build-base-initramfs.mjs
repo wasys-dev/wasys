@@ -1963,7 +1963,7 @@ static int relay_stdio_vsock(int sfd) {
 			rc = 1;
 			break;
 		}
-		if (idx_in >= 0 && (pfds[idx_in].revents & (POLLIN | POLLHUP | POLLERR))) {
+		if (idx_in >= 0 && in_open && in2s_off == in2s_len && (pfds[idx_in].revents & (POLLIN | POLLHUP | POLLERR))) {
 			ssize_t n = read(STDIN_FILENO, in2s, BUF_CAP);
 			if (n > 0) {
 				in2s_off = 0;
