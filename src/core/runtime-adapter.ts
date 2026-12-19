@@ -1,4 +1,5 @@
-import { policyBackend, type NetPolicy } from "@wasys-dev/unkernel/core/internals";
+import { policyBackend, startTailscale, type NetPolicy, type NetTunnel } from "@wasys-dev/unkernel/core/internals";
+import type { TailscaleClient, TailscaleSpec, tailscaleFromSpec } from "@wasys-dev/unkernel/tailscale";
 import type { CodeArenaBridge, DisplayHost, GpuHost, InputHost, SoundHost } from "./devices.ts";
 import type { MountManager } from "./fs.ts";
 import { NetStack, type NetBackend } from "./net.ts";
@@ -573,6 +574,7 @@ export interface KernelRuntimeModule {
 
 export interface AttachedRuntimeHandle {
 	readonly machine: RuntimeMachine;
+	readonly tailscale?: TailscaleClient;
 	write(bytes: Uint8Array): void;
 	resize(cols: number, rows: number): void;
 	close(): void;
@@ -620,6 +622,7 @@ export interface RuntimeDeviceHosts {
 	sound?: SoundHost;
 	vsock?: VsockHost;
 	createNetBackend?: () => NetBackend;
+	loadTailscale?: () => Promise<{ tailscaleFromSpec: typeof tailscaleFromSpec }>;
 	onBlockStats?: (delta: BlockIoStatsUpdate) => void;
 	onNetStats?: (delta: NetIoStatsUpdate) => void;
 }
@@ -705,7 +708,7 @@ export async function bootWithRuntime(
 		}));
 	}
 	let unsubInput: (() => void) | undefined;
-	if (opts.display && runtime.framebufferPlugin) {
+	if ((opts.display || opts.gpu) && opts.display !== false && runtime.framebufferPlugin) {
 		let fbInfo: { width: number; height: number } | undefined;
 		const pushFbState = (info: { width: number; height: number } | undefined, state: unknown) => {
 			if (!info || !devices?.display || typeof state !== "object" || state === null) return;
@@ -730,7 +733,7 @@ export async function bootWithRuntime(
 		};
 		plugins.push(runtime.framebufferPlugin(fbOpts));
 	}
-	if (opts.display && runtime.inputDevice) {
+	if ((opts.display || opts.gpu) && opts.display !== false && runtime.inputDevice) {
 		const inputDev = runtime.inputDevice() as {
 			sendEvents?: (events: Array<{ type: number; code: number; value: number }>) => void;
 			sendEvent?: (ev: { type: number; code: number; value: number }) => void;
@@ -762,7 +765,7 @@ export async function bootWithRuntime(
 		}
 	}
 	let vsockDev: RuntimeVsockDevice | undefined;
-	if (opts.vsock && runtime.vsockDevice) {
+	if (opts.vsock !== false && runtime.vsockDevice) {
 		vsockDev = runtime.vsockDevice() as RuntimeVsockDevice | undefined;
 		if (vsockDev) {
 			plugins.push(vsockDev);
@@ -773,38 +776,81 @@ export async function bootWithRuntime(
 	let ethPort: { send(frame: Uint8Array): Promise<void>; close(): void } | undefined;
 	let ownedNetStack: { close(): void } | undefined;
 	let ownedNetBackend: NetBackend | undefined;
+	let ownedTailscale: TailscaleClient | undefined;
 	if (opts.net && runtime.ethernetDevice) {
 		if (runtime.ethernetNetwork) {
 			ethNet = runtime.ethernetNetwork();
 			let resolvedNet: unknown = opts.net;
-			if (
-				(opts.net as unknown) === true ||
-				(typeof opts.net === "object" && opts.net !== null && (opts.net as { kind?: unknown }).kind === "net")
+			const netObjRaw = opts.net as unknown;
+			const isRawBackend =
+				typeof netObjRaw === "object" &&
+				netObjRaw !== null &&
+				typeof (netObjRaw as { connect?: unknown }).connect === "function" &&
+				typeof (netObjRaw as { send?: unknown }).send !== "function" &&
+				typeof (netObjRaw as { sendFrame?: unknown }).sendFrame !== "function" &&
+				typeof (netObjRaw as { onFrame?: unknown }).onFrame !== "function";
+			if (isRawBackend) {
+				const stack = new NetStack({
+					backend: netObjRaw as NetBackend,
+					...(opts.netTunnel !== undefined ? { tunnel: opts.netTunnel } : {}),
+				});
+				ownedNetStack = stack;
+				resolvedNet = stack;
+			} else if (
+				netObjRaw === true ||
+				(typeof netObjRaw === "object" &&
+					netObjRaw !== null &&
+					((netObjRaw as { kind?: unknown }).kind === "net" || (netObjRaw as { kind?: unknown }).kind === "wisp"))
 			) {
-				const spec = (opts.net as unknown) === true
-					? {}
-					: (opts.net as {
-						backend?: { kind?: string; servers?: readonly string[] };
+				const spec = netObjRaw === true
+					? ({} as {
+						kind?: string;
+						servers?: readonly string[];
+						headers?: Record<string, string>;
+						backend?: { kind?: string; servers?: readonly string[]; headers?: Record<string, string> };
 						mtu?: number;
 						policy?: NetPolicy;
 						hostLoopback?: boolean;
-						tunnel?: import("@wasys-dev/unkernel/core/internals").NetTunnel;
+						tunnel?: NetTunnel;
+						tailscale?: TailscaleSpec;
+					})
+					: (netObjRaw as {
+						kind?: string;
+						servers?: readonly string[];
+						headers?: Record<string, string>;
+						backend?: { kind?: string; servers?: readonly string[]; headers?: Record<string, string> };
+						mtu?: number;
+						policy?: NetPolicy;
+						hostLoopback?: boolean;
+						tunnel?: NetTunnel;
+						tailscale?: TailscaleSpec;
 					});
 				let backend: NetBackend =
-					spec.backend?.kind === "wisp" && Array.isArray(spec.backend.servers) && spec.backend.servers.length > 0
-						? wispBackend(spec.backend.servers)
-						: devices?.createNetBackend
-							? devices.createNetBackend()
-							: ({} as NetBackend);
+					spec.kind === "wisp" && Array.isArray(spec.servers) && spec.servers.length > 0
+						? wispBackend(spec.servers, { headers: spec.headers })
+						: spec.backend?.kind === "wisp" && Array.isArray(spec.backend.servers) && spec.backend.servers.length > 0
+							? wispBackend(spec.backend.servers, { headers: spec.backend.headers })
+							: devices?.createNetBackend
+								? devices.createNetBackend()
+								: ({} as NetBackend);
 				if (spec.policy) {
 					backend = policyBackend(backend, spec.policy);
 				}
 				ownedNetBackend = backend;
+				if (spec.tailscale && !opts.netTunnel && !spec.tunnel) {
+					ownedTailscale = await startTailscale(
+						devices?.loadTailscale as Parameters<typeof startTailscale>[0],
+						spec.tailscale as Parameters<typeof startTailscale>[1],
+						opts.onTailscale,
+						opts.log ?? console.error,
+					);
+				}
+				const tunnel = spec.tunnel ?? opts.netTunnel ?? ownedTailscale;
 				const stack = new NetStack({
 					backend,
 					...(spec.mtu !== undefined ? { mtu: spec.mtu } : {}),
 					...(spec.hostLoopback !== undefined ? { hostLoopback: spec.hostLoopback } : {}),
-					...(spec.tunnel !== undefined ? { tunnel: spec.tunnel } : {}),
+					...(tunnel !== undefined ? { tunnel } : {}),
 				});
 				ownedNetStack = stack;
 				resolvedNet = stack;
@@ -928,6 +974,7 @@ export async function bootWithRuntime(
 
 	return {
 		machine,
+		tailscale: ownedTailscale,
 		write(bytes: Uint8Array): void {
 			try {
 				stdinController?.enqueue(new Uint8Array(bytes));
@@ -943,6 +990,11 @@ export async function bootWithRuntime(
 			unsubInput?.();
 			try {
 				vsockDev?.close?.();
+			} catch {
+				// ignore
+			}
+			try {
+				void ownedTailscale?.close();
 			} catch {
 				// ignore
 			}

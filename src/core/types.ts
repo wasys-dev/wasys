@@ -6,23 +6,55 @@
 
 import type { AssetResolverOptions, BackendName } from "@wasys-dev/core";
 import type { DistroArch } from "./binary.ts";
-import type { BluetoothOption } from "@wasys-dev/unkernel/core/internals";
-import type { CameraOption } from "@wasys-dev/unkernel/core/internals";
-import type { CommandsOption, HostCommand } from "@wasys-dev/unkernel/core/internals";
-import type { GlOption } from "@wasys-dev/unkernel/core/internals";
-import type { ByteDuplex } from "@wasys-dev/unkernel/core/internals";
+import type {
+	AttachOptions,
+	Bluetooth,
+	BluetoothOption,
+	BluetoothStats,
+	ByteDuplex,
+	CameraFormat,
+	CameraOption,
+	CameraStats,
+	CommandsOption,
+	DisplayStats,
+	FsTree,
+	GlHost,
+	GlOption,
+	HostCommand,
+	InputStats,
+	KernelSnapshot,
+	KernelTransport,
+	MountsOption,
+	NetDevice,
+	NetPolicy,
+	NetTunnel,
+	ProfileOptions,
+	ProfileReport,
+	Pty as TtyPty,
+	Serial,
+	SerialOption,
+	SerialStats,
+	Shm,
+	ShmStats,
+	SnapshotOptions,
+	SoundInOption,
+	SoundInStats,
+	SoundStats,
+	TtySessionSnapshot,
+	Usb,
+	UsbOption,
+	UsbStats,
+	VaHost,
+	VaOption,
+	VsockStats,
+} from "@wasys-dev/unkernel/core/internals";
 import type { KernelJitHandle } from "./jit-host.ts";
-import type { KernelSnapshot } from "@wasys-dev/unkernel/core/internals";
 import type { NetBackend } from "./net.ts";
 import type { OciPullOptions } from "./oci.ts";
 import type { Fs as PosixFs } from "./posix-fs.ts";
-import type { ProfileOptions, ProfileReport } from "@wasys-dev/unkernel/core/internals";
 import type { KernelRuntimeModule } from "./runtime-adapter.ts";
-import type { SerialOption } from "@wasys-dev/unkernel/core/internals";
-import type { TailscaleEvent } from "@wasys-dev/unkernel/tailscale";
-import type { AttachOptions, Pty as TtyPty, TtySessionSnapshot } from "@wasys-dev/unkernel/core/internals";
-import type { UsbOption } from "@wasys-dev/unkernel/core/internals";
-import type { VaOption } from "@wasys-dev/unkernel/core/internals";
+import type { TailscaleClient, TailscaleEvent, TailscaleSpec, tailscaleFromSpec } from "@wasys-dev/unkernel/tailscale";
+import type { VsockStats as WasysVsockStats } from "./vsock.ts";
 
 export type { BinaryArch, DistroArch, GuestArch } from "./binary.ts";
 
@@ -179,11 +211,25 @@ export type { NetBackend, NetConnection } from "./net.ts";
 export type NetSpec =
 	| {
 			kind: "net";
-			backend: { kind: "direct" } | { kind: "wisp"; servers: string[] };
+			backend:
+				| { kind: "direct" }
+				| { kind: "wisp"; servers: readonly string[]; headers?: Record<string, string> };
 			mtu?: number;
-			tailscale?: import("@wasys-dev/unkernel/tailscale").TailscaleSpec;
+			policy?: NetPolicy;
+			hostLoopback?: boolean;
+			tunnel?: NetTunnel;
+			tailscale?: TailscaleSpec;
 	  }
-	| { kind: "wisp"; servers: string[] };
+	| {
+			kind: "wisp";
+			servers: readonly string[];
+			headers?: Record<string, string>;
+			mtu?: number;
+			policy?: NetPolicy;
+			hostLoopback?: boolean;
+			tunnel?: NetTunnel;
+			tailscale?: TailscaleSpec;
+	  };
 
 export interface FileStat {
 	type: "file" | "dir" | "symlink";
@@ -278,7 +324,16 @@ export interface VkStats {
 	commandsSubmitted: number;
 }
 
-export type VsockOption = boolean;
+export interface VsockOptionConfig {
+	bufferSize?: number;
+	raw?: {
+		onPacket: (pkt: Uint8Array) => void;
+		onInit?: (guestCid: number, rxMax: number) => void;
+		keep?: readonly string[];
+	};
+}
+
+export type VsockOption = boolean | VsockOptionConfig;
 
 export interface CodeArenaOption {
 	/** Enable `@wasys-dev/code-arena` JIT code cache integration. */
@@ -315,14 +370,15 @@ export interface CreateKernelOptions {
 	runtime?: KernelRuntimeModule;
 	/** Optional OCI image reference or pull options to fetch and mount automatically. */
 	oci?: OciKernelOption;
-	initrd?: BytesSource;
+	initrd?: BytesSource | null;
 	initcpio?: ArrayBufferView | ArrayBuffer | PromiseLike<ArrayBufferView>;
 	cmdline?: string;
 	memoryMiB?: number;
 	memory64?: boolean;
 	disks?: Array<BlockDevice | DiskSpec>;
 	distro?: DistroSource;
-	net?: NetBackend | NetSpec;
+	net?: boolean | NetDevice | NetBackend | NetSpec;
+	netTunnel?: NetTunnel;
 	jit?: boolean;
 	aslr?: boolean;
 	cpus?: number;
@@ -330,6 +386,7 @@ export interface CreateKernelOptions {
 	onDisplay?: (mode: DisplayMode | null) => void;
 	onInput?: (state: InputState) => void;
 	sound?: SoundOption;
+	soundIn?: SoundInOption;
 	vsock?: VsockOption;
 	gpu?: GpuOption;
 	vk?: VkOption;
@@ -338,7 +395,7 @@ export interface CreateKernelOptions {
 	log?: (msg: string) => void;
 	onProgress?: (p: BootProgress) => void;
 	signal?: AbortSignal;
-	mounts?: Record<string, HostFs | PosixFs> | MountSpec[];
+	mounts?: MountsOption | Record<string, HostFs | PosixFs | FsTree | { fs: HostFs | PosixFs | FsTree; readOnly?: boolean }> | MountSpec[];
 	/** Resume a snapshot instead of booting. */
 	restore?: KernelSnapshot;
 	/** HTTP cache mode for `kernel` URL fetches. */
@@ -356,17 +413,19 @@ export interface CreateKernelOptions {
 	/** Virtual camera device options. */
 	camera?: CameraOption;
 	/** Virtual serial port options. */
-	serial?: SerialOption;
+	serial?: boolean | number | SerialOption;
 	/** Virtual USB passthrough options. */
-	usb?: UsbOption;
+	usb?: boolean | number | UsbOption;
 	/** Virtual Bluetooth HCI options. */
-	bluetooth?: BluetoothOption;
+	bluetooth?: boolean | BluetoothOption;
 	/** Enable shared-memory file device (`virtio-shm`). */
 	shm?: boolean;
 	/** OpenGL / VirGL renderer options. */
 	gl?: GlOption;
 	/** VA-API video decode/encode options. */
 	va?: VaOption;
+	/** Sampling profiler options. */
+	profile?: boolean | ProfileOptions;
 	/** Events from a `net.tailscale` node. */
 	onTailscale?: (event: TailscaleEvent) => void;
 	/** Callback when a disk flush fails. */
@@ -402,6 +461,7 @@ export interface WorkerOption {
 	worker?: boolean;
 	compileInWorker?: boolean;
 	shared?: boolean;
+	transferRestore?: boolean;
 }
 
 export interface InstanceStats extends KernelStats {
@@ -411,6 +471,17 @@ export interface InstanceStats extends KernelStats {
 	block: BlockStats;
 	net?: NetStats;
 	jit: LegacyJitStats;
+	display?: DisplayStats;
+	evdev?: InputStats;
+	sound?: SoundStats;
+	soundIn?: SoundInStats;
+	camera?: CameraStats;
+	vsock?: WasysVsockStats | VsockStats;
+	shm?: ShmStats;
+	serial?: SerialStats;
+	bluetooth?: BluetoothStats;
+	usb?: UsbStats;
+	gpu?: GpuStats;
 }
 
 export interface DistroInfo {
@@ -427,11 +498,23 @@ export interface KernelHandle {
 	readonly input: WritableStream<Uint8Array | string>;
 	readonly memoryMiB: number;
 	readonly memory64: boolean;
+	readonly transport: KernelTransport;
 	readonly display: { readonly mode: DisplayMode | null } | undefined;
 	readonly evdev: Evdev | undefined;
 	readonly sound: { readonly state: SoundState; readonly playing: boolean } | undefined;
+	readonly soundIn: { readonly state: SoundState; readonly capturing: boolean } | undefined;
+	readonly camera: { readonly format: CameraFormat | null } | undefined;
 	readonly gpu: { stats(): GpuStats } | undefined;
 	readonly vk: { stats(): VkStats } | undefined;
+	readonly vsock: unknown | undefined;
+	readonly commands: ReadonlyMap<string, HostCommand>;
+	readonly shm: Shm | undefined;
+	readonly serial: Serial | undefined;
+	readonly bluetooth: Bluetooth | undefined;
+	readonly usb: Usb | undefined;
+	readonly gl: GlHost | undefined;
+	readonly va: VaHost | undefined;
+	readonly tailscale: TailscaleClient | undefined;
 	readonly jit: KernelJitHandle;
 
 	onOutput(listener: (bytes: Uint8Array) => void): () => void;
@@ -441,10 +524,10 @@ export interface KernelHandle {
 	frame(out?: Uint8ClampedArray): DisplayFrame | null;
 	readFrame(out?: Uint8ClampedArray): Promise<DisplayFrame | null>;
 	sync(opts?: { timeout?: number }): Promise<boolean>;
-	addCommand(name: string, fn: HostCommand): Promise<void>;
-	removeCommand(name: string): Promise<void>;
+	addCommand(name: string, fn: HostCommand, opts?: { timeout?: number }): Promise<void>;
+	removeCommand(name: string, opts?: { timeout?: number }): Promise<void>;
 	profile?(opts?: ProfileOptions): Promise<ProfileReport | undefined>;
-	snapshot?(opts?: unknown): Promise<KernelSnapshot>;
+	snapshot?(opts?: SnapshotOptions): Promise<KernelSnapshot>;
 	attach?(session: string | TtySessionSnapshot, opts?: AttachOptions): Promise<TtyPty>;
 	stop(res?: { code?: number; reason?: string }): Promise<ExitResult>;
 	stats(): InstanceStats;
@@ -456,7 +539,7 @@ export interface KernelHandle {
 	spawn(file: string | undefined, args: readonly string[] | undefined, opts: SpawnOptions & { pty: false }): Promise<Subprocess>;
 	spawn(file?: string, args?: readonly string[], opts?: SpawnOptions): Promise<Pty>;
 
-	mount(path: string, fs: HostFs | PosixFs, opts?: MountOptions): Promise<void>;
+	mount(path: string, fs: HostFs | PosixFs | FsTree, opts?: MountOptions): Promise<void>;
 	umount(path: string): Promise<void>;
 	connect?(port: number, opts?: { signal?: AbortSignal }): Promise<ByteDuplex>;
 	fetch?(input: string | URL | Request, init?: RequestInit): Promise<Response>;
@@ -478,4 +561,5 @@ export interface Platform {
 	openDisk?: (src: string, opts?: { readOnly?: boolean }) => Promise<BlockDevice> | BlockDevice;
 	defaultMemoryMiB?: () => number;
 	createNetBackend?: () => unknown;
+	tailscale?: () => Promise<{ tailscaleFromSpec: typeof tailscaleFromSpec }>;
 }

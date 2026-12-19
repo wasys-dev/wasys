@@ -1,4 +1,4 @@
-import { CommandTable, parseCommands, type HostCommand, type KernelSnapshot } from "@wasys-dev/unkernel/core/internals";
+import { CommandTable, MemoryFs, parseCommands, type FsTree, type HostCommand, type KernelSnapshot, type KernelTransport } from "@wasys-dev/unkernel/core/internals";
 import { DisplayHost, GpuHost, InputHost, SoundHost, VkHost, createCodeArenaBridge, type CodeArenaBridge } from "./devices.ts";
 import { openHttpDisk } from "./disk.ts";
 import { MemFs, MountManager } from "./fs.ts";
@@ -9,8 +9,19 @@ import { pullOciImage } from "./oci.ts";
 import type { Fs as PosixFs } from "./posix-fs.ts";
 import { Profiler, type ProfileOptions, type ProfileReport } from "@wasys-dev/unkernel/core/internals";
 import { bootWithRuntime, type AttachedRuntimeHandle } from "./runtime-adapter.ts";
-import { attachOn, type AttachOptions, type Pty as TtyPty, type TtySessionSnapshot } from "@wasys-dev/unkernel/core/internals";
-import type { Vsock } from "@wasys-dev/unkernel/core/internals";
+import { attachOn, connectOn, execOn, spawnOn, type AttachOptions, type Pty as TtyPty, type TtySessionSnapshot } from "@wasys-dev/unkernel/core/internals";
+import type {
+	Bluetooth,
+	CameraFormat,
+	GlHost,
+	Serial,
+	Shm,
+	SnapshotOptions,
+	Usb,
+	VaHost,
+	Vsock,
+} from "@wasys-dev/unkernel/core/internals";
+import type { TailscaleClient } from "@wasys-dev/unkernel/tailscale";
 import { VsockHost, execSubprocess, spawnPty } from "./vsock.ts";
 import type {
 	CreateKernelOptions,
@@ -51,6 +62,17 @@ function parseDistroInfo(distro: DistroSource | undefined): DistroInfo | undefin
 	return undefined;
 }
 
+function normalizeMountFs(entry: HostFs | PosixFs | FsTree): HostFs | PosixFs {
+	const rec = entry as unknown as Record<string, unknown>;
+	if (typeof rec.readFile === "function" && typeof rec.stat === "function") {
+		return entry as HostFs;
+	}
+	if (typeof rec.open === "function" && typeof rec.stat === "function") {
+		return entry as PosixFs;
+	}
+	return new MemoryFs(entry as FsTree) as unknown as PosixFs;
+}
+
 export class KernelInstance implements KernelHandle {
 	readonly cmdline: string;
 	readonly distro: DistroInfo | undefined;
@@ -59,12 +81,21 @@ export class KernelInstance implements KernelHandle {
 	readonly input: WritableStream<Uint8Array | string>;
 	readonly memoryMiB: number;
 	readonly memory64: boolean;
+	readonly transport: KernelTransport = "inline";
 	readonly display: { readonly mode: DisplayMode | null } | undefined;
 	readonly evdev: InputHost | undefined;
 	readonly sound: { readonly state: { rate: number; channels: number; format: "s16le" | "u8" }; readonly playing: boolean } | undefined;
+	readonly soundIn: { readonly state: { rate: number; channels: number; format: "s16le" | "u8" }; readonly capturing: boolean } | undefined;
+	readonly camera: { readonly format: CameraFormat | null } | undefined;
 	readonly gpu: { stats(): GpuStats } | undefined;
 	readonly vk: { stats(): VkStats } | undefined;
 	readonly vsock: VsockHost | undefined;
+	readonly shm: Shm | undefined = undefined;
+	readonly serial: Serial | undefined = undefined;
+	readonly bluetooth: Bluetooth | undefined = undefined;
+	readonly usb: Usb | undefined = undefined;
+	readonly gl: GlHost | undefined = undefined;
+	readonly va: VaHost | undefined = undefined;
 	readonly codeArena: CodeArenaBridge;
 	readonly jit: KernelJitHandle;
 
@@ -92,6 +123,14 @@ export class KernelInstance implements KernelHandle {
 
 	get mounts() {
 		return this.mountMgr.mounts;
+	}
+
+	get commands(): ReadonlyMap<string, HostCommand> {
+		return this.commandTable.commands;
+	}
+
+	get tailscale(): TailscaleClient | undefined {
+		return this.runtimeHandle?.tailscale;
 	}
 
 	constructor(platform: Platform, opts: CreateKernelOptions, compileMs: number) {
@@ -122,14 +161,20 @@ export class KernelInstance implements KernelHandle {
 			capabilities: () => this.codeArena.capabilities,
 		};
 
-		if (opts.display) {
-			this.displayHost = new DisplayHost(opts.display, opts.onDisplay);
+		if ((opts.display || opts.gpu) && opts.display !== false) {
+			this.displayHost = new DisplayHost(typeof opts.display === "boolean" || !opts.display ? true : opts.display, opts.onDisplay);
 			this.display = this.displayHost;
 			this.evdev = new InputHost();
 		}
-		if (opts.sound) {
-			this.soundHost = new SoundHost(opts.sound);
+		if (opts.sound || opts.soundIn) {
+			this.soundHost = new SoundHost(opts.sound ?? true);
 			this.sound = this.soundHost;
+		}
+		if (opts.soundIn) {
+			this.soundIn = { state: { rate: 48000, channels: 2, format: "s16le" }, capturing: false };
+		}
+		if (opts.camera) {
+			this.camera = { format: null };
 		}
 		if (opts.gpu) {
 			this.gpu = new GpuHost(opts.gpu);
@@ -137,7 +182,7 @@ export class KernelInstance implements KernelHandle {
 		if (opts.vk) {
 			this.vk = new VkHost(opts.vk);
 		}
-		if (opts.vsock) {
+		if (opts.vsock !== false) {
 			this.vsock = new VsockHost();
 		}
 		this.initialCommands = parseCommands(opts.commands, Boolean(this.vsock));
@@ -148,15 +193,15 @@ export class KernelInstance implements KernelHandle {
 		if (opts.mounts) {
 			if (Array.isArray(opts.mounts)) {
 				for (const m of opts.mounts) {
-					this.mountMgr.mount(m.path, m.fs, { readOnly: m.readOnly });
+					this.mountMgr.mount(m.path, normalizeMountFs(m.fs), { readOnly: m.readOnly });
 				}
 			} else {
 				for (const [p, entry] of Object.entries(opts.mounts)) {
 					if (entry && typeof entry === "object" && "fs" in entry && (entry as { fs?: unknown }).fs) {
-						const m = entry as { fs: HostFs | PosixFs; readOnly?: boolean };
-						this.mountMgr.mount(p, m.fs, { readOnly: m.readOnly });
+						const m = entry as { fs: HostFs | PosixFs | FsTree; readOnly?: boolean };
+						this.mountMgr.mount(p, normalizeMountFs(m.fs), { readOnly: m.readOnly });
 					} else {
-						this.mountMgr.mount(p, entry as HostFs | PosixFs);
+						this.mountMgr.mount(p, normalizeMountFs(entry as HostFs | PosixFs | FsTree));
 					}
 				}
 			}
@@ -254,12 +299,12 @@ export class KernelInstance implements KernelHandle {
 		return true;
 	}
 
-	async addCommand(name: string, fn: HostCommand): Promise<void> {
-		return this.commandTable.add(name, fn);
+	async addCommand(name: string, fn: HostCommand, opts?: { timeout?: number }): Promise<void> {
+		return this.commandTable.add(name, fn, opts);
 	}
 
-	async removeCommand(name: string): Promise<void> {
-		return this.commandTable.remove(name);
+	async removeCommand(name: string, opts?: { timeout?: number }): Promise<void> {
+		return this.commandTable.remove(name, opts);
 	}
 
 	async profile(_opts: ProfileOptions = {}): Promise<ProfileReport | undefined> {
@@ -269,7 +314,7 @@ export class KernelInstance implements KernelHandle {
 		return this.profiler.report();
 	}
 
-	async snapshot(): Promise<KernelSnapshot> {
+	async snapshot(_opts?: SnapshotOptions): Promise<KernelSnapshot> {
 		const memBuf = this.runtimeHandle?.machine.memory.buffer;
 		const maxCopyBytes = 256 * 1024 * 1024;
 		const memory =
@@ -360,6 +405,8 @@ export class KernelInstance implements KernelHandle {
 				indirectMisses: misses,
 				directHits: hits,
 			},
+			...(this.vsock ? { vsock: this.vsock.stats() } : {}),
+			...(this.gpu ? { gpu: this.gpu.stats() } : {}),
 		};
 	}
 
@@ -369,35 +416,99 @@ export class KernelInstance implements KernelHandle {
 		if (!this.vsock) {
 			throw new BootError("boot", `exec(${file}) requires a booted vmlinux.wasm kernel instance with vsock`);
 		}
-		const sub = await execSubprocess(this.vsock, file, args, opts);
-		const chunks: Uint8Array[] = [];
-		let total = 0;
-		const unsub = sub.onStdout((chunk) => {
-			chunks.push(chunk);
-			total += chunk.byteLength;
-		});
-		const code = await sub.exited;
-		unsub();
-		const stdoutBuf = new Uint8Array(total);
-		let off = 0;
-		for (const c of chunks) {
-			stdoutBuf.set(c, off);
-			off += c.byteLength;
-		}
-		if (opts.encoding === "buffer") {
-			return { code, stdout: stdoutBuf, stderr: new Uint8Array(0) };
-		}
-		return { code, stdout: new TextDecoder().decode(stdoutBuf), stderr: "" };
+		const res = await this.commandTable.gate(() =>
+			execOn(this.vsock as unknown as Vsock, file, args, opts as never),
+		);
+		const code = res.exitCode ?? (res.signal ? 128 : 0);
+		return {
+			...res,
+			code,
+		} as ExecResult<string> | ExecResult<Uint8Array>;
 	}
 
 	async spawn(file: string | undefined, args: readonly string[] | undefined, opts: SpawnOptions & { pty: false }): Promise<Subprocess>;
 	async spawn(file?: string, args?: readonly string[], opts?: SpawnOptions): Promise<Pty>;
 	async spawn(file?: string, args: readonly string[] = [], opts: SpawnOptions = {}): Promise<Pty | Subprocess> {
 		if (this.vsock) {
+			const vsock = this.vsock as unknown as Vsock;
+			const handle = await this.commandTable.gate(() =>
+				spawnOn(vsock, file, args, opts as never),
+			);
+			const exited = handle.ended.then((e) => (e.type === "exit" ? e.code : e.type === "signal" ? 128 + e.signal : 1));
 			if (opts.pty === false) {
-				return execSubprocess(this.vsock, file ?? "/bin/sh", args, opts);
+				const subHandle = handle as unknown as {
+					ended: Promise<{ type: "exit"; code: number } | { type: "signal"; signal: number }>;
+					stdout: ReadableStream<Uint8Array>;
+					stderr: ReadableStream<Uint8Array>;
+					stdin: WritableStream<Uint8Array | string>;
+					kill(sig?: string): Promise<void>;
+					close(): void;
+				};
+				const pump = (stream: ReadableStream<Uint8Array>, cb: (d: Uint8Array) => void) => {
+					let cancelled = false;
+					const reader = stream.getReader();
+					void (async () => {
+						try {
+							while (!cancelled) {
+								const { done, value } = await reader.read();
+								if (done) break;
+								if (value && value.byteLength > 0) cb(value);
+							}
+						} catch {}
+					})();
+					return () => {
+						cancelled = true;
+						void reader.cancel().catch(() => {});
+					};
+				};
+				return {
+					...subHandle,
+					exited,
+					write: (d: string | Uint8Array) => {
+						const w = subHandle.stdin.getWriter();
+						void w.write(d).finally(() => w.releaseLock());
+					},
+					closeStdin: () => {
+						void subHandle.stdin.close().catch(() => {});
+					},
+					kill: (sig?: string | number) => {
+						void subHandle.kill(typeof sig === "string" ? sig : undefined);
+					},
+					onStdout: (cb: (d: Uint8Array) => void) => pump(subHandle.stdout, cb),
+					onStderr: (cb: (d: Uint8Array) => void) => pump(subHandle.stderr, cb),
+				} as unknown as Subprocess;
 			}
-			return spawnPty(this.vsock, file ?? "/bin/sh", args, opts);
+			const ptyHandle = handle as TtyPty;
+			return {
+				...ptyHandle,
+				exited,
+				write: (d: string | Uint8Array) => {
+					void ptyHandle.write(d);
+				},
+				resize: (cols: number, rows: number) => {
+					void ptyHandle.resize(cols, rows);
+				},
+				kill: (sig?: string | number) => {
+					void ptyHandle.kill(typeof sig === "string" ? sig : undefined);
+				},
+				onData: (cb: (d: Uint8Array) => void) => {
+					let cancelled = false;
+					const reader = ptyHandle.output.getReader();
+					void (async () => {
+						try {
+							while (!cancelled) {
+								const { done, value } = await reader.read();
+								if (done) break;
+								if (value && value.byteLength > 0) cb(value);
+							}
+						} catch {}
+					})();
+					return () => {
+						cancelled = true;
+						void reader.cancel().catch(() => {});
+					};
+				},
+			} as unknown as Pty;
 		}
 		const dataListeners = new Set<(d: Uint8Array) => void>();
 		const stdoutListeners = new Set<(d: Uint8Array) => void>();
@@ -452,8 +563,8 @@ export class KernelInstance implements KernelHandle {
 		return pty;
 	}
 
-	async mount(path: string, fs: HostFs | PosixFs, opts?: MountOptions): Promise<void> {
-		this.mountMgr.mount(path, fs, opts);
+	async mount(path: string, fs: HostFs | PosixFs | FsTree, opts?: MountOptions): Promise<void> {
+		this.mountMgr.mount(path, normalizeMountFs(fs), opts);
 	}
 
 	async umount(path: string): Promise<void> {
@@ -464,46 +575,9 @@ export class KernelInstance implements KernelHandle {
 		if (!this.vsock) {
 			throw new Error("vsock is disabled on this KernelInstance");
 		}
-		const conn = await this.vsock.connect(port);
-		let closed = false;
-		const readable = new ReadableStream<Uint8Array>({
-			start(controller) {
-				conn.onData((data) => controller.enqueue(data));
-				conn.onClose(() => {
-					if (!closed) {
-						closed = true;
-						try {
-							controller.close();
-						} catch {}
-					}
-				});
-				opts.signal?.addEventListener("abort", () => {
-					if (!closed) {
-						closed = true;
-						conn.close();
-						try {
-							controller.error(opts.signal?.reason ?? new Error("aborted"));
-						} catch {}
-					}
-				}, { once: true });
-			},
-			cancel() {
-				closed = true;
-				conn.close();
-			},
-		});
-		const writable = new WritableStream<Uint8Array>({
-			write(chunk) {
-				conn.write(chunk);
-			},
-			close() {
-				conn.close();
-			},
-			abort() {
-				conn.close();
-			},
-		});
-		return { readable, writable };
+		return this.commandTable.gate(() =>
+			connectOn(this.vsock as unknown as Vsock, port, opts),
+		);
 	}
 
 	fetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
@@ -622,6 +696,7 @@ export async function createKernelOn(platform: Platform, opts: KernelConfig = {}
 				sound: vm.sound as SoundHost | undefined,
 				vsock: vm.vsock,
 				createNetBackend: platform.createNetBackend ? () => platform.createNetBackend!() as never : undefined,
+				loadTailscale: platform.tailscale,
 				onBlockStats: (d) => vm.recordBlockIo(d),
 				onNetStats: (d) => vm.recordNetIo(d),
 			},

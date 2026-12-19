@@ -253,6 +253,7 @@ const defaultNodePlatform: Platform = {
 	},
 	openDisk: (src: string, o?: { readOnly?: boolean }) => openDisk(src, o),
 	createNetBackend: () => directBackend(),
+	tailscale: () => import("@wasys-dev/unkernel/tailscale"),
 };
 
 export function loadKernelModule(src: KernelSource, opts: LoadOptions = {}): Promise<WebAssembly.Module> {

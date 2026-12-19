@@ -1,10 +1,9 @@
+import { TTY_PORT, VA_PORT, VK_PORT } from "@wasys-dev/unkernel/core/internals";
 import type { Pty, SpawnOptions, Subprocess } from "./types.ts";
 
 export const VSOCK_HOST_CID = 2;
 export const VSOCK_GUEST_CID = 3;
-export const TTY_PORT = 2000;
-export const VK_PORT = 2001;
-export const VA_PORT = 2002;
+export { TTY_PORT, VK_PORT, VA_PORT };
 
 export interface VsockConnection {
 	readonly peerCid: number;
@@ -349,8 +348,16 @@ export class VsockHost implements Vsock {
 
 	async connect(port: number): Promise<VsockConnection> {
 		if (this.runtimeDevice) {
-			const raw = await this.runtimeDevice.connect(port);
-			return this.wrapRuntimeConnection(port, raw);
+			try {
+				const raw = await this.runtimeDevice.connect(port);
+				return this.wrapRuntimeConnection(port, raw);
+			} catch (err) {
+				const msg = err instanceof Error ? err.message : String(err);
+				if (/reset|refused|ECONNREFUSED/i.test(msg)) {
+					throw Object.assign(new Error(`ECONNREFUSED: ${msg}`), { code: "ECONNREFUSED", cause: err });
+				}
+				throw err;
+			}
 		}
 		const handlers = this.listeners.get(port);
 		if (!handlers || handlers.size === 0) {

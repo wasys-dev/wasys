@@ -200,6 +200,7 @@ export function webCpuBlocker(): string | undefined {
 const defaultWebPlatform: Platform = {
 	name: "web",
 	defaultMemoryMiB: autoMemoryMiB,
+	tailscale: () => import("@wasys-dev/unkernel/tailscale"),
 };
 
 export function loadKernelModule(src: KernelSource, opts: LoadOptions = {}): Promise<WebAssembly.Module> {

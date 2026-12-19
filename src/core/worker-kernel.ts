@@ -1,12 +1,12 @@
 import { BootError } from "./load.ts";
-import { checkCommandName, type HostCommand } from "@wasys-dev/unkernel/core/internals";
+import { checkCommandName, MemoryFs, type Bluetooth, type CameraFormat, type FsTree, type GlHost, type HostCommand, type KernelSnapshot, type KernelTransport, type ProfileOptions, type ProfileReport, type Serial, type Shm, type SnapshotOptions, type Usb, type VaHost } from "@wasys-dev/unkernel/core/internals";
+import type { TailscaleClient } from "@wasys-dev/unkernel/tailscale";
 import { DisplayHost, type InputEvent } from "./devices.ts";
 import { MemoryOverlayStore, type OverlayStore } from "./disk.ts";
 import { MemFs, adaptPosixFsToHostFs, isPosixFs } from "./fs.ts";
 import type { Fs as PosixFs } from "./posix-fs.ts";
 import { HostFsBridge, type HostFsRequest, type HostFsResponse } from "./host-fs.ts";
 import { codeArenaStatsToJitStats, probeJitCapabilities, type KernelJitHandle, type ProbedJitCapabilities } from "./jit-host.ts";
-import type { ProfileOptions, ProfileReport, KernelSnapshot } from "@wasys-dev/unkernel/core/internals";
 import { createSnapshot, restoreSnapshot, type VmSnapshot } from "./snapshot.ts";
 import type { AttachOptions, Pty as TtyPty, TtySessionSnapshot } from "@wasys-dev/unkernel/core/internals";
 import type { VsockStats } from "./vsock.ts";
@@ -34,7 +34,7 @@ import type {
 
 export type SerializableCreateKernelOptions = Omit<
 	CreateKernelOptions,
-	"signal" | "onOutput" | "onDisplay" | "onInput" | "onProgress" | "onWorkerMessage" | "log" | "mounts" | "runtime" | "commands"
+	"signal" | "onOutput" | "onDisplay" | "onInput" | "onProgress" | "onWorkerMessage" | "log" | "mounts" | "runtime" | "commands" | "netTunnel" | "onTailscale" | "onDiskError"
 >;
 
 function sanitizeWorkerBootOptions(opts: CreateKernelOptions): SerializableCreateKernelOptions {
@@ -49,6 +49,9 @@ function sanitizeWorkerBootOptions(opts: CreateKernelOptions): SerializableCreat
 		mounts: _m,
 		runtime: _r,
 		commands: _c,
+		netTunnel: _nt,
+		onTailscale: _ot,
+		onDiskError: _od,
 		sound,
 		oci,
 		...rest
@@ -303,7 +306,7 @@ export function createInProcessWorkerTransport(
 }
 
 export class WorkerKernel implements KernelHandle {
-	private readonly transport: WorkerKernelTransport;
+	private readonly rpcTransport: WorkerKernelTransport;
 	private readonly outputListeners = new Set<(bytes: Uint8Array) => void>();
 	private readonly pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
 	private readonly mountsMap = new Map<string, { fs: HostFs; readOnly: boolean }>();
@@ -329,6 +332,7 @@ export class WorkerKernel implements KernelHandle {
 	distro: DistroInfo | undefined;
 	memoryMiB = 256;
 	memory64 = true;
+	readonly transport: KernelTransport = "messages";
 	readonly exited: Promise<ExitResult>;
 	readonly output: ReadableStream<Uint8Array>;
 	readonly input: WritableStream<Uint8Array | string>;
@@ -336,10 +340,23 @@ export class WorkerKernel implements KernelHandle {
 	readonly display: DisplayHost | undefined = undefined;
 	readonly evdev: Evdev | undefined = undefined;
 	readonly sound: { readonly state: SoundState; readonly playing: boolean } | undefined = undefined;
+	readonly soundIn: { readonly state: SoundState; readonly capturing: boolean } | undefined = undefined;
+	readonly camera: { readonly format: CameraFormat | null } | undefined = undefined;
 	readonly gpu: { stats(): GpuStats } | undefined = undefined;
 	readonly vk: { stats(): VkStats } | undefined = undefined;
 	readonly vsock: { stats(): VsockStats } | undefined = undefined;
+	readonly shm: Shm | undefined = undefined;
+	readonly serial: Serial | undefined = undefined;
+	readonly bluetooth: Bluetooth | undefined = undefined;
+	readonly usb: Usb | undefined = undefined;
+	readonly gl: GlHost | undefined = undefined;
+	readonly va: VaHost | undefined = undefined;
+	readonly tailscale: TailscaleClient | undefined = undefined;
 	readonly jit: KernelJitHandle;
+
+	get commands(): ReadonlyMap<string, HostCommand> {
+		return this.hostCommands;
+	}
 	private readonly jitCapabilities: ProbedJitCapabilities;
 	private cachedGpuStats: GpuStats = { enabled: true, backend: "swrast", virgl: false, framesRendered: 0 };
 	private cachedVkStats: VkStats = { enabled: true, naga: false, commandsSubmitted: 0 };
@@ -350,7 +367,7 @@ export class WorkerKernel implements KernelHandle {
 	private cachedVsockStats: VsockStats = { activeConnections: 0, totalConnections: 0, bytesTx: 0, bytesRx: 0 };
 
 	constructor(transport: WorkerKernelTransport, opts: CreateKernelOptions = {}) {
-		this.transport = transport;
+		this.rpcTransport = transport;
 		this.bootedOpts = opts;
 		const arenaEnabled = typeof opts.codeArena === "boolean" ? opts.codeArena : (opts.codeArena?.enabled ?? false);
 		this.jitCapabilities = probeJitCapabilities({ enabled: arenaEnabled });
@@ -422,7 +439,7 @@ export class WorkerKernel implements KernelHandle {
 		if (opts.onOutput) {
 			this.outputListeners.add(opts.onOutput);
 		}
-		this.transport.onMessage((msg) => {
+		this.rpcTransport.onMessage((msg) => {
 			if (msg.type === "output") {
 				this.cachedStats.stdoutBytes += msg.bytes.byteLength;
 				this.streamController?.enqueue(msg.bytes);
@@ -456,7 +473,7 @@ export class WorkerKernel implements KernelHandle {
 		const id = this.nextId++;
 		return new Promise<T>((resolve, reject) => {
 			this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
-			this.transport.postMessage({ ...req, id } as WorkerRpcRequest);
+			this.rpcTransport.postMessage({ ...req, id } as WorkerRpcRequest);
 		});
 	}
 
@@ -468,8 +485,13 @@ export class WorkerKernel implements KernelHandle {
 				await this.mount(spec.path, spec.fs, { readOnly: spec.readOnly });
 			}
 		} else {
-			for (const [mountPath, fs] of Object.entries(mounts)) {
-				await this.mount(mountPath, fs);
+			for (const [mountPath, entry] of Object.entries(mounts)) {
+				if (entry && typeof entry === "object" && "fs" in entry && (entry as { fs?: unknown }).fs) {
+					const m = entry as { fs: HostFs | PosixFs | FsTree; readOnly?: boolean };
+					await this.mount(mountPath, m.fs, { readOnly: m.readOnly });
+				} else {
+					await this.mount(mountPath, entry as HostFs | PosixFs | FsTree);
+				}
 			}
 		}
 	}
@@ -538,7 +560,7 @@ export class WorkerKernel implements KernelHandle {
 		return this.call<boolean>({ op: "sync", opts } as Omit<WorkerRpcRequest, "id">);
 	}
 
-	async addCommand(name: string, fn: HostCommand): Promise<void> {
+	async addCommand(name: string, fn: HostCommand, _opts?: { timeout?: number }): Promise<void> {
 		checkCommandName(name);
 		if (typeof fn !== "function") {
 			throw new TypeError(`command ${name}: the handler is not a function`);
@@ -546,7 +568,7 @@ export class WorkerKernel implements KernelHandle {
 		this.hostCommands.set(name, fn);
 	}
 
-	async removeCommand(name: string): Promise<void> {
+	async removeCommand(name: string, _opts?: { timeout?: number }): Promise<void> {
 		this.hostCommands.delete(name);
 	}
 
@@ -561,7 +583,7 @@ export class WorkerKernel implements KernelHandle {
 	async stop(res?: { code?: number; reason?: string }): Promise<ExitResult> {
 		const exitRes = await this.call<ExitResult>({ op: "stop", res } as Omit<WorkerRpcRequest, "id">);
 		this.exitedResolve(exitRes);
-		await this.transport.terminate();
+		await this.rpcTransport.terminate();
 		return exitRes;
 	}
 
@@ -594,7 +616,7 @@ export class WorkerKernel implements KernelHandle {
 		return this.call<VmSnapshot>({ op: "saveSnapshot" } as Omit<WorkerRpcRequest, "id">);
 	}
 
-	async snapshot(): Promise<KernelSnapshot> {
+	async snapshot(_opts?: SnapshotOptions): Promise<KernelSnapshot> {
 		return this.call<KernelSnapshot>({ op: "kernelSnapshot" } as Omit<WorkerRpcRequest, "id">);
 	}
 
@@ -653,8 +675,14 @@ export class WorkerKernel implements KernelHandle {
 		};
 	}
 
-	async mount(path: string, fs: HostFs | PosixFs = new MemFs(), opts: MountOptions = {}): Promise<void> {
-		const hostFs: HostFs = isPosixFs(fs) ? adaptPosixFsToHostFs(fs) : fs;
+	async mount(path: string, fs: HostFs | PosixFs | FsTree = new MemFs(), opts: MountOptions = {}): Promise<void> {
+		const rawFs: HostFs | PosixFs =
+			typeof (fs as HostFs).readFile === "function" && typeof (fs as HostFs).stat === "function"
+				? (fs as HostFs)
+				: isPosixFs(fs as HostFs | PosixFs)
+					? (fs as PosixFs)
+					: (new MemoryFs(fs as FsTree) as unknown as PosixFs);
+		const hostFs: HostFs = isPosixFs(rawFs) ? adaptPosixFsToHostFs(rawFs) : rawFs;
 		this.mountsMap.set(path, { fs: hostFs, readOnly: opts.readOnly ?? false });
 		let initialFiles: Record<string, Uint8Array> | undefined;
 		try {
