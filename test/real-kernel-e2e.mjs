@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -276,5 +277,95 @@ test(
 		assert.match(outArm, /virtiofs virtio\d+: discovered new tag: root/);
 		assert.match(outArm, /NEW_KERNEL_ABI_PASS/);
 		assert.equal(new TextDecoder().decode(vmArm.mounts.get("/").fs.readFile("/etc/wasys-arch")), "arm64\n");
+	},
+);
+
+test(
+	"Real-kernel E2E: CLI --oci defaults to x86_64 and boots real vmlinux.wasm via --runtime against local OCI server",
+	{ skip: !hasRuntime || !fs.existsSync(ABI_INITCPIO) },
+	async () => {
+		const x64Layer = buildSingleFileTarGz("etc/cli-oci-ok", "cli-x86_64\n");
+		const x64LayerDigest = `sha256:${createHash("sha256").update(x64Layer).digest("hex")}`;
+		const x64Cfg = new TextEncoder().encode(JSON.stringify({ architecture: "amd64", config: { Entrypoint: ["/bin/sh"] } }));
+		const x64CfgDigest = `sha256:${createHash("sha256").update(x64Cfg).digest("hex")}`;
+		const x64Manifest = new TextEncoder().encode(
+			JSON.stringify({
+				schemaVersion: 2,
+				config: { digest: x64CfgDigest, size: x64Cfg.byteLength },
+				layers: [{ digest: x64LayerDigest, size: x64Layer.byteLength }],
+			}),
+		);
+		const x64ManifestDigest = `sha256:${createHash("sha256").update(x64Manifest).digest("hex")}`;
+		const indexBytes = new TextEncoder().encode(
+			JSON.stringify({
+				schemaVersion: 2,
+				manifests: [
+					{ digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000", size: 1, platform: { architecture: "arm64", os: "linux" } },
+					{ digest: x64ManifestDigest, size: x64Manifest.byteLength, platform: { architecture: "amd64", os: "linux" } },
+				],
+			}),
+		);
+
+		let requestedX64 = false;
+		const server = http.createServer((req, res) => {
+			const u = req.url ?? "";
+			if (u.endsWith("/manifests/latest")) {
+				res.writeHead(200, { "content-type": "application/vnd.oci.image.index.v1+json" });
+				res.end(indexBytes);
+			} else if (u.endsWith(`/manifests/${x64ManifestDigest}`)) {
+				requestedX64 = true;
+				res.writeHead(200, { "content-type": "application/vnd.oci.image.manifest.v1+json" });
+				res.end(x64Manifest);
+			} else if (u.endsWith(`/blobs/${x64CfgDigest}`)) {
+				res.writeHead(200);
+				res.end(x64Cfg);
+			} else if (u.endsWith(`/blobs/${x64LayerDigest}`)) {
+				res.writeHead(200);
+				res.end(x64Layer);
+			} else {
+				res.writeHead(404);
+				res.end("not found");
+			}
+		});
+		await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+		const addr = server.address();
+		const port = typeof addr === "object" && addr ? addr.port : 0;
+		try {
+			const cliPath = new URL("../dist/cli.js", import.meta.url).pathname;
+			const result = await new Promise((resolve, reject) => {
+				const child = spawn(
+					process.execPath,
+					[
+						cliPath,
+						"--oci",
+						`127.0.0.1:${port}/wasys/demo:latest`,
+						"--initrd",
+						ABI_INITCPIO,
+						"--cmdline",
+						"console=hvc0",
+						"--runtime",
+						RUNTIME_PATH,
+						"--timeout",
+						"3",
+					],
+					{ stdio: ["ignore", "pipe", "pipe"] },
+				);
+				let stdout = "";
+				let stderr = "";
+				child.stdout.on("data", (d) => {
+					stdout += d.toString("utf8");
+				});
+				child.stderr.on("data", (d) => {
+					stderr += d.toString("utf8");
+				});
+				child.on("error", reject);
+				child.on("close", (code) => resolve({ code, stdout, stderr }));
+			});
+			assert.equal(requestedX64, true, "CLI --oci should default to x86_64 (amd64) manifest");
+			assert.match(result.stdout, /virtiofs virtio\d+: discovered new tag: root/, `stderr=${result.stderr}`);
+			assert.match(result.stdout, /NEW_KERNEL_ABI_PASS/);
+		} finally {
+			server.close();
+		}
 	},
 );

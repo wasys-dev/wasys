@@ -6,7 +6,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import * as nodeModule from "node:module";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import type { BackendName } from "@wasys-dev/core";
 import { normalizeDistroArch, type BinaryArch, type GuestArch } from "./core/binary.ts";
@@ -28,6 +28,7 @@ export interface CliOptions {
 	oci?: string;
 	arch?: GuestArch;
 	kernel?: string;
+	runtime?: string;
 	initrd?: string;
 	cmdline?: string;
 	memoryMiB?: number;
@@ -102,6 +103,7 @@ Options:
   --oci <image>                 Pull & boot OCI image (default arch: x86_64)
   --arch <arch>                 Guest arch (x86_64, arm64, riscv64, wasm32, wasm64)
   --kernel <path|url>           Path or URL to vmlinux.wasm
+  --runtime <path|url>          Path or URL to @wasys-dev/kernel runtime entry
   --initrd <path|url>           Path or URL to initrd image
   --cmdline, --append <string>  Kernel command line
   --memory, --mem <MiB>         Guest memory size in MiB
@@ -329,6 +331,9 @@ export function parseCliArgs(argv: string[]): CliOptions {
 			case "--kernel":
 				opts.kernel = next();
 				break;
+			case "--runtime":
+				opts.runtime = next();
+				break;
 			case "--initrd":
 				opts.initrd = next();
 				break;
@@ -495,6 +500,8 @@ export function buildKernelOptionsFromCli(
 	opts: CliOptions,
 	extras: {
 		distro?: DistroSource;
+		initcpio?: Uint8Array;
+		runtime?: CreateKernelOptions["runtime"];
 		mounts?: Record<string, HostFs>;
 		disks?: Array<BlockDevice | DiskSpec>;
 		restore?: KernelSnapshot;
@@ -545,6 +552,8 @@ export function buildKernelOptionsFromCli(
 		distro: extras.distro,
 		oci: opts.oci ? { reference: opts.oci, arch: normalizeDistroArch(opts.arch) as Exclude<ReturnType<typeof normalizeDistroArch>, "wasm"> } : undefined,
 		kernel: opts.kernel,
+		runtime: extras.runtime,
+		initcpio: extras.initcpio,
 		initrd: opts.initrd,
 		cmdline,
 		memoryMiB: opts.memoryMiB,
@@ -657,8 +666,24 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
 		? await fetchDistro(opts.distro, { arch: normalizeDistroArch(opts.arch) })
 		: undefined;
 
+	const runtimeSpec = opts.runtime ?? process.env.WASYS_KERNEL_RUNTIME;
+	const runtime = runtimeSpec
+		? ((await import(
+				runtimeSpec.startsWith("file:") || runtimeSpec.startsWith("http://") || runtimeSpec.startsWith("https://")
+					? runtimeSpec
+					: pathToFileURL(path.resolve(runtimeSpec)).href,
+			)) as CreateKernelOptions["runtime"])
+		: undefined;
+
+	const initcpio =
+		opts.initrd && !opts.initrd.startsWith("http://") && !opts.initrd.startsWith("https://") && fs.existsSync(opts.initrd)
+			? new Uint8Array(await fsp.readFile(opts.initrd))
+			: undefined;
+
 	const kernelOpts = buildKernelOptionsFromCli(opts, {
 		distro,
+		initcpio,
+		runtime,
 		mounts,
 		disks,
 		restore,
