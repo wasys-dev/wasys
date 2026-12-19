@@ -379,11 +379,12 @@ async function resolveCpio(arch) {
 	return { cpioPath, built: true };
 }
 
-async function benchCandidate(name, boot, progs = {}) {
+async function benchCandidate(name, boot, progs = {}, gzBoot = null) {
 	const score = {
 		name,
 		// end-to-end runtime metrics (spawn/exec overhead included)
-		bootToReadyMs: null, warmEchoAvgMs: null, pipe4MiBMBs: null, spawnPipe4MiBMBs: null, fsRead256KMBs: null, fsWrite256KMBs: null, cpuLoopMs: null,
+		bootToReadyMs: null, bootToInitReadyMs: null, initReadyNote: null, warmEchoAvgMs: null, warmEchoCacheAvgMs: null, wfxbcFileCount: null,
+		pipe4MiBMBs: null, spawnPipe4MiBMBs: null, vsockPipe4MiBMBs: null, fsRead256KMBs: null, fsWrite256KMBs: null, cpuLoopMs: null,
 		// pure in-guest metrics (timed inside the guest, 0 ms spawn noise)
 		CPU50M_MS: null, CRC4M_MS: null, MEMCPY64M_MS: null, MEMCPY64M_MBPS: null,
 		FSREAD4M_MBPS: null, FSWRITE4M_MBPS: null, PIPE4M_MBPS: null,
@@ -391,6 +392,34 @@ async function benchCandidate(name, boot, progs = {}) {
 	};
 	let vm;
 	try {
+		// 0. bootToInitReadyMs: gzip -1 compressed base initramfs, timed from
+		// createKernel() to the WASYS_BASE_READY console marker — no first exec in
+		// the number (kwemu boots its own bundled base, so it reports time to
+		// first console output instead)
+		if (gzBoot) {
+			const attempt = async (useGz) => {
+				const t = now();
+				let marker = "";
+				let done = false;
+				const cb = (b) => {
+					if (!done) marker += new TextDecoder().decode(b);
+					if (marker.includes("WASYS_BASE_READY")) done = true;
+				};
+				const vm0 = await gzBoot(cb, useGz);
+				const dl = Date.now() + 30000;
+				while (!done && Date.now() < dl) await sleep(20);
+				await vm0.stop().catch(() => {});
+				if (!done) throw new Error(useGz ? "no WASYS_BASE_READY marker (gzipped initcpio)" : "no WASYS_BASE_READY marker");
+				return round(now() - t);
+			};
+			try {
+				score.bootToInitReadyMs = await attempt(true);
+			} catch (e) {
+				score.bootToInitReadyMs = await attempt(false);
+				score.initReadyNote = `gzip -1 initcpio unusable on this kernel generation (${String(e.message).slice(0, 80)}); raw-cpio init-ready reported`;
+			}
+		}
+
 		// 1. cold boot to ready: createKernel() plus the first exec completing
 		const t0 = now();
 		vm = await boot();
@@ -408,6 +437,27 @@ async function benchCandidate(name, boot, progs = {}) {
 		}
 		score.warmEchoAvgMs = round(total / WARM_RUNS);
 
+		// 2b. warm echo with the persistent block cache (only when the env is set):
+		// the env goes into the guest exec, wafex writes .wfxbc entries under the dir
+		if (BLOCK_CACHE_DIR) {
+			const cacheEnv = { WAFEX_PERSISTENT_BLOCK_CACHE_DIR: "/tmp/.wafex-cache" };
+			let cacheTotal = 0;
+			for (let i = 0; i < WARM_RUNS; i++) {
+				const t = now();
+				const r = await vm.exec("/bin/echo", [`cached-${i}`], { env: cacheEnv });
+				if ((r.exitCode ?? r.code) !== 0) throw new Error(`cached echo failed: ${JSON.stringify(r)}`);
+				cacheTotal += now() - t;
+			}
+			score.warmEchoCacheAvgMs = round(cacheTotal / WARM_RUNS);
+			try {
+				const cnt = await vm.exec("sh", ["-c", "ls /tmp/.wafex-cache 2>/dev/null | wc -l"]);
+				if ((cnt.exitCode ?? cnt.code) === 0) score.wfxbcFileCount = Number(cnt.stdout.trim()) || 0;
+			} catch {
+				// no shell in this base initramfs: the count needs ls/wc
+				score.wfxbcFileCount = null;
+			}
+		}
+
 		// 3. 4 MiB pipe: stdin -> cat -> stdout over vsock (end-to-end)
 		const pipeInput = new Uint8Array(PIPE_BYTES);
 		for (let i = 0; i < pipeInput.length; i++) pipeInput[i] = i & 0xff;
@@ -416,6 +466,22 @@ async function benchCandidate(name, boot, progs = {}) {
 		const pipeMs = now() - t1;
 		if (!Buffer.from(cat.stdout).equals(Buffer.from(pipeInput))) throw new Error("pipe round-trip mismatch");
 		score.pipe4MiBMBs = round2(mbps(PIPE_BYTES, pipeMs));
+
+		// 3c. 4 MiB duplex through the kwbox/vsock host-command path: a `vpipe`
+		// host command reads 4 MiB from stdin and echoes it back (8 MiB on the wire)
+		try {
+			const t = now();
+			// host command reading 4 MiB on stdin and echoing it back (8 MiB on the
+			// vsock wire); input comes from the host, so no guest file is needed
+			const vp = await vm.exec("vpipe", [], { input: makeBlob4m() });
+			const ms = now() - t;
+			if ((vp.exitCode ?? vp.code) !== 0 || vp.stdout.length !== BIG_FS_BYTES) {
+				throw new Error(`vpipe failed rc=${vp.exitCode ?? vp.code} bytes=${vp.stdout.length}`);
+			}
+			score.vsockPipe4MiBMBs = round2((BIG_FS_BYTES * 2) / (1024 * 1024) / (ms / 1000));
+		} catch (e) {
+			score.guestBenchError = score.guestBenchError ?? `vpipe: ${e.message}`;
+		}
 
 		// 3b. head-to-head vsock/command pipe throughput through a spawned cat:
 		// 4 MiB streamed through the spawn's stdin and read back on its stdout
@@ -505,6 +571,19 @@ async function main() {
 	// ASCII-only pattern: FsTree mounts strings as UTF-8, so the bytes must stay 1 byte per char
 	const fsBlob = () => Buffer.from(makeBlob()).toString("latin1");
 
+	// 4 MiB duplex host command for the kwbox/vsock path: reads all of stdin,
+	// echoes it back on stdout (8 MiB total on the vsock wire per run)
+	const vpipeCommand = async (c) => {
+		const reader = c.stdin.getReader();
+		const writer = c.stdout.getWriter();
+		for (;;) {
+			const { value, done } = await reader.read();
+			if (done) break;
+			await writer.write(value);
+		}
+		return 0;
+	};
+
 	const runtimeOk = fs.existsSync(RUNTIME_PATH);
 	if (runtimeOk) {
 		const runtime = await import(RUNTIME_PATH);
@@ -512,7 +591,7 @@ async function main() {
 			const { cpioPath, built } = await resolveCpio(arch);
 			if (!jsonOnly) console.log(`bench: ${arch} initramfs: ${cpioPath}${built ? " (freshly built)" : ""}`);
 			let initcpio;
-			const progs = {};
+			const progs = { blobPath: "/bench/blob4m.bin" };
 			if (binDirs[arch]) {
 				const benchCpio = await appendBenchToCpio(arch, cpioPath, binDirs[arch]);
 				initcpio = new Uint8Array(await fsp.readFile(benchCpio));
@@ -522,10 +601,17 @@ async function main() {
 			} else {
 				initcpio = new Uint8Array(await fsp.readFile(cpioPath));
 			}
+			// gzip -1 compressed variant for the init-ready probe. NOTE: on current
+			// kernel generations a gzipped initcpio can fail to boot ("kernel exited"),
+			// so the probe falls back to the raw cpio and records a note.
+			const gzInitcpio = zlib.gzipSync(Buffer.from(initcpio), { level: 1 });
+			const gzBoot = (onOutput, useGz) =>
+				createKernel({ runtime, cpus: 1, initcpio: useGz ? new Uint8Array(gzInitcpio) : initcpio, onOutput, log: () => {} });
 			candidates.push({
 				name: `wasys-wafex-${arch}`,
-				boot: () => createKernel({ runtime, cpus: 1, initcpio, mounts: { "/mnt/bench": { "blob.bin": fsBlob() } } }),
+				boot: () => createKernel({ runtime, cpus: 1, initcpio, commands: { vpipe: vpipeCommand }, mounts: { "/mnt/bench": { "blob.bin": fsBlob() } } }),
 				progs,
+				gzBoot,
 			});
 		}
 	} else {
@@ -542,6 +628,7 @@ async function main() {
 			if (binDir) {
 				const { mfs } = await makeBenchMount("arm64", binDir);
 				mounts["/mnt/bins"] = mfs;
+				progs.blobPath = "/mnt/bins/blob4m.bin";
 				for (const name of ["cpu50m", "crc4m", "memcpy64m", "fsrw", "pipe4m"]) {
 					progs[name] = { bin: `/mnt/bins/${name}`, args: name === "fsrw" ? ["/mnt/bins/blob4m.bin", "/mnt/bins/out4m.bin"] : [] };
 				}
@@ -550,7 +637,8 @@ async function main() {
 		};
 		candidates.push({
 			name: "unkernel-kwemu",
-			boot: async () => createKernel({ backend: "unkernel", cpus: 1, kernel: kwemuWasm, mounts: await mkMounts() }),
+			boot: async () =>
+				createKernel({ backend: "unkernel", cpus: 1, kernel: kwemuWasm, commands: { vpipe: vpipeCommand }, mounts: await mkMounts() }),
 			progs,
 		});
 	} else {
@@ -560,7 +648,7 @@ async function main() {
 	const scorecard = { date: new Date().toISOString(), node: process.version, cpus: os.cpus().length, wafexPersistentBlockCacheDir: BLOCK_CACHE_DIR ?? null, candidates: [] };
 	for (const c of candidates) {
 		if (!jsonOnly) console.log(`bench: running ${c.name} ...`);
-		const score = await benchCandidate(c.name, c.boot, c.progs);
+		const score = await benchCandidate(c.name, c.boot, c.progs, c.gzBoot);
 		scorecard.candidates.push(score);
 		if (!jsonOnly) {
 			for (const [k, v] of Object.entries(score)) if (k !== "name" && v !== null) console.log(`  ${k}: ${v}`);
@@ -569,7 +657,7 @@ async function main() {
 
 	await fsp.writeFile(JSON_OUT, `${JSON.stringify(scorecard, null, 2)}\n`);
 	if (!jsonOnly) {
-		const e2e = ["name", "bootToReadyMs", "warmEchoAvgMs", "pipe4MiBMBs", "spawnPipe4MiBMBs", "fsRead256KMBs", "fsWrite256KMBs", "cpuLoopMs"];
+		const e2e = ["name", "bootToInitReadyMs", "bootToReadyMs", "warmEchoAvgMs", "warmEchoCacheAvgMs", "wfxbcFileCount", "pipe4MiBMBs", "spawnPipe4MiBMBs", "vsockPipe4MiBMBs", "fsRead256KMBs", "fsWrite256KMBs", "cpuLoopMs"];
 		const pure = ["name", "CPU50M_MS", "CRC4M_MS", "MEMCPY64M_MS", "MEMCPY64M_MBPS", "FSREAD4M_MBPS", "FSWRITE4M_MBPS", "PIPE4M_MBPS"];
 		console.log(`\nEnd-to-end scorecard (spawn/exec overhead included; see also ${JSON_OUT}):`);
 		console.log(e2e.join("\t"));
