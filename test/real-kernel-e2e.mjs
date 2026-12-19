@@ -481,3 +481,35 @@ test(
 		}
 	},
 );
+
+test(
+	"Real-kernel E2E: createKernel({ distro, runtime }) directly opens DistroImage as virtio_blk [vda]",
+	{ skip: !hasRuntime || !fs.existsSync(ABI_INITCPIO) },
+	async () => {
+		const runtime = await import(RUNTIME_PATH);
+		const initcpio = new Uint8Array(await fsp.readFile(ABI_INITCPIO));
+		const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "wasys-js-distro-"));
+		const erofsPath = path.join(tmpDir, "alpine-x86_64.erofs");
+		try {
+			const img = new Uint8Array(64 * 1024);
+			img.set(new TextEncoder().encode("JS_DISTRO_BLK"), 0);
+			await fsp.writeFile(erofsPath, img);
+			const { output } = await collectOutput(
+				(onOut) =>
+					createKernel({
+						runtime,
+						cpus: 1,
+						initcpio,
+						cmdline: "console=hvc0",
+						distro: { name: "alpine", arch: "x86_64", path: erofsPath },
+						onOutput: onOut,
+					}),
+				(out) => out.includes("NEW_KERNEL_ABI_PASS"),
+			);
+			assert.match(output, /virtio_blk virtio\d+: \[vda\] 128 512-byte logical blocks/);
+			assert.match(output, /NEW_KERNEL_ABI_PASS/);
+		} finally {
+			await fsp.rm(tmpDir, { recursive: true, force: true });
+		}
+	},
+);

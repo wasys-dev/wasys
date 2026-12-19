@@ -525,6 +525,29 @@ export async function createKernelOn(platform: Platform, opts: KernelConfig = {}
 	const compileMs = performance.now() - t0;
 	const vm = new KernelInstance(platform, resolvedOpts, compileMs);
 	if (resolvedOpts.runtime) {
+		const runtimeMod = resolvedOpts.runtime;
+		if (resolvedOpts.distro && (!resolvedOpts.disks || resolvedOpts.disks.length === 0) && platform.openDisk) {
+			let distroPath: string | undefined;
+			if (typeof resolvedOpts.distro === "string") {
+				distroPath = resolvedOpts.distro;
+			} else if (resolvedOpts.distro instanceof URL && resolvedOpts.distro.protocol === "file:") {
+				distroPath = resolvedOpts.distro.pathname;
+			} else if (
+				typeof resolvedOpts.distro === "object" &&
+				"path" in resolvedOpts.distro &&
+				typeof (resolvedOpts.distro as DistroImage).path === "string"
+			) {
+				distroPath = (resolvedOpts.distro as DistroImage).path;
+			}
+			if (distroPath && !distroPath.startsWith("http://") && !distroPath.startsWith("https://")) {
+				try {
+					const disk = await platform.openDisk(distroPath, { readOnly: true });
+					resolvedOpts = { ...resolvedOpts, disks: [disk] };
+				} catch {
+					// If distro is a name rather than a local file path, leave disks unchanged.
+				}
+			}
+		}
 		const mountMgr = new MountManager();
 		for (const [p, entry] of vm.mounts) {
 			mountMgr.mount(p, entry.fs, { readOnly: entry.readOnly });
@@ -534,7 +557,7 @@ export async function createKernelOn(platform: Platform, opts: KernelConfig = {}
 				? { ...resolvedOpts, cmdline: vm.cmdline }
 				: resolvedOpts;
 		const handle = await bootWithRuntime(
-			resolvedOpts.runtime,
+			runtimeMod,
 			runtimeOpts,
 			mountMgr,
 			vm.codeArena,

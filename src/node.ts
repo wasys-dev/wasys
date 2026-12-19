@@ -250,6 +250,7 @@ const defaultNodePlatform: Platform = {
 		if (!p || p.startsWith("http://") || p.startsWith("https://")) return undefined;
 		return new Uint8Array(await fsp.readFile(p));
 	},
+	openDisk: (src: string, o?: { readOnly?: boolean }) => openDisk(src, o),
 };
 
 export function loadKernelModule(src: KernelSource, opts: LoadOptions = {}): Promise<WebAssembly.Module> {

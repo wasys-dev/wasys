@@ -474,5 +474,6 @@ export interface Platform {
 	readonly name: "node" | "web";
 	defaultKernel?(): KernelSource | undefined;
 	readFile?: (src: URL | string) => Promise<Uint8Array | undefined> | undefined;
+	openDisk?: (src: string, opts?: { readOnly?: boolean }) => Promise<BlockDevice> | BlockDevice;
 	defaultMemoryMiB?: () => number;
 }
