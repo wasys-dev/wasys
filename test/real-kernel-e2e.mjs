@@ -2826,3 +2826,163 @@ int main(void) {
 		}
 	},
 );
+
+test(
+	"Real-kernel E2E: host spawnOn() runs interactive kwtty PTY (resize + write + stdout + exit) on AF_VSOCK port 1022",
+	{ skip: !hasRuntime || !fs.existsSync(ARM64_ROOTFS_DIR) },
+	async () => {
+		const { spawnOn } = await import("../dist/node.js");
+		const runtime = await import(RUNTIME_PATH);
+		const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "wasys-tty-pty-"));
+		try {
+			const rootfsDir = path.join(tmpDir, "rootfs");
+			await fsp.cp(ARM64_ROOTFS_DIR, rootfsDir, { recursive: true });
+			const srcPath = path.join(tmpDir, "guest_pty_srv.c");
+			const elfPath = path.join(rootfsDir, "x86-write-exit.elf");
+			await fsp.writeFile(
+				srcPath,
+				`#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#define AF_VSOCK_VAL 40
+#define VMADDR_CID_ANY_VAL 0xffffffffU
+
+struct sockaddr_vm_raw {
+	uint16_t svm_family;
+	uint16_t svm_reserved1;
+	uint32_t svm_port;
+	uint32_t svm_cid;
+	uint8_t svm_zero[4];
+};
+
+static int send_frame(int fd, uint8_t type, const void *payload, uint16_t len) {
+	uint8_t hdr[4];
+	hdr[0] = type;
+	hdr[1] = 0;
+	hdr[2] = (uint8_t)(len & 0xff);
+	hdr[3] = (uint8_t)((len >> 8) & 0xff);
+	if (write(fd, hdr, 4) != 4) return -1;
+	if (len > 0 && write(fd, payload, len) != len) return -1;
+	return 0;
+}
+
+int main(void) {
+	int lfd = socket(AF_VSOCK_VAL, SOCK_STREAM, 0);
+	if (lfd < 0) return 1;
+	struct sockaddr_vm_raw addr;
+	memset(&addr, 0, sizeof(addr));
+	addr.svm_family = AF_VSOCK_VAL;
+	addr.svm_port = 1022;
+	addr.svm_cid = VMADDR_CID_ANY_VAL;
+	if (bind(lfd, (struct sockaddr *)&addr, sizeof(addr)) != 0) return 2;
+	if (listen(lfd, 1) != 0) return 3;
+	int cfd = accept(lfd, NULL, NULL);
+	if (cfd < 0) return 4;
+
+	uint8_t opened[14] = {0};
+	opened[0] = 1;
+	opened[6] = 1;
+	if (send_frame(cfd, 1, opened, sizeof(opened)) != 0) return 5;
+
+	uint8_t buf[1024];
+	size_t off = 0;
+	int got_resize = 0;
+	int got_input = 0;
+	while (off < sizeof(buf)) {
+		ssize_t n = read(cfd, buf + off, sizeof(buf) - off);
+		if (n <= 0) break;
+		off += (size_t)n;
+		size_t pos = 0;
+		while (pos + 4 <= off) {
+			uint8_t ftype = buf[pos];
+			uint16_t flen = (uint16_t)(buf[pos + 2] | (buf[pos + 3] << 8));
+			if (pos + 4 + flen > off) break;
+			if (ftype == 3) got_resize = 1;
+			if (ftype == 2 && flen > 0) {
+				char msg[256] = {0};
+				size_t cp = flen < sizeof(msg) - 1 ? flen : sizeof(msg) - 1;
+				memcpy(msg, buf + pos + 4, cp);
+				if (strstr(msg, "PING_PTY")) got_input = 1;
+			}
+			pos += 4 + flen;
+		}
+		if (pos > 0) {
+			memmove(buf, buf + pos, off - pos);
+			off -= pos;
+		}
+		if (got_resize && got_input) break;
+	}
+	if (!got_resize || !got_input) return 6;
+	const char *out = "ECHO:PING_PTY";
+	if (send_frame(cfd, 2, out, (uint16_t)strlen(out)) != 0) return 7;
+	uint8_t exit_payload[3] = {0, 0, 0};
+	if (send_frame(cfd, 4, exit_payload, sizeof(exit_payload)) != 0) return 8;
+	while (read(cfd, buf, sizeof(buf)) > 0) {}
+	close(cfd);
+	close(lfd);
+	printf("TTY_SPAWNON_PASS\\n");
+	fflush(stdout);
+	return 0;
+}
+`,
+			);
+			execFileSync("gcc", ["-O2", "-static-pie", srcPath, "-o", elfPath], { stdio: "pipe" });
+			const cpioPath = path.join(tmpDir, "initramfs.cpio");
+			execFileSync("sh", ["-c", `cd "${rootfsDir}" && find . -print0 | cpio --null -o --format=newc --quiet > "${cpioPath}"`]);
+			const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
+
+			let output = "";
+			const vm = await createKernel({
+				runtime,
+				cpus: 1,
+				initcpio,
+				vsock: true,
+				onOutput: (chunk) => {
+					output += new TextDecoder().decode(chunk);
+				},
+			});
+			try {
+				const deadline = Date.now() + 20000;
+				let pty;
+				while (Date.now() < deadline && !output.includes("::vm-test::")) {
+					try {
+						pty = await spawnOn(vm.vsock, "/bin/sh");
+						break;
+					} catch {
+						await new Promise((r) => setTimeout(r, 200));
+					}
+				}
+				assert.ok(pty, `expected spawnOn to succeed; output=${output}`);
+				let ptyOut = "";
+				const reader = pty.output.getReader();
+				const readAll = (async () => {
+					while (true) {
+						const { done, value } = await reader.read();
+						if (done) break;
+						ptyOut += new TextDecoder().decode(value);
+					}
+				})();
+				pty.resize(120, 40);
+				await pty.write("PING_PTY\n");
+				const ended = await pty.ended;
+				await readAll;
+				assert.equal(ended.type, "exit");
+				assert.equal(ended.code, 0);
+				assert.equal(ptyOut, "ECHO:PING_PTY");
+
+				const doneDeadline = Date.now() + 10000;
+				while (Date.now() < doneDeadline && !output.includes("TTY_SPAWNON_PASS")) {
+					await new Promise((r) => setTimeout(r, 50));
+				}
+				assert.match(output, /TTY_SPAWNON_PASS/, `output=${output}`);
+			} finally {
+				await vm.stop().catch(() => {});
+			}
+		} finally {
+			await fsp.rm(tmpDir, { recursive: true, force: true });
+		}
+	},
+);

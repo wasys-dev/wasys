@@ -867,3 +867,66 @@ test("VsockConnection exposes readable/writable/closed/reset compatible with Com
 	assert.equal(exitCode, 0);
 	table.shutdown();
 });
+
+test("createKernel wires NetSpec.tunnel (NetTunnel) into NetStack", async () => {
+	const tunneledPackets: Uint8Array[] = [];
+	let guestRx: ((frame: Uint8Array) => void | PromiseLike<void>) | undefined;
+	const runtime: KernelRuntimeModule = {
+		ethernetNetwork() {
+			return {
+				addPort(receive) {
+					guestRx = receive;
+					return {
+						async send() {},
+						close() {},
+					};
+				},
+				close() {},
+			};
+		},
+		ethernetDevice(network) {
+			return { kind: "eth", network };
+		},
+		async bootMachine() {
+			let resolveClosed!: () => void;
+			const closed = new Promise<void>((r) => {
+				resolveClosed = r;
+			});
+			return {
+				memory: new WebAssembly.Memory({ initial: 1 }),
+				bootConsole: new ReadableStream({ start(c) { c.close(); } }),
+				closed,
+				close() {
+					resolveClosed();
+				},
+			};
+		},
+	};
+	const vm = await createKernel({
+		runtime,
+		net: {
+			kind: "net",
+			backend: { kind: "direct" },
+			tunnel: {
+				ipv4: 0x64400001, // 100.64.0.1
+				routesIPv4: (dstIp: number) => dstIp === 0x64400002, // 100.64.0.2
+				sendPacket(pkt: Uint8Array) {
+					tunneledPackets.push(new Uint8Array(pkt));
+					return true;
+				},
+				onPacket: null,
+			},
+		} as unknown as NonNullable<Parameters<typeof createKernel>[0]["net"]>,
+	});
+	// Ethernet (14B) + minimal IPv4 packet (20B) dst=100.64.0.2
+	const frame = new Uint8Array(34);
+	frame.set([0x52, 0x54, 0x00, 0x00, 0x00, 0x01, 0x52, 0x54, 0x00, 0x12, 0x34, 0x56, 0x08, 0x00], 0);
+	frame[14] = 0x45;
+	frame[17] = 20;
+	frame.set([10, 0, 2, 15], 26);
+	frame.set([100, 64, 0, 2], 30);
+	await guestRx?.(frame);
+	assert.equal(tunneledPackets.length, 1);
+	assert.equal(tunneledPackets[0]?.byteLength, 20);
+	await vm.stop();
+});

@@ -788,6 +788,7 @@ export async function bootWithRuntime(
 						mtu?: number;
 						policy?: NetPolicy;
 						hostLoopback?: boolean;
+						tunnel?: import("@wasys-dev/unkernel/core/internals").NetTunnel;
 					});
 				let backend: NetBackend =
 					spec.backend?.kind === "wisp" && Array.isArray(spec.backend.servers) && spec.backend.servers.length > 0
@@ -803,6 +804,7 @@ export async function bootWithRuntime(
 					backend,
 					...(spec.mtu !== undefined ? { mtu: spec.mtu } : {}),
 					...(spec.hostLoopback !== undefined ? { hostLoopback: spec.hostLoopback } : {}),
+					...(spec.tunnel !== undefined ? { tunnel: spec.tunnel } : {}),
 				});
 				ownedNetStack = stack;
 				resolvedNet = stack;
