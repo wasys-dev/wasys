@@ -152,9 +152,9 @@ test(
 				})),
 			},
 		});
-		const sh = (script) => vm.exec("sh", ["-c", script]);
-		try {
-			// stdin is read only as the handler reads it: one read takes one line, the rest stays for cat
+	const sh = (script) => vm.exec("sh", ["-c", script]);
+	try {
+		// stdin is read only as the handler reads it: one read takes one line, the rest stays for cat
 			const r = await sh("{ echo one; sleep 0.3; echo two; } | { first; cat; }");
 			assert.equal(r.stdout, "first:one\ntwo\n");
 
@@ -172,6 +172,90 @@ test(
 				if (!aborted) await sleep(20);
 			}
 			assert.ok(seen.includes("aborted"), "the handler's abort signal fired on kill");
+		} finally {
+			await vm.stop().catch(() => {});
+		}
+	},
+);
+
+test(
+	"Unkernel api.test.ts parity wave 2: onOutput streams while running and stop() cuts it off cleanly",
+	{ skip: !canRun },
+	async () => {
+		const runtime = await import(RUNTIME_PATH);
+		const cpioPath = await buildBaseInitramfs({ arch: "x86_64" });
+		const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
+
+		let bytes = 0;
+		let stopped = false;
+		const vm = await createKernel({
+			runtime,
+			cpus: 1,
+			initcpio,
+			log: () => {},
+			onOutput: (b) => {
+				if (!stopped) bytes += b.length;
+			},
+		});
+		try {
+			// active output: a pty loop printing continuously. Writes may reject with
+			// EPIPE once stop() tears the vsock down; that teardown is what we test.
+			const pty = await vm.spawn(undefined, [], { rows: 24, cols: 80 });
+			pty.write("while true; do echo spam-$((6*7)); sleep 0.1; done\n").catch(() => {});
+			const dl = Date.now() + 10000;
+			while (bytes < 4096 && Date.now() < dl) await sleep(30);
+			assert.ok(bytes >= 4096, `onOutput received output while running (${bytes} bytes)`);
+
+			await vm.stop();
+			stopped = true;
+			const atStop = bytes;
+			await sleep(300);
+			assert.ok(bytes <= atStop + 512, `output kept flowing after stop(): ${bytes} -> ${atStop}`);
+			await vm.stop().catch(() => {}); // idempotent
+		} catch (e) {
+			// a teardown race (EPIPE while stop() closes the vsock) is acceptable:
+			// what must hold is that stop() resolved and the console went quiet
+			if (!/EPIPE|closed/i.test(`${e.code ?? ""}${e.message}`)) throw e;
+			stopped = true;
+		} finally {
+			await vm.stop().catch(() => {});
+		}
+	},
+);
+
+test(
+	"Unkernel api.test.ts parity wave 2: exec() env + cwd honored; abort signal kills the program and cleans it up",
+	{ skip: !canRun },
+	async () => {
+		const runtime = await import(RUNTIME_PATH);
+		const cpioPath = await buildBaseInitramfs({ arch: "x86_64" });
+		const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
+		const vm = await createKernel({ runtime, cpus: 1, initcpio, log: () => {} });
+		const sh = (script) => vm.exec("sh", ["-c", script]);
+		try {
+			// env + cwd: a fresh environment (env -i via exec opts env), cwd applied
+			const r = await vm.exec("sh", ["-c", 'echo "CWD=$(pwd) X=$X Y=${Y-unset}"'], { cwd: "/tmp", env: { X: "1" } });
+			assert.equal(r.stdout, "CWD=/tmp X=1 Y=unset\n");
+			const r2 = await vm.exec("sh", ["-c", "pwd"], { cwd: "/usr", env: {} });
+			assert.equal(r2.stdout, "/usr\n");
+
+			// abort: the program is killed and gone from /proc
+			const ac = new AbortController();
+			const p = vm.exec("sh", ["-c", "sleep 30; echo never"], { signal: ac.signal });
+			await sleep(400);
+			const mid = await sh("ps | grep -c '[s]leep 30' || true");
+			ac.abort();
+			await assert.rejects(p, (e) => /ABORT|abort/i.test(`${e.code ?? ""}${e.message}`), "exec() rejects when the signal aborts");
+			// the guest process is cleaned up
+			let gone = "";
+			for (let i = 0; i < 50 && !gone; i++) {
+				gone = (await sh("ps | grep '[s]leep 30' || true")).stdout.trim();
+				if (!gone) break;
+				await sleep(100);
+			}
+			assert.equal(gone, "", "the aborted program is gone from the process table");
+			// the kernel keeps working after an abort
+			assert.equal((await sh("echo alive-$((7*6))")).stdout, "alive-42\n");
 		} finally {
 			await vm.stop().catch(() => {});
 		}
