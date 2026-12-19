@@ -359,7 +359,7 @@ export class SoundInHost {
 		this.capturing = false;
 	}
 
-	/** Deliver captured audio to the guest; an empty buffer counts as silent frames. */
+	/** Deliver captured audio to the guest; empty or all-zero PCM counts as silent frames. */
 	capture(pcm: Uint8Array): void {
 		if (!this.capturing) {
 			this.captureStats.starts++;
@@ -367,9 +367,18 @@ export class SoundInHost {
 		}
 		const frames = Math.floor(pcm.length / (2 * this.state.channels));
 		this.captureStats.frames += frames;
-		if (pcm.length === 0) this.captureStats.silentFrames += frames;
+		const silent = isSilentPcm(pcm);
+		if (silent) this.captureStats.silentFrames += frames;
 		if (pcm.length > 0) this.onChunk?.(pcm, this.state);
 	}
+}
+
+/** True when every sample byte is zero (all-zero s16le/u8 PCM): silence, not data for the guest. */
+function isSilentPcm(pcm: Uint8Array): boolean {
+	for (let i = 0; i < pcm.length; i++) {
+		if (pcm[i] !== 0) return false;
+	}
+	return true;
 }
 
 export class GpuHost {
