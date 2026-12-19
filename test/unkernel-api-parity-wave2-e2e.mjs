@@ -434,3 +434,89 @@ int main(void) {
 		}
 	},
 );
+
+test(
+	"Real-kernel E2E wave 2: dual-arch concurrent multi-process fork/exec stress + wasys/unkernel compatibility entrypoint live boot smoke",
+	{ skip: !canRun, timeout: 300_000 },
+	async () => {
+		const runtime = await import(RUNTIME_PATH);
+		const [arm64Cpio, x86Cpio] = await Promise.all([
+			fsp.readFile(await buildBaseInitramfs({ arch: "arm64" })).then((b) => new Uint8Array(b)),
+			fsp.readFile(await resolveX86Cpio()).then((b) => new Uint8Array(b)),
+		]);
+
+		// The kwtty agent runs one exec session at a time ("Not supported" otherwise),
+		// so host-side concurrency = concurrent kernel boots; in-guest concurrency =
+		// forked subshells. Both are exercised here.
+		const stress = (tag) =>
+			`i=0; while [ $i -lt 24 ]; do ( echo ${tag}-fork-$i-$((i*i)) ) & i=$((i+1)); done; wait; echo ${tag}-done-$((6*7))`;
+		const collect = (r, tag) => {
+			assert.equal(r.exitCode, 0, `${tag} rc ${r.exitCode}: ${r.stderr ?? ""}`);
+			const lines = r.stdout.trim().split("\n");
+			const forks = lines.filter((l) => l.includes(`${tag}-fork-`));
+			assert.equal(forks.length, 24, `${tag}: 24 forked children expected, got ${forks.length}`);
+			assert.ok(forks.every((l) => new RegExp(`^${tag}-fork-\\d+-\\d+$`).test(l)), `${tag}: fork lines well-formed`);
+			assert.ok(lines.some((l) => l.endsWith("-done-42")), `${tag}: completion marker`);
+		};
+
+		// dual-arch boots happen concurrently
+		const [vmX64, vmArm] = await Promise.all([
+			createKernel({ runtime, cpus: 2, initcpio: x86Cpio, log: () => {} }),
+			createKernel({ runtime, cpus: 2, initcpio: arm64Cpio, log: () => {} }),
+		]);
+		try {
+			// x86_64: 24 concurrently forked subshells, then an 8-writer pipe fan-out
+			const sx = await vmX64.exec("sh", ["-c", stress("a")]);
+			collect(sx, "a");
+			const fan = await vmX64.exec("sh", ["-c", "for i in 1 2 3 4 5 6 7 8; do echo fan-$i & done; wait; echo fan-end"]);
+			assert.equal(fan.exitCode, 0);
+			assert.deepEqual(
+				fan.stdout.trim().split("\n").sort(),
+				["fan-1", "fan-2", "fan-3", "fan-4", "fan-5", "fan-6", "fan-7", "fan-8", "fan-end"],
+			);
+
+			// arm64: 12 sequential exec round-trips, each forking a guest process;
+			// every distinct payload must come back intact
+			const armEchoes = [];
+			for (let i = 0; i < 12; i++) {
+				const r = await vmArm.exec("/bin/echo", [`arm-fork-${i}-${(i * i) % 97}`]);
+				assert.equal(r.exitCode, 0, `arm echo ${i} rc ${r.exitCode}`);
+				armEchoes.push(r.stdout.trim());
+			}
+			assert.equal(new Set(armEchoes).size, 12, "arm64: 12 distinct exec results");
+			assert.ok(armEchoes.every((t) => /^arm-fork-\d+-\d+$/.test(t)), "arm64: echo payloads well-formed");
+			const armSeq = await vmArm.exec("/bin/echo", ["arm-healthy"]);
+			assert.equal(armSeq.stdout.trim(), "arm-healthy");
+
+			// compatibility entrypoint live boot smoke: the same runtime + initramfs
+			// through the @wasys-dev/unkernel package entrypoint next to the wasys one
+			const { createKernel: unkernelCreateKernel } = await import("@wasys-dev/unkernel");
+			const [wasysSmoke, unkSmoke] = await Promise.all([
+				(async () => {
+					const vm = await createKernel({ runtime, cpus: 1, initcpio: x86Cpio, log: () => {} });
+					try {
+						const r = await vm.exec("/bin/echo", ["wasys-entrypoint-ok"]);
+						assert.equal(r.exitCode, 0);
+						return r.stdout.trim();
+					} finally {
+						await vm.stop().catch(() => {});
+					}
+				})(),
+				(async () => {
+					const vm = await unkernelCreateKernel({ runtime, cpus: 1, initcpio: x86Cpio, log: () => {} });
+					try {
+						const r = await vm.exec("/bin/echo", ["unkernel-entrypoint-ok"]);
+						assert.equal(r.exitCode ?? r.code, 0);
+						return r.stdout.trim();
+					} finally {
+						await vm.stop().catch(() => {});
+					}
+				})(),
+			]);
+			assert.equal(wasysSmoke, "wasys-entrypoint-ok");
+			assert.equal(unkSmoke, "unkernel-entrypoint-ok");
+		} finally {
+			await Promise.all([vmX64.stop().catch(() => {}), vmArm.stop().catch(() => {})]);
+		}
+	},
+);

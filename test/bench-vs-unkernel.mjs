@@ -54,6 +54,13 @@ const CPU_LOOP_ITERS = 2000;
 
 const CC = { x86_64: "gcc", arm64: "aarch64-linux-gnu-gcc" };
 
+// Optional pass-through for warm-exec measurements: some wafex runtimes read
+// WAFEX_PERSISTENT_BLOCK_CACHE_DIR from the environment at import time, so it
+// must already be exported here; it lands in the scorecard metadata either way.
+const BLOCK_CACHE_DIR = process.env.WAFEX_PERSISTENT_BLOCK_CACHE_DIR;
+if (BLOCK_CACHE_DIR) process.env.WAFEX_PERSISTENT_BLOCK_CACHE_DIR = BLOCK_CACHE_DIR;
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const mbps = (bytes, ms) => (bytes / (1024 * 1024)) / (ms / 1000);
 const now = () => performance.now();
 const round = (x) => Math.round(x * 100) / 100;
@@ -376,7 +383,7 @@ async function benchCandidate(name, boot, progs = {}) {
 	const score = {
 		name,
 		// end-to-end runtime metrics (spawn/exec overhead included)
-		bootToReadyMs: null, warmEchoAvgMs: null, pipe4MiBMBs: null, fsRead256KMBs: null, fsWrite256KMBs: null, cpuLoopMs: null,
+		bootToReadyMs: null, warmEchoAvgMs: null, pipe4MiBMBs: null, spawnPipe4MiBMBs: null, fsRead256KMBs: null, fsWrite256KMBs: null, cpuLoopMs: null,
 		// pure in-guest metrics (timed inside the guest, 0 ms spawn noise)
 		CPU50M_MS: null, CRC4M_MS: null, MEMCPY64M_MS: null, MEMCPY64M_MBPS: null,
 		FSREAD4M_MBPS: null, FSWRITE4M_MBPS: null, PIPE4M_MBPS: null,
@@ -409,6 +416,32 @@ async function benchCandidate(name, boot, progs = {}) {
 		const pipeMs = now() - t1;
 		if (!Buffer.from(cat.stdout).equals(Buffer.from(pipeInput))) throw new Error("pipe round-trip mismatch");
 		score.pipe4MiBMBs = round2(mbps(PIPE_BYTES, pipeMs));
+
+		// 3b. head-to-head vsock/command pipe throughput through a spawned cat:
+		// 4 MiB streamed through the spawn's stdin and read back on its stdout
+		try {
+			const sp = await vm.spawn("cat", [], { pty: false });
+			const reader = sp.stdout.getReader();
+			const writer = sp.stdin.getWriter();
+			const chunk = pipeInput.subarray(0, 64 * 1024);
+			let got = 0;
+			const t1b = now();
+			const done = sp.ended.catch(() => {});
+			(async () => {
+				for (let off = 0; off < PIPE_BYTES; off += chunk.length) await writer.write(chunk);
+				await writer.close();
+			})().catch(() => {});
+			while (got < PIPE_BYTES) {
+				const { value, done: rdDone } = await reader.read();
+				if (rdDone) break;
+				got += value.length;
+			}
+			reader.releaseLock();
+			await Promise.race([done, sleep(5000)]);
+			score.spawnPipe4MiBMBs = round2(mbps(got, now() - t1b));
+		} catch {
+			// spawn-stream plumbing not available on this backend/generation
+		}
 
 		// 4. virtio-fs / MemoryFs: 256 KiB read then write of a mounted file (end-to-end)
 		const blob = makeBlob();
@@ -524,7 +557,7 @@ async function main() {
 		console.warn("bench: no local unkernel.wasm found (FEX-exp checkout or ~/.cache); skipping kwemu candidate");
 	}
 
-	const scorecard = { date: new Date().toISOString(), node: process.version, cpus: os.cpus().length, candidates: [] };
+	const scorecard = { date: new Date().toISOString(), node: process.version, cpus: os.cpus().length, wafexPersistentBlockCacheDir: BLOCK_CACHE_DIR ?? null, candidates: [] };
 	for (const c of candidates) {
 		if (!jsonOnly) console.log(`bench: running ${c.name} ...`);
 		const score = await benchCandidate(c.name, c.boot, c.progs);
@@ -536,7 +569,7 @@ async function main() {
 
 	await fsp.writeFile(JSON_OUT, `${JSON.stringify(scorecard, null, 2)}\n`);
 	if (!jsonOnly) {
-		const e2e = ["name", "bootToReadyMs", "warmEchoAvgMs", "pipe4MiBMBs", "fsRead256KMBs", "fsWrite256KMBs", "cpuLoopMs"];
+		const e2e = ["name", "bootToReadyMs", "warmEchoAvgMs", "pipe4MiBMBs", "spawnPipe4MiBMBs", "fsRead256KMBs", "fsWrite256KMBs", "cpuLoopMs"];
 		const pure = ["name", "CPU50M_MS", "CRC4M_MS", "MEMCPY64M_MS", "MEMCPY64M_MBPS", "FSREAD4M_MBPS", "FSWRITE4M_MBPS", "PIPE4M_MBPS"];
 		console.log(`\nEnd-to-end scorecard (spawn/exec overhead included; see also ${JSON_OUT}):`);
 		console.log(e2e.join("\t"));
