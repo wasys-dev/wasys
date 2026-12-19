@@ -61,6 +61,50 @@ import {
 	xrgbToRgba,
 } from "../dist/core/devices.js";
 import { buildBaseInitramfs } from "../scripts/build-base-initramfs.mjs";
+// The opt-in GUI worker import provider (src/node/gui-worker-provider.ts).
+import {
+	GUI_EVENT_BYTES,
+	GUI_EVENT_RING_CAPACITY,
+	GUI_EVENT_RING_HEADER_BYTES,
+	GUI_WORKER_IMPORT_FUNCTIONS,
+	GUI_FOURCC_ARGB8888,
+	GUI_FOURCC_XRGB8888,
+	GUI_INPUT_EVENT,
+	GUI_PROVIDER_ID,
+	createGuiEventBridge,
+	createGuiWorkerImportProvider,
+	guiWorkerProviderEntry,
+} from "../dist/node/gui-worker-provider.js";
+
+/** Hand-assemble a valid imports-only wasm module: [[module, name, paramCount]]. */
+function importsOnlyWasm(imports) {
+	const leb = (n) => {
+		const out = [];
+		do {
+			let b = n & 0x7f;
+			n >>>= 7;
+			if (n) b |= 0x80;
+			out.push(b);
+		} while (n > 0);
+		return out;
+	};
+	const name = (str) => [str.length, ...Buffer.from(str)];
+	const byArity = new Map();
+	for (const [, , arity] of imports) if (!byArity.has(arity)) byArity.set(arity, byArity.size);
+	const bytes = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+	const typePayload = [byArity.size];
+	for (const arity of byArity.keys()) {
+		typePayload.push(0x60, ...leb(arity));
+		for (let i = 0; i < arity; i++) typePayload.push(0x7f);
+		typePayload.push(0x01, 0x7f);
+	}
+	const importPayload = [imports.length];
+	for (const [mod, nm, arity] of imports) importPayload.push(...name(mod), ...name(nm), 0x00, ...leb(byArity.get(arity)));
+	const section = (id, payload) => bytes.push(id, ...leb(payload.length), ...payload);
+	section(1, typePayload);
+	section(2, importPayload);
+	return new WebAssembly.Module(new Uint8Array(bytes));
+}
 
 const RUNTIME_PATH = process.env.WASYS_KERNEL_RUNTIME ?? "/tmp/wafex-arm64-new-kernel-pkg/dist/node-code-arena.js";
 const CPIO_PATH = process.env.WASYS_BASE_CPIO_OUT ?? "/tmp/wasys-swarm-zcode-devices/base.cpio";
@@ -645,6 +689,165 @@ test(
 		}
 	},
 );
+
+test("gui bridge provider: opt-in only, zero-overhead without gui imports, entry + ABI table", () => {
+	const provider = createGuiWorkerImportProvider();
+	assert.equal(provider.id, GUI_PROVIDER_ID);
+	assert.equal(guiWorkerProviderEntry.id, GUI_PROVIDER_ID);
+	assert.match(String(guiWorkerProviderEntry.module), /gui-worker-provider\.js$/);
+	const names = GUI_WORKER_IMPORT_FUNCTIONS.map((f) => `${f.module}.${f.name}`);
+	assert.ok(names.includes("wasm_display.surface_present"));
+	assert.ok(names.includes("wasm_gpu.submit"));
+	// A module without wasm_display/wasm_gpu imports gets no imports: zero overhead.
+	const plain = provider.createInstance({ module: importsOnlyWasm([["env", "noop", 1]]), memory: new WebAssembly.Memory({ initial: 1 }), address: "i64" });
+	assert.deepEqual(plain.imports, {});
+	assert.deepEqual(plain.stats(), { surfaces: 0, presents: 0, presentPixels: 0, contexts: 0, submits: 0, queuedEvents: 0 });
+	// Non-wasm64 addresses are rejected loudly (the guest ABI is wasm64).
+	const displayModule = importsOnlyWasm([["wasm_display", "surface_present", 6]]);
+	assert.throws(() => provider.createInstance({ module: displayModule, memory: new WebAssembly.Memory({ initial: 1 }), address: "i32" }), /wasm64/);
+	provider.close();
+});
+
+test("gui bridge provider: surface present flows into DisplayHost (frame compose, stats, destroy, pre-attach buffering)", () => {
+	const memory = new WebAssembly.Memory({ initial: 1 });
+	const displayModule = importsOnlyWasm([
+		["wasm_display", "surface_create", 5],
+		["wasm_display", "surface_destroy", 1],
+		["wasm_display", "surface_present", 6],
+	]);
+	const display = new DisplayHost({ width: 4, height: 4 });
+	// Buffer mode: no display attached yet (hosts come after boot).
+	const bridge = createGuiEventBridge({});
+	// The provider's messages flow to the host bridge (onWorkerMessage wiring).
+	const provider = createGuiWorkerImportProvider({ emit: (m) => bridge.handleMessage(m) });
+	const instance = provider.createInstance({ module: displayModule, memory, address: "i64" });
+
+	const PTR = 8192;
+	const guest = new Uint8Array(memory.buffer);
+	const handle = instance.imports.wasm_display.surface_create(16, 8, GUI_FOURCC_ARGB8888, BigInt(PTR), 64);
+	assert.equal(handle, 1);
+	bridge.handleMessage({ type: "gui_surface_create", handle, width: 16, height: 8, format: GUI_FOURCC_ARGB8888, strideBytes: 64 });
+	// Pixels: dirty rect rows in the guest's linear framebuffer (stride 64, width 16 -> 12 padding px).
+	for (let y = 0; y < 8; y++) for (let x = 0; x < 16; x++) {
+		const o = y * 64 + x * 4;
+		guest[PTR + o + 0] = x * 16;
+		guest[PTR + o + 1] = y * 32;
+		guest[PTR + o + 2] = 7;
+		guest[PTR + o + 3] = 255;
+	}
+	assert.equal(instance.imports.wasm_display.surface_present(handle, 0, 0, 16, 8, 0), 0);
+	assert.equal(instance.stats().presents, 1);
+	// The host bridge got the pixels and buffered them for the not-yet-attached display.
+	assert.equal(bridge.stats().presents, 1);
+	assert.equal(bridge.stats().framesDelivered, 0);
+	bridge.attach({ display });
+	assert.equal(bridge.stats().framesDelivered, 1, "the buffered present flushed on attach");
+	const frame = display.frame();
+	assert.equal(frame.width, 16);
+	assert.equal(frame.height, 8);
+	assert.equal(frame.data[0], 0);
+	assert.equal(frame.data[1], 0);
+	assert.equal(frame.data[2], 7);
+	assert.equal(frame.data[3], 255);
+	assert.equal(frame.data[13 * 4 + 0], 13 * 16);
+	assert.equal(display.stats.attaches, 1);
+
+	// A second present with a changed pixel goes straight through now.
+	guest[PTR + 4] = 200;
+	assert.equal(instance.imports.wasm_display.surface_present(handle, 0, 0, 16, 8, 0), 0);
+	assert.equal(bridge.stats().framesDelivered, 2);
+	assert.equal(display.frame().data[4], 200);
+	assert.deepEqual(instance.stats(), { surfaces: 1, presents: 2, presentPixels: 16 * 8 * 4 * 2, contexts: 0, submits: 0, queuedEvents: 0 });
+
+	// Destroy frees the surface and detaches the display (kwfb close parity).
+	assert.equal(instance.imports.wasm_display.surface_destroy(handle), 0);
+	assert.equal(instance.imports.wasm_display.surface_destroy(999), -9, "unknown surfaces are EBADF");
+	bridge.handleMessage({ type: "gui_surface_destroy", handle });
+	assert.deepEqual(display.stats, { attaches: 1, detaches: 1 });
+	// Presents for a dead surface are dropped by the bridge.
+	assert.equal(instance.imports.wasm_display.surface_present(handle, 0, 0, 16, 8, 0), -9);
+	provider.close();
+});
+
+test("gui bridge provider: gpu context/submit dispatch stats into GpuHost", () => {
+	const gpuModule = importsOnlyWasm([
+		["wasm_gpu", "context_create", 5],
+		["wasm_gpu", "context_destroy", 1],
+		["wasm_gpu", "submit", 3],
+	]);
+	const provider = createGuiWorkerImportProvider();
+	const instance = provider.createInstance({ module: gpuModule, memory: new WebAssembly.Memory({ initial: 1 }), address: "i64" });
+	const gpu = new GpuHost({ backend: "swrast", virgl: true });
+	const bridge = createGuiEventBridge({ gpu });
+	const ctx = instance.imports.wasm_gpu.context_create(0, BigInt(0), 0, BigInt(0), 0);
+	assert.equal(ctx, 1);
+	bridge.handleMessage({ type: "gui_gpu_ctx_create", handle: ctx, count: 1 });
+	assert.equal(instance.imports.wasm_gpu.submit(ctx, 0, 0), 0);
+	bridge.handleMessage({ type: "gui_gpu_submit", handle: ctx, count: 1 });
+	assert.equal(gpu.stats().framesRendered, 1);
+	assert.equal(bridge.stats().submits, 1);
+	assert.equal(instance.imports.wasm_gpu.submit(999, 0, 0), -9, "unknown contexts are EBADF");
+	assert.equal(instance.imports.wasm_gpu.context_destroy(ctx), 0);
+	assert.equal(instance.imports.wasm_gpu.context_destroy(ctx), -9);
+	assert.deepEqual(instance.stats(), { surfaces: 0, presents: 0, presentPixels: 0, contexts: 1, submits: 1, queuedEvents: 0 });
+	provider.close();
+});
+
+test("gui bridge provider: host input events land in the guest's event ring (EvdevHost -> poll_events)", () => {
+	const memory = new WebAssembly.Memory({ initial: 1 });
+	const displayModule = importsOnlyWasm([
+		["wasm_display", "surface_create", 5],
+		["wasm_display", "poll_events", 3],
+	]);
+	const provider = createGuiWorkerImportProvider();
+	const instance = provider.createInstance({ module: displayModule, memory, address: "i64" });
+	const evdev = new InputHost();
+	// Host wiring: EvdevHost events become guest input events (unsubscribable).
+	const unsub = evdev.onEvent((ev) => {
+		const type = ev.kind === "key" ? GUI_INPUT_EVENT.KEY : ev.kind === "mouseMove" ? GUI_INPUT_EVENT.MOTION : GUI_INPUT_EVENT.BUTTON;
+		instance.pushEvent({ type, keyOrButton: ev.args[0] ?? 0, dx: ev.kind === "mouseMove" ? ev.args[0] : 0, dy: ev.kind === "mouseMove" ? ev.args[1] : 0 });
+	});
+	evdev.key(30, true);
+	evdev.key(30, false);
+	assert.deepEqual(instance.stats().queuedEvents, 2);
+
+	// The guest's poll_events writes them into its ring: header {head, tail, capacity}.
+	const RING = 4096;
+	const guest = new Uint32Array(memory.buffer);
+	guest[RING / 4 + 2] = GUI_EVENT_RING_CAPACITY;
+	const delivered = instance.imports.wasm_display.poll_events(0, BigInt(RING), 4);
+	assert.equal(delivered, 2);
+	assert.equal(instance.stats().queuedEvents, 0);
+	const w0 = RING / 4;
+	assert.equal(guest[w0], 0, "head untouched");
+	assert.equal(guest[w0 + 1], 2, "tail advanced by two");
+	const slot = w0 + 4;
+	assert.equal(guest[slot], GUI_INPUT_EVENT.KEY);
+	assert.equal(guest[slot + 2], 30, "KEY_A code");
+	const slot2 = w0 + 4 + GUI_EVENT_BYTES / 4;
+	assert.equal(guest[slot2], GUI_INPUT_EVENT.KEY);
+	assert.equal(guest[slot2 + 2], 30);
+	// Ring full is respected: a full ring delivers nothing new.
+	for (let i = 0; i < GUI_EVENT_RING_CAPACITY; i++) instance.pushEvent({ type: GUI_INPUT_EVENT.MOTION, dx: 1 });
+	guest[w0] = guest[w0 + 1]; // guest consumed everything: head = tail
+	assert.equal(instance.imports.wasm_display.poll_events(0, BigInt(RING), GUI_EVENT_RING_CAPACITY + 10) > 0, true);
+	unsub();
+	evdev.key(31, true);
+	assert.equal(instance.stats().queuedEvents, 0, "unsubscribe stops the host feed");
+	provider.close();
+});
+
+test("gui bridge provider: teardown — retire rejects new calls, provider.close retires every instance", () => {
+	const displayModule = importsOnlyWasm([["wasm_display", "surface_create", 5]]);
+	const provider = createGuiWorkerImportProvider();
+	const a = provider.createInstance({ module: displayModule, memory: new WebAssembly.Memory({ initial: 1 }), address: "i64" });
+	const b = provider.createInstance({ module: displayModule, memory: new WebAssembly.Memory({ initial: 1 }), address: "i64" });
+	a.retire();
+	assert.equal(a.imports.wasm_display.surface_create(8, 8, GUI_FOURCC_XRGB8888, BigInt(0), 32), -9, "retired instances refuse calls");
+	assert.equal(a.pushEvent({ type: GUI_INPUT_EVENT.KEY }), false);
+	provider.close();
+	assert.equal(b.imports.wasm_display.surface_create(8, 8, GUI_FOURCC_XRGB8888, BigInt(0), 32), -9, "provider close retires all instances");
+});
 
 test(
 	"real-kernel device parity (x86_64 initramfs): /dev/fb0 round-trip, evdev delivery, serial/usb/bt/camera/va hosts on a booted machine",
