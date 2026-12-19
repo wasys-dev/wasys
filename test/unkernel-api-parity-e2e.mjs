@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { CommandError, createKernel, directBackend, FileDisk, MemoryFs, NetStack, PtyError } from "../dist/node.js";
+import { CommandError, createKernel, directBackend, FileDisk, MemoryFs, NetStack, PtyError, VsockError } from "../dist/node.js";
 import { buildBaseInitramfs } from "../scripts/build-base-initramfs.mjs";
 
 const RUNTIME_PATH = process.env.WASYS_KERNEL_RUNTIME ?? "/tmp/wafex-arm64-new-kernel-pkg/dist/node-code-arena.js";
@@ -878,6 +878,183 @@ test(
 			unsub();
 		} finally {
 			await vm.stop().catch(() => {});
+		}
+	},
+);
+
+test(
+	"Unkernel api.test.ts parity: vm.vsock listen()/accept()/connect() 4 MiB duplex, EADDRINUSE, ECONNREFUSED, reset(), stats()",
+	{ skip: !canRun },
+	async () => {
+		const runtime = await import(RUNTIME_PATH);
+		const cpioPath = await buildBaseInitramfs({ arch: "x86_64" });
+		const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
+
+		const vm = await createKernel({
+			runtime,
+			cpus: 1,
+			initcpio,
+			vsock: { bufferSize: 64 * 1024 },
+		});
+		const v = vm.vsock;
+		assert.ok(v);
+		assert.equal(v.guestCid, 3);
+		const sha = (b) => createHash("sha256").update(b).digest("hex");
+		const SIZE = 4 << 20;
+
+		try {
+			// 1. Guest connects to host listener, 4 MiB bidirectional echo
+			const echo = v.listen(5000);
+			assert.throws(() => v.listen(5000), (e) => e instanceof VsockError && e.code === "EADDRINUSE");
+			const echoed = (async () => {
+				const c = await echo.accept();
+				assert.ok(c && c.localPort === 5000 && c.remotePort > 0);
+				const hash = createHash("sha256");
+				let n = 0;
+				await c.readable
+					.pipeThrough(
+						new TransformStream({
+							transform(chunk, ctl) {
+								hash.update(chunk);
+								n += chunk.length;
+								ctl.enqueue(chunk);
+							},
+						}),
+					)
+					.pipeTo(c.writable);
+				return { n, sum: hash.digest("hex"), closed: await c.closed };
+			})();
+			const r1 = await vm.exec("sh", [
+				"-c",
+				`head -c ${SIZE} /dev/urandom > /tmp/blob && kwbox vsock connect 5000 < /tmp/blob > /tmp/back && sha256sum /tmp/blob /tmp/back`,
+			]);
+			assert.equal(r1.exitCode, 0, r1.stderr);
+			const blob = r1.stdout.match(/([0-9a-f]{64})\s+\/tmp\/blob/)?.[1];
+			const back = r1.stdout.match(/([0-9a-f]{64})\s+\/tmp\/back/)?.[1];
+			const e = await echoed;
+			assert.equal(e.n, SIZE);
+			assert.equal(e.sum, blob);
+			assert.equal(back, blob);
+			assert.equal(e.closed, "closed");
+			echo.close();
+
+			// 2. Host connects to guest listener, sends 4 MiB, guest half-closes after sending reply-42
+			const gl = await vm.spawn(
+				"sh",
+				["-c", "echo reply-42 > /tmp/reply && kwbox vsock listen 5001 < /tmp/reply > /tmp/in && sha256sum /tmp/in"],
+				{ pty: false },
+			);
+			const errReader = gl.stderr.getReader();
+			let glErr = "";
+			while (!glErr.includes("kwvsock: listening on port 5001")) {
+				const { done, value } = await errReader.read();
+				if (done) break;
+				glErr += new TextDecoder().decode(value);
+			}
+			errReader.releaseLock();
+			const outP = new Response(gl.stdout).text();
+			const data = new Uint8Array(SIZE);
+			for (let i = 0, x = 12345; i < SIZE; i++) data[i] = (x = (x * 1103515245 + 12345) >>> 0) >>> 24;
+			const c = await v.connect(5001);
+			assert.ok(c.localPort >= 49152 && c.remotePort === 5001);
+			const replyP = new Response(c.readable).text();
+			const w = c.writable.getWriter();
+			for (let i = 0; i < SIZE; i += 100000) await w.write(data.subarray(i, i + 100000));
+			await w.close();
+			assert.equal(await replyP, "reply-42\n");
+			assert.equal(await c.closed, "closed");
+			assert.deepEqual(await gl.ended, { type: "exit", code: 0 });
+			const out2 = await outP;
+			assert.equal(out2.match(/([0-9a-f]{64})\s+\/tmp\/in/)?.[1], sha(data));
+
+			// 3. Refused both ways + host reset() during guest send
+			await assert.rejects(v.connect(5999), (e) => e instanceof VsockError && e.code === "ECONNREFUSED");
+			const rRef = await vm.exec("sh", ["-c", "kwbox vsock connect 5002 < /dev/null; echo rc=$?"]);
+			assert.match(rRef.stderr, /kwvsock: connect: Connection reset by peer/);
+			assert.equal(rRef.stdout, "rc=1\n");
+
+			let resetClosed;
+			const rst = v.listen(5003, (conn) => {
+				resetClosed = conn.closed;
+				void (async () => {
+					const r = conn.readable.getReader();
+					await r.read();
+					conn.reset();
+					await r.read().catch(() => {});
+				})();
+			});
+			const rRst = await vm.exec("sh", ["-c", "yes | kwbox vsock connect 5003 > /dev/null; echo rc=$?"]);
+			assert.match(rRst.stderr, /kwvsock: send:/);
+			assert.equal(rRst.stdout, "rc=1\n");
+			assert.equal(await resetClosed, "reset");
+			rst.close();
+
+			const st = v.stats();
+			assert.ok(st.accepted >= 2 && st.connected >= 1 && st.refused >= 1 && st.resets >= 1, JSON.stringify(st));
+			assert.equal(st.open, 0);
+		} finally {
+			await vm.stop().catch(() => {});
+		}
+	},
+);
+
+test(
+	"Unkernel api.test.ts parity (arm64 + worker: true): vm.vsock listen()/accept() + kwbox vsock connect",
+	{ skip: !canRun },
+	async () => {
+		const runtime = await import(RUNTIME_PATH);
+
+		// 1. arm64
+		{
+			const cpioPath = await buildBaseInitramfs({ arch: "arm64" });
+			const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
+			const vm = await createKernel({ runtime, cpus: 1, initcpio });
+			try {
+				const l = vm.vsock.listen(5000);
+				assert.throws(() => vm.vsock.listen(5000), (e) => e instanceof VsockError && e.code === "EADDRINUSE");
+				const echoed = (async () => {
+					const c = await l.accept();
+					assert.ok(c && c.localPort === 5000);
+					await c.readable.pipeTo(c.writable);
+					return c.closed;
+				})();
+				const payload = new Uint8Array(512 * 1024);
+				for (let i = 0; i < payload.length; i++) payload[i] = (i * 13 + 7) & 0xff;
+				const res = await vm.exec("/usr/bin/kwbox", ["vsock", "connect", "5000"], {
+					input: payload,
+					encoding: "buffer",
+					maxBuffer: 2 << 20,
+				});
+				assert.equal(res.exitCode, 0, new TextDecoder().decode(res.stderr));
+				assert.ok(Buffer.from(res.stdout).equals(Buffer.from(payload)), "arm64 kwbox vsock 512KB echo");
+				assert.equal(await echoed, "closed");
+				l.close();
+				await assert.rejects(vm.vsock.connect(5999), (e) => e instanceof VsockError && e.code === "ECONNREFUSED");
+			} finally {
+				await vm.stop().catch(() => {});
+			}
+		}
+
+		// 2. worker: true
+		{
+			const cpioPath = await buildBaseInitramfs({ arch: "x86_64" });
+			const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
+			const vm = await createKernel({ worker: true, runtime, cpus: 1, initcpio });
+			try {
+				const l = vm.vsock.listen(5010);
+				const echoed = (async () => {
+					const c = await l.accept();
+					await c.readable.pipeTo(c.writable);
+					return c.closed;
+				})();
+				const res = await vm.exec("kwbox", ["vsock", "connect", "5010"], { input: "worker-vsock-ok\n" });
+				assert.equal(res.exitCode, 0, res.stderr);
+				assert.equal(res.stdout, "worker-vsock-ok\n");
+				assert.equal(await echoed, "closed");
+				l.close();
+			} finally {
+				await vm.stop().catch(() => {});
+			}
 		}
 	},
 );

@@ -866,6 +866,7 @@ test("VsockConnection exposes readable/writable/closed/reset compatible with Com
 	assert.equal(dataText, "CMD:ping42");
 	assert.equal(exitCode, 0);
 	table.shutdown();
+	host.markClosed();
 });
 
 test("createKernel wires NetSpec.tunnel (NetTunnel) into NetStack", async () => {

@@ -160,6 +160,13 @@ test("WorkerKernel replays initial opts.mounts and syncs gpu/vk/sound stats", as
 		totalConnections: 0,
 		bytesTx: 0,
 		bytesRx: 0,
+		open: 0,
+		accepted: 0,
+		connected: 0,
+		refused: 0,
+		resets: 0,
+		bytesIn: 0,
+		bytesOut: 0,
 	});
 	await wk.refreshStats();
 	assert.equal(wk.sound?.state.channels, 2);

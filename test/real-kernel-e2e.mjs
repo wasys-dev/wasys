@@ -3139,6 +3139,7 @@ int main(void) {
 				await writer.write(new TextEncoder().encode("CONNECT_PING"));
 				await readAll;
 				assert.equal(sockOut, "CONNECT_PONG");
+				await writer.close();
 
 				const doneDeadline = Date.now() + 10000;
 				while (Date.now() < doneDeadline && !output.includes("TTY_CONNECTON_PASS")) {

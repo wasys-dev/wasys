@@ -894,7 +894,7 @@ static void handle_client(int cfd) {
 
 	char inproc_prog[256];
 	int inproc_kind = detect_inproc_cmd(argv_buf[0], inproc_prog, sizeof(inproc_prog));
-	if (inproc_kind == 1) {
+	if (inproc_kind == 1 && !(argc >= 2 && strcmp(argv_buf[1], "vsock") == 0)) {
 		handle_inproc_kwbox(cfd, argc, argv_buf, envc, env_buf, cwd, term, rows, cols, use_pipes);
 		for (int i = 0; i < argc; i++) free(argv_buf[i]);
 		for (int i = 0; i < envc; i++) free(env_buf[i]);
@@ -1648,6 +1648,184 @@ static int run_kwcmd(const char *name, int argc, char **argv) {
 	return exit_code;
 }
 
+static int relay_stdio_vsock(int sfd) {
+	signal(SIGPIPE, SIG_IGN);
+	int sfl = fcntl(sfd, F_GETFL, 0);
+	if (sfl >= 0) fcntl(sfd, F_SETFL, sfl | O_NONBLOCK);
+
+	const size_t BUF_CAP = 32768;
+	uint8_t *in2s = (uint8_t *)malloc(BUF_CAP);
+	uint8_t *s2out = (uint8_t *)malloc(BUF_CAP);
+	if (!in2s || !s2out) {
+		free(in2s);
+		free(s2out);
+		return 1;
+	}
+	size_t in2s_off = 0, in2s_len = 0;
+	size_t s2out_off = 0, s2out_len = 0;
+	int in_open = 1, s_in_open = 1;
+	int s_shut_wr = 0;
+	int rc = 0;
+
+	while ((s_in_open || s2out_off < s2out_len) || (in_open && !s_shut_wr)) {
+		if (!in_open && in2s_off == in2s_len && !s_shut_wr) {
+			shutdown(sfd, SHUT_WR);
+			s_shut_wr = 1;
+		}
+		struct pollfd pfds[3];
+		int nfds = 0;
+		int idx_in = -1, idx_out = -1, idx_s = -1;
+		if (in_open && in2s_len == 0 && !s_shut_wr) {
+			idx_in = nfds;
+			pfds[nfds].fd = STDIN_FILENO;
+			pfds[nfds].events = POLLIN;
+			pfds[nfds].revents = 0;
+			nfds++;
+		}
+		if (s2out_off < s2out_len) {
+			idx_out = nfds;
+			pfds[nfds].fd = STDOUT_FILENO;
+			pfds[nfds].events = POLLOUT;
+			pfds[nfds].revents = 0;
+			nfds++;
+		}
+		idx_s = nfds;
+		pfds[nfds].fd = sfd;
+		pfds[nfds].events = (short)((s_in_open && s2out_len == 0 ? POLLIN : 0) | (in2s_off < in2s_len ? POLLOUT : 0));
+		pfds[nfds].revents = 0;
+		nfds++;
+
+		int pr = poll(pfds, nfds, 250);
+		if (pr < 0) {
+			if (errno == EINTR) continue;
+			rc = 1;
+			break;
+		}
+		if (idx_in >= 0 && (pfds[idx_in].revents & (POLLIN | POLLHUP | POLLERR))) {
+			ssize_t n = read(STDIN_FILENO, in2s, BUF_CAP);
+			if (n > 0) {
+				in2s_off = 0;
+				in2s_len = (size_t)n;
+			} else {
+				in_open = 0;
+			}
+		}
+		if (in2s_off < in2s_len && (pfds[idx_s].revents & (POLLOUT | POLLERR | POLLHUP))) {
+			ssize_t n = send(sfd, in2s + in2s_off, in2s_len - in2s_off, MSG_NOSIGNAL);
+			if (n > 0) {
+				in2s_off += (size_t)n;
+				if (in2s_off == in2s_len) {
+					in2s_off = 0;
+					in2s_len = 0;
+				}
+			} else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+				fprintf(stderr, "kwvsock: send: %s\n", strerror(errno));
+				rc = 1;
+				break;
+			}
+		}
+		if (s_in_open && s2out_len == 0 && (pfds[idx_s].revents & (POLLIN | POLLHUP | POLLERR))) {
+			ssize_t n = read(sfd, s2out, BUF_CAP);
+			if (n > 0) {
+				s2out_off = 0;
+				s2out_len = (size_t)n;
+			} else if (n == 0) {
+				s_in_open = 0;
+			} else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+				if (in_open) {
+					fprintf(stderr, "kwvsock: send: %s\n", strerror(errno));
+					rc = 1;
+				}
+				s_in_open = 0;
+				break;
+			}
+		}
+		if (idx_out >= 0 && s2out_off < s2out_len && (pfds[idx_out].revents & (POLLOUT | POLLERR | POLLHUP))) {
+			ssize_t n = write(STDOUT_FILENO, s2out + s2out_off, s2out_len - s2out_off);
+			if (n > 0) {
+				s2out_off += (size_t)n;
+				if (s2out_off == s2out_len) {
+					s2out_off = 0;
+					s2out_len = 0;
+				}
+			} else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+				rc = 1;
+				break;
+			}
+		}
+		if (!s_in_open && s2out_off == s2out_len && !in_open && in2s_off == in2s_len) {
+			break;
+		}
+	}
+	free(in2s);
+	free(s2out);
+	return rc;
+}
+
+static int cmd_vsock(int argc, char **argv) {
+	if (argc < 2) {
+		fprintf(stderr, "kwvsock: usage: kwbox vsock <connect|listen> <port>\n");
+		return 1;
+	}
+	const char *sub = argv[0];
+	unsigned long p = strtoul(argv[1], NULL, 10);
+	if (p == 0 || p > 0xffffffffUL) {
+		fprintf(stderr, "kwvsock: invalid port %s\n", argv[1]);
+		return 1;
+	}
+	uint32_t port = (uint32_t)p;
+	if (strcmp(sub, "connect") == 0) {
+		int sfd = socket(AF_VSOCK_VAL, SOCK_STREAM, 0);
+		if (sfd < 0) {
+			fprintf(stderr, "kwvsock: socket: %s\n", strerror(errno));
+			return 1;
+		}
+		struct sockaddr_vm_raw addr;
+		memset(&addr, 0, sizeof(addr));
+		addr.svm_family = AF_VSOCK_VAL;
+		addr.svm_port = port;
+		addr.svm_cid = VMADDR_CID_HOST_VAL;
+		if (connect(sfd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+			fprintf(stderr, "kwvsock: connect: %s\n", strerror(errno));
+			close(sfd);
+			return 1;
+		}
+		int rc = relay_stdio_vsock(sfd);
+		close(sfd);
+		return rc;
+	}
+	if (strcmp(sub, "listen") == 0) {
+		int lfd = socket(AF_VSOCK_VAL, SOCK_STREAM, 0);
+		if (lfd < 0) {
+			fprintf(stderr, "kwvsock: socket: %s\n", strerror(errno));
+			return 1;
+		}
+		struct sockaddr_vm_raw addr;
+		memset(&addr, 0, sizeof(addr));
+		addr.svm_family = AF_VSOCK_VAL;
+		addr.svm_port = port;
+		addr.svm_cid = VMADDR_CID_ANY_VAL;
+		if (bind(lfd, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(lfd, 1) != 0) {
+			fprintf(stderr, "kwvsock: listen: %s\n", strerror(errno));
+			close(lfd);
+			return 1;
+		}
+		fprintf(stderr, "kwvsock: listening on port %u\n", (unsigned)port);
+		fflush(stderr);
+		int cfd = accept(lfd, NULL, NULL);
+		close(lfd);
+		if (cfd < 0) {
+			fprintf(stderr, "kwvsock: accept: %s\n", strerror(errno));
+			return 1;
+		}
+		int rc = relay_stdio_vsock(cfd);
+		close(cfd);
+		return rc;
+	}
+	fprintf(stderr, "kwvsock: unknown subcommand %s\n", sub);
+	return 1;
+}
+
 int main(int argc, char **argv) {
 	const char *prog = (argc > 0 && argv[0]) ? strrchr(argv[0], '/') : NULL;
 	prog = prog ? prog + 1 : ((argc > 0 && argv[0]) ? argv[0] : "init");
@@ -1655,6 +1833,9 @@ int main(int argc, char **argv) {
 		return run_init();
 	}
 	if (strcmp(prog, "kwbox") == 0) {
+		if (argc >= 2 && strcmp(argv[1], "vsock") == 0) {
+			return cmd_vsock(argc - 2, argv + 2);
+		}
 		if (argc >= 3 && strcmp(argv[1], "cmd") == 0 && strcmp(argv[2], "sync") == 0) {
 			return cmd_sync(argc - 3, argv + 3);
 		}

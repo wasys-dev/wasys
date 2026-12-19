@@ -9,7 +9,7 @@ import { HostFsBridge, type HostFsRequest, type HostFsResponse } from "./host-fs
 import { codeArenaStatsToJitStats, probeJitCapabilities, type KernelJitHandle, type ProbedJitCapabilities } from "./jit-host.ts";
 import { createSnapshot, restoreSnapshot, type VmSnapshot } from "./snapshot.ts";
 import type { AttachOptions, Pty as TtyPty, TtySessionSnapshot } from "@wasys-dev/unkernel/core/internals";
-import type { VsockStats } from "./vsock.ts";
+import type { VsockConnection, VsockHost, VsockListener, VsockStats } from "./vsock.ts";
 import type {
 	CreateKernelOptions,
 	DisplayFrame,
@@ -105,6 +105,7 @@ export interface WorkerKernelTransport {
 	addCommand?(name: string, fn: HostCommand, opts?: { timeout?: number }): Promise<void>;
 	removeCommand?(name: string, opts?: { timeout?: number }): Promise<void>;
 	attach?(session: string | TtySessionSnapshot, opts?: AttachOptions): Promise<TtyPty>;
+	getVsock?(): VsockHost | undefined;
 	terminate(): Promise<void> | void;
 }
 
@@ -338,6 +339,9 @@ export function createInProcessWorkerTransport(
 			}
 			return kernel.attach(session, opts);
 		},
+		getVsock(): VsockHost | undefined {
+			return (kernel as { vsock?: VsockHost } | undefined)?.vsock;
+		},
 		async terminate() {
 			unsubOutput?.();
 			unsubDisplayFrame?.();
@@ -386,7 +390,12 @@ export class WorkerKernel implements KernelHandle {
 	readonly camera: { readonly format: CameraFormat | null } | undefined = undefined;
 	readonly gpu: { stats(): GpuStats } | undefined = undefined;
 	readonly vk: { stats(): VkStats } | undefined = undefined;
-	readonly vsock: { stats(): VsockStats } | undefined = undefined;
+	readonly vsock: {
+		readonly guestCid: number;
+		connect(port: number): Promise<VsockConnection>;
+		listen(port: number, handler?: (conn: VsockConnection) => void): VsockListener;
+		stats(): VsockStats;
+	} | undefined = undefined;
 	readonly shm: Shm | undefined = undefined;
 	readonly serial: Serial | undefined = undefined;
 	readonly bluetooth: Bluetooth | undefined = undefined;
@@ -406,7 +415,19 @@ export class WorkerKernel implements KernelHandle {
 		state: { rate: 48000, channels: 2, format: "s16le" },
 		playing: false,
 	};
-	private cachedVsockStats: VsockStats = { activeConnections: 0, totalConnections: 0, bytesTx: 0, bytesRx: 0 };
+	private cachedVsockStats: VsockStats = {
+		activeConnections: 0,
+		totalConnections: 0,
+		bytesTx: 0,
+		bytesRx: 0,
+		open: 0,
+		accepted: 0,
+		connected: 0,
+		refused: 0,
+		resets: 0,
+		bytesIn: 0,
+		bytesOut: 0,
+	};
 
 	constructor(transport: WorkerKernelTransport, opts: CreateKernelOptions & WorkerOption = {}) {
 		this.rpcTransport = transport;
@@ -451,7 +472,23 @@ export class WorkerKernel implements KernelHandle {
 			this.vk = { stats: () => ({ ...this.cachedVkStats }) };
 		}
 		if (opts.vsock !== false) {
-			this.vsock = { stats: () => ({ ...this.cachedVsockStats }) };
+			const self = this;
+			this.vsock = {
+				get guestCid() {
+					return self.rpcTransport.getVsock?.()?.guestCid ?? 3;
+				},
+				connect(port: number) {
+					const v = self.rpcTransport.getVsock?.();
+					if (!v) return Promise.reject(new BootError("support", "WorkerKernel transport does not support vsock.connect()"));
+					return v.connect(port);
+				},
+				listen(port: number, handler?: (conn: VsockConnection) => void) {
+					const v = self.rpcTransport.getVsock?.();
+					if (!v) throw new BootError("support", "WorkerKernel transport does not support vsock.listen()");
+					return v.listen(port, handler);
+				},
+				stats: () => self.rpcTransport.getVsock?.()?.stats() ?? { ...this.cachedVsockStats },
+			};
 		}
 		if (opts.sound) {
 			const self = this;
