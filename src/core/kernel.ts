@@ -15,6 +15,7 @@ import {
 	BluetoothHost,
 	connectOn,
 	execOn,
+	PtyError,
 	SerialHost,
 	serialPorts,
 	spawnOn,
@@ -490,7 +491,7 @@ export class KernelInstance implements KernelHandle {
 		const res = await this.commandTable.gate(() =>
 			execOn(this.vsock as unknown as Vsock, file, args, opts as never),
 		);
-		const code = res.exitCode ?? (res.signal ? 128 : 0);
+		const code = res.exitCode ?? (res.signal ? 128 + res.signal : 0);
 		return {
 			...res,
 			code,
@@ -536,6 +537,7 @@ export class KernelInstance implements KernelHandle {
 				return {
 					...subHandle,
 					exited,
+					close: () => subHandle.close(),
 					write: (d: string | Uint8Array) => {
 						stdinTail = stdinTail.then(async () => {
 							const w = subHandle.stdin.getWriter();
@@ -654,7 +656,7 @@ export class KernelInstance implements KernelHandle {
 
 	async connect(port: number, opts: { signal?: AbortSignal } = {}): Promise<ByteDuplex> {
 		if (!this.vsock) {
-			throw new Error("vsock is disabled on this KernelInstance");
+			throw new PtyError("ENODEV", "connect() requires vsock");
 		}
 		return this.commandTable.gate(() =>
 			connectOn(this.vsock as unknown as Vsock, port, opts),

@@ -24,6 +24,7 @@ const BUSYBOX_APPLETS = [
 	"true", "false", "env", "pwd", "head", "tail", "wc", "grep", "sed",
 	"awk", "ip", "ifconfig", "chmod", "chown", "touch", "ln", "which",
 	"id", "whoami", "printf", "test", "[", "readlink", "realpath", "tr",
+	"seq", "nc", "usleep",
 ];
 
 const WASYS_AGENT_C = String.raw`#define _GNU_SOURCE
@@ -389,12 +390,47 @@ static void replay_send(int cfd, const struct detach_session *s) {
 	}
 }
 
+static int parse_signal_name(const uint8_t *name, size_t len) {
+	struct sig_entry { const char *n; int sig; };
+	static const struct sig_entry table[] = {
+		{"HUP", SIGHUP}, {"INT", SIGINT}, {"QUIT", SIGQUIT}, {"ILL", SIGILL},
+		{"TRAP", SIGTRAP}, {"ABRT", SIGABRT}, {"BUS", SIGBUS}, {"FPE", SIGFPE},
+		{"KILL", SIGKILL}, {"USR1", SIGUSR1}, {"SEGV", SIGSEGV}, {"USR2", SIGUSR2},
+		{"PIPE", SIGPIPE}, {"ALRM", SIGALRM}, {"TERM", SIGTERM}, {"CHLD", SIGCHLD},
+		{"CONT", SIGCONT}, {"STOP", SIGSTOP}, {"TSTP", SIGTSTP}, {"TTIN", SIGTTIN},
+		{"TTOU", SIGTTOU}, {"URG", SIGURG}, {"XCPU", SIGXCPU}, {"XFSZ", SIGXFSZ},
+		{"VTALRM", SIGVTALRM}, {"PROF", SIGPROF}, {"WINCH", SIGWINCH}, {"IO", SIGIO},
+		{"PWR", SIGPWR}, {"SYS", SIGSYS},
+	};
+	if (!name || len == 0) return SIGTERM;
+	if (len > 3 && memcmp(name, "SIG", 3) == 0) {
+		name += 3;
+		len -= 3;
+	}
+	for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); i++) {
+		if (strlen(table[i].n) == len && memcmp(name, table[i].n, len) == 0) {
+			return table[i].sig;
+		}
+	}
+	return SIGTERM;
+}
+
 static void send_tty_exit(int cfd, uint8_t kind, uint8_t code) {
 	uint8_t ex[3] = {kind, code, 0};
 	send_frame(cfd, TTY_EXIT, ex, 3);
 }
 
-static void handle_inproc_kwbox(int cfd, int argc, char **argv) {
+static void handle_inproc_kwcmd(int cfd, const char *prog, int argc, char **argv,
+                                int envc, char **env_buf, const char *cwd,
+                                const char *term, uint16_t rows, uint16_t cols, int use_pipes);
+
+static void handle_inproc_kwbox(int cfd, int argc, char **argv, int envc, char **env_buf,
+                                const char *cwd, const char *term, uint16_t rows, uint16_t cols,
+                                int use_pipes) {
+	if (argc >= 4 && strcmp(argv[1], "cmd") == 0 && strcmp(argv[2], "run") == 0) {
+		handle_inproc_kwcmd(cfd, argv[3], argc - 3, argv + 3, envc, env_buf, cwd, term, rows, cols, use_pipes);
+		return;
+	}
 	send_tty_opened(cfd, getpid());
 	int ec = 1;
 	if (argc >= 3 && strcmp(argv[1], "cmd") == 0 && strcmp(argv[2], "sync") == 0) {
@@ -414,7 +450,7 @@ static void handle_inproc_kwbox(int cfd, int argc, char **argv) {
 
 static void handle_inproc_kwcmd(int cfd, const char *prog, int argc, char **argv,
                                 int envc, char **env_buf, const char *cwd,
-                                const char *term, int use_pipes) {
+                                const char *term, uint16_t rows, uint16_t cols, int use_pipes) {
 	send_tty_opened(cfd, getpid());
 
 	int cmd_fd = socket(AF_VSOCK_VAL, SOCK_STREAM, 0);
@@ -465,6 +501,12 @@ static void handle_inproc_kwcmd(int cfd, const char *prog, int argc, char **argv
 	uint8_t start[20 + 512];
 	memset(start, 0, 20);
 	start[0] = 1; // version = 1
+	uint16_t ttys = use_pipes ? 0 : 7;
+	uint16_t r_val = use_pipes ? 0 : rows;
+	uint16_t c_val = use_pipes ? 0 : cols;
+	memcpy(start + 2, &ttys, 2);
+	memcpy(start + 4, &r_val, 2);
+	memcpy(start + 6, &c_val, 2);
 	uint32_t pid = (uint32_t)getpid();
 	uint32_t uid = (uint32_t)getuid();
 	uint32_t gid = (uint32_t)getgid();
@@ -581,6 +623,8 @@ static void handle_inproc_kwcmd(int cfd, const char *prog, int argc, char **argv
 					} else if (t == CMD_STDIN) {
 						cmd_stdin_requested = 1;
 					} else if (t == CMD_ERROR) {
+						send_frame(cfd, use_pipes ? TTY_STDERR : TTY_DATA, prog, (uint16_t)strlen(prog));
+						send_frame(cfd, use_pipes ? TTY_STDERR : TTY_DATA, ": ", 2);
 						if (l > 0) send_frame(cfd, use_pipes ? TTY_STDERR : TTY_DATA, pl, l);
 						send_frame(cfd, use_pipes ? TTY_STDERR : TTY_DATA, "\n", 1);
 						exit_kind = 0;
@@ -589,7 +633,11 @@ static void handle_inproc_kwcmd(int cfd, const char *prog, int argc, char **argv
 						break;
 					} else if (t == CMD_EXIT && l >= 2) {
 						exit_kind = pl[0] ? 1 : 0;
-						exit_code = pl[1];
+						if (exit_kind && l > 2) {
+							exit_code = (uint8_t)parse_signal_name(pl + 2, l - 2);
+						} else {
+							exit_code = pl[1];
+						}
 						done = 1;
 						break;
 					}
@@ -773,13 +821,13 @@ static void handle_client(int cfd) {
 	char inproc_prog[256];
 	int inproc_kind = detect_inproc_cmd(argv_buf[0], inproc_prog, sizeof(inproc_prog));
 	if (inproc_kind == 1) {
-		handle_inproc_kwbox(cfd, argc, argv_buf);
+		handle_inproc_kwbox(cfd, argc, argv_buf, envc, env_buf, cwd, term, rows, cols, use_pipes);
 		for (int i = 0; i < argc; i++) free(argv_buf[i]);
 		for (int i = 0; i < envc; i++) free(env_buf[i]);
 		return;
 	}
 	if (inproc_kind == 2) {
-		handle_inproc_kwcmd(cfd, inproc_prog, argc, argv_buf, envc, env_buf, cwd, term, use_pipes);
+		handle_inproc_kwcmd(cfd, inproc_prog, argc, argv_buf, envc, env_buf, cwd, term, rows, cols, use_pipes);
 		for (int i = 0; i < argc; i++) free(argv_buf[i]);
 		for (int i = 0; i < envc; i++) free(env_buf[i]);
 		return;
@@ -816,6 +864,8 @@ static void handle_client(int cfd) {
 		posix_spawn_file_actions_addchdir_np(&fa, cwd);
 	}
 	if (use_pipes) {
+		posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
+		posix_spawnattr_setpgroup(&attr, 0);
 		posix_spawn_file_actions_adddup2(&fa, in_pipe[0], STDIN_FILENO);
 		posix_spawn_file_actions_adddup2(&fa, out_pipe[1], STDOUT_FILENO);
 		posix_spawn_file_actions_adddup2(&fa, err_pipe[1], STDERR_FILENO);
@@ -955,6 +1005,7 @@ static void handle_client(int cfd) {
 	int sock_eof = 0;
 	int status = 0;
 	int child_done = 0;
+	int pg_killed = 0;
 
 	while (fd_out >= 0 || fd_err >= 0) {
 		struct pollfd pfds[4];
@@ -1049,6 +1100,12 @@ static void handle_client(int cfd) {
 						close(fd_in);
 						fd_in = -1;
 					}
+					if (!child_done) {
+						pg_killed = 1;
+						if (kill(-pid, SIGHUP) != 0 && errno == ESRCH) {
+							kill(pid, SIGHUP);
+						}
+					}
 				}
 			} else {
 				rxoff += (size_t)n;
@@ -1071,7 +1128,10 @@ static void handle_client(int cfd) {
 						ws.ws_ypixel = 0;
 						ioctl(fd_in, TIOCSWINSZ, &ws);
 					} else if (t == TTY_SIGNAL && l > 0) {
-						kill(pid, SIGTERM);
+						int sig = parse_signal_name(pl, l);
+						if (kill(-pid, sig) != 0 && errno == ESRCH) {
+							kill(pid, sig);
+						}
 					}
 					p += 4 + l;
 				}
@@ -1096,6 +1156,9 @@ static void handle_client(int cfd) {
 
 	if (!child_done) {
 		waitpid(pid, &status, 0);
+	}
+	if (use_pipes) {
+		while (waitpid(-pid, NULL, pg_killed ? 0 : WNOHANG) > 0 || (pg_killed && errno == EINTR)) {}
 	}
 	uint8_t ex[3] = {0, 0, 0};
 	if (WIFEXITED(status)) {
@@ -1123,6 +1186,7 @@ static void handle_client(int cfd) {
 		pthread_mutex_unlock(&detach_lock);
 	} else {
 		send_frame(cur_cfd, TTY_EXIT, ex, 3);
+		shutdown(cur_cfd, SHUT_WR);
 		close(cur_cfd);
 	}
 	for (int i = 0; i < argc; i++) free(argv_buf[i]);
@@ -1297,6 +1361,7 @@ static int cmd_sync(int argc, char **argv) {
 }
 
 static int run_kwcmd(const char *name, int argc, char **argv) {
+	signal(SIGPIPE, SIG_IGN);
 	int fd = socket(AF_VSOCK_VAL, SOCK_STREAM, 0);
 	if (fd < 0) return 127;
 	struct sockaddr_vm_raw addr;
@@ -1324,6 +1389,21 @@ static int run_kwcmd(const char *name, int argc, char **argv) {
 	uint8_t start[20 + 512];
 	memset(start, 0, 20);
 	start[0] = 1; // version = 1
+	uint16_t ttys = (isatty(STDIN_FILENO) ? 1 : 0) | (isatty(STDOUT_FILENO) ? 2 : 0) | (isatty(STDERR_FILENO) ? 4 : 0);
+	uint16_t rows = 0, cols = 0;
+	for (int tfd = 0; tfd <= 2; tfd++) {
+		if (isatty(tfd)) {
+			struct winsize ws;
+			if (ioctl(tfd, TIOCGWINSZ, &ws) == 0) {
+				rows = ws.ws_row;
+				cols = ws.ws_col;
+			}
+			break;
+		}
+	}
+	memcpy(start + 2, &ttys, 2);
+	memcpy(start + 4, &rows, 2);
+	memcpy(start + 6, &cols, 2);
 	uint32_t pid = (uint32_t)getpid();
 	uint32_t uid = (uint32_t)getuid();
 	uint32_t gid = (uint32_t)getgid();
@@ -1347,7 +1427,10 @@ static int run_kwcmd(const char *name, int argc, char **argv) {
 			if (p + 4 + l > rxoff) break;
 			const uint8_t *pl = rxbuf + p + 4;
 			if (t == CMD_DATA && l > 0) {
-				write_all(STDOUT_FILENO, pl, l);
+				if (write_all(STDOUT_FILENO, pl, l) != 0) {
+					close(fd);
+					return 0;
+				}
 			} else if (t == CMD_STDERR && l > 0) {
 				write_all(STDERR_FILENO, pl, l);
 			} else if (t == CMD_STDIN) {
@@ -1356,12 +1439,21 @@ static int run_kwcmd(const char *name, int argc, char **argv) {
 				if (ir > 0) send_frame(fd, CMD_DATA, ibuf, (uint16_t)ir);
 				else send_frame(fd, CMD_EOF, NULL, 0);
 			} else if (t == CMD_ERROR) {
+				write_all(STDERR_FILENO, name, strlen(name));
+				write_all(STDERR_FILENO, ": ", 2);
 				write_all(STDERR_FILENO, pl, l);
 				write_all(STDERR_FILENO, "\n", 1);
 				close(fd);
 				return 127;
 			} else if (t == CMD_EXIT && l >= 2) {
-				exit_code = pl[0] == 0 ? pl[1] : 128 + pl[1];
+				if (pl[0] == 1) {
+					int sig = (l > 2) ? parse_signal_name(pl + 2, l - 2) : (int)pl[1];
+					close(fd);
+					signal(sig, SIG_DFL);
+					raise(sig);
+					_exit(128 + sig);
+				}
+				exit_code = pl[1];
 				close(fd);
 				return exit_code;
 			}
@@ -1385,6 +1477,9 @@ int main(int argc, char **argv) {
 	if (strcmp(prog, "kwbox") == 0) {
 		if (argc >= 3 && strcmp(argv[1], "cmd") == 0 && strcmp(argv[2], "sync") == 0) {
 			return cmd_sync(argc - 3, argv + 3);
+		}
+		if (argc >= 4 && strcmp(argv[1], "cmd") == 0 && strcmp(argv[2], "run") == 0) {
+			return run_kwcmd(argv[3], argc - 3, argv + 3);
 		}
 		if (argc >= 2 && strcmp(argv[1], "sync") == 0) {
 			sync();

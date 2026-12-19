@@ -203,6 +203,8 @@ export class VsockHost implements Vsock {
 		const dataListeners = new Set<(data: Uint8Array) => void>();
 		const closeListeners = new Set<() => void>();
 		const pendingChunks: Uint8Array[] = [];
+		let writeQueue: Promise<void> = Promise.resolve();
+		let closeRequested = false;
 		const finishClose = () => {
 			if (isClosed) return;
 			isClosed = true;
@@ -214,6 +216,11 @@ export class VsockHost implements Vsock {
 			} catch {
 				// ignore
 			}
+		};
+		const closeGracefully = () => {
+			if (isClosed || closeRequested) return;
+			closeRequested = true;
+			void writeQueue.finally(() => finishClose());
 		};
 
 		void (async () => {
@@ -250,10 +257,10 @@ export class VsockHost implements Vsock {
 			return () => closeListeners.delete(cb);
 		};
 		const write = (data: Uint8Array): void => {
-			if (isClosed) return;
+			if (isClosed || closeRequested) return;
 			const copy = new Uint8Array(data);
 			this.bytesTx += copy.byteLength;
-			void raw.write(copy).catch(() => {});
+			writeQueue = writeQueue.then(() => raw.write(copy)).catch(() => {});
 		};
 
 		return {
@@ -305,8 +312,11 @@ export class VsockHost implements Vsock {
 					writableCache = new WritableStream<Uint8Array>({
 						write(chunk) {
 							write(chunk);
+							return writeQueue;
 						},
-						close() {},
+						close() {
+							return writeQueue;
+						},
 						abort() {
 							finishClose();
 						},
@@ -315,7 +325,7 @@ export class VsockHost implements Vsock {
 				return writableCache;
 			},
 			write,
-			close: finishClose,
+			close: closeGracefully,
 			reset: finishClose,
 			onData,
 			onClose,
