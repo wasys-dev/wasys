@@ -58,9 +58,23 @@ import { buildBaseInitramfs } from "../scripts/build-base-initramfs.mjs";
 
 const RUNTIME_PATH = process.env.WASYS_KERNEL_RUNTIME ?? "/tmp/wafex-arm64-new-kernel-pkg/dist/node-code-arena.js";
 const CPIO_PATH = process.env.WASYS_BASE_CPIO_OUT ?? "/tmp/wasys-swarm-zcode-devices/base.cpio";
-const CPIO_ARM64_PATH = process.env.WASYS_BASE_CPIO_ARM64_OUT ?? "/tmp/wasys-swarm-zcode-devices/base-arm64.cpio";
 const canBootRealKernel = existsSync(RUNTIME_PATH);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** The per-arch base initramfs: buildBaseInitramfs derives the arch-suffixed outPath from WASYS_BASE_CPIO_OUT. */
+const cpioByArch = new Map();
+async function baseCpio(t, arch) {
+	if (cpioByArch.has(arch)) return cpioByArch.get(arch);
+	let cpio;
+	try {
+		cpio = await buildBaseInitramfs({ arch, outPath: arch === "arm64" ? `${CPIO_PATH.replace(/(\.cpio(\.gz)?)$/, "-arm64$1")}` : CPIO_PATH });
+	} catch (e) {
+		t.skip(`${arch} initramfs not available (${e.message})`);
+		return;
+	}
+	cpioByArch.set(arch, cpio);
+	return cpio;
+}
 
 const CFG = { baudRate: 115200, dataBits: 8, parity: "none", stopBits: 1, flowControl: "none" };
 
@@ -277,7 +291,9 @@ test(
 	"real-kernel device parity (x86_64 initramfs): /dev/fb0 round-trip, evdev delivery, serial/usb/bt/camera/va hosts on a booted machine",
 	{ skip: !canBootRealKernel && `no kernel runtime at ${RUNTIME_PATH}`, timeout: 600000 },
 	async (t) => {
-		await deviceParityOnBootedMachine(t, "x86_64", CPIO_PATH);
+		const cpio = await baseCpio(t, "x86_64");
+		if (!cpio) return;
+		await deviceParityOnBootedMachine(t, "x86_64", cpio);
 	},
 );
 
@@ -285,15 +301,8 @@ test(
 	"real-kernel device parity (arm64 initramfs): /dev/fb0 round-trip, evdev delivery, serial/usb/bt/camera/va hosts on a booted machine",
 	{ skip: !canBootRealKernel && `no kernel runtime at ${RUNTIME_PATH}`, timeout: 600000 },
 	async (t) => {
-		let cpio = CPIO_ARM64_PATH;
-		if (!existsSync(cpio)) {
-			try {
-				cpio = await buildBaseInitramfs({ arch: "arm64", outPath: cpio });
-			} catch (e) {
-				t.skip(`arm64 initramfs not available (${e.message})`);
-				return;
-			}
-		}
+		const cpio = await baseCpio(t, "arm64");
+		if (!cpio) return;
 		await deviceParityOnBootedMachine(t, "arm64", cpio);
 	},
 );
@@ -301,10 +310,11 @@ test(
 test(
 	"real-kernel: without the device options the hosts are absent (serial.test.ts 'no ports without the serial option')",
 	{ skip: !canBootRealKernel && `no kernel runtime at ${RUNTIME_PATH}`, timeout: 600000 },
-	async () => {
+	async (t) => {
 		const runtime = await import(RUNTIME_PATH);
-		const cpioPath = existsSync(CPIO_PATH) ? CPIO_PATH : await buildBaseInitramfs({ arch: "x86_64", outPath: CPIO_PATH });
-		const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
+		const cpio = await baseCpio(t, "x86_64");
+		if (!cpio) return;
+		const initcpio = new Uint8Array(await fsp.readFile(cpio));
 		const vm2 = await createKernel({ runtime, cpus: 1, initcpio, log: () => {} });
 		try {
 			await vm2.exec("true", []);
@@ -389,28 +399,43 @@ async function deviceParityOnBootedMachine(t, arch, cpioPath) {
 			// Guest-side readback of struct input_event from /dev/input/event0.
 			const hasEvent0 = (await vm.exec("sh", ["-c", "test -e /dev/input/event0 && echo yes || echo no"])).stdout.trim() === "yes";
 			if (hasEvent0) {
-				await t.test("guest input_event readback from /dev/input/event0", async (st) => {
-					const p = await vm.spawn("sh", ["-c", "timeout 4 dd bs=24 count=2 if=/dev/input/event0 2>/dev/null | od -An -tu4; echo rc=$?"], { pty: false });
-					let out = "";
-					void (async () => {
+				await t.test("guest input_event readback from /dev/input/event0 (EV_KEY KEY_S)", async (st) => {
+					// Zero race: the guest holds the device open (fd 3) and says READY
+					// before the host sends the key — evdev drops events sent before
+					// any reader opened the device, so no magic sleep can substitute.
+					const p = await vm.spawn(
+						"sh",
+						["-c", 'exec 3</dev/input/event0; echo READY; dd bs=24 count=2 <&3 2>/dev/null | od -An -tu4; echo rc=$?'],
+						{ pty: false },
+					);
+					const out = await (async () => {
 						const dec = new TextDecoder();
-						try {
-							for await (const b of p.stdout) out += dec.decode(b, { stream: true });
-						} catch {}
+						let text = "";
+						let sent = false;
+						for await (const b of p.stdout) {
+							text += dec.decode(b, { stream: true });
+							if (!sent && text.includes("READY")) {
+								// The device is open on the guest side: send KEY_S (code 31) now.
+								sent = true;
+								vm.evdev.key(31, true);
+								vm.evdev.key(31, false);
+							}
+						}
+						return text;
 					})();
-					await sleep(400);
-					vm.evdev.key(31, true);
 					const end = await p.ended;
 					assert.equal(end.code, 0, "the guest reader exited");
-					if (/\b1\b/.test(out)) {
-						assert.match(out, /rc=0/, out);
-						st.diagnostic(`guest input_event words: ${out.trim().replace(/\s+/g, " ")}`);
-					} else {
-						// This runtime bundle's input plugin does not forward events to the guest yet:
-						// the device exists but reads give EOF. The host-side delivery contract above is the parity that holds.
-						st.diagnostic(`the runtime's input plugin did not forward the key to the guest (od: ${JSON.stringify(out.trim())})`);
-						st.skip("the runtime bundle's input plugin does not forward events to the guest");
-					}
+					assert.match(out, /rc=0/, out);
+					// The od words are u32s of struct input_event (tv_sec lo/hi, tv_usec lo/hi,
+					// type|code<<16, value): the KEY_S press is word (1 | 31<<16) with value 1,
+					// followed by an EV_SYN SYN_REPORT word 0.
+					const words = out.split(/\s+/).map(Number);
+					const keyWord = 1 | (31 << 16); // 2031617: EV_KEY | KEY_S<<16
+					assert.ok(words.includes(keyWord), `no EV_KEY KEY_S word (${keyWord}) in the guest's od words: ${JSON.stringify(out)}`);
+					const at = words.indexOf(keyWord);
+					assert.equal(words[at + 1], 1, "the KEY_S event's value is a press (1)");
+					assert.ok(words.slice(at + 2, at + 8).includes(0), "a SYN_REPORT (word 0) follows the press");
+					st.diagnostic(`guest input_event words: ${out.trim().replace(/\s+/g, " ")}`);
 				});
 			} else {
 				t.diagnostic("guest has no /dev/input/event0: skipping the guest-side read");
