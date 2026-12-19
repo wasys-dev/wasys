@@ -477,4 +477,5 @@ export interface Platform {
 	readFile?: (src: URL | string) => Promise<Uint8Array | undefined> | undefined;
 	openDisk?: (src: string, opts?: { readOnly?: boolean }) => Promise<BlockDevice> | BlockDevice;
 	defaultMemoryMiB?: () => number;
+	createNetBackend?: () => unknown;
 }

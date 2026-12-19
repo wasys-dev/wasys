@@ -14,11 +14,13 @@ import {
 	createInProcessWorkerTransport,
 	createKernel,
 	decodeKernelSnapshot,
+	directBackend,
 	encodeKernelSnapshot,
 	MemFs,
 	MemoryOverlayStore,
 	NetStack,
 	nodeFs,
+	policyBackend,
 	WorkerKernel,
 } from "../dist/node.js";
 import { createKernel as createWasysUnkernel } from "../dist/unkernel-node.js";
@@ -1337,5 +1339,516 @@ test(
 			compilerArgs: ["-O2", "-static-pie"],
 			expectUdp: true,
 		});
+	},
+);
+
+test(
+	"Real-kernel E2E: live x86_64 guest DNS A-record + TCP HTTP GET via NetStack + directBackend + policyBackend",
+	{ skip: !hasRuntime || !fs.existsSync(ARM64_ROOTFS_DIR) || !hasHostGcc },
+	async () => {
+		const runtime = await import(RUNTIME_PATH);
+		const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "wasys-tcp-dns-e2e-"));
+		const server = http.createServer((_req, res) => {
+			res.writeHead(200, { "content-type": "text/plain" });
+			res.end("WASYS_TCP_HTTP_200_OK\n");
+		});
+		await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+		const addr = server.address();
+		const httpPort = typeof addr === "object" && addr ? addr.port : 0;
+
+		const inner = directBackend();
+		const stack = new NetStack({
+			hostLoopback: true,
+			backend: policyBackend(
+				{
+					...inner,
+					async lookup(name) {
+						return name === "wasys.test" ? ["10.11.12.13"] : ["127.0.0.1"];
+					},
+				},
+				() => "allow",
+			),
+		});
+		try {
+			const rootfsDir = path.join(tmpDir, "rootfs");
+			await fsp.cp(ARM64_ROOTFS_DIR, rootfsDir, { recursive: true });
+			const srcPath = path.join(tmpDir, "guest_tcp_dns.c");
+			const elfPath = path.join(rootfsDir, "x86-write-exit.elf");
+			await fsp.writeFile(
+				srcPath,
+				`#include <arpa/inet.h>
+#include <errno.h>
+#include <net/if.h>
+#include <netinet/in.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+int main(void) {
+	int ufd = socket(AF_INET, SOCK_DGRAM, 0);
+	struct ifreq ifr;
+	memset(&ifr, 0, sizeof(ifr));
+	strncpy(ifr.ifr_name, "eth0", IFNAMSIZ - 1);
+	struct sockaddr_in *sin = (struct sockaddr_in *)&ifr.ifr_addr;
+	sin->sin_family = AF_INET;
+	sin->sin_addr.s_addr = inet_addr("10.0.2.15");
+	ioctl(ufd, SIOCSIFADDR, &ifr);
+	sin->sin_addr.s_addr = inet_addr("255.255.255.0");
+	ioctl(ufd, SIOCSIFNETMASK, &ifr);
+	if (ioctl(ufd, SIOCGIFFLAGS, &ifr) == 0) {
+		ifr.ifr_flags |= IFF_UP | IFF_RUNNING;
+		ioctl(ufd, SIOCSIFFLAGS, &ifr);
+	}
+
+	// Minimal DNS A query for "wasys.test" to 10.0.2.3:53
+	const unsigned char dns_q[] = {
+		0xab, 0xcd, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+		5, 'w', 'a', 's', 'y', 's', 4, 't', 'e', 's', 't', 0,
+		0x00, 0x01, 0x00, 0x01
+	};
+	struct sockaddr_in dns_dst;
+	memset(&dns_dst, 0, sizeof(dns_dst));
+	dns_dst.sin_family = AF_INET;
+	dns_dst.sin_port = htons(53);
+	dns_dst.sin_addr.s_addr = inet_addr("10.0.2.3");
+	unsigned char dns_r[256];
+	ssize_t dn = -1;
+	for (int i = 0; i < 150; i++) {
+		if (i % 15 == 0) sendto(ufd, dns_q, sizeof(dns_q), 0, (struct sockaddr *)&dns_dst, sizeof(dns_dst));
+		dn = recvfrom(ufd, dns_r, sizeof(dns_r), MSG_DONTWAIT, NULL, NULL);
+		if (dn >= 4) break;
+		usleep(10000);
+	}
+	close(ufd);
+	if (dn < 16) {
+		printf("DNS_ERR=%zd errno=%d\\n", dn, errno);
+		fflush(stdout);
+		return 1;
+	}
+	printf("DNS_A=%u.%u.%u.%u\\n", dns_r[dn - 4], dns_r[dn - 3], dns_r[dn - 2], dns_r[dn - 1]);
+
+	// TCP HTTP GET to 10.0.2.2:${httpPort} -> host 127.0.0.1:${httpPort}
+	int tfd = socket(AF_INET, SOCK_STREAM, 0);
+	struct sockaddr_in tcp_dst;
+	memset(&tcp_dst, 0, sizeof(tcp_dst));
+	tcp_dst.sin_family = AF_INET;
+	tcp_dst.sin_port = htons(${httpPort});
+	tcp_dst.sin_addr.s_addr = inet_addr("10.0.2.2");
+	if (connect(tfd, (struct sockaddr *)&tcp_dst, sizeof(tcp_dst)) != 0) {
+		printf("TCP_CONNECT_ERR=%d\\n", errno);
+		close(tfd);
+		fflush(stdout);
+		return 2;
+	}
+	const char *req = "GET /hello HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n";
+	write(tfd, req, strlen(req));
+	char http_buf[512];
+	size_t off = 0;
+	for (;;) {
+		ssize_t n = read(tfd, http_buf + off, sizeof(http_buf) - 1 - off);
+		if (n <= 0) break;
+		off += (size_t)n;
+		if (off >= sizeof(http_buf) - 1) break;
+	}
+	http_buf[off] = '\\0';
+	close(tfd);
+	if (!strstr(http_buf, "WASYS_TCP_HTTP_200_OK")) {
+		printf("TCP_HTTP_BAD=%s\\n", http_buf);
+		fflush(stdout);
+		return 3;
+	}
+	printf("TCP_HTTP=ok\\n");
+	printf("NET_TCP_DNS_PASS\\n");
+	fflush(stdout);
+	return 0;
+}
+`,
+			);
+			execFileSync("gcc", ["-O2", "-static-pie", srcPath, "-o", elfPath], { stdio: "pipe" });
+			const cpioPath = path.join(tmpDir, "initramfs.cpio");
+			execFileSync("sh", ["-c", `cd "${rootfsDir}" && find . -print0 | cpio --null -o --format=newc --quiet > "${cpioPath}"`]);
+			const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
+
+			let output = "";
+			const vm = await createKernel({
+				runtime,
+				cpus: 1,
+				initcpio,
+				net: stack,
+				onOutput: (chunk) => {
+					output += new TextDecoder().decode(chunk);
+				},
+			});
+			try {
+				const deadline = Date.now() + 20000;
+				while (
+					Date.now() < deadline &&
+					!output.includes("NET_TCP_DNS_PASS") &&
+					!output.includes("::vm-test::") &&
+					!output.includes("exitcode=")
+				) {
+					await new Promise((r) => setTimeout(r, 50));
+				}
+				assert.match(output, /DNS_A=10\.11\.12\.13/, `output=${output}`);
+				assert.match(output, /TCP_HTTP=ok/, `output=${output}`);
+				assert.match(output, /NET_TCP_DNS_PASS/, `output=${output}`);
+				const st = vm.stats().net;
+				assert.ok(st.txPackets > 0 && st.rxPackets > 0);
+			} finally {
+				await vm.stop().catch(() => {});
+			}
+		} finally {
+			stack.close();
+			server.close();
+			await fsp.rm(tmpDir, { recursive: true, force: true });
+		}
+	},
+);
+
+const hasMksquashfs = hasTool("mksquashfs");
+const hasMkfsExt4 = hasTool("mkfs.ext4");
+
+test(
+	"Real-kernel E2E: live x86_64 guest mounts squashfs ([vda]) and RW ext4 CowDisk ([vdb]) inside vmlinux.wasm",
+	{ skip: !hasRuntime || !fs.existsSync(ARM64_ROOTFS_DIR) || !hasHostGcc || !hasMksquashfs || !hasMkfsExt4 },
+	async () => {
+		const runtime = await import(RUNTIME_PATH);
+		const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "wasys-sq-ext4-e2e-"));
+		try {
+			const sqSrc = path.join(tmpDir, "sq-src");
+			await fsp.mkdir(sqSrc, { recursive: true });
+			await fsp.writeFile(path.join(sqSrc, "sq-hello.txt"), "from-squashfs\n");
+			const sqPath = path.join(tmpDir, "sq.img");
+			execFileSync("mksquashfs", [sqSrc, sqPath, "-noappend", "-quiet"]);
+			const sqRaw = await fsp.readFile(sqPath);
+			const sqPadded = new Uint8Array(Math.ceil(sqRaw.byteLength / 4096) * 4096);
+			sqPadded.set(sqRaw);
+
+			const ext4Src = path.join(tmpDir, "ext4-src");
+			await fsp.mkdir(ext4Src, { recursive: true });
+			await fsp.writeFile(path.join(ext4Src, "ext4-hello.txt"), "from-ext4\n");
+			const ext4Path = path.join(tmpDir, "ext4.img");
+			await fsp.writeFile(ext4Path, new Uint8Array(2 * 1024 * 1024));
+			execFileSync("mkfs.ext4", ["-q", "-F", "-d", ext4Src, ext4Path]);
+			const ext4Base = new Uint8Array(await fsp.readFile(ext4Path));
+			const ext4BaseCopy = new Uint8Array(ext4Base);
+
+			const sqDisk = {
+				sectorSize: 512,
+				sizeBytes: sqPadded.byteLength,
+				readOnly: true,
+				async read(offset, length) {
+					return sqPadded.subarray(offset, offset + length);
+				},
+			};
+			const ext4Disk = new CowDisk(
+				{
+					sectorSize: 512,
+					sizeBytes: ext4Base.byteLength,
+					readOnly: true,
+					async read(offset, length) {
+						return ext4Base.subarray(offset, offset + length);
+					},
+				},
+				new MemoryOverlayStore(),
+			);
+
+			const rootfsDir = path.join(tmpDir, "rootfs");
+			await fsp.cp(ARM64_ROOTFS_DIR, rootfsDir, { recursive: true });
+			const srcPath = path.join(tmpDir, "guest_fs_mount.c");
+			const elfPath = path.join(rootfsDir, "x86-write-exit.elf");
+			await fsp.writeFile(
+				srcPath,
+				`#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/mount.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+int main(void) {
+	mkdir("/mnt", 0755);
+	mkdir("/mnt/sq", 0755);
+	mkdir("/mnt/ext4", 0755);
+
+	if (mount("/dev/vda", "/mnt/sq", "squashfs", MS_RDONLY, NULL) != 0) {
+		printf("SQUASHFS_MOUNT_ERR=%d\\n", errno);
+		fflush(stdout);
+		return 1;
+	}
+	int sfd = open("/mnt/sq/sq-hello.txt", O_RDONLY);
+	if (sfd < 0) {
+		printf("SQUASHFS_OPEN_ERR=%d\\n", errno);
+		fflush(stdout);
+		return 2;
+	}
+	char sbuf[64] = {0};
+	ssize_t sn = read(sfd, sbuf, sizeof(sbuf) - 1);
+	close(sfd);
+	while (sn > 0 && (sbuf[sn - 1] == '\\n' || sbuf[sn - 1] == '\\r')) sbuf[--sn] = '\\0';
+	printf("SQUASHFS_READ=%s\\n", sbuf);
+
+	if (mount("/dev/vdb", "/mnt/ext4", "ext4", 0, NULL) != 0) {
+		printf("EXT4_MOUNT_ERR=%d\\n", errno);
+		fflush(stdout);
+		return 3;
+	}
+	int erfd = open("/mnt/ext4/ext4-hello.txt", O_RDONLY);
+	if (erfd < 0) {
+		printf("EXT4_OPEN_ERR=%d\\n", errno);
+		fflush(stdout);
+		return 4;
+	}
+	char ebuf[64] = {0};
+	ssize_t en = read(erfd, ebuf, sizeof(ebuf) - 1);
+	close(erfd);
+	while (en > 0 && (ebuf[en - 1] == '\\n' || ebuf[en - 1] == '\\r')) ebuf[--en] = '\\0';
+	printf("EXT4_READ=%s\\n", ebuf);
+
+	int ewfd = open("/mnt/ext4/guest-ext4.txt", O_CREAT | O_WRONLY | O_TRUNC, 0644);
+	if (ewfd < 0) {
+		printf("EXT4_WRITE_OPEN_ERR=%d\\n", errno);
+		fflush(stdout);
+		return 5;
+	}
+	const char *msg = "written-in-ext4\\n";
+	ssize_t ewn = write(ewfd, msg, strlen(msg));
+	fsync(ewfd);
+	close(ewfd);
+	if (ewn != (ssize_t)strlen(msg)) {
+		printf("EXT4_WRITE_ERR=%d\\n", errno);
+		fflush(stdout);
+		return 6;
+	}
+	umount2("/mnt/ext4", 0);
+	printf("EXT4_WRITE=ok\\n");
+	printf("FS_MOUNT_E2E_PASS\\n");
+	fflush(stdout);
+	return 0;
+}
+`,
+			);
+			execFileSync("gcc", ["-O2", "-static-pie", srcPath, "-o", elfPath], { stdio: "pipe" });
+			const cpioPath = path.join(tmpDir, "initramfs.cpio");
+			execFileSync("sh", ["-c", `cd "${rootfsDir}" && find . -print0 | cpio --null -o --format=newc --quiet > "${cpioPath}"`]);
+			const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
+
+			let output = "";
+			const vm = await createKernel({
+				runtime,
+				cpus: 1,
+				initcpio,
+				disks: [sqDisk, ext4Disk],
+				onOutput: (chunk) => {
+					output += new TextDecoder().decode(chunk);
+				},
+			});
+			try {
+				const deadline = Date.now() + 20000;
+				while (
+					Date.now() < deadline &&
+					!output.includes("FS_MOUNT_E2E_PASS") &&
+					!output.includes("::vm-test::") &&
+					!output.includes("exitcode=")
+				) {
+					await new Promise((r) => setTimeout(r, 50));
+				}
+				assert.match(output, /SQUASHFS_READ=from-squashfs/, `output=${output}`);
+				assert.match(output, /EXT4_READ=from-ext4/, `output=${output}`);
+				assert.match(output, /EXT4_WRITE=ok/, `output=${output}`);
+				assert.match(output, /FS_MOUNT_E2E_PASS/, `output=${output}`);
+				const st = vm.stats().block;
+				assert.ok(st.reads > 0 && st.writes > 0, `expected block reads & writes > 0, got ${JSON.stringify(st)}`);
+				assert.deepEqual(ext4Base, ext4BaseCopy, "base ext4 image must remain immutable under CowDisk");
+			} finally {
+				await vm.stop().catch(() => {});
+			}
+		} finally {
+			await fsp.rm(tmpDir, { recursive: true, force: true });
+		}
+	},
+);
+
+test(
+	"Real-kernel E2E: live x86_64 guest passes pipe2, fork/wait4, epoll+eventfd2, sigaction, and /dev/ptmx PTY inside vmlinux.wasm",
+	{ skip: !hasRuntime || !fs.existsSync(ARM64_ROOTFS_DIR) || !hasHostGcc },
+	async () => {
+		const runtime = await import(RUNTIME_PATH);
+		const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "wasys-posix-e2e-"));
+		try {
+			const rootfsDir = path.join(tmpDir, "rootfs");
+			await fsp.cp(ARM64_ROOTFS_DIR, rootfsDir, { recursive: true });
+			const srcPath = path.join(tmpDir, "guest_posix.c");
+			const elfPath = path.join(rootfsDir, "x86-write-exit.elf");
+			await fsp.writeFile(
+				srcPath,
+				`#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
+#include <sys/ioctl.h>
+#include <sys/wait.h>
+#include <termios.h>
+#include <unistd.h>
+
+static volatile sig_atomic_t got_usr1 = 0;
+static void on_usr1(int sig) {
+	(void)sig;
+	got_usr1 = 1;
+}
+
+int main(void) {
+	// 1. pipe2 + fork + waitpid
+	int pfd[2];
+	if (pipe2(pfd, 0) != 0) {
+		printf("PIPE_ERR=%d\\n", errno);
+		return 1;
+	}
+	pid_t pid = fork();
+	if (pid < 0) {
+		printf("FORK_ERR=%d\\n", errno);
+		return 2;
+	}
+	if (pid == 0) {
+		close(pfd[0]);
+		const char *msg = "PIPE_CHILD_OK";
+		write(pfd[1], msg, strlen(msg));
+		close(pfd[1]);
+		_exit(42);
+	}
+	close(pfd[1]);
+	char pbuf[32] = {0};
+	ssize_t pn = read(pfd[0], pbuf, sizeof(pbuf) - 1);
+	close(pfd[0]);
+	int status = 0;
+	if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status) || WEXITSTATUS(status) != 42 || pn <= 0 || strcmp(pbuf, "PIPE_CHILD_OK") != 0) {
+		printf("FORK_PIPE_FAIL status=0x%x pbuf=%s\\n", status, pbuf);
+		return 3;
+	}
+	printf("FORK_PIPE=ok\\n");
+
+	// 2. epoll_create1 + eventfd2
+	int ep = epoll_create1(0);
+	int efd = eventfd(1, EFD_NONBLOCK);
+	if (ep < 0 || efd < 0) {
+		printf("EPOLL_INIT_ERR=%d\\n", errno);
+		return 4;
+	}
+	struct epoll_event ev = { .events = EPOLLIN, .data.fd = efd };
+	if (epoll_ctl(ep, EPOLL_CTL_ADD, efd, &ev) != 0) {
+		printf("EPOLL_CTL_ERR=%d\\n", errno);
+		return 5;
+	}
+	struct epoll_event out_ev;
+	if (epoll_wait(ep, &out_ev, 1, 1000) != 1 || out_ev.data.fd != efd) {
+		printf("EPOLL_WAIT_ERR=%d\\n", errno);
+		return 6;
+	}
+	uint64_t val = 0;
+	if (read(efd, &val, sizeof(val)) != sizeof(val) || val != 1) {
+		printf("EFD_READ_ERR=%llu\\n", (unsigned long long)val);
+		return 7;
+	}
+	close(efd);
+	close(ep);
+	printf("EPOLL_EFD=ok\\n");
+
+	// 3. sigaction + kill
+	struct sigaction sa;
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = on_usr1;
+	sigaction(SIGUSR1, &sa, NULL);
+	kill(getpid(), SIGUSR1);
+	if (!got_usr1) {
+		printf("SIGNAL_ERR=0\\n");
+		return 8;
+	}
+	printf("SIGNAL_USR1=ok\\n");
+
+	// 4. /dev/ptmx + /dev/pts/<n> PTY
+	int mfd = open("/dev/ptmx", O_RDWR | O_NOCTTY);
+	if (mfd < 0) {
+		printf("PTMX_OPEN_ERR=%d\\n", errno);
+		return 9;
+	}
+	int unlock = 0;
+	int ptyno = -1;
+	if (ioctl(mfd, TIOCSPTLCK, &unlock) != 0 || ioctl(mfd, TIOCGPTN, &ptyno) != 0 || ptyno < 0) {
+		printf("PTMX_IOCTL_ERR=%d\\n", errno);
+		close(mfd);
+		return 10;
+	}
+	char pts_path[64];
+	snprintf(pts_path, sizeof(pts_path), "/dev/pts/%d", ptyno);
+	int sfd = open(pts_path, O_RDWR | O_NOCTTY);
+	if (sfd < 0) {
+		printf("PTS_OPEN_ERR=%d path=%s\\n", errno, pts_path);
+		close(mfd);
+		return 11;
+	}
+	struct termios tio;
+	if (tcgetattr(sfd, &tio) == 0) {
+		cfmakeraw(&tio);
+		tcsetattr(sfd, TCSANOW, &tio);
+	}
+	write(mfd, "PTY_OK", 6);
+	char tbuf[16] = {0};
+	ssize_t tn = read(sfd, tbuf, 6);
+	close(sfd);
+	close(mfd);
+	if (tn != 6 || memcmp(tbuf, "PTY_OK", 6) != 0) {
+		printf("PTY_READ_ERR=%zd\\n", tn);
+		return 12;
+	}
+	printf("PTY_ECHO=ok\\n");
+	printf("POSIX_SUITE_PASS\\n");
+	fflush(stdout);
+	return 0;
+}
+`,
+			);
+			execFileSync("gcc", ["-O2", "-static-pie", srcPath, "-o", elfPath], { stdio: "pipe" });
+			const cpioPath = path.join(tmpDir, "initramfs.cpio");
+			execFileSync("sh", ["-c", `cd "${rootfsDir}" && find . -print0 | cpio --null -o --format=newc --quiet > "${cpioPath}"`]);
+			const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
+
+			let output = "";
+			const vm = await createKernel({
+				runtime,
+				cpus: 1,
+				initcpio,
+				onOutput: (chunk) => {
+					output += new TextDecoder().decode(chunk);
+				},
+			});
+			try {
+				const deadline = Date.now() + 20000;
+				while (
+					Date.now() < deadline &&
+					!output.includes("POSIX_SUITE_PASS") &&
+					!output.includes("::vm-test::") &&
+					!output.includes("exitcode=")
+				) {
+					await new Promise((r) => setTimeout(r, 50));
+				}
+				assert.match(output, /FORK_PIPE=ok/, `output=${output}`);
+				assert.match(output, /EPOLL_EFD=ok/, `output=${output}`);
+				assert.match(output, /SIGNAL_USR1=ok/, `output=${output}`);
+				assert.match(output, /PTY_ECHO=ok/, `output=${output}`);
+				assert.match(output, /POSIX_SUITE_PASS/, `output=${output}`);
+			} finally {
+				await vm.stop().catch(() => {});
+			}
+		} finally {
+			await fsp.rm(tmpDir, { recursive: true, force: true });
+		}
 	},
 );

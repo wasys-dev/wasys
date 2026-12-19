@@ -620,6 +620,7 @@ export async function createKernelOn(platform: Platform, opts: KernelConfig = {}
 				gpu: vm.gpu as GpuHost | undefined,
 				sound: vm.sound as SoundHost | undefined,
 				vsock: vm.vsock,
+				createNetBackend: platform.createNetBackend ? () => platform.createNetBackend!() as never : undefined,
 				onBlockStats: (d) => vm.recordBlockIo(d),
 				onNetStats: (d) => vm.recordNetIo(d),
 			},

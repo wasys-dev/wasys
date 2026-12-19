@@ -1,3 +1,4 @@
+import { policyBackend, type NetPolicy } from "@wasys-dev/unkernel/core/internals";
 import type { CodeArenaBridge, DisplayHost, GpuHost, InputHost, SoundHost } from "./devices.ts";
 import type { MountManager } from "./fs.ts";
 import { NetStack, type NetBackend } from "./net.ts";
@@ -618,6 +619,7 @@ export interface RuntimeDeviceHosts {
 	gpu?: GpuHost;
 	sound?: SoundHost;
 	vsock?: VsockHost;
+	createNetBackend?: () => NetBackend;
 	onBlockStats?: (delta: BlockIoStatsUpdate) => void;
 	onNetStats?: (delta: NetIoStatsUpdate) => void;
 }
@@ -780,12 +782,26 @@ export async function bootWithRuntime(
 			) {
 				const spec = (opts.net as unknown) === true
 					? {}
-					: (opts.net as { backend?: { kind?: string; servers?: readonly string[] }; mtu?: number });
-				const backend: NetBackend =
+					: (opts.net as {
+						backend?: { kind?: string; servers?: readonly string[] };
+						mtu?: number;
+						policy?: NetPolicy;
+						hostLoopback?: boolean;
+					});
+				let backend: NetBackend =
 					spec.backend?.kind === "wisp" && Array.isArray(spec.backend.servers) && spec.backend.servers.length > 0
 						? wispBackend(spec.backend.servers)
-						: ({} as NetBackend);
-				const stack = new NetStack({ backend, ...(spec.mtu !== undefined ? { mtu: spec.mtu } : {}) });
+						: devices?.createNetBackend
+							? devices.createNetBackend()
+							: ({} as NetBackend);
+				if (spec.policy) {
+					backend = policyBackend(backend, spec.policy);
+				}
+				const stack = new NetStack({
+					backend,
+					...(spec.mtu !== undefined ? { mtu: spec.mtu } : {}),
+					...(spec.hostLoopback !== undefined ? { hostLoopback: spec.hostLoopback } : {}),
+				});
 				ownedNetStack = stack;
 				resolvedNet = stack;
 			}

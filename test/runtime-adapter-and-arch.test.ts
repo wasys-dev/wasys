@@ -662,3 +662,56 @@ test("createKernel unwraps { fs, readOnly } descriptor objects in Record opts.mo
 	assert.equal(fileAttr.size, 3n);
 	await vm.stop();
 });
+
+test("createKernel materializes NetSpec directBackend + policyBackend and answers ARP", async () => {
+	let guestRx: ((frame: Uint8Array) => void | PromiseLike<void>) | undefined;
+	const txToGuest: Uint8Array[] = [];
+	const runtime: KernelRuntimeModule = {
+		ethernetNetwork() {
+			return {
+				addPort(receive) {
+					guestRx = receive;
+					return {
+						async send(frame: Uint8Array) {
+							txToGuest.push(new Uint8Array(frame));
+						},
+						close() {},
+					};
+				},
+				close() {},
+			};
+		},
+		ethernetDevice(network) {
+			return { kind: "eth", network };
+		},
+		async bootMachine() {
+			let resolveClosed!: () => void;
+			const closed = new Promise<void>((r) => {
+				resolveClosed = r;
+			});
+			return {
+				memory: new WebAssembly.Memory({ initial: 1 }),
+				bootConsole: new ReadableStream({ start(c) { c.close(); } }),
+				closed,
+				close() {
+					resolveClosed();
+				},
+			};
+		},
+	};
+	const vm = await createKernel({
+		runtime,
+		net: { kind: "net", backend: { kind: "direct" }, policy: { allow: ["127.0.0.1"] }, hostLoopback: true } as unknown as NonNullable<Parameters<typeof createKernel>[0]["net"]>,
+	});
+	const arp = new Uint8Array(42);
+	arp.fill(0xff, 0, 6);
+	arp.set([0x52, 0x54, 0x00, 0x12, 0x34, 0x56], 6);
+	arp.set([0x08, 0x06, 0x00, 0x01, 0x08, 0x00, 0x06, 0x04, 0x00, 0x01], 12);
+	arp.set([0x52, 0x54, 0x00, 0x12, 0x34, 0x56, 10, 0, 2, 15], 22);
+	arp.set([0, 0, 0, 0, 0, 0, 10, 0, 2, 2], 32);
+	await guestRx?.(arp);
+	assert.ok(txToGuest.length >= 1, "directBackend + policyBackend NetStack should answer ARP");
+	assert.equal(vm.stats().net.txPackets, 1);
+	assert.equal(vm.stats().net.rxPackets, 1);
+	await vm.stop();
+});

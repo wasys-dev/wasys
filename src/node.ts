@@ -10,6 +10,7 @@ import { createKernelWithBackend, ensureWasysBackendRegistered } from "./core/ba
 import { normalizeDistroArch } from "./core/binary.ts";
 import { createKernelOn, type KernelInstance } from "./core/kernel.ts";
 import { fetchDistroFrom } from "./node/distro-fetch.ts";
+import { directBackend } from "./node/net.ts";
 import { decodeKwsparse, gunzipIfNeeded } from "@wasys-dev/unkernel/core/internals";
 import { loadBytes as coreLoadBytes, loadKernelModule as coreLoadKernelModule } from "./core/load.ts";
 import type {
@@ -251,6 +252,7 @@ const defaultNodePlatform: Platform = {
 		return new Uint8Array(await fsp.readFile(p));
 	},
 	openDisk: (src: string, o?: { readOnly?: boolean }) => openDisk(src, o),
+	createNetBackend: () => directBackend(),
 };
 
 export function loadKernelModule(src: KernelSource, opts: LoadOptions = {}): Promise<WebAssembly.Module> {
