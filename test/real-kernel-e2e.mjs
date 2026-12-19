@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { gzipSync } from "node:zlib";
 
 import { createKernel, MemFs } from "../dist/node.js";
 import { createKernel as createWasysUnkernel } from "../dist/unkernel-node.js";
@@ -156,5 +158,123 @@ test(
 			);
 			assert.match(output, /NEW_KERNEL_ABI_PASS/);
 		}
+	},
+);
+
+function buildTarHeader(name, size) {
+	const hdr = new Uint8Array(512);
+	const enc = new TextEncoder();
+	hdr.set(enc.encode(name).subarray(0, 100), 0);
+	hdr.set(enc.encode("0000644\0"), 100);
+	hdr.set(enc.encode("0000000\0"), 108);
+	hdr.set(enc.encode("0000000\0"), 116);
+	hdr.set(enc.encode(`${size.toString(8).padStart(11, "0")}\0`), 124);
+	hdr.set(enc.encode("00000000000\0"), 136);
+	hdr.set(enc.encode("        "), 148);
+	hdr[156] = "0".charCodeAt(0);
+	hdr.set(enc.encode("ustar\0"), 257);
+	hdr.set(enc.encode("00"), 263);
+	let sum = 0;
+	for (let i = 0; i < 512; i++) sum += hdr[i];
+	hdr.set(enc.encode(`${sum.toString(8).padStart(6, "0")}\0 `), 148);
+	return hdr;
+}
+
+function buildSingleFileTarGz(filePath, content) {
+	const data = new TextEncoder().encode(content);
+	const hdr = buildTarHeader(filePath, data.byteLength);
+	const dataBlocks = Math.ceil(data.byteLength / 512) * 512;
+	const tar = new Uint8Array(512 + dataBlocks + 1024);
+	tar.set(hdr, 0);
+	tar.set(data, 512);
+	return new Uint8Array(gzipSync(tar));
+}
+
+test(
+	"Real-kernel E2E: OCI multi-arch pull defaults to x86_64, supports arm64, and mounts virtio-fs root on vmlinux.wasm",
+	{ skip: !hasRuntime || !fs.existsSync(ABI_INITCPIO) },
+	async () => {
+		const runtime = await import(RUNTIME_PATH);
+		const initcpio = new Uint8Array(await fsp.readFile(ABI_INITCPIO));
+
+		const x64Layer = buildSingleFileTarGz("etc/wasys-arch", "x86_64\n");
+		const armLayer = buildSingleFileTarGz("etc/wasys-arch", "arm64\n");
+		const x64LayerDigest = `sha256:${createHash("sha256").update(x64Layer).digest("hex")}`;
+		const armLayerDigest = `sha256:${createHash("sha256").update(armLayer).digest("hex")}`;
+
+		const x64Cfg = new TextEncoder().encode(JSON.stringify({ architecture: "amd64", config: { Entrypoint: ["/bin/sh"] } }));
+		const armCfg = new TextEncoder().encode(JSON.stringify({ architecture: "arm64", config: { Entrypoint: ["/bin/sh"] } }));
+		const x64CfgDigest = `sha256:${createHash("sha256").update(x64Cfg).digest("hex")}`;
+		const armCfgDigest = `sha256:${createHash("sha256").update(armCfg).digest("hex")}`;
+
+		const x64Manifest = new TextEncoder().encode(JSON.stringify({ schemaVersion: 2, config: { digest: x64CfgDigest, size: x64Cfg.byteLength }, layers: [{ digest: x64LayerDigest, size: x64Layer.byteLength }] }));
+		const armManifest = new TextEncoder().encode(JSON.stringify({ schemaVersion: 2, config: { digest: armCfgDigest, size: armCfg.byteLength }, layers: [{ digest: armLayerDigest, size: armLayer.byteLength }] }));
+		const x64ManifestDigest = `sha256:${createHash("sha256").update(x64Manifest).digest("hex")}`;
+		const armManifestDigest = `sha256:${createHash("sha256").update(armManifest).digest("hex")}`;
+
+		const indexBytes = new TextEncoder().encode(
+			JSON.stringify({
+				schemaVersion: 2,
+				manifests: [
+					{ digest: armManifestDigest, size: armManifest.byteLength, platform: { architecture: "arm64", os: "linux" } },
+					{ digest: x64ManifestDigest, size: x64Manifest.byteLength, platform: { architecture: "amd64", os: "linux" } },
+				],
+			}),
+		);
+
+		const requestedManifests = [];
+		const mockFetch = async (url) => {
+			const u = String(url);
+			if (u.includes("/manifests/latest")) return new Response(indexBytes, { status: 200 });
+			if (u.includes(`/manifests/${x64ManifestDigest}`)) {
+				requestedManifests.push("x86_64");
+				return new Response(x64Manifest, { status: 200 });
+			}
+			if (u.includes(`/manifests/${armManifestDigest}`)) {
+				requestedManifests.push("arm64");
+				return new Response(armManifest, { status: 200 });
+			}
+			if (u.includes(`/blobs/${x64CfgDigest}`)) return new Response(x64Cfg, { status: 200 });
+			if (u.includes(`/blobs/${armCfgDigest}`)) return new Response(armCfg, { status: 200 });
+			if (u.includes(`/blobs/${x64LayerDigest}`)) return new Response(x64Layer, { status: 200 });
+			if (u.includes(`/blobs/${armLayerDigest}`)) return new Response(armLayer, { status: 200 });
+			return new Response("not found", { status: 404 });
+		};
+
+		// 1. Default OCI pull -> x86_64
+		const { vm: vmX64, output: outX64 } = await collectOutput(
+			(onOut) =>
+				createKernel({
+					runtime,
+					cpus: 1,
+					initcpio,
+					cmdline: "console=hvc0",
+					oci: { reference: "registry.example.test/wasys/demo:latest", fetch: mockFetch },
+					onOutput: onOut,
+				}),
+			(out) => out.includes("NEW_KERNEL_ABI_PASS"),
+		);
+		assert.equal(requestedManifests[0], "x86_64");
+		assert.match(outX64, /virtiofs virtio\d+: discovered new tag: root/);
+		assert.match(outX64, /NEW_KERNEL_ABI_PASS/);
+		assert.equal(new TextDecoder().decode(vmX64.mounts.get("/").fs.readFile("/etc/wasys-arch")), "x86_64\n");
+
+		// 2. Explicit arm64 OCI pull -> arm64
+		const { vm: vmArm, output: outArm } = await collectOutput(
+			(onOut) =>
+				createKernel({
+					runtime,
+					cpus: 1,
+					initcpio,
+					cmdline: "console=hvc0",
+					oci: { reference: "registry.example.test/wasys/demo:latest", arch: "arm64", fetch: mockFetch },
+					onOutput: onOut,
+				}),
+			(out) => out.includes("NEW_KERNEL_ABI_PASS"),
+		);
+		assert.equal(requestedManifests[1], "arm64");
+		assert.match(outArm, /virtiofs virtio\d+: discovered new tag: root/);
+		assert.match(outArm, /NEW_KERNEL_ABI_PASS/);
+		assert.equal(new TextDecoder().decode(vmArm.mounts.get("/").fs.readFile("/etc/wasys-arch")), "arm64\n");
 	},
 );

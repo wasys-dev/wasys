@@ -108,6 +108,27 @@ test("adaptHostFsToVirtioFS returns WeakMap-compatible interned object nodes and
 	wm.set(n1, 2);
 	assert.equal(wm.get(n2!), 2);
 	await assert.rejects(() => vfs.getattr({ path: "/missing" }), (err: unknown) => err instanceof MockFSError && err.errno === 2);
+
+	// Full CRUD lifecycle on interned object nodes
+	const dirNode = await vfs.mkdir!(vfs.root, "sub");
+	assert.equal(dirNode.path, "/sub");
+	const created = await vfs.create!(dirNode, "note.txt");
+	assert.equal(created.node.path, "/sub/note.txt");
+	const payload = new TextEncoder().encode("virtio-fs-ok");
+	assert.equal(await vfs.write!(created.node, created.handle, 0n, payload), payload.byteLength);
+	const readBack = await vfs.read!(created.node, created.handle, 0n, payload.byteLength);
+	assert.equal(new TextDecoder().decode(readBack), "virtio-fs-ok");
+	await vfs.flush!();
+	await vfs.fsync!();
+	const statfs = await vfs.statfs!();
+	assert.equal(statfs.blockSize, 4096);
+	const entries = await vfs.readdir!(dirNode);
+	assert.equal(entries.length, 1);
+	assert.equal(entries[0]!.name, "note.txt");
+	await vfs.rename!(dirNode, "note.txt", dirNode, "renamed.txt");
+	assert.ok(await vfs.lookup(dirNode, "renamed.txt"));
+	await vfs.unlink!(dirNode, "renamed.txt");
+	assert.equal(await vfs.lookup(dirNode, "renamed.txt"), undefined);
 });
 
 test("bootWithRuntime bridges opts.net frames via ethernetNetwork().addPort", async () => {
