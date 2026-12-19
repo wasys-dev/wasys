@@ -1049,9 +1049,11 @@ test(
 			const elfPath = path.join(rootfsDir, "x86-write-exit.elf");
 			await fsp.writeFile(
 				srcPath,
-				`#include <errno.h>
+				`#include <arpa/inet.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <net/if.h>
+#include <netinet/in.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/ioctl.h>
@@ -1107,6 +1109,24 @@ int main(void) {
 		} else {
 			printf("ETH0_IOCTL_ERR=%d\\n", errno);
 		}
+		struct sockaddr_in *sin = (struct sockaddr_in *)&ifr.ifr_addr;
+		sin->sin_family = AF_INET;
+		sin->sin_addr.s_addr = inet_addr("10.0.2.15");
+		ioctl(sfd, SIOCSIFADDR, &ifr);
+		sin->sin_addr.s_addr = inet_addr("255.255.255.0");
+		ioctl(sfd, SIOCSIFNETMASK, &ifr);
+		if (ioctl(sfd, SIOCGIFFLAGS, &ifr) == 0) {
+			ifr.ifr_flags |= IFF_UP | IFF_RUNNING;
+			ioctl(sfd, SIOCSIFFLAGS, &ifr);
+		}
+		struct sockaddr_in dst;
+		memset(&dst, 0, sizeof(dst));
+		dst.sin_family = AF_INET;
+		dst.sin_port = htons(53);
+		dst.sin_addr.s_addr = inet_addr("10.0.2.2");
+		const unsigned char ping[8] = { 0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00 };
+		sendto(sfd, ping, sizeof(ping), 0, (struct sockaddr *)&dst, sizeof(dst));
+		usleep(100000);
 		close(sfd);
 	}
 	printf("NODEFS_NET_E2E_PASS\\n");
@@ -1147,6 +1167,9 @@ int main(void) {
 				assert.match(output, /NODEFS_NET_E2E_PASS/, `output=${output}`);
 				const persisted = await fsp.readFile(path.join(hostDir, "guest-output.txt"), "utf8");
 				assert.equal(persisted, "persisted-to-host-dir\n");
+				const netStats = vm.stats().net;
+				assert.ok(netStats.txPackets > 0, `expected net txPackets > 0, got ${netStats.txPackets}`);
+				assert.ok(netStats.rxPackets > 0, `expected net rxPackets > 0, got ${netStats.rxPackets}`);
 			} finally {
 				await vm.stop().catch(() => {});
 			}
