@@ -13,6 +13,11 @@ const DEFAULT_ROOTFS_TEMPLATE = process.env.WASYS_ARM64_ROOTFS ?? "/tmp/wafex-ar
 const DEFAULT_BUSYBOX = process.env.WASYS_BUSYBOX ?? "/usr/bin/busybox";
 const DEFAULT_OUT = process.env.WASYS_BASE_CPIO_OUT ?? "/tmp/wasys-base-initramfs/wasys-base-x86_64.cpio";
 
+const DEFAULT_WASM64_SDK_STORE =
+	process.env.WASYS_WASM64_SDK_STORE ?? "/tmp/sdk-736384f-store/store";
+const WASM64_DLOPEN_CC =
+	"/nix/store/hgww85jfbbda75jq57pmjhs7f15rl415-linux-wasm-dynamic-sdk-wasm64/bin/wasm-linux-dlopen-cc";
+
 const BUSYBOX_APPLETS = [
 	"sh", "ash", "ls", "cat", "echo", "uname", "mount", "umount", "sync",
 	"mkdir", "rm", "rmdir", "cp", "mv", "ps", "sleep", "poweroff", "halt",
@@ -21,21 +26,25 @@ const BUSYBOX_APPLETS = [
 	"id", "whoami", "printf", "test", "[", "readlink", "realpath", "tr",
 ];
 
-const WASYS_INIT_C = String.raw`#define _GNU_SOURCE
+const WASYS_AGENT_C = String.raw`#define _GNU_SOURCE
 #include <arpa/inet.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <net/if.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <pthread.h>
 #include <pty.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mount.h>
+#include <sys/reboot.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -43,9 +52,13 @@ const WASYS_INIT_C = String.raw`#define _GNU_SOURCE
 #include <termios.h>
 #include <unistd.h>
 
+extern char **environ;
+
 #define AF_VSOCK_VAL 40
 #define VMADDR_CID_ANY_VAL 0xffffffffU
+#define VMADDR_CID_HOST_VAL 2U
 #define TTY_PORT 1022
+#define CMD_PORT 1020
 
 #define TTY_OPEN 1
 #define TTY_DATA 2
@@ -64,6 +77,16 @@ const WASYS_INIT_C = String.raw`#define _GNU_SOURCE
 #define TTY_OPT_PIPES 5
 #define TTY_OPT_CONNECT 6
 #define TTY_OPT_USER 7
+
+#define CMD_START 1
+#define CMD_DATA 2
+#define CMD_EXIT 4
+#define CMD_ERROR 5
+#define CMD_EOF 7
+#define CMD_STDERR 8
+#define CMD_STDIN 9
+#define CMD_ARG 10
+#define CMD_ENV 11
 
 struct sockaddr_vm_raw {
 	uint16_t svm_family;
@@ -118,6 +141,20 @@ static void send_error(int fd, const char *msg) {
 	size_t n = strlen(msg);
 	if (n > 255) n = 255;
 	send_frame(fd, TTY_ERROR, msg, (uint16_t)n);
+}
+
+static void ensure_symlink(const char *target, const char *linkpath) {
+	struct stat st;
+	if (lstat(linkpath, &st) != 0) {
+		symlink(target, linkpath);
+	}
+}
+
+static void register_binfmt_rule(const char *rule) {
+	int fd = open("/proc/sys/fs/binfmt_misc/register", O_WRONLY);
+	if (fd < 0) return;
+	write(fd, rule, strlen(rule));
+	close(fd);
 }
 
 static void bring_up_loopback(void) {
@@ -311,43 +348,70 @@ static void handle_client(int cfd) {
 		}
 	}
 
-	pid_t pid = fork();
-	if (pid < 0) {
-		send_error(cfd, "fork failed");
-		close(cfd);
-		return;
+	pid_t pid = -1;
+	posix_spawn_file_actions_t fa;
+	posix_spawnattr_t attr;
+	posix_spawn_file_actions_init(&fa);
+	posix_spawnattr_init(&attr);
+
+	if (cwd[0]) {
+		posix_spawn_file_actions_addchdir_np(&fa, cwd);
 	}
-	if (pid == 0) {
-		if (cwd[0]) {
-			if (chdir(cwd) != 0) _exit(127);
-		}
-		setenv("PATH", "/bin:/usr/bin:/sbin:/usr/sbin", 1);
-		if (!use_pipes) {
-			setenv("TERM", term, 1);
-		}
-		for (int i = 0; i < envc; i++) {
-			putenv(env_buf[i]);
-		}
+	if (use_pipes) {
+		posix_spawn_file_actions_adddup2(&fa, in_pipe[0], STDIN_FILENO);
+		posix_spawn_file_actions_adddup2(&fa, out_pipe[1], STDOUT_FILENO);
+		posix_spawn_file_actions_adddup2(&fa, err_pipe[1], STDERR_FILENO);
+		posix_spawn_file_actions_addclose(&fa, in_pipe[0]);
+		posix_spawn_file_actions_addclose(&fa, in_pipe[1]);
+		posix_spawn_file_actions_addclose(&fa, out_pipe[0]);
+		posix_spawn_file_actions_addclose(&fa, out_pipe[1]);
+		posix_spawn_file_actions_addclose(&fa, err_pipe[0]);
+		posix_spawn_file_actions_addclose(&fa, err_pipe[1]);
+	} else {
+		posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID);
+		posix_spawn_file_actions_adddup2(&fa, pty_slave, STDIN_FILENO);
+		posix_spawn_file_actions_adddup2(&fa, pty_slave, STDOUT_FILENO);
+		posix_spawn_file_actions_adddup2(&fa, pty_slave, STDERR_FILENO);
+		if (pty_slave > 2) posix_spawn_file_actions_addclose(&fa, pty_slave);
+		posix_spawn_file_actions_addclose(&fa, pty_master);
+	}
+	posix_spawn_file_actions_addclose(&fa, cfd);
+
+	char *child_env[80];
+	int cenvc = 0;
+	child_env[cenvc++] = "PATH=/run/kw/bin:/bin:/usr/bin:/sbin:/usr/sbin";
+	child_env[cenvc++] = "HOME=/root";
+	child_env[cenvc++] = "TMPDIR=/tmp";
+	child_env[cenvc++] = "XDG_RUNTIME_DIR=/run";
+	char term_env[140];
+	if (!use_pipes) {
+		snprintf(term_env, sizeof(term_env), "TERM=%s", term);
+		child_env[cenvc++] = term_env;
+	}
+	for (int i = 0; i < envc && cenvc < 79; i++) {
+		child_env[cenvc++] = env_buf[i];
+	}
+	child_env[cenvc] = NULL;
+
+	int sp_rc = posix_spawnp(&pid, argv_buf[0], &fa, &attr, argv_buf, child_env);
+	posix_spawn_file_actions_destroy(&fa);
+	posix_spawnattr_destroy(&attr);
+	if (sp_rc != 0 || pid <= 0) {
+		char emsg[256];
+		snprintf(emsg, sizeof(emsg), "exec %s: %s", argv_buf[0], strerror(sp_rc ? sp_rc : errno));
+		send_error(cfd, emsg);
 		if (use_pipes) {
-			dup2(in_pipe[0], STDIN_FILENO);
-			dup2(out_pipe[1], STDOUT_FILENO);
-			dup2(err_pipe[1], STDERR_FILENO);
 			close(in_pipe[0]); close(in_pipe[1]);
 			close(out_pipe[0]); close(out_pipe[1]);
 			close(err_pipe[0]); close(err_pipe[1]);
 		} else {
-			setsid();
-			ioctl(pty_slave, TIOCSCTTY, 0);
-			dup2(pty_slave, STDIN_FILENO);
-			dup2(pty_slave, STDOUT_FILENO);
-			dup2(pty_slave, STDERR_FILENO);
-			if (pty_slave > 2) close(pty_slave);
 			close(pty_master);
+			close(pty_slave);
 		}
 		close(cfd);
-		execvp(argv_buf[0], argv_buf);
-		fprintf(stderr, "exec %s: %s\n", argv_buf[0], strerror(errno));
-		_exit(127);
+		for (int i = 0; i < argc; i++) free(argv_buf[i]);
+		for (int i = 0; i < envc; i++) free(env_buf[i]);
+		return;
 	}
 
 	if (use_pipes) {
@@ -491,20 +555,43 @@ static void handle_client(int cfd) {
 	for (int i = 0; i < envc; i++) free(env_buf[i]);
 }
 
-int main(void) {
+static void *client_thread(void *arg) {
+	int cfd = (int)(intptr_t)arg;
+	handle_client(cfd);
+	return NULL;
+}
+
+static int run_init(void) {
+	setenv("PATH", "/run/kw/bin:/bin:/usr/bin:/sbin:/usr/sbin", 1);
+	mkdir("/dev", 0755);
 	mkdir("/proc", 0755);
 	mkdir("/sys", 0755);
-	mkdir("/dev", 0755);
-	mkdir("/dev/pts", 0755);
 	mkdir("/mnt", 0755);
 	mkdir("/mnt/host", 0755);
 	mkdir("/run", 0755);
+	mkdir("/run/kw", 0755);
+	mkdir("/run/kw/bin", 0755);
+	mkdir("/root", 0755);
 	mkdir("/tmp", 01777);
+
+	mount("devtmpfs", "/dev", "devtmpfs", 0, NULL);
+	mkdir("/dev/pts", 0755);
+	if (mount("devpts", "/dev/pts", "devpts", 0, "newinstance,ptmxmode=0666") != 0) {
+		mount("devpts", "/dev/pts", "devpts", 0, NULL);
+	}
+	ensure_symlink("pts/ptmx", "/dev/ptmx");
+	ensure_symlink("/proc/self/fd", "/dev/fd");
+	ensure_symlink("/proc/self/fd/0", "/dev/stdin");
+	ensure_symlink("/proc/self/fd/1", "/dev/stdout");
+	ensure_symlink("/proc/self/fd/2", "/dev/stderr");
 
 	mount("proc", "/proc", "proc", 0, NULL);
 	mount("sysfs", "/sys", "sysfs", 0, NULL);
-	mount("devpts", "/dev/pts", "devpts", 0, NULL);
 	mount("mnt_host", "/mnt/host", "virtiofs", 0, NULL);
+	mount("binfmt_misc", "/proc/sys/fs/binfmt_misc", "binfmt_misc", 0, NULL);
+	register_binfmt_rule(":wafex-x86_64:M:0:\\x7fELF\\x02\\x01\\x01\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x02\\x00\\x3e\\x00:\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\x00\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xfe\\xff\\xff\\xff:/FEX:OPF");
+	register_binfmt_rule(":wafex-arm64:M:0:\\x7fELF\\x02\\x01\\x01\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x02\\x00\\xb7\\x00:\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\x00\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xfe\\xff\\xff\\xff:/FEX:OPF");
+	register_binfmt_rule(":wafex-riscv64:M:0:\\x7fELF\\x02\\x01\\x01\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x02\\x00\\xf3\\x00:\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\x00\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xfe\\xff\\xff\\xff:/FEX:OPF");
 	bring_up_loopback();
 
 	int lfd = socket(AF_VSOCK_VAL, SOCK_STREAM, 0);
@@ -530,22 +617,147 @@ int main(void) {
 	fflush(stdout);
 
 	for (;;) {
-		while (waitpid(-1, NULL, WNOHANG) > 0) {}
 		int cfd = accept(lfd, NULL, NULL);
 		if (cfd < 0) {
 			if (errno == EINTR) continue;
 			break;
 		}
-		pid_t worker = fork();
-		if (worker == 0) {
-			close(lfd);
-			handle_client(cfd);
-			_exit(0);
+		pthread_t th;
+		if (pthread_create(&th, NULL, client_thread, (void *)(intptr_t)cfd) == 0) {
+			pthread_detach(th);
+		} else {
+			close(cfd);
 		}
-		close(cfd);
 	}
 	close(lfd);
 	return 0;
+}
+
+static int cmd_sync(int argc, char **argv) {
+	mkdir("/run", 0755);
+	mkdir("/run/kw", 0755);
+	mkdir("/run/kw/bin", 0755);
+	DIR *d = opendir("/run/kw/bin");
+	if (d) {
+		struct dirent *ent;
+		while ((ent = readdir(d)) != NULL) {
+			if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+			char p[512];
+			snprintf(p, sizeof(p), "/run/kw/bin/%s", ent->d_name);
+			unlink(p);
+		}
+		closedir(d);
+	}
+	for (int i = 0; i < argc; i++) {
+		char p[512];
+		snprintf(p, sizeof(p), "/run/kw/bin/%s", argv[i]);
+		symlink("/usr/bin/kwbox", p);
+	}
+	return 0;
+}
+
+static int run_kwcmd(const char *name, int argc, char **argv) {
+	int fd = socket(AF_VSOCK_VAL, SOCK_STREAM, 0);
+	if (fd < 0) return 127;
+	struct sockaddr_vm_raw addr;
+	memset(&addr, 0, sizeof(addr));
+	addr.svm_family = AF_VSOCK_VAL;
+	addr.svm_port = CMD_PORT;
+	addr.svm_cid = VMADDR_CID_HOST_VAL;
+	if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+		close(fd);
+		return 127;
+	}
+	send_frame(fd, CMD_ARG, name, (uint16_t)strlen(name));
+	for (int i = 1; i < argc; i++) {
+		send_frame(fd, CMD_ARG, argv[i], (uint16_t)strlen(argv[i]));
+	}
+	if (environ) {
+		for (char **e = environ; *e; e++) {
+			size_t l = strlen(*e);
+			if (l <= 65535) send_frame(fd, CMD_ENV, *e, (uint16_t)l);
+		}
+	}
+	char cwd[512] = "/";
+	if (!getcwd(cwd, sizeof(cwd))) strcpy(cwd, "/");
+	size_t cwdlen = strlen(cwd);
+	uint8_t start[20 + 512];
+	memset(start, 0, 20);
+	start[0] = 1; // version = 1
+	uint32_t pid = (uint32_t)getpid();
+	uint32_t uid = (uint32_t)getuid();
+	uint32_t gid = (uint32_t)getgid();
+	memcpy(start + 8, &pid, 4);
+	memcpy(start + 12, &uid, 4);
+	memcpy(start + 16, &gid, 4);
+	memcpy(start + 20, cwd, cwdlen);
+	send_frame(fd, CMD_START, start, (uint16_t)(20 + cwdlen));
+
+	uint8_t rxbuf[32768];
+	size_t rxoff = 0;
+	int exit_code = 0;
+	for (;;) {
+		ssize_t n = read(fd, rxbuf + rxoff, sizeof(rxbuf) - rxoff);
+		if (n <= 0) break;
+		rxoff += (size_t)n;
+		size_t p = 0;
+		while (p + 4 <= rxoff) {
+			uint8_t t = rxbuf[p];
+			uint16_t l = (uint16_t)(rxbuf[p + 2] | (rxbuf[p + 3] << 8));
+			if (p + 4 + l > rxoff) break;
+			const uint8_t *pl = rxbuf + p + 4;
+			if (t == CMD_DATA && l > 0) {
+				write_all(STDOUT_FILENO, pl, l);
+			} else if (t == CMD_STDERR && l > 0) {
+				write_all(STDERR_FILENO, pl, l);
+			} else if (t == CMD_STDIN) {
+				uint8_t ibuf[16384];
+				ssize_t ir = read(STDIN_FILENO, ibuf, sizeof(ibuf));
+				if (ir > 0) send_frame(fd, CMD_DATA, ibuf, (uint16_t)ir);
+				else send_frame(fd, CMD_EOF, NULL, 0);
+			} else if (t == CMD_ERROR) {
+				write_all(STDERR_FILENO, pl, l);
+				write_all(STDERR_FILENO, "\n", 1);
+				close(fd);
+				return 127;
+			} else if (t == CMD_EXIT && l >= 2) {
+				exit_code = pl[0] == 0 ? pl[1] : 128 + pl[1];
+				close(fd);
+				return exit_code;
+			}
+			p += 4 + l;
+		}
+		if (p > 0) {
+			memmove(rxbuf, rxbuf + p, rxoff - p);
+			rxoff -= p;
+		}
+	}
+	close(fd);
+	return exit_code;
+}
+
+int main(int argc, char **argv) {
+	const char *prog = (argc > 0 && argv[0]) ? strrchr(argv[0], '/') : NULL;
+	prog = prog ? prog + 1 : ((argc > 0 && argv[0]) ? argv[0] : "init");
+	if (strcmp(prog, "init") == 0 || getpid() == 1) {
+		return run_init();
+	}
+	if (strcmp(prog, "kwbox") == 0) {
+		if (argc >= 3 && strcmp(argv[1], "cmd") == 0 && strcmp(argv[2], "sync") == 0) {
+			return cmd_sync(argc - 3, argv + 3);
+		}
+		if (argc >= 2 && strcmp(argv[1], "sync") == 0) {
+			sync();
+			return 0;
+		}
+		if (argc >= 2 && strcmp(argv[1], "poweroff") == 0) {
+			sync();
+			reboot(RB_POWER_OFF);
+			return 0;
+		}
+		return 1;
+	}
+	return run_kwcmd(prog, argc, argv);
 }
 `;
 
@@ -586,48 +798,171 @@ int main(int argc, char **argv) {
 }
 `;
 
+const WASYS_ARM64_TOOLS_C = String.raw`#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/utsname.h>
+#include <unistd.h>
+
+int main(int argc, char **argv) {
+	const char *prog = strrchr(argv[0], '/');
+	prog = prog ? prog + 1 : argv[0];
+	if (strcmp(prog, "echo") == 0) {
+		for (int i = 1; i < argc; i++) {
+			if (i > 1) putchar(' ');
+			fputs(argv[i], stdout);
+		}
+		putchar('\n');
+		return 0;
+	}
+	if (strcmp(prog, "uname") == 0) {
+		struct utsname u;
+		if (uname(&u) != 0) return 1;
+		printf("%s %s %s %s %s\n", u.sysname, u.nodename, u.release, u.version, u.machine);
+		return 0;
+	}
+	if (strcmp(prog, "cat") == 0) {
+		if (argc < 2) {
+			char buf[4096];
+			ssize_t n;
+			while ((n = read(STDIN_FILENO, buf, sizeof(buf))) > 0) write(STDOUT_FILENO, buf, (size_t)n);
+			return 0;
+		}
+		for (int i = 1; i < argc; i++) {
+			int fd = open(argv[i], O_RDONLY);
+			if (fd < 0) return 1;
+			char buf[4096];
+			ssize_t n;
+			while ((n = read(fd, buf, sizeof(buf))) > 0) write(STDOUT_FILENO, buf, (size_t)n);
+			close(fd);
+		}
+		return 0;
+	}
+	if (strcmp(prog, "false") == 0) return 1;
+	if (strcmp(prog, "true") == 0) return 0;
+	if (strcmp(prog, "pwd") == 0) {
+		char cwd[512];
+		if (getcwd(cwd, sizeof(cwd))) printf("%s\n", cwd);
+		return 0;
+	}
+	return 127;
+}
+`;
+
 export async function buildBaseInitramfs(opts = {}) {
+	const arch = opts.arch === "arm64" || opts.arch === "aarch64" ? "arm64" : "x86_64";
+	const cc = arch === "arm64" ? "aarch64-linux-gnu-gcc" : "gcc";
 	const rootfsTemplate = opts.rootfsTemplate ?? DEFAULT_ROOTFS_TEMPLATE;
 	const busyboxPath = opts.busyboxPath ?? DEFAULT_BUSYBOX;
-	const outPath = opts.outPath ?? DEFAULT_OUT;
+	const outPath = opts.outPath ?? `/tmp/wasys-base-initramfs/wasys-base-${arch}.cpio`;
 
 	if (!fs.existsSync(rootfsTemplate)) {
 		throw new Error(`rootfs template not found: ${rootfsTemplate}`);
 	}
-	if (!fs.existsSync(busyboxPath)) {
+	if (arch === "x86_64" && !fs.existsSync(busyboxPath)) {
 		throw new Error(`busybox binary not found: ${busyboxPath}`);
 	}
 
 	const outDir = path.dirname(outPath);
-	const workDir = path.join(outDir, "work");
+	const workDir = path.join(outDir, `work-${arch}`);
 	const rootfsDir = path.join(workDir, "rootfs");
 	await fsp.rm(workDir, { recursive: true, force: true });
 	await fsp.mkdir(outDir, { recursive: true });
 	await fsp.cp(rootfsTemplate, rootfsDir, { recursive: true });
 
 	const binDir = path.join(rootfsDir, "bin");
+	const usrBinDir = path.join(rootfsDir, "usr", "bin");
 	await fsp.mkdir(binDir, { recursive: true });
-	await fsp.copyFile(busyboxPath, path.join(binDir, "busybox"));
-	await fsp.chmod(path.join(binDir, "busybox"), 0o755);
-	for (const applet of BUSYBOX_APPLETS) {
-		const linkPath = path.join(binDir, applet);
-		try {
-			await fsp.unlink(linkPath);
-		} catch {}
-		await fsp.symlink("busybox", linkPath);
-	}
+	await fsp.mkdir(usrBinDir, { recursive: true });
 
-	const initSrc = path.join(workDir, "wasys-init.c");
-	const initBin = path.join(rootfsDir, "x86-write-exit.elf");
-	await fsp.writeFile(initSrc, WASYS_INIT_C, "utf8");
-	execFileSync("gcc", ["-O2", "-static-pie", initSrc, "-o", initBin], { stdio: "pipe" });
+	if (arch === "x86_64") {
+		await fsp.copyFile(busyboxPath, path.join(binDir, "busybox"));
+		await fsp.chmod(path.join(binDir, "busybox"), 0o755);
+		for (const applet of BUSYBOX_APPLETS) {
+			const linkPath = path.join(binDir, applet);
+			try {
+				await fsp.unlink(linkPath);
+			} catch {}
+			await fsp.symlink("busybox", linkPath);
+		}
+	} else {
+		const toolsSrc = path.join(workDir, "wasys-arm64-tools.c");
+		const toolsBin = path.join(binDir, "wasys-tools");
+		await fsp.writeFile(toolsSrc, WASYS_ARM64_TOOLS_C, "utf8");
+		execFileSync(cc, ["-O2", "-static-pie", toolsSrc, "-o", toolsBin], { stdio: "pipe" });
+		for (const applet of ["echo", "cat", "uname", "false", "true", "pwd"]) {
+			const linkPath = path.join(binDir, applet);
+			try {
+				await fsp.unlink(linkPath);
+			} catch {}
+			await fsp.symlink("wasys-tools", linkPath);
+		}
+	}
 
 	const httpdSrc = path.join(workDir, "wasys-test-httpd.c");
 	const httpdBin = path.join(binDir, "wasys-test-httpd");
 	await fsp.writeFile(httpdSrc, WASYS_HTTPD_C, "utf8");
-	execFileSync("gcc", ["-O2", "-static-pie", httpdSrc, "-o", httpdBin], { stdio: "pipe" });
+	execFileSync(cc, ["-O2", "-static-pie", httpdSrc, "-o", httpdBin], { stdio: "pipe" });
 
-	await fsp.writeFile(path.join(rootfsDir, ".fex-test-binfmt-misc"), "", "utf8");
+	const wasm64SdkStore = opts.wasm64SdkStore ?? DEFAULT_WASM64_SDK_STORE;
+	const hasWasm64Sdk =
+		fs.existsSync(path.join(wasm64SdkStore, "hgww85jfbbda75jq57pmjhs7f15rl415-linux-wasm-dynamic-sdk-wasm64"));
+
+	if (hasWasm64Sdk) {
+		const agentSrc = path.join(workDir, "wasys-agent.c");
+		const initWasmBin = path.join(rootfsDir, "init");
+		await fsp.writeFile(agentSrc, WASYS_AGENT_C, "utf8");
+		execFileSync(
+			"bwrap",
+			[
+				"--tmpfs", "/",
+				"--ro-bind", "/usr", "/usr",
+				"--ro-bind", "/lib", "/lib",
+				"--ro-bind", "/lib64", "/lib64",
+				"--ro-bind", "/bin", "/bin",
+				"--ro-bind", "/etc", "/etc",
+				"--dev", "/dev",
+				"--proc", "/proc",
+				"--bind", "/tmp", "/tmp",
+				"--ro-bind", wasm64SdkStore, "/nix/store",
+				WASM64_DLOPEN_CC,
+				"-O2",
+				"-fuse-ld=lld",
+				agentSrc,
+				"-o",
+				initWasmBin,
+			],
+			{ stdio: "pipe" },
+		);
+		await fsp.chmod(initWasmBin, 0o755);
+
+		for (const p of [path.join(usrBinDir, "kwbox"), path.join(binDir, "kwbox")]) {
+			try {
+				await fsp.unlink(p);
+			} catch {}
+			await fsp.symlink("/init", p);
+		}
+		for (const leftover of ["x86-write-exit.elf", ".fex-test-binfmt-misc", ".fex-test-arguments"]) {
+			await fsp.rm(path.join(rootfsDir, leftover), { force: true });
+		}
+	} else {
+		const agentSrc = path.join(workDir, "wasys-agent.c");
+		const initBin = path.join(rootfsDir, "x86-write-exit.elf");
+		await fsp.writeFile(agentSrc, WASYS_AGENT_C, "utf8");
+		execFileSync(cc, ["-O2", "-static-pie", agentSrc, "-o", initBin], { stdio: "pipe" });
+		try {
+			await fsp.unlink(path.join(usrBinDir, "kwbox"));
+		} catch {}
+		await fsp.symlink("/x86-write-exit.elf", path.join(usrBinDir, "kwbox"));
+		try {
+			await fsp.unlink(path.join(binDir, "kwbox"));
+		} catch {}
+		await fsp.symlink("/usr/bin/kwbox", path.join(binDir, "kwbox"));
+		if (arch === "x86_64") {
+			await fsp.writeFile(path.join(rootfsDir, ".fex-test-binfmt-misc"), "", "utf8");
+		}
+	}
 
 	execFileSync(
 		"sh",

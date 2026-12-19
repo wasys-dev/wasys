@@ -34,6 +34,9 @@ test(
 					"greeting.txt": "hello-fstree\n",
 				},
 			},
+			commands: {
+				hosthello: (ctx) => `hello:${ctx.args.join(",")}\n`,
+			},
 			onProgress: (p) => stages.push(p.stage),
 			onOutput: (chunk) => {
 				output += new TextDecoder().decode(chunk);
@@ -151,6 +154,17 @@ test(
 			const fetchRes = await vm.fetch("http://127.0.0.1:18080/ping");
 			assert.equal(fetchRes.status, 200);
 			assert.equal(await fetchRes.text(), "WASYS_HTTP_OK");
+
+			// 5. Host commands via /usr/bin/kwbox (opts.commands + addCommand + removeCommand)
+			const cmdRes = await vm.exec("hosthello", ["wasys", "x86_64"]);
+			assert.equal(cmdRes.code, 0, `cmdRes=${JSON.stringify(cmdRes)}`);
+			assert.equal(cmdRes.stdout, "hello:wasys,x86_64\n");
+
+			await vm.addCommand("dynadd", (ctx) => `sum:${Number(ctx.args[0]) + Number(ctx.args[1])}\n`);
+			const dynRes = await vm.exec("dynadd", ["20", "22"]);
+			assert.equal(dynRes.code, 0, `dynRes=${JSON.stringify(dynRes)}`);
+			assert.equal(dynRes.stdout, "sum:42\n");
+			await vm.removeCommand("dynadd");
 		} finally {
 			httpd?.kill();
 			await vm.stop().catch(() => {});
@@ -201,6 +215,89 @@ test(
 			assert.equal(await fetchRes.text(), "WASYS_HTTP_OK");
 			httpd.kill();
 		} finally {
+			await vm.stop().catch(() => {});
+		}
+	},
+);
+
+test(
+	"Base initramfs E2E (arm64 parity): exec, FsTree virtiofs, spawn httpd + connect/fetch, and kwbox commands on vmlinux.wasm",
+	{ skip: !canRun },
+	async () => {
+		const runtime = await import(RUNTIME_PATH);
+		const cpioPath = await buildBaseInitramfs({ arch: "arm64" });
+		const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
+
+		const vm = await createKernel({
+			runtime,
+			cpus: 1,
+			initcpio,
+			net: directBackend(),
+			mounts: {
+				"/mnt/host": {
+					"greeting.txt": "hello-arm64-fstree\n",
+				},
+			},
+			commands: {
+				hostarm: (ctx) => `arm64-cmd:${ctx.args.join(",")}\n`,
+			},
+		});
+
+		let httpd;
+		try {
+			const echoRes = await vm.exec("/bin/echo", ["arm64-base-ok"]);
+			assert.equal(echoRes.code, 0, `echoRes=${JSON.stringify(echoRes)}`);
+			assert.equal(echoRes.stdout.trim(), "arm64-base-ok");
+
+			const unameRes = await vm.exec("/bin/uname", ["-a"]);
+			assert.equal(unameRes.code, 0);
+			assert.match(unameRes.stdout, /Linux/);
+
+			const catRes = await vm.exec("/bin/cat", ["/mnt/host/greeting.txt"]);
+			assert.equal(catRes.code, 0, `catRes=${JSON.stringify(catRes)}`);
+			assert.equal(catRes.stdout.trim(), "hello-arm64-fstree");
+
+			const falseRes = await vm.exec("/bin/false");
+			assert.equal(falseRes.code, 1);
+
+			const pipeProc = await vm.spawn("/bin/cat", [], { pty: false });
+			const pipeChunks = [];
+			const unsubPipe = pipeProc.onStdout((d) => pipeChunks.push(new TextDecoder().decode(d)));
+			pipeProc.write("arm64-pipe-1\n");
+			pipeProc.closeStdin();
+			assert.equal(await pipeProc.exited, 0);
+			unsubPipe();
+			assert.equal(pipeChunks.join(""), "arm64-pipe-1\n");
+
+			httpd = await vm.spawn("/bin/wasys-test-httpd", ["18084"], { pty: false });
+			let listening = false;
+			const unsub = httpd.onStdout((d) => {
+				if (new TextDecoder().decode(d).includes("HTTPD_LISTENING:18084")) {
+					listening = true;
+				}
+			});
+			const dl = Date.now() + 10000;
+			while (!listening && Date.now() < dl) {
+				await new Promise((r) => setTimeout(r, 50));
+			}
+			assert.ok(listening, "arm64 httpd did not start listening");
+			unsub();
+
+			const fetchRes = await vm.fetch("http://127.0.0.1:18084/arm64");
+			assert.equal(fetchRes.status, 200);
+			assert.equal(await fetchRes.text(), "WASYS_HTTP_OK");
+
+			const cmdRes = await vm.exec("hostarm", ["ok"]);
+			assert.equal(cmdRes.code, 0, `cmdRes=${JSON.stringify(cmdRes)}`);
+			assert.equal(cmdRes.stdout, "arm64-cmd:ok\n");
+
+			await vm.addCommand("dynarm", (ctx) => `arm64-sum:${Number(ctx.args[0]) + Number(ctx.args[1])}\n`);
+			const dynRes = await vm.exec("dynarm", ["19", "23"]);
+			assert.equal(dynRes.code, 0, `dynRes=${JSON.stringify(dynRes)}`);
+			assert.equal(dynRes.stdout, "arm64-sum:42\n");
+			await vm.removeCommand("dynarm");
+		} finally {
+			httpd?.kill();
 			await vm.stop().catch(() => {});
 		}
 	},
