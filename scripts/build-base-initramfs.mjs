@@ -1168,8 +1168,10 @@ static void handle_client(int cfd) {
 	if (!has_block_cache_override && cenvc < 79) {
 		const char *bcache_dir = getenv("WAFEX_PERSISTENT_BLOCK_CACHE_DIR");
 		if (bcache_dir && bcache_dir[0]) {
-			snprintf(block_cache_env, sizeof(block_cache_env), "WAFEX_PERSISTENT_BLOCK_CACHE_DIR=%s", bcache_dir);
-			child_env[cenvc++] = block_cache_env;
+			int bn = snprintf(block_cache_env, sizeof(block_cache_env), "WAFEX_PERSISTENT_BLOCK_CACHE_DIR=%s", bcache_dir);
+			if (bn > 0 && (size_t)bn < sizeof(block_cache_env)) {
+				child_env[cenvc++] = block_cache_env;
+			}
 		}
 	}
 	for (int i = 0; i < envc && cenvc < 79; i++) {
@@ -1178,7 +1180,7 @@ static void handle_client(int cfd) {
 	child_env[cenvc] = NULL;
 
 	int sp_rc = 0;
-	for (int attempt = 0; attempt < 3; attempt++) {
+	for (int attempt = 0; attempt < 20; attempt++) {
 		pthread_mutex_lock(&spawn_lock);
 		sp_rc = has_slash
 			? posix_spawn(&pid, argv_buf[0], &fa, &attr, argv_buf, child_env)
@@ -1186,7 +1188,7 @@ static void handle_client(int cfd) {
 		pthread_mutex_unlock(&spawn_lock);
 		if (sp_rc == 0 && pid > 0) break;
 		if (sp_rc != EAGAIN && sp_rc != EOPNOTSUPP) break;
-		usleep(5000);
+		usleep(attempt < 4 ? 5000 : (attempt < 10 ? 10000 : 20000));
 	}
 	posix_spawn_file_actions_destroy(&fa);
 	posix_spawnattr_destroy(&attr);
