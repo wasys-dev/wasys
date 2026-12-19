@@ -143,9 +143,17 @@ static int send_frame(int fd, uint8_t type, const void *payload, uint16_t len) {
 	hdr[1] = 0;
 	hdr[2] = (uint8_t)(len & 0xff);
 	hdr[3] = (uint8_t)((len >> 8) & 0xff);
+	if (len == 0) {
+		return write_all(fd, hdr, 4);
+	}
+	if (len <= 16384) {
+		uint8_t frame[4 + 16384];
+		memcpy(frame, hdr, 4);
+		memcpy(frame + 4, payload, len);
+		return write_all(fd, frame, 4 + (size_t)len);
+	}
 	if (write_all(fd, hdr, 4) != 0) return -1;
-	if (len > 0 && write_all(fd, payload, len) != 0) return -1;
-	return 0;
+	return write_all(fd, payload, len);
 }
 
 static void send_error(int fd, const char *msg) {
@@ -1033,7 +1041,8 @@ static void handle_client(int cfd) {
 		}
 	}
 
-	if (strchr(argv_buf[0], '/') != NULL) {
+	int has_slash = (strchr(argv_buf[0], '/') != NULL);
+	if (has_slash) {
 		struct stat est;
 		if (stat(argv_buf[0], &est) != 0) {
 			char emsg[600];
@@ -1045,8 +1054,17 @@ static void handle_client(int cfd) {
 			for (int i = 0; i < envc; i++) free(env_buf[i]);
 			return;
 		}
-		if (S_ISDIR(est.st_mode) || access(argv_buf[0], X_OK) != 0) {
-			int ecode = S_ISDIR(est.st_mode) ? EACCES : errno;
+		int exec_denied = S_ISDIR(est.st_mode);
+		int ecode = EACCES;
+		if (!exec_denied) {
+			if (geteuid() == 0) {
+				if ((est.st_mode & 0111) == 0) exec_denied = 1;
+			} else if (access(argv_buf[0], X_OK) != 0) {
+				exec_denied = 1;
+				ecode = errno;
+			}
+		}
+		if (exec_denied) {
 			char emsg[600];
 			snprintf(emsg, sizeof(emsg), "exec %s: %s", argv_buf[0], strerror(ecode));
 			send_error(cfd, emsg);
@@ -1142,7 +1160,9 @@ static void handle_client(int cfd) {
 	int sp_rc = 0;
 	for (int attempt = 0; attempt < 3; attempt++) {
 		pthread_mutex_lock(&spawn_lock);
-		sp_rc = posix_spawnp(&pid, argv_buf[0], &fa, &attr, argv_buf, child_env);
+		sp_rc = has_slash
+			? posix_spawn(&pid, argv_buf[0], &fa, &attr, argv_buf, child_env)
+			: posix_spawnp(&pid, argv_buf[0], &fa, &attr, argv_buf, child_env);
 		pthread_mutex_unlock(&spawn_lock);
 		if (sp_rc == 0 && pid > 0) break;
 		if (sp_rc != EAGAIN && sp_rc != EOPNOTSUPP) break;
@@ -1289,7 +1309,7 @@ static void handle_client(int cfd) {
 		}
 
 		if (idx_out >= 0 && (pfds[idx_out].revents & (POLLIN | POLLHUP | POLLERR))) {
-			uint8_t obuf[4096];
+			uint8_t obuf[16384];
 			ssize_t n = read(fd_out, obuf, sizeof(obuf));
 			if (n > 0) {
 				if (dsess) {
@@ -1308,7 +1328,7 @@ static void handle_client(int cfd) {
 			}
 		}
 		if (idx_err >= 0 && (pfds[idx_err].revents & (POLLIN | POLLHUP | POLLERR))) {
-			uint8_t ebuf[4096];
+			uint8_t ebuf[16384];
 			ssize_t n = read(fd_err, ebuf, sizeof(ebuf));
 			if (n > 0) {
 				if (cur_cfd >= 0) send_frame(cur_cfd, TTY_STDERR, ebuf, (uint16_t)n);
@@ -2212,7 +2232,7 @@ export async function buildBaseInitramfs(opts = {}) {
 	const cc = arch === "arm64" ? "aarch64-linux-gnu-gcc" : "gcc";
 	const rootfsTemplate = opts.rootfsTemplate ?? DEFAULT_ROOTFS_TEMPLATE;
 	const busyboxPath = opts.busyboxPath ?? DEFAULT_BUSYBOX;
-	const outPath = opts.outPath ?? `/tmp/wasys-base-initramfs/wasys-base-${arch}.cpio`;
+	const outPath = opts.outPath ?? process.env.WASYS_BASE_CPIO_OUT ?? `/tmp/wasys-base-initramfs/wasys-base-${arch}.cpio`;
 
 	if (!fs.existsSync(rootfsTemplate)) {
 		throw new Error(`rootfs template not found: ${rootfsTemplate}`);
