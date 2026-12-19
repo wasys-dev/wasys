@@ -1,0 +1,547 @@
+#!/usr/bin/env node
+/**
+ * Head-to-head benchmark: `wasys` (vmlinux.wasm + wafex, x86_64 & arm64) vs
+ * `@wasys-dev/unkernel` (backend: "unkernel", kwemu, arm64 guest).
+ *
+ * Two scorecard sections per candidate:
+ *   End-to-end runtime metrics (include spawn/exec overhead):
+ *     1. Cold boot to ready (ms): createKernel() plus the first successful /bin/echo.
+ *     2. Warm /bin/echo exec: average ms over 5 runs.
+ *     3. 4 MiB pipe throughput: exec("cat") with a 4 MiB stdin over vsock, MB/s.
+ *     4. virtio-fs / MemoryFs 256 KiB read and write throughput (MB/s).
+ *     5. CPU integer loop: busybox sh `while` loop, 2000 iterations, ms.
+ *   Pure in-guest metrics (static -O2 C binaries timed with clock_gettime inside
+ *   the guest, so host spawn/exec overhead is 0 ms):
+ *     6. cpu50m: 50M integer/ALU loop (sum/xor/xorshift/mul), ms.
+ *     7. crc4m: CRC32 over a 4 MiB buffer, ms.
+ *     8. memcpy64m: 64 MiB of memcpy, ms (and MB/s).
+ *     9. fsrw: sequential 4 MiB virtio-fs/9p read then write, MB/s.
+ *    10. pipe4m: in-guest fork+pipe 4 MiB round trip, MB/s (pure kernel pipe).
+ *
+ * Usage: node test/bench-vs-unkernel.mjs [--json-only]
+ *
+ * Environment:
+ *   WASYS_KERNEL_RUNTIME  wafex runtime module (default /tmp/wafex-arm64-new-kernel-pkg/dist/node-code-arena.js)
+ *   WASYS_BASE_CPIO_OUT   base initramfs cpio (default /tmp/wasys-swarm-zcode-bench/base.cpio; falls back
+ *                         to /tmp/wasys-base-initramfs/wasys-base-<arch>.cpio, or builds one)
+ *   UNKERNEL_WASM         kwemu unkernel.wasm path; auto-discovered in the FEX-exp checkout or ~/.cache
+ *   BENCH_SKIP_COMPILE    set to reuse binaries from a previous run (kept in BENCH_WORK_DIR)
+ */
+
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { performance } from "node:perf_hooks";
+
+import { MemoryFs, createKernel } from "../dist/node.js";
+import { buildBaseInitramfs } from "../scripts/build-base-initramfs.mjs";
+
+const RUNTIME_PATH = process.env.WASYS_KERNEL_RUNTIME ?? "/tmp/wafex-arm64-new-kernel-pkg/dist/node-code-arena.js";
+const BASE_CPIO_OUT = process.env.WASYS_BASE_CPIO_OUT ?? "/tmp/wasys-swarm-zcode-bench/base.cpio";
+const FEX_UNKERNEL_WASM = "/symlink-mnt/s/VirtualHuman2026/repos/web86/FEX-exp/unkernel/js/unkernel.wasm";
+const JSON_OUT = process.env.WASYS_BENCH_JSON ?? "/tmp/wasys-bench-scorecard.json";
+const WORK_DIR = process.env.BENCH_WORK_DIR ?? "/tmp/wasys-bench-vs-unkernel";
+const COMPILE = !process.env.BENCH_SKIP_COMPILE;
+
+const PIPE_BYTES = 4 * 1024 * 1024;
+const FS_BYTES = 256 * 1024;
+const BIG_FS_BYTES = 4 * 1024 * 1024;
+const WARM_RUNS = 5;
+const CPU_LOOP_ITERS = 2000;
+
+const CC = { x86_64: "gcc", arm64: "aarch64-linux-gnu-gcc" };
+
+const mbps = (bytes, ms) => (bytes / (1024 * 1024)) / (ms / 1000);
+const now = () => performance.now();
+const round = (x) => Math.round(x * 100) / 100;
+const round2 = (x) => Math.round(x * 100) / 100;
+
+// ---------------------------------------------------------------------------
+// In-guest C micro-benchmarks, compiled static -O2 per architecture and mounted
+// through MemoryFs. Each program times itself with CLOCK_MONOTONIC inside the
+// guest and prints "<TAG> <value>" lines the host parses.
+// ---------------------------------------------------------------------------
+
+const C_TIMING = String.raw`
+// Integer nanoseconds only: no floating point in the guest binaries (the
+// wafex FEX build cannot execute some SIMD FP instructions like scvtf).
+static unsigned long long bench_now_ns(void) {
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts.tv_sec * 1000000000ULL + ts.tv_nsec;
+}`;
+
+const C_SOURCES = {
+	cpu50m: String.raw`
+#include <stdio.h>
+#include <time.h>
+${C_TIMING}
+int main(void) {
+	unsigned long long sum = 0, x = 0x9e3779b97f4a7c15ULL, m = 1;
+	unsigned long long t0 = bench_now_ns();
+	for (int i = 1; i <= 50000000; i++) {
+		sum += (unsigned)i;
+		x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+		m *= (unsigned long long)(i | 1);
+	}
+	unsigned long long t1 = bench_now_ns();
+	printf("CPU50M_NS %llu %llu\n", t1 - t0, (unsigned long long)(sum ^ x ^ m));
+	return 0;
+}
+`,
+	crc4m: String.raw`
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+${C_TIMING}
+static unsigned crc32_of(const unsigned char *p, size_t n) {
+	unsigned crc = 0xffffffffu;
+	for (size_t i = 0; i < n; i++) {
+		crc ^= p[i];
+		for (int k = 0; k < 8; k++) crc = (crc >> 1) ^ (0xedb88320u & -(crc & 1));
+	}
+	return ~crc;
+}
+int main(void) {
+	size_t n = 4 * 1024 * 1024;
+	unsigned char *buf = malloc(n);
+	for (size_t i = 0; i < n; i++) buf[i] = (unsigned char)(i * 131 + 7);
+	unsigned long long t0 = bench_now_ns();
+	unsigned crc = crc32_of(buf, n);
+	unsigned long long t1 = bench_now_ns();
+	printf("CRC4M_NS %llu %08x\n", t1 - t0, crc);
+	free(buf);
+	return 0;
+}
+`,
+	memcpy64m: String.raw`
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+${C_TIMING}
+int main(void) {
+	size_t chunk = 8 * 1024 * 1024;
+	unsigned char *src = malloc(chunk), *dst = malloc(chunk);
+	unsigned long long sum = 0;
+	for (size_t i = 0; i < chunk; i++) src[i] = (unsigned char)(i * 31 + 11);
+	unsigned long long t0 = bench_now_ns();
+	for (int rep = 0; rep < 8; rep++) { memcpy(dst, src, chunk); dst[rep * 1024] ^= 0xff; }
+	unsigned long long t1 = bench_now_ns();
+	for (size_t i = 0; i < chunk; i += 4096) sum += dst[i];
+	printf("MEMCPY64M_NS %llu SUM %llu\n", t1 - t0, sum);
+	free(src); free(dst);
+	return 0;
+}
+`,
+	fsrw: String.raw`
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+${C_TIMING}
+#define N (4 * 1024 * 1024)
+int main(int argc, char **argv) {
+	if (argc < 3) { printf("FSRW_ERR usage\n"); return 1; }
+	char *buf = malloc(256 * 1024);
+	unsigned long long sum = 0;
+	unsigned long long t0 = bench_now_ns();
+	int fd = open(argv[1], O_RDONLY);
+	if (fd < 0) { printf("FSRW_ERR read open\n"); return 1; }
+	size_t got = 0;
+	ssize_t r;
+	while ((r = read(fd, buf, 256 * 1024)) > 0) {
+		for (ssize_t i = 0; i < r; i++) sum += (unsigned char)buf[i];
+		got += (size_t)r;
+	}
+	close(fd);
+	unsigned long long t1 = bench_now_ns();
+	if (got != N) { printf("FSRW_ERR short read %zu\n", got); return 1; }
+	fd = open(argv[2], O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (fd < 0) { printf("FSRW_ERR write open\n"); return 1; }
+	memset(buf, 0x5a, 256 * 1024);
+	size_t put = 0;
+	while (put < N) { ssize_t w = write(fd, buf, 256 * 1024); if (w <= 0) break; put += (size_t)w; }
+	close(fd);
+	unsigned long long t2 = bench_now_ns();
+	if (put != N) { printf("FSRW_ERR short write %zu\n", put); return 1; }
+	printf("FSREAD4M_NS %llu\n", t1 - t0);
+	printf("FSWRITE4M_NS %llu\n", t2 - t1);
+	printf("FSREAD_SUM %llu\n", sum);
+	free(buf);
+	return 0;
+}
+`,
+	pipe4m: String.raw`
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+${C_TIMING}
+#define N (4 * 1024 * 1024)
+int main(void) {
+	int fds[2];
+	if (pipe(fds) != 0) { printf("PIPE4M_ERR pipe\n"); return 1; }
+	unsigned long long t0 = bench_now_ns();
+	pid_t pid = fork();
+	if (pid == 0) {
+		close(fds[0]);
+		char *buf = malloc(64 * 1024);
+		memset(buf, 0x42, 64 * 1024);
+		size_t put = 0;
+		while (put < N) { ssize_t w = write(fds[1], buf, 64 * 1024); if (w <= 0) break; put += (size_t)w; }
+		close(fds[1]);
+		_exit(0);
+	}
+	close(fds[1]);
+	char *buf = malloc(64 * 1024);
+	size_t got = 0;
+	ssize_t r;
+	while ((r = read(fds[0], buf, 64 * 1024)) > 0) got += (size_t)r;
+	close(fds[0]);
+	unsigned long long t1 = bench_now_ns();
+	if (got != N) { printf("PIPE4M_ERR short %zu\n", got); return 1; }
+	printf("PIPE4M_NS %llu\n", t1 - t0);
+	free(buf);
+	return 0;
+}
+`,
+};
+
+// The wasys virtio-fs adapter serves every mounted regular file as 0o100644
+// (src/core/runtime-adapter.ts), so executables cannot run from mounts there.
+// Instead the bench binaries and the 4 MiB blob are appended straight into the
+// base initramfs cpio (newc format, mode 0o100755) at /bin and /bench.
+// kwemu (backend: "unkernel") propagates modes over its 9p mounts, so it keeps
+// a MemoryFs mount.
+
+function cpioEntry(name, data, mode, ino) {
+	const nameBytes = Buffer.from(`${name}\0`);
+	const header = Buffer.alloc(110, 0x30);
+	header.write("070701", 0, "latin1");
+	const fields = [ino, mode, 0, 0, 1, 0, data.length, 3, 1, 0, 0, nameBytes.length, 0];
+	fields.forEach((v, i) => header.write(v.toString(16).padStart(8, "0"), 6 + i * 8, "latin1"));
+	const pad = (n) => Buffer.alloc((4 - (n % 4)) % 4);
+	return Buffer.concat([header, nameBytes, pad(110 + nameBytes.length), data, pad(data.length)]);
+}
+
+async function appendBenchToCpio(arch, cpioPath, binDir) {
+	const outPath = path.join(WORK_DIR, `wasys-base-${arch}-bench.cpio`);
+	if (!COMPILE && fs.existsSync(outPath)) return outPath;
+	const base = await fsp.readFile(cpioPath);
+	const idx = base.lastIndexOf("TRAILER!!!\0");
+	if (idx < 0) throw new Error(`no TRAILER!!! in ${cpioPath}`);
+	const head = base.subarray(0, idx - 110); // drop the trailer's header too
+	const parts = [head];
+	let ino = 100000;
+	for (const name of ["cpu50m", "crc4m", "memcpy64m", "fsrw", "pipe4m"]) {
+		parts.push(cpioEntry(`bin/${name}`, await fsp.readFile(path.join(binDir, name)), 0o100755, ++ino));
+	}
+	parts.push(cpioEntry("bench", Buffer.alloc(0), 0o40755, ++ino));
+	parts.push(cpioEntry("bench/blob4m.bin", makeBlob4m(), 0o100644, ++ino));
+	parts.push(cpioEntry("TRAILER!!!", Buffer.alloc(0), 0, ++ino));
+	const out = Buffer.concat(parts);
+	await fsp.mkdir(path.dirname(outPath), { recursive: true });
+	await fsp.writeFile(outPath, out);
+	return outPath;
+}
+
+async function compileBenchBins(arch) {
+	const outDir = path.join(WORK_DIR, `bins-${arch}`);
+	if (!COMPILE && fs.existsSync(path.join(outDir, "cpu50m"))) return outDir;
+	const srcDir = path.join(WORK_DIR, "src");
+	await fsp.mkdir(outDir, { recursive: true });
+	await fsp.mkdir(srcDir, { recursive: true });
+	for (const [name, src] of Object.entries(C_SOURCES)) {
+		const srcPath = path.join(srcDir, `${name}-${arch}.c`);
+		const outPath = path.join(outDir, name);
+		if (!COMPILE || !fs.existsSync(outPath)) {
+			await fsp.writeFile(srcPath, src);
+			// arm64: plain armv8-a, no vectorization — the wafex FEX build cannot
+			// execute some SIMD instructions the compiler would otherwise emit
+			// (scvtf, NEON-vectorized CRC loops)
+			const extra = arch === "arm64" ? ["-march=armv8-a", "-fno-tree-vectorize"] : [];
+			execFileSync(CC[arch], ["-O2", "-static", ...extra, srcPath, "-o", outPath], { stdio: "pipe" });
+			await fsp.chmod(outPath, 0o755);
+		}
+	}
+	return outDir;
+}
+
+function makeBlob4m() {
+	const blob = Buffer.alloc(BIG_FS_BYTES);
+	for (let i = 0; i < blob.length; i++) blob[i] = (i * 131 + 7) & 0xff;
+	return blob;
+}
+
+async function makeBenchMount(arch, binDir) {
+	const mfs = new MemoryFs();
+	const blob4m = makeBlob4m();
+	await mfs.writeFile("/blob4m.bin", blob4m);
+	let sum = 0n;
+	for (let i = 0; i < blob4m.length; i++) sum += BigInt(blob4m[i]);
+	for (const name of ["cpu50m", "crc4m", "memcpy64m", "fsrw", "pipe4m"]) {
+		const bin = await fsp.readFile(path.join(binDir, name));
+		await mfs.writeFile(`/${name}`, bin);
+		try {
+			await mfs.setattr(`/${name}`, { mode: 0o755 });
+		} catch {
+			// older MemoryFs: setattr may not take a mode; exec bit set via writeFile default
+		}
+	}
+	return { mfs, fsSum: sum.toString() };
+}
+
+const NS_BENCH = { CPU50M_NS: null, CRC4M_NS: null, MEMCPY64M_NS: 64, FSREAD4M_NS: 4, FSWRITE4M_NS: 4, PIPE4M_NS: 4 };
+
+function parseGuestTags(stdout, out) {
+	for (const m of stdout.matchAll(/(CPU50M_NS|CRC4M_NS|MEMCPY64M_NS|FSREAD4M_NS|FSWRITE4M_NS|PIPE4M_NS)\s+(\d+)/g)) {
+		const ns = Number(m[2]);
+		const tag = m[1].replace("_NS", "_MS");
+		out[tag] = round2(ns / 1e6);
+		const mb = NS_BENCH[m[1]];
+		if (mb && ns > 0) out[`${m[1].replace("_NS", "")}_MBPS`] = round2(mb / (ns / 1e9));
+	}
+	const sum = stdout.match(/FSREAD_SUM (\d+)/);
+	if (sum) out.FSREAD_SUM = sum[1];
+	const err = stdout.match(/FSRW_ERR (.+)/) ?? stdout.match(/PIPE4M_ERR (.+)/);
+	if (err) out.guestBenchError = err[1];
+}
+
+function resolveKernelWasm(p) {
+	try {
+		return fs.realpathSync(p); // fails on dangling symlinks (the FEX checkout's is often unbuilt)
+	} catch {
+		return null;
+	}
+}
+
+async function discoverUnkernelWasm() {
+	const fromEnv = process.env.UNKERNEL_WASM;
+	if (fromEnv) {
+		const r = resolveKernelWasm(fromEnv);
+		if (r) return r;
+		console.warn(`bench: UNKERNEL_WASM=${fromEnv} does not resolve; searching`);
+	}
+	const fex = resolveKernelWasm(FEX_UNKERNEL_WASM);
+	if (fex) return fex;
+	const cacheDir = path.join(os.homedir(), ".cache");
+	if (fs.existsSync(cacheDir)) {
+		const found = [];
+		const visit = (dir, depth) => {
+			if (depth > 5 || found.length) return;
+			let entries;
+			try {
+				entries = fs.readdirSync(dir, { withFileTypes: true });
+			} catch {
+				return;
+			}
+			for (const e of entries) {
+				const p = path.join(dir, e.name);
+				if (e.isFile() && e.name === "unkernel.wasm") found.push(p);
+				else if (e.isDirectory()) visit(p, depth + 1);
+				if (found.length) return;
+			}
+		};
+		visit(cacheDir, 0);
+		if (found.length) return found[0];
+	}
+	return null;
+}
+
+async function resolveCpio(arch) {
+	const candidates = [BASE_CPIO_OUT, `/tmp/wasys-base-initramfs/wasys-base-${arch}.cpio`];
+	for (const p of candidates) {
+		if (fs.existsSync(p)) return { cpioPath: p, built: false };
+	}
+	const cpioPath = await buildBaseInitramfs({ arch });
+	return { cpioPath, built: true };
+}
+
+async function benchCandidate(name, boot, progs = {}) {
+	const score = {
+		name,
+		// end-to-end runtime metrics (spawn/exec overhead included)
+		bootToReadyMs: null, warmEchoAvgMs: null, pipe4MiBMBs: null, fsRead256KMBs: null, fsWrite256KMBs: null, cpuLoopMs: null,
+		// pure in-guest metrics (timed inside the guest, 0 ms spawn noise)
+		CPU50M_MS: null, CRC4M_MS: null, MEMCPY64M_MS: null, MEMCPY64M_MBPS: null,
+		FSREAD4M_MBPS: null, FSWRITE4M_MBPS: null, PIPE4M_MBPS: null,
+		error: null, notes: null, guestBenchError: null,
+	};
+	let vm;
+	try {
+		// 1. cold boot to ready: createKernel() plus the first exec completing
+		const t0 = now();
+		vm = await boot();
+		const r0 = await vm.exec("/bin/echo", ["bench-ready"]);
+		if ((r0.exitCode ?? r0.code) !== 0 || !/bench-ready/.test(r0.stdout)) throw new Error(`first exec failed: ${JSON.stringify(r0.stdout)}`);
+		score.bootToReadyMs = round(now() - t0);
+
+		// 2. warm echo, average of WARM_RUNS
+		let total = 0;
+		for (let i = 0; i < WARM_RUNS; i++) {
+			const t = now();
+			const r = await vm.exec("/bin/echo", ["warm", String(i)]);
+			if ((r.exitCode ?? r.code) !== 0) throw new Error(`warm echo failed: ${JSON.stringify(r)}`);
+			total += now() - t;
+		}
+		score.warmEchoAvgMs = round(total / WARM_RUNS);
+
+		// 3. 4 MiB pipe: stdin -> cat -> stdout over vsock (end-to-end)
+		const pipeInput = new Uint8Array(PIPE_BYTES);
+		for (let i = 0; i < pipeInput.length; i++) pipeInput[i] = i & 0xff;
+		const t1 = now();
+		const cat = await vm.exec("cat", [], { input: pipeInput, encoding: "buffer" });
+		const pipeMs = now() - t1;
+		if (!Buffer.from(cat.stdout).equals(Buffer.from(pipeInput))) throw new Error("pipe round-trip mismatch");
+		score.pipe4MiBMBs = round2(mbps(PIPE_BYTES, pipeMs));
+
+		// 4. virtio-fs / MemoryFs: 256 KiB read then write of a mounted file (end-to-end)
+		const blob = makeBlob();
+		const t2 = now();
+		const rd = await vm.exec("cat", ["/mnt/bench/blob.bin"], { encoding: "buffer" });
+		const rdMs = now() - t2;
+		if (!Buffer.from(rd.stdout).equals(blob)) throw new Error("fs read mismatch");
+		score.fsRead256KMBs = round2(mbps(FS_BYTES, rdMs));
+		const shell = await vm.exec("sh", ["-c", "echo shell-ok"]).catch(() => null);
+		const hasSh = shell && (shell.exitCode ?? shell.code) === 0 && /shell-ok/.test(shell.stdout);
+		if (!hasSh) {
+			score.notes = "no shell in the base initramfs: e2e fs write and CPU loop metrics skipped";
+		}
+		if (hasSh) {
+			const t3 = now();
+			const wr = await vm.exec("sh", ["-c", "cat > /mnt/bench/out.bin; wc -c < /mnt/bench/out.bin"], { input: new Uint8Array(blob) });
+			if ((wr.exitCode ?? wr.code) !== 0 || wr.stdout.trim() !== String(FS_BYTES)) throw new Error(`fs write failed: ${JSON.stringify(wr)}`);
+			score.fsWrite256KMBs = round2(mbps(FS_BYTES, now() - t3));
+
+			// 5. CPU integer loop: 2000 shell iterations
+			const t4 = now();
+			const loop = await vm.exec("sh", ["-c", `i=0; while [ $i -lt ${CPU_LOOP_ITERS} ]; do i=$((i+1)); done; echo $i`]);
+			if (loop.stdout.trim() !== String(CPU_LOOP_ITERS)) throw new Error(`loop result: ${JSON.stringify(loop.stdout)}`);
+			score.cpuLoopMs = round(now() - t4);
+		}
+
+		// 6-10. pure in-guest C micro-benchmarks (timed inside the guest)
+		for (const prog of ["cpu50m", "crc4m", "memcpy64m", "fsrw", "pipe4m"]) {
+			const where = progs[prog];
+			if (!where) throw new Error(`no ${prog} binary for this candidate`);
+			const r = await vm.exec(where.bin, where.args ?? []);
+			if ((r.exitCode ?? r.code) !== 0) throw new Error(`${prog} failed: ${JSON.stringify(r)} ${r.stderr ?? ""}`);
+			parseGuestTags(r.stdout, score);
+		}
+	} catch (e) {
+		score.error = `${e.name ?? "Error"}: ${e.message}`;
+	} finally {
+		await vm?.stop().catch(() => {});
+	}
+	return score;
+}
+
+function makeBlob() {
+	const blob = Buffer.alloc(FS_BYTES);
+	for (let i = 0; i < blob.length; i++) blob[i] = 32 + ((i * 7 + 3) % 95); // ASCII: FsTree mounts strings as UTF-8
+	return blob;
+}
+
+async function main() {
+	const jsonOnly = process.argv.includes("--json-only");
+	const candidates = [];
+	const binDirs = {};
+	for (const arch of ["x86_64", "arm64"]) {
+		try {
+			binDirs[arch] = await compileBenchBins(arch);
+		} catch (e) {
+			console.warn(`bench: cannot compile ${arch} benchmarks (${CC[arch]}): ${e.message}`);
+		}
+	}
+
+	// ASCII-only pattern: FsTree mounts strings as UTF-8, so the bytes must stay 1 byte per char
+	const fsBlob = () => Buffer.from(makeBlob()).toString("latin1");
+
+	const runtimeOk = fs.existsSync(RUNTIME_PATH);
+	if (runtimeOk) {
+		const runtime = await import(RUNTIME_PATH);
+		for (const arch of ["x86_64", "arm64"]) {
+			const { cpioPath, built } = await resolveCpio(arch);
+			if (!jsonOnly) console.log(`bench: ${arch} initramfs: ${cpioPath}${built ? " (freshly built)" : ""}`);
+			let initcpio;
+			const progs = {};
+			if (binDirs[arch]) {
+				const benchCpio = await appendBenchToCpio(arch, cpioPath, binDirs[arch]);
+				initcpio = new Uint8Array(await fsp.readFile(benchCpio));
+				for (const name of ["cpu50m", "crc4m", "memcpy64m", "fsrw", "pipe4m"]) {
+					progs[name] = { bin: `/bin/${name}`, args: name === "fsrw" ? ["/bench/blob4m.bin", "/bench/out4m.bin"] : [] };
+				}
+			} else {
+				initcpio = new Uint8Array(await fsp.readFile(cpioPath));
+			}
+			candidates.push({
+				name: `wasys-wafex-${arch}`,
+				boot: () => createKernel({ runtime, cpus: 1, initcpio, mounts: { "/mnt/bench": { "blob.bin": fsBlob() } } }),
+				progs,
+			});
+		}
+	} else {
+		console.warn(`bench: wasys runtime missing (${RUNTIME_PATH}); skipping wasys candidates`);
+	}
+
+	const kwemuWasm = await discoverUnkernelWasm();
+	if (kwemuWasm) {
+		if (!jsonOnly) console.log(`bench: kwemu unkernel.wasm: ${kwemuWasm}`);
+		const binDir = binDirs.arm64;
+		const progs = {};
+		const mkMounts = async () => {
+			const mounts = { "/mnt/bench": { "blob.bin": fsBlob() } };
+			if (binDir) {
+				const { mfs } = await makeBenchMount("arm64", binDir);
+				mounts["/mnt/bins"] = mfs;
+				for (const name of ["cpu50m", "crc4m", "memcpy64m", "fsrw", "pipe4m"]) {
+					progs[name] = { bin: `/mnt/bins/${name}`, args: name === "fsrw" ? ["/mnt/bins/blob4m.bin", "/mnt/bins/out4m.bin"] : [] };
+				}
+			}
+			return mounts;
+		};
+		candidates.push({
+			name: "unkernel-kwemu",
+			boot: async () => createKernel({ backend: "unkernel", cpus: 1, kernel: kwemuWasm, mounts: await mkMounts() }),
+			progs,
+		});
+	} else {
+		console.warn("bench: no local unkernel.wasm found (FEX-exp checkout or ~/.cache); skipping kwemu candidate");
+	}
+
+	const scorecard = { date: new Date().toISOString(), node: process.version, cpus: os.cpus().length, candidates: [] };
+	for (const c of candidates) {
+		if (!jsonOnly) console.log(`bench: running ${c.name} ...`);
+		const score = await benchCandidate(c.name, c.boot, c.progs);
+		scorecard.candidates.push(score);
+		if (!jsonOnly) {
+			for (const [k, v] of Object.entries(score)) if (k !== "name" && v !== null) console.log(`  ${k}: ${v}`);
+		}
+	}
+
+	await fsp.writeFile(JSON_OUT, `${JSON.stringify(scorecard, null, 2)}\n`);
+	if (!jsonOnly) {
+		const e2e = ["name", "bootToReadyMs", "warmEchoAvgMs", "pipe4MiBMBs", "fsRead256KMBs", "fsWrite256KMBs", "cpuLoopMs"];
+		const pure = ["name", "CPU50M_MS", "CRC4M_MS", "MEMCPY64M_MS", "MEMCPY64M_MBPS", "FSREAD4M_MBPS", "FSWRITE4M_MBPS", "PIPE4M_MBPS"];
+		console.log(`\nEnd-to-end scorecard (spawn/exec overhead included; see also ${JSON_OUT}):`);
+		console.log(e2e.join("\t"));
+		for (const s of scorecard.candidates) console.log(e2e.map((c) => s[c] ?? "-").join("\t"));
+		console.log("\nPure in-guest scorecard (clock_gettime inside the guest, 0 ms spawn noise):");
+		console.log(pure.join("\t"));
+		for (const s of scorecard.candidates) console.log(pure.map((c) => s[c] ?? "-").join("\t"));
+	} else {
+		console.log(JSON.stringify(scorecard, null, 2));
+	}
+}
+
+main().catch((e) => {
+	console.error(e);
+	process.exit(1);
+});
