@@ -10,7 +10,7 @@ export interface VsockConnection {
 	readonly port: number;
 	readonly readable: ReadableStream<Uint8Array>;
 	readonly writable: WritableStream<Uint8Array>;
-	readonly closed: Promise<void>;
+	readonly closed: Promise<"closed" | "reset">;
 	write(data: Uint8Array): void;
 	close(): void;
 	reset(): void;
@@ -31,6 +31,8 @@ export interface Vsock {
 export interface RuntimeVsockConnection {
 	read(): Promise<Uint8Array>;
 	write(data: Uint8Array): Promise<void>;
+	shutdownSend?(): Promise<void> | void;
+	reset?(): void;
 	close(): void;
 }
 
@@ -55,12 +57,15 @@ export interface VsockStats {
 class DuplexEndpoint implements VsockConnection {
 	readonly peerCid: number;
 	readonly port: number;
-	readonly closed: Promise<void>;
+	readonly closed: Promise<"closed" | "reset">;
 	peer?: DuplexEndpoint;
 	private isClosed = false;
-	private resolveClosed!: () => void;
+	private readEnded = false;
+	private sendEnded = false;
+	private resolveClosed!: (reason: "closed" | "reset") => void;
 	private readonly dataListeners = new Set<(data: Uint8Array) => void>();
 	private readonly closeListeners = new Set<() => void>();
+	private readonly eofListeners = new Set<() => void>();
 	private readonly onBytes: (n: number, isTx: boolean) => void;
 	private readonly onClosed: () => void;
 	private readonly isHostSide: boolean;
@@ -77,36 +82,45 @@ class DuplexEndpoint implements VsockConnection {
 		this.isHostSide = isHostSide;
 		this.onBytes = onBytes;
 		this.onClosed = onClosed;
-		this.closed = new Promise<void>((resolve) => {
+		this.closed = new Promise<"closed" | "reset">((resolve) => {
 			this.resolveClosed = resolve;
 		});
 	}
 
 	write(data: Uint8Array): void {
-		if (this.isClosed || !this.peer || this.peer.isClosed) return;
+		if (this.isClosed || this.sendEnded || !this.peer || this.peer.isClosed) return;
 		const copy = new Uint8Array(data);
 		this.onBytes(copy.byteLength, this.isHostSide);
 		this.peer.deliver(copy);
 	}
 
 	deliver(data: Uint8Array): void {
-		if (this.isClosed) return;
+		if (this.isClosed || this.readEnded) return;
 		for (const cb of this.dataListeners) cb(data);
 	}
 
-	close(): void {
+	endRead(): void {
+		if (this.readEnded) return;
+		this.readEnded = true;
+		for (const cb of this.eofListeners) cb();
+	}
+
+	close(reason: "closed" | "reset" = "closed"): void {
 		if (this.isClosed) return;
 		this.isClosed = true;
-		this.resolveClosed();
+		this.readEnded = true;
+		this.sendEnded = true;
+		this.resolveClosed(reason);
+		for (const cb of this.eofListeners) cb();
 		for (const cb of this.closeListeners) cb();
 		this.onClosed();
 		if (this.peer && !this.peer.isClosed) {
-			this.peer.close();
+			this.peer.close(reason);
 		}
 	}
 
 	reset(): void {
-		this.close();
+		this.close("reset");
 	}
 
 	onData(cb: (data: Uint8Array) => void): () => void {
@@ -125,10 +139,20 @@ class DuplexEndpoint implements VsockConnection {
 	get readable(): ReadableStream<Uint8Array> {
 		if (!this._readable) {
 			let unsubData: (() => void) | undefined;
-			let unsubClose: (() => void) | undefined;
+			const onEof = () => {
+				unsubData?.();
+				this.eofListeners.delete(onEof);
+				try {
+					controllerRef?.close();
+				} catch {
+					// already closed
+				}
+			};
+			let controllerRef: ReadableStreamDefaultController<Uint8Array> | undefined;
 			this._readable = new ReadableStream<Uint8Array>({
 				start: (controller) => {
-					if (this.isClosed) {
+					controllerRef = controller;
+					if (this.isClosed || this.readEnded) {
 						controller.close();
 						return;
 					}
@@ -139,19 +163,12 @@ class DuplexEndpoint implements VsockConnection {
 							// stream closed
 						}
 					});
-					unsubClose = this.onClose(() => {
-						unsubData?.();
-						try {
-							controller.close();
-						} catch {
-							// already closed
-						}
-					});
+					this.eofListeners.add(onEof);
 				},
 				cancel: () => {
 					unsubData?.();
-					unsubClose?.();
-					this.close();
+					this.eofListeners.delete(onEof);
+					this.close("closed");
 				},
 			});
 		}
@@ -164,9 +181,12 @@ class DuplexEndpoint implements VsockConnection {
 				write: (chunk) => {
 					this.write(chunk);
 				},
-				close: () => {},
+				close: () => {
+					this.sendEnded = true;
+					this.peer?.endRead();
+				},
 				abort: () => {
-					this.close();
+					this.close("reset");
 				},
 			});
 		}
@@ -196,8 +216,8 @@ export class VsockHost implements Vsock {
 		this.totalConnections++;
 		this.activeConnections++;
 		let isClosed = false;
-		let resolveClosed!: () => void;
-		const closedPromise = new Promise<void>((resolve) => {
+		let resolveClosed!: (reason: "closed" | "reset") => void;
+		const closedPromise = new Promise<"closed" | "reset">((resolve) => {
 			resolveClosed = resolve;
 		});
 		const dataListeners = new Set<(data: Uint8Array) => void>();
@@ -205,14 +225,16 @@ export class VsockHost implements Vsock {
 		const pendingChunks: Uint8Array[] = [];
 		let writeQueue: Promise<void> = Promise.resolve();
 		let closeRequested = false;
-		const finishClose = () => {
+		let sendClosed = false;
+		const finishClose = (reason: "closed" | "reset" = "closed") => {
 			if (isClosed) return;
 			isClosed = true;
-			resolveClosed();
+			resolveClosed(reason);
 			this.activeConnections = Math.max(0, this.activeConnections - 1);
 			for (const cb of closeListeners) cb();
 			try {
-				raw.close();
+				if (reason === "reset" && raw.reset) raw.reset();
+				else raw.close();
 			} catch {
 				// ignore
 			}
@@ -220,10 +242,11 @@ export class VsockHost implements Vsock {
 		const closeGracefully = () => {
 			if (isClosed || closeRequested) return;
 			closeRequested = true;
-			void writeQueue.finally(() => finishClose());
+			void writeQueue.finally(() => finishClose("closed"));
 		};
 
 		void (async () => {
+			let readFailed = false;
 			try {
 				while (!isClosed) {
 					const chunk = await raw.read();
@@ -236,9 +259,9 @@ export class VsockHost implements Vsock {
 					}
 				}
 			} catch {
-				// connection closed or reset
+				readFailed = true;
 			} finally {
-				finishClose();
+				finishClose(readFailed ? "reset" : "closed");
 			}
 		})();
 
@@ -257,11 +280,12 @@ export class VsockHost implements Vsock {
 			return () => closeListeners.delete(cb);
 		};
 		const write = (data: Uint8Array): void => {
-			if (isClosed || closeRequested) return;
+			if (isClosed || closeRequested || sendClosed) return;
 			const copy = new Uint8Array(data);
 			this.bytesTx += copy.byteLength;
 			writeQueue = writeQueue.then(() => raw.write(copy)).catch(() => {});
 		};
+		const vsockHost = this;
 
 		return {
 			peerCid: VSOCK_GUEST_CID,
@@ -301,7 +325,7 @@ export class VsockHost implements Vsock {
 						cancel() {
 							unsubData?.();
 							unsubClose?.();
-							finishClose();
+							finishClose("closed");
 						},
 					});
 				}
@@ -311,14 +335,24 @@ export class VsockHost implements Vsock {
 				if (!writableCache) {
 					writableCache = new WritableStream<Uint8Array>({
 						write(chunk) {
-							write(chunk);
-							return writeQueue;
+							if (isClosed || closeRequested || sendClosed) {
+								return Promise.reject(new Error("vsock send side is closed"));
+							}
+							const copy = new Uint8Array(chunk);
+							vsockHost.bytesTx += copy.byteLength;
+							const p = writeQueue.then(() => raw.write(copy));
+							writeQueue = p.catch(() => {});
+							return p;
 						},
 						close() {
-							return writeQueue;
+							if (sendClosed) return Promise.resolve();
+							sendClosed = true;
+							const p = writeQueue.then(() => raw.shutdownSend?.());
+							writeQueue = p.catch(() => {});
+							return p;
 						},
 						abort() {
-							finishClose();
+							finishClose("reset");
 						},
 					});
 				}
@@ -326,7 +360,7 @@ export class VsockHost implements Vsock {
 			},
 			write,
 			close: closeGracefully,
-			reset: finishClose,
+			reset: () => finishClose("reset"),
 			onData,
 			onClose,
 		};

@@ -39,6 +39,7 @@ export class FileDisk implements BlockDevice {
 	readonly sizeBytes: number;
 	readonly readOnly: boolean;
 	private readonly fd: number;
+	private closed = false;
 
 	constructor(filePath: string, opts: OpenDiskOptions = {}) {
 		this.readOnly = opts.readOnly ?? false;
@@ -60,10 +61,14 @@ export class FileDisk implements BlockDevice {
 	}
 
 	flush(): void {
-		fs.fsyncSync(this.fd);
+		if (!this.closed) {
+			fs.fsyncSync(this.fd);
+		}
 	}
 
 	close(): void {
+		if (this.closed) return;
+		this.closed = true;
 		fs.closeSync(this.fd);
 	}
 }
@@ -284,17 +289,24 @@ const nodeAssetResolverFactory = (assetOpts?: Parameters<typeof createNodeAssetR
 const bootWasysNode = (platform: Platform, opts: CreateKernelOptions & WorkerOption = {}): Promise<KernelInstance | WorkerKernel> => {
 	if (opts.worker) {
 		opts.onProgress?.({ stage: "worker", jspi: true });
-		const transport = createInProcessWorkerTransport((innerOpts) =>
-			createKernelOn(platform, {
-				...innerOpts,
-				runtime: opts.runtime,
-				onProgress: opts.onProgress,
-				net: opts.net,
-				disks: opts.disks,
-				initcpio: opts.initcpio,
-				initrd: opts.initrd,
-				onTailscale: opts.onTailscale,
-			}),
+		const transport = createInProcessWorkerTransport(
+			(innerOpts) =>
+				createKernelOn(platform, {
+					...innerOpts,
+					runtime: opts.runtime,
+					onProgress: opts.onProgress,
+					net: opts.net,
+					disks: opts.disks,
+					initcpio: opts.initcpio,
+					initrd: opts.initrd,
+					mounts: opts.mounts,
+					commands: opts.commands,
+					log: opts.log,
+					netTunnel: opts.netTunnel,
+					onDiskError: opts.onDiskError,
+					onTailscale: opts.onTailscale,
+				}),
+			{ mountsHandledAtBoot: true },
 		);
 		return createWorkerKernel(transport, opts);
 	}

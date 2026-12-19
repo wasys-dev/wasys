@@ -247,17 +247,24 @@ export function createWebWorkerTransport(worker: WebWorkerLike): WorkerKernelTra
 const bootWasysWeb = (platform: Platform, opts: CreateKernelOptions & WorkerOption = {}): Promise<KernelInstance | WorkerKernel> => {
 	if (opts.worker) {
 		opts.onProgress?.({ stage: "worker", jspi: true });
-		const transport = createInProcessWorkerTransport((innerOpts) =>
-			createKernelOn(platform, {
-				...innerOpts,
-				runtime: opts.runtime,
-				onProgress: opts.onProgress,
-				net: opts.net,
-				disks: opts.disks,
-				initcpio: opts.initcpio,
-				initrd: opts.initrd,
-				onTailscale: opts.onTailscale,
-			}),
+		const transport = createInProcessWorkerTransport(
+			(innerOpts) =>
+				createKernelOn(platform, {
+					...innerOpts,
+					runtime: opts.runtime,
+					onProgress: opts.onProgress,
+					net: opts.net,
+					disks: opts.disks,
+					initcpio: opts.initcpio,
+					initrd: opts.initrd,
+					mounts: opts.mounts,
+					commands: opts.commands,
+					log: opts.log,
+					netTunnel: opts.netTunnel,
+					onDiskError: opts.onDiskError,
+					onTailscale: opts.onTailscale,
+				}),
+			{ mountsHandledAtBoot: true },
 		);
 		return createWorkerKernel(transport, opts);
 	}

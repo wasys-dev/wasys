@@ -24,7 +24,7 @@ const BUSYBOX_APPLETS = [
 	"true", "false", "env", "pwd", "head", "tail", "wc", "grep", "sed",
 	"awk", "ip", "ifconfig", "chmod", "chown", "touch", "ln", "which",
 	"id", "whoami", "printf", "test", "[", "readlink", "realpath", "tr",
-	"seq", "nc", "usleep", "uniq", "stat", "dd", "sha256sum", "yes",
+	"seq", "nc", "usleep", "uniq", "stat", "dd", "sha256sum", "yes", "wget", "udhcpc",
 ];
 
 const WASYS_AGENT_C = String.raw`#define _GNU_SOURCE
@@ -215,48 +215,122 @@ static void relay_tcp_connect(int cfd, uint16_t port) {
 		close(cfd);
 		return;
 	}
+	int cfl = fcntl(cfd, F_GETFL, 0);
+	if (cfl >= 0) fcntl(cfd, F_SETFL, cfl | O_NONBLOCK);
+	int tfl = fcntl(tfd, F_GETFL, 0);
+	if (tfl >= 0) fcntl(tfd, F_SETFL, tfl | O_NONBLOCK);
+
+	const size_t BUF_CAP = 32768;
+	uint8_t *c2t = (uint8_t *)malloc(BUF_CAP);
+	uint8_t *t2c = (uint8_t *)malloc(BUF_CAP);
+	if (!c2t || !t2c) {
+		free(c2t);
+		free(t2c);
+		close(tfd);
+		close(cfd);
+		return;
+	}
+	size_t c2t_off = 0, c2t_len = 0;
+	size_t t2c_off = 0, t2c_len = 0;
 	int c_in_open = 1, t_in_open = 1;
-	while (c_in_open || t_in_open) {
+	int t_shut_wr = 0, c_shut_wr = 0;
+	while ((c_in_open || c2t_off < c2t_len) || (t_in_open || t2c_off < t2c_len)) {
+		if (!c_in_open && c2t_off == c2t_len && !t_shut_wr) {
+			shutdown(tfd, SHUT_WR);
+			t_shut_wr = 1;
+		}
+		if (!t_in_open && t2c_off == t2c_len && !c_shut_wr) {
+			shutdown(cfd, SHUT_WR);
+			c_shut_wr = 1;
+		}
 		struct pollfd pfds[2];
 		int nfds = 0;
-		int idx_c = -1, idx_t = -1;
-		if (c_in_open) {
-			idx_c = nfds;
-			pfds[nfds].fd = cfd;
-			pfds[nfds].events = POLLIN;
-			nfds++;
-		}
-		if (t_in_open) {
+		int idx_c = nfds;
+		pfds[nfds].fd = cfd;
+		pfds[nfds].events = (short)((c_in_open && c2t_len == 0 ? POLLIN : 0) | (t2c_off < t2c_len ? POLLOUT : 0));
+		pfds[nfds].revents = 0;
+		nfds++;
+
+		int idx_t = -1;
+		if (t_in_open || c2t_off < c2t_len) {
 			idx_t = nfds;
 			pfds[nfds].fd = tfd;
-			pfds[nfds].events = POLLIN;
+			pfds[nfds].events = (short)((t_in_open && t2c_len == 0 ? POLLIN : 0) | (c2t_off < c2t_len ? POLLOUT : 0));
+			pfds[nfds].revents = 0;
 			nfds++;
 		}
-		if (poll(pfds, nfds, 100) < 0) {
+		int pr = poll(pfds, nfds, 250);
+		if (pr < 0) {
 			if (errno == EINTR) continue;
 			break;
 		}
-		if (idx_c >= 0 && (pfds[idx_c].revents & (POLLIN | POLLHUP | POLLERR))) {
-			uint8_t buf[4096];
-			ssize_t n = read(cfd, buf, sizeof(buf));
+		if (pr == 0) {
+			if (!c_in_open && c2t_off == c2t_len) {
+				int so_err = 0;
+				socklen_t slen = sizeof(so_err);
+				if (getsockopt(cfd, SOL_SOCKET, SO_ERROR, &so_err, &slen) != 0 || so_err != 0) break;
+				ssize_t probe = send(cfd, "", 0, MSG_NOSIGNAL);
+				if (probe < 0 && (errno == EPIPE || errno == ECONNRESET || errno == ESHUTDOWN)) break;
+			}
+			continue;
+		}
+		if (pfds[idx_c].revents & POLLERR) {
+			break;
+		}
+		if ((pfds[idx_c].revents & POLLHUP) && !c_in_open && c2t_off == c2t_len) {
+			break;
+		}
+		if (c_in_open && c2t_len == 0 && (pfds[idx_c].revents & (POLLIN | POLLHUP))) {
+			ssize_t n = read(cfd, c2t, BUF_CAP);
 			if (n > 0) {
-				if (write_all(tfd, buf, (size_t)n) != 0) break;
-			} else {
+				c2t_off = 0;
+				c2t_len = (size_t)n;
+			} else if (n == 0) {
 				c_in_open = 0;
-				shutdown(tfd, SHUT_WR);
+			} else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+				c_in_open = 0;
 			}
 		}
-		if (idx_t >= 0 && (pfds[idx_t].revents & (POLLIN | POLLHUP | POLLERR))) {
-			uint8_t buf[4096];
-			ssize_t n = read(tfd, buf, sizeof(buf));
+		if (t2c_off < t2c_len && (pfds[idx_c].revents & POLLOUT)) {
+			ssize_t n = write(cfd, t2c + t2c_off, t2c_len - t2c_off);
 			if (n > 0) {
-				if (write_all(cfd, buf, (size_t)n) != 0) break;
-			} else {
-				t_in_open = 0;
-				shutdown(cfd, SHUT_WR);
+				t2c_off += (size_t)n;
+				if (t2c_off == t2c_len) {
+					t2c_off = 0;
+					t2c_len = 0;
+				}
+			} else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+				break;
+			}
+		}
+		if (idx_t >= 0) {
+			if (t_in_open && t2c_len == 0 && (pfds[idx_t].revents & (POLLIN | POLLHUP | POLLERR))) {
+				ssize_t n = read(tfd, t2c, BUF_CAP);
+				if (n > 0) {
+					t2c_off = 0;
+					t2c_len = (size_t)n;
+				} else if (n == 0) {
+					t_in_open = 0;
+				} else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+					t_in_open = 0;
+				}
+			}
+			if (c2t_off < c2t_len && (pfds[idx_t].revents & (POLLOUT | POLLERR | POLLHUP))) {
+				ssize_t n = write(tfd, c2t + c2t_off, c2t_len - c2t_off);
+				if (n > 0) {
+					c2t_off += (size_t)n;
+					if (c2t_off == c2t_len) {
+						c2t_off = 0;
+						c2t_len = 0;
+					}
+				} else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+					break;
+				}
 			}
 		}
 	}
+	free(c2t);
+	free(t2c);
 	close(tfd);
 	close(cfd);
 }

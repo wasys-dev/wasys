@@ -1,5 +1,5 @@
 import { BootError } from "./load.ts";
-import { checkCommandName, fetchOver, MemoryFs, type Bluetooth, type ByteDuplex, type CameraFormat, type FsTree, type GlHost, type HostCommand, type KernelSnapshot, type KernelTransport, type ProfileOptions, type ProfileReport, type Serial, type Shm, type SnapshotOptions, type Usb, type VaHost } from "@wasys-dev/unkernel/core/internals";
+import { checkCommandName, CommandError, fetchOver, MemoryFs, PtyError, type Bluetooth, type ByteDuplex, type CameraFormat, type FsTree, type GlHost, type HostCommand, type KernelSnapshot, type KernelTransport, type ProfileOptions, type ProfileReport, type Serial, type Shm, type SnapshotOptions, type Usb, type VaHost } from "@wasys-dev/unkernel/core/internals";
 import type { TailscaleClient } from "@wasys-dev/unkernel/tailscale";
 import { DisplayHost, type InputEvent } from "./devices.ts";
 import { MemoryOverlayStore, type OverlayStore } from "./disk.ts";
@@ -97,16 +97,21 @@ export type WorkerRpcMessage =
 	| { type: "exit"; result: ExitResult };
 
 export interface WorkerKernelTransport {
+	readonly mountsHandledAtBoot?: boolean;
 	postMessage(msg: WorkerRpcRequest): void;
 	onMessage(handler: (msg: WorkerRpcMessage) => void): () => void;
 	connect?(port: number, opts?: { signal?: AbortSignal }): Promise<ByteDuplex>;
 	spawn?(file: string | undefined, args: readonly string[] | undefined, opts?: SpawnOptions): Promise<Pty | Subprocess>;
+	addCommand?(name: string, fn: HostCommand, opts?: { timeout?: number }): Promise<void>;
+	removeCommand?(name: string, opts?: { timeout?: number }): Promise<void>;
+	attach?(session: string | TtySessionSnapshot, opts?: AttachOptions): Promise<TtyPty>;
 	terminate(): Promise<void> | void;
 }
 
 export interface InProcessWorkerOptions {
 	overlay?: OverlayStore;
 	hostFs?: HostFsBridge;
+	mountsHandledAtBoot?: boolean;
 }
 
 /**
@@ -163,6 +168,7 @@ export function createInProcessWorkerTransport(
 	};
 
 	return {
+		mountsHandledAtBoot: transportOpts.mountsHandledAtBoot,
 		postMessage(req: WorkerRpcRequest) {
 			void (async () => {
 				try {
@@ -311,6 +317,27 @@ export function createInProcessWorkerTransport(
 			}
 			return kernel.spawn(file, args, opts as never);
 		},
+		async addCommand(name: string, fn: HostCommand, opts?: { timeout?: number }): Promise<void> {
+			if (!kernel) {
+				throw new BootError("boot", "Worker kernel not booted");
+			}
+			await kernel.addCommand(name, fn, opts);
+		},
+		async removeCommand(name: string, opts?: { timeout?: number }): Promise<void> {
+			if (!kernel) {
+				throw new BootError("boot", "Worker kernel not booted");
+			}
+			await kernel.removeCommand(name, opts);
+		},
+		async attach(session: string | TtySessionSnapshot, opts?: AttachOptions): Promise<TtyPty> {
+			if (!kernel) {
+				throw new BootError("boot", "Worker kernel not booted");
+			}
+			if (!kernel.attach) {
+				throw new BootError("boot", "Worker kernel does not support attach()");
+			}
+			return kernel.attach(session, opts);
+		},
 		async terminate() {
 			unsubOutput?.();
 			unsubDisplayFrame?.();
@@ -385,6 +412,18 @@ export class WorkerKernel implements KernelHandle {
 		this.rpcTransport = transport;
 		this.bootedOpts = opts;
 		this.transport = opts.shared === false ? "messages" : "shared";
+		if (opts.commands && Object.keys(opts.commands).length > 0) {
+			if (opts.vsock === false) {
+				throw new CommandError("ENODEV", "commands require vsock");
+			}
+			for (const [name, fn] of Object.entries(opts.commands)) {
+				checkCommandName(name);
+				if (typeof fn !== "function") {
+					throw new TypeError(`command ${name}: the handler is not a function`);
+				}
+				this.hostCommands.set(name, fn);
+			}
+		}
 		const arenaEnabled = typeof opts.codeArena === "boolean" ? opts.codeArena : (opts.codeArena?.enabled ?? false);
 		this.jitCapabilities = probeJitCapabilities({ enabled: arenaEnabled });
 		this.jit = {
@@ -540,7 +579,9 @@ export class WorkerKernel implements KernelHandle {
 		this.distro = info.distro;
 		this.memoryMiB = info.memoryMiB;
 		this.memory64 = info.memory64;
-		await this.applyInitialMounts();
+		if (!this.rpcTransport.mountsHandledAtBoot) {
+			await this.applyInitialMounts();
+		}
 		await this.syncDeviceStats();
 		return this;
 	}
@@ -576,15 +617,20 @@ export class WorkerKernel implements KernelHandle {
 		return this.call<boolean>({ op: "sync", opts } as Omit<WorkerRpcRequest, "id">);
 	}
 
-	async addCommand(name: string, fn: HostCommand, _opts?: { timeout?: number }): Promise<void> {
+	async addCommand(name: string, fn: HostCommand, opts?: { timeout?: number }): Promise<void> {
 		checkCommandName(name);
 		if (typeof fn !== "function") {
 			throw new TypeError(`command ${name}: the handler is not a function`);
 		}
+		if (this.bootedOpts.vsock === false) {
+			throw new CommandError("ENODEV", "commands require vsock");
+		}
+		await this.rpcTransport.addCommand?.(name, fn, opts);
 		this.hostCommands.set(name, fn);
 	}
 
-	async removeCommand(name: string, _opts?: { timeout?: number }): Promise<void> {
+	async removeCommand(name: string, opts?: { timeout?: number }): Promise<void> {
+		await this.rpcTransport.removeCommand?.(name, opts);
 		this.hostCommands.delete(name);
 	}
 
@@ -592,7 +638,13 @@ export class WorkerKernel implements KernelHandle {
 		return undefined;
 	}
 
-	async attach(_session: string | TtySessionSnapshot, _opts?: AttachOptions): Promise<TtyPty> {
+	async attach(session: string | TtySessionSnapshot, opts?: AttachOptions): Promise<TtyPty> {
+		if (this.bootedOpts.vsock === false) {
+			throw new PtyError("ENODEV", "attach() requires vsock");
+		}
+		if (this.rpcTransport.attach) {
+			return this.rpcTransport.attach(session, opts);
+		}
 		throw new BootError("boot", "PTY attach requires direct vsock access and is not supported over WorkerKernel RPC");
 	}
 
@@ -613,7 +665,9 @@ export class WorkerKernel implements KernelHandle {
 		this.distro = info.distro;
 		this.memoryMiB = info.memoryMiB;
 		this.memory64 = info.memory64;
-		await this.applyInitialMounts();
+		if (!this.rpcTransport.mountsHandledAtBoot) {
+			await this.applyInitialMounts();
+		}
 		await this.syncDeviceStats();
 		return this;
 	}
@@ -695,12 +749,11 @@ export class WorkerKernel implements KernelHandle {
 	}
 
 	async mount(path: string, fs: HostFs | PosixFs | FsTree = new MemFs(), opts: MountOptions = {}): Promise<void> {
-		const rawFs: HostFs | PosixFs =
-			typeof (fs as HostFs).readFile === "function" && typeof (fs as HostFs).stat === "function"
+		const rawFs: HostFs | PosixFs = isPosixFs(fs as HostFs | PosixFs)
+			? (fs as PosixFs)
+			: typeof (fs as HostFs).readFile === "function" && typeof (fs as HostFs).stat === "function"
 				? (fs as HostFs)
-				: isPosixFs(fs as HostFs | PosixFs)
-					? (fs as PosixFs)
-					: (new MemoryFs(fs as FsTree) as unknown as PosixFs);
+				: (new MemoryFs(fs as FsTree) as unknown as PosixFs);
 		const hostFs: HostFs = isPosixFs(rawFs) ? adaptPosixFsToHostFs(rawFs) : rawFs;
 		this.mountsMap.set(path, { fs: hostFs, readOnly: opts.readOnly ?? false });
 		let initialFiles: Record<string, Uint8Array> | undefined;
@@ -736,6 +789,9 @@ export class WorkerKernel implements KernelHandle {
 	}
 
 	async connect(port: number, opts?: { signal?: AbortSignal }): Promise<ByteDuplex> {
+		if (this.bootedOpts.vsock === false) {
+			throw new PtyError("ENODEV", "connect() requires vsock");
+		}
 		if (!this.rpcTransport.connect) {
 			throw new BootError("support", "WorkerKernel transport does not support connect()");
 		}

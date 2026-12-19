@@ -3531,7 +3531,7 @@ int main(void) {
 				const deadline = Date.now() + 20000;
 				while (
 					Date.now() < deadline &&
-					!output.includes("FB0_ZSWAP_PASS") &&
+					!/FB0_ZSWAP_PASS fbd=\d+/.test(output) &&
 					!output.includes("::vm-test::") &&
 					!output.includes("exitcode=")
 				) {

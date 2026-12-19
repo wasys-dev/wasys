@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 
-import { CommandError, createKernel, MemoryFs, PtyError } from "../dist/node.js";
+import { CommandError, createKernel, directBackend, FileDisk, MemoryFs, NetStack, PtyError } from "../dist/node.js";
 import { buildBaseInitramfs } from "../scripts/build-base-initramfs.mjs";
 
 const RUNTIME_PATH = process.env.WASYS_KERNEL_RUNTIME ?? "/tmp/wafex-arm64-new-kernel-pkg/dist/node-code-arena.js";
@@ -424,6 +428,313 @@ test(
 				await new Promise((r) => setTimeout(r, 50));
 			}
 			assert.equal(hupVal, "hup");
+		} finally {
+			await vm.stop().catch(() => {});
+		}
+	},
+);
+
+test(
+	"Unkernel api.test.ts parity: connect() half-close, 1 MiB duplex echo, idle relay close, and fetch() 201 Created",
+	{ skip: !canRun },
+	async () => {
+		const runtime = await import(RUNTIME_PATH);
+		const cpioPath = await buildBaseInitramfs({ arch: "x86_64" });
+		const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
+
+		const vm = await createKernel({ runtime, cpus: 1, initcpio });
+		const guestServer = async (port, prog) => {
+			const srv = await vm.spawn("nc", ["-ll", "-p", String(port), "-e", ...prog], { pty: false });
+			void new Response(srv.stdout).arrayBuffer().catch(() => {});
+			void new Response(srv.stderr).arrayBuffer().catch(() => {});
+			const connect = async () => {
+				for (let i = 0; ; i++) {
+					try {
+						return await vm.connect(port);
+					} catch (e) {
+						if (e?.code !== "ECONNREFUSED" || i > 100) throw e;
+						await new Promise((r) => setTimeout(r, 100));
+					}
+				}
+			};
+			return { srv, connect };
+		};
+
+		try {
+			// 1. Half-close echo
+			const { srv, connect } = await guestServer(7000, ["cat"]);
+			const enc = new TextEncoder();
+			const s = await connect();
+			assert.equal(s.port, 7000);
+			const w = s.writable.getWriter();
+			await w.write(enc.encode("hello, "));
+			await w.write(enc.encode("guest\n"));
+			await w.close();
+			assert.equal(await new Response(s.readable).text(), "hello, guest\n");
+			assert.equal(await s.closed, "closed");
+
+			// 2. 1 MiB bidirectional echo under credit flow control
+			const N = 1 << 20;
+			const data = new Uint8Array(N);
+			for (let i = 0; i < N; i++) data[i] = (i * 31 + (i >> 8)) & 0xff;
+			const b = await connect();
+			const sent = (async () => {
+				const bw = b.writable.getWriter();
+				for (let i = 0; i < N; i += 50000) await bw.write(data.subarray(i, i + 50000));
+				await bw.close();
+			})();
+			const back = new Uint8Array(await new Response(b.readable).arrayBuffer());
+			await sent;
+			assert.equal(back.length, N);
+			assert.ok(Buffer.from(back).equals(Buffer.from(data)), "1 MiB echo is byte-for-byte");
+			assert.equal(await b.closed, "closed");
+
+			// 3. Idle connection close() ends relay cleanly
+			const idle = await guestServer(7001, ["sleep", "100"]);
+			const c = await idle.connect();
+			const cw = c.writable.getWriter();
+			await cw.write(enc.encode("x"));
+			await cw.close();
+			await c.close();
+			assert.equal(await c.closed, "closed");
+			await idle.srv.close();
+			await srv.close();
+
+			// 4. fetch(): GET from guest shell HTTP server (201 Created, custom headers)
+			const script = [
+				"#!/bin/sh",
+				"cr=$(printf '\\r')",
+				"read -r line",
+				'while IFS= read -r h; do [ "$h" = "$cr" ] || [ -z "$h" ] && break; done',
+				'body="hello from the guest: ${line%$cr}"',
+				`printf 'HTTP/1.1 201 Created\\r\\nContent-Type: text/plain\\r\\nX-Guest: yes\\r\\nContent-Length: %d\\r\\n\\r\\n%s' "\${#body}" "$body"`,
+				"",
+			].join("\n");
+			await vm.exec("sh", ["-c", "cat > /tmp/kw-http.sh && chmod +x /tmp/kw-http.sh"], { input: script });
+			const httpSrv = await guestServer(8000, ["/tmp/kw-http.sh"]);
+			await (await httpSrv.connect()).close();
+			const res = await vm.fetch("http://guest.example:8000/some/path?q=1");
+			assert.equal(res.status, 201);
+			assert.equal(res.headers.get("x-guest"), "yes");
+			assert.equal(res.headers.get("content-type"), "text/plain");
+			assert.equal(await res.text(), "hello from the guest: GET /some/path?q=1 HTTP/1.1");
+			await httpSrv.srv.close();
+		} finally {
+			await vm.stop().catch(() => {});
+		}
+	},
+);
+
+test(
+	"Unkernel api.test.ts parity: direct networking gateway HTTP fetch + squashfs/overlayfs RW copy-up + erofs registered",
+	{ skip: !canRun || !fs.existsSync("/usr/bin/mksquashfs") },
+	async () => {
+		const runtime = await import(RUNTIME_PATH);
+		const cpioPath = await buildBaseInitramfs({ arch: "x86_64" });
+		const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
+
+		const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "wasys-net-ovl-"));
+		const srv = http.createServer((_req, res) => {
+			res.writeHead(200, { "content-type": "text/plain" });
+			res.end("hello from the host\n");
+		});
+		await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+		const port = srv.address().port;
+
+		const lowerSrc = path.join(tmpDir, "lower");
+		await fsp.mkdir(lowerSrc, { recursive: true });
+		await fsp.writeFile(path.join(lowerSrc, "base.txt"), "from-squashfs\n");
+		const sqfsPath = path.join(tmpDir, "lower.sqfs");
+		execFileSync("/usr/bin/mksquashfs", [lowerSrc, sqfsPath, "-noappend", "-quiet"], { stdio: "pipe" });
+		const disk = new FileDisk(sqfsPath, { readOnly: true });
+		const net = new NetStack({ backend: directBackend(), hostLoopback: true });
+
+		const vm = await createKernel({
+			runtime,
+			cpus: 1,
+			initcpio,
+			disks: [disk],
+			net,
+		});
+		try {
+			const res = await vm.exec("sh", [
+				"-c",
+				[
+					"ip addr add 10.0.2.15/24 dev eth0 && ip link set eth0 up && ip route add default via 10.0.2.2",
+					`wget -q -O - http://10.0.2.2:${port}/`,
+					"grep -w erofs /proc/filesystems",
+					"grep -w overlay /proc/filesystems",
+					"mkdir -p /mnt/lower /mnt/ovl /mnt/merged",
+					"mount -t tmpfs tmpfs /mnt/ovl",
+					"mkdir -p /mnt/ovl/upper /mnt/ovl/work",
+					"mount -t squashfs -o ro /dev/vda /mnt/lower",
+					"mount -t overlay overlay -o lowerdir=/mnt/lower,upperdir=/mnt/ovl/upper,workdir=/mnt/ovl/work /mnt/merged",
+					"cat /mnt/merged/base.txt",
+					"echo overlay-write >> /mnt/merged/base.txt",
+					"cat /mnt/merged/base.txt",
+					"cat /mnt/lower/base.txt",
+				].join(" && "),
+			]);
+			assert.equal(res.exitCode, 0, res.stderr);
+			assert.match(res.stdout, /hello from the host/);
+			assert.match(res.stdout, /erofs/);
+			assert.match(res.stdout, /overlay/);
+			assert.match(res.stdout, /from-squashfs\nfrom-squashfs\noverlay-write\nfrom-squashfs\n/);
+			assert.ok(net.stats.tcpOpened >= 1);
+		} finally {
+			await vm.stop().catch(() => {});
+			net.close();
+			disk.close();
+			srv.closeAllConnections?.();
+			srv.close();
+			await fsp.rm(tmpDir, { recursive: true, force: true });
+		}
+	},
+);
+
+test(
+	"Unkernel api.test.ts parity (arm64): multi-mount MemoryFs/FsTree, kwcmd 4 MiB, wasys-test-httpd fetch()",
+	{ skip: !canRun },
+	async () => {
+		const runtime = await import(RUNTIME_PATH);
+		const cpioPath = await buildBaseInitramfs({ arch: "arm64" });
+		const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
+
+		let reads = 0;
+		const rw = new MemoryFs({ "f.txt": "arm64-one\n" });
+		const ro = new MemoryFs({ "r.txt": "arm64-ro\n" });
+		const vm = await createKernel({
+			runtime,
+			cpus: 1,
+			initcpio,
+			mounts: {
+				"/mnt/easy": {
+					"hello.txt": "arm64-host\n",
+					"now.txt": () => `read ${++reads}\n`,
+				},
+				"/mnt/rw": rw,
+				"/mnt/ro": { fs: ro, readOnly: true },
+			},
+			commands: {
+				hello: (c) => `arm64-hello ${c.args.join(",")}\n`,
+				big: async (c) => {
+					const w = c.stdout.getWriter();
+					for (let i = 0; i < 4; i++) await w.write(new Uint8Array(1 << 20).fill(121));
+				},
+			},
+		});
+		try {
+			const catEasy = await vm.exec("/bin/cat", ["/mnt/easy/hello.txt"]);
+			assert.equal(catEasy.stdout, "arm64-host\n");
+			const catNow1 = await vm.exec("/bin/cat", ["/mnt/easy/now.txt"]);
+			const catNow2 = await vm.exec("/bin/cat", ["/mnt/easy/now.txt"]);
+			assert.notEqual(catNow1.stdout, catNow2.stdout);
+			const catRw = await vm.exec("/bin/cat", ["/mnt/rw/f.txt"]);
+			assert.equal(catRw.stdout, "arm64-one\n");
+			const catRo = await vm.exec("/bin/cat", ["/mnt/ro/r.txt"]);
+			assert.equal(catRo.stdout, "arm64-ro\n");
+
+			const h = await vm.exec("/run/kw/bin/hello", ["a", "b"]);
+			assert.equal(h.stdout, "arm64-hello a,b\n");
+			const bigRes = await vm.exec("/run/kw/bin/big", [], { encoding: "buffer", maxBuffer: 8 << 20 });
+			assert.equal(bigRes.stdout.length, 4 << 20);
+			assert.equal(bigRes.stdout[0], 121);
+			await vm.addCommand("arm64late", () => "late-ok\n");
+			assert.equal((await vm.exec("/run/kw/bin/arm64late")).stdout, "late-ok\n");
+
+			const httpd = await vm.spawn("/bin/wasys-test-httpd", ["18081"], { pty: false });
+			try {
+				let res;
+				for (let i = 0; i < 60; i++) {
+					try {
+						res = await vm.fetch("http://127.0.0.1:18081/");
+						break;
+					} catch (e) {
+						if (e?.code !== "ECONNREFUSED" || i === 59) throw e;
+						await new Promise((r) => setTimeout(r, 100));
+					}
+				}
+				assert.equal(res.status, 200);
+				assert.match(await res.text(), /WASYS_HTTP_OK/);
+			} finally {
+				await httpd.close().catch(() => {});
+			}
+		} finally {
+			await vm.stop().catch(() => {});
+		}
+	},
+);
+
+test(
+	"Unkernel api.test.ts parity (worker: true): WorkerKernel exec, spawn, mounts, commands, connect/fetch",
+	{ skip: !canRun },
+	async () => {
+		const runtime = await import(RUNTIME_PATH);
+		const cpioPath = await buildBaseInitramfs({ arch: "x86_64" });
+		const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
+
+		await assert.rejects(
+			() => createKernel({ worker: true, runtime, cpus: 1, initcpio, vsock: false, commands: { x: () => 0 } }),
+			(e) => e instanceof CommandError && e.code === "ENODEV",
+		);
+		const noVsock = await createKernel({ worker: true, runtime, cpus: 1, initcpio, vsock: false });
+		try {
+			await assert.rejects(
+				() => noVsock.connect(1234),
+				(e) => e instanceof PtyError && e.code === "ENODEV",
+			);
+		} finally {
+			await noVsock.stop().catch(() => {});
+		}
+
+		const rw = new MemoryFs({ "w.txt": "worker-rw\n" });
+		const vm = await createKernel({
+			worker: true,
+			runtime,
+			cpus: 1,
+			initcpio,
+			mounts: {
+				"/mnt/easy": { "msg.txt": "from-worker-mount\n" },
+				"/mnt/rw": rw,
+			},
+			commands: {
+				hello: (c) => `worker-hello ${c.args.join(",")}\n`,
+			},
+		});
+		try {
+			const r = await vm.exec("sh", [
+				"-c",
+				"cat /mnt/easy/msg.txt /mnt/rw/w.txt; echo updated > /mnt/rw/out.txt; hello a b",
+			]);
+			assert.equal(r.exitCode, 0, r.stderr);
+			assert.equal(r.stdout, "from-worker-mount\nworker-rw\nworker-hello a,b\n");
+			assert.equal(rw.readText("/out.txt"), "updated\n");
+
+			await vm.addCommand("dyn", () => "dyn-ok\n");
+			assert.equal((await vm.exec("dyn")).stdout, "dyn-ok\n");
+			await vm.removeCommand("dyn");
+			assert.equal((await vm.exec("sh", ["-c", "dyn 2>/dev/null; echo rc=$?"])).stdout, "rc=127\n");
+
+			const srv = await vm.spawn("nc", ["-ll", "-p", "7002", "-e", "cat"], { pty: false });
+			try {
+				let sock;
+				for (let i = 0; i < 60; i++) {
+					try {
+						sock = await vm.connect(7002);
+						break;
+					} catch (e) {
+						if (e?.code !== "ECONNREFUSED" || i === 59) throw e;
+						await new Promise((r) => setTimeout(r, 100));
+					}
+				}
+				const w = sock.writable.getWriter();
+				await w.write(new TextEncoder().encode("worker-echo\n"));
+				await w.close();
+				assert.equal(await new Response(sock.readable).text(), "worker-echo\n");
+				assert.equal(await sock.closed, "closed");
+			} finally {
+				await srv.close().catch(() => {});
+			}
 		} finally {
 			await vm.stop().catch(() => {});
 		}
