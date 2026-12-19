@@ -1,6 +1,6 @@
 import type { CodeArenaBridge, DisplayHost, GpuHost, InputHost, SoundHost } from "./devices.ts";
 import type { MountManager } from "./fs.ts";
-import type { CreateKernelOptions, ExitResult, HostFs } from "./types.ts";
+import type { BlockDevice, CreateKernelOptions, ExitResult, HostFs } from "./types.ts";
 import type { RuntimeVsockDevice, VsockHost } from "./vsock.ts";
 
 export interface KernelFSAdapterHandle {
@@ -38,6 +38,143 @@ export interface KernelFSContract {
 	opendir?(node: string): Promise<KernelFSAdapterHandle>;
 	readdir?(node: string): Promise<KernelFSDirectoryEntry[]>;
 	releasedir?(): Promise<void>;
+	statfs?(): Promise<{ blocks: bigint; bfree: bigint; bavail: bigint; files: bigint; ffree: bigint; bsize: number; namelen: number; frsize: number }>;
+}
+
+export interface RuntimeBlockDeviceStorage {
+	readonly capacity: number;
+	readonly serial?: string;
+	read(offset: number, target: Uint8Array): Promise<number> | number;
+	write?(offset: number, data: Uint8Array): Promise<number> | number;
+	flush?(): Promise<void> | void;
+	close?(): Promise<void> | void;
+}
+
+export interface BlockIoStatsUpdate {
+	reads?: number;
+	writes?: number;
+	bytesRead?: number;
+	bytesWritten?: number;
+}
+
+const BLOCK_STORAGE_SYMBOL = Symbol.for("wasys.runtimeBlockDeviceStorage");
+
+const POSIX_ERRNO_MAP: Record<string, number> = {
+	EPERM: 1,
+	ENOENT: 2,
+	EIO: 5,
+	EACCES: 13,
+	EEXIST: 17,
+	ENOTDIR: 20,
+	EISDIR: 21,
+	EINVAL: 22,
+	ENOSPC: 28,
+	EROFS: 30,
+	ENOTEMPTY: 39,
+	ENOSYS: 38,
+};
+
+function makeFsError(code: string, message: string): Error & { code: string; errno: number } {
+	const err = new Error(message) as Error & { code: string; errno: number };
+	err.code = code;
+	err.errno = POSIX_ERRNO_MAP[code] ?? 5;
+	return err;
+}
+
+function makeReadOnlyFsError(): Error & { code: string; errno: number } {
+	return makeFsError("EROFS", "Read-only filesystem");
+}
+
+function normalizeFsError(err: unknown): never {
+	if (err && typeof err === "object") {
+		const e = err as { code?: unknown; errno?: unknown };
+		if (typeof e.code === "string" && typeof e.errno !== "number") {
+			e.errno = POSIX_ERRNO_MAP[e.code] ?? 5;
+		}
+	}
+	throw err;
+}
+
+/**
+ * Adapts a `wasys` `BlockDevice`, an `unkernel` `Disk` (`read(offset, [buf])`),
+ * or an already-compatible `@wasys-dev/kernel` `BlockDeviceStorage` to
+ * `RuntimeBlockDeviceStorage`.
+ */
+export function adaptDiskToBlockDeviceStorage(
+	disk: unknown,
+	onStats?: (delta: BlockIoStatsUpdate) => void,
+): RuntimeBlockDeviceStorage {
+	if (!disk || typeof disk !== "object") {
+		throw new TypeError("Invalid block device passed to runtime-adapter");
+	}
+	const rec = disk as Record<string | symbol, unknown>;
+	if (rec[BLOCK_STORAGE_SYMBOL] === true) {
+		return disk as RuntimeBlockDeviceStorage;
+	}
+	// `wasys` BlockDevice: { sectorSize, sizeBytes, read(offset, length), write?(offset, data) }
+	if (typeof rec.sizeBytes === "number" && typeof rec.read === "function") {
+		const dev = disk as BlockDevice;
+		const storage: RuntimeBlockDeviceStorage & { [BLOCK_STORAGE_SYMBOL]?: boolean } = {
+			[BLOCK_STORAGE_SYMBOL]: true,
+			capacity: dev.sizeBytes,
+			async read(offset: number, target: Uint8Array): Promise<number> {
+				const len = Math.min(target.byteLength, Math.max(0, dev.sizeBytes - offset));
+				if (len <= 0) return 0;
+				const data = await dev.read(offset, len);
+				const copied = Math.min(target.byteLength, data.byteLength);
+				target.set(data.subarray(0, copied));
+				onStats?.({ reads: 1, bytesRead: copied });
+				return copied;
+			},
+			flush: dev.flush ? () => dev.flush!() : undefined,
+			close: dev.close ? () => dev.close!() : undefined,
+		};
+		if (!dev.readOnly && dev.write) {
+			const writeFn = dev.write.bind(dev);
+			storage.write = async (offset: number, data: Uint8Array): Promise<number> => {
+				await writeFn(offset, data);
+				onStats?.({ writes: 1, bytesWritten: data.byteLength });
+				return data.byteLength;
+			};
+		}
+		return storage;
+	}
+	// `unkernel` Disk: { capacity, read(offset, bufs: Uint8Array[]), write?(offset, bufs: Uint8Array[]), flush?() }
+	if (typeof rec.capacity === "number" && typeof rec.read === "function") {
+		const capacity = rec.capacity;
+		const uDisk = disk as {
+			capacity: number;
+			readOnly?: boolean;
+			read(offset: number, bufs: Uint8Array[]): Promise<void> | void;
+			write?(offset: number, bufs: Uint8Array[]): Promise<void> | void;
+			flush?(): Promise<void> | void;
+			close?(): Promise<void> | void;
+		};
+		const storage: RuntimeBlockDeviceStorage & { [BLOCK_STORAGE_SYMBOL]?: boolean } = {
+			[BLOCK_STORAGE_SYMBOL]: true,
+			capacity,
+			async read(offset: number, target: Uint8Array): Promise<number> {
+				const len = Math.min(target.byteLength, Math.max(0, capacity - offset));
+				if (len <= 0) return 0;
+				const slice = len === target.byteLength ? target : target.subarray(0, len);
+				await uDisk.read(offset, [slice]);
+				onStats?.({ reads: 1, bytesRead: len });
+				return len;
+			},
+			flush: uDisk.flush ? () => uDisk.flush!() : undefined,
+			close: uDisk.close ? () => uDisk.close!() : undefined,
+		};
+		if (!uDisk.readOnly && uDisk.write) {
+			const writeFn = uDisk.write.bind(uDisk);
+			storage.write = async (offset: number, data: Uint8Array): Promise<number> => {
+				await writeFn(offset, [data]);
+				onStats?.({ writes: 1, bytesWritten: data.byteLength });
+				return data.byteLength;
+			};
+		}
+		return storage;
+	}
+	return disk as RuntimeBlockDeviceStorage;
 }
 
 function joinChildPath(parent: string, name: string): string {
@@ -46,33 +183,31 @@ function joinChildPath(parent: string, name: string): string {
 	return parent === "/" ? `/${clean}` : `${parent.replace(/\/+$/, "")}/${clean}`;
 }
 
-function makeReadOnlyFsError(): Error {
-	const err = new Error("Read-only filesystem") as Error & { code?: string };
-	err.code = "EROFS";
-	return err;
-}
-
 /**
  * Adapts a `wasys` `HostFs` (such as `MemFs` or `nodeFs`) to `@wasys-dev/kernel`'s
  * `virtio-fs` `FS<string, handle>` contract.
  */
 export function adaptHostFsToKernelFS(hostFs: HostFs, readOnly = false): KernelFSContract {
 	const getattr = async (node: string): Promise<KernelFSAttributes> => {
-		const st = await hostFs.stat(node);
-		const mode =
-			st.type === "dir"
-				? 0o040755
-				: st.type === "symlink"
-					? 0o120777
-					: readOnly
-						? 0o100444
-						: 0o100644;
-		const mtimeMs = st.mtimeMs ?? Date.now();
-		return {
-			mode,
-			size: BigInt(st.size ?? 0),
-			mtime: { seconds: BigInt(Math.floor(mtimeMs / 1000)), nanoseconds: (mtimeMs % 1000) * 1_000_000 },
-		};
+		try {
+			const st = await hostFs.stat(node);
+			const mode =
+				st.type === "dir"
+					? 0o040755
+					: st.type === "symlink"
+						? 0o120777
+						: readOnly
+							? 0o100444
+							: 0o100644;
+			const mtimeMs = st.mtimeMs ?? Date.now();
+			return {
+				mode,
+				size: BigInt(st.size ?? 0),
+				mtime: { seconds: BigInt(Math.floor(mtimeMs / 1000)), nanoseconds: (mtimeMs % 1000) * 1_000_000 },
+			};
+		} catch (e) {
+			return normalizeFsError(e);
+		}
 	};
 
 	const base: KernelFSContract = {
@@ -180,8 +315,212 @@ export function adaptHostFsToKernelFS(hostFs: HostFs, readOnly = false): KernelF
 		base.flush = async (): Promise<void> => {};
 		base.fsync = async (): Promise<void> => {};
 	}
+	base.statfs = async () => ({
+		blocks: 1048576n,
+		bfree: 524288n,
+		bavail: 524288n,
+		files: 100000n,
+		ffree: 50000n,
+		bsize: 4096,
+		namelen: 255,
+		frsize: 4096,
+	});
 
 	return base;
+}
+
+export const adaptFsToKernelFS = adaptHostFsToKernelFS;
+
+export interface VirtioFsNode {
+	readonly path: string;
+}
+
+export interface VirtioFSStat {
+	blocks: bigint;
+	blocksFree: bigint;
+	blocksAvailable: bigint;
+	files: bigint;
+	filesFree: bigint;
+	blockSize: number;
+	fragmentSize: number;
+	nameLength: number;
+}
+
+export interface VirtioFSContract {
+	readonly root: VirtioFsNode;
+	lookup(parent: VirtioFsNode, name: string): Promise<VirtioFsNode | undefined>;
+	getattr(node: VirtioFsNode, handle?: KernelFSAdapterHandle): Promise<KernelFSAttributes>;
+	setattr?(node: VirtioFsNode, attrs: { size?: bigint }, handle?: KernelFSAdapterHandle): Promise<KernelFSAttributes>;
+	mkdir?(parent: VirtioFsNode, name: string): Promise<VirtioFsNode>;
+	unlink?(parent: VirtioFsNode, name: string): Promise<void>;
+	rmdir?(parent: VirtioFsNode, name: string): Promise<void>;
+	rename?(oldParent: VirtioFsNode, oldName: string, newParent: VirtioFsNode, newName: string): Promise<void>;
+	open?(node: VirtioFsNode): Promise<KernelFSAdapterHandle>;
+	create?(parent: VirtioFsNode, name: string): Promise<{ node: VirtioFsNode; handle: KernelFSAdapterHandle }>;
+	read?(node: VirtioFsNode, handle: KernelFSAdapterHandle, offset: bigint, length: number): Promise<Uint8Array>;
+	write?(node: VirtioFsNode, handle: KernelFSAdapterHandle, offset: bigint, data: Uint8Array): Promise<number>;
+	flush?(): Promise<void>;
+	fsync?(): Promise<void>;
+	release?(): Promise<void>;
+	opendir?(node: VirtioFsNode): Promise<KernelFSAdapterHandle>;
+	readdir?(node: VirtioFsNode): Promise<Array<{ name: string; node: VirtioFsNode; type?: "file" | "directory" | "symlink" }>>;
+	releasedir?(): Promise<void>;
+	statfs?(): Promise<VirtioFSStat>;
+}
+
+/**
+ * Adapts a `wasys` `HostFs` to `@wasys-dev/kernel`'s `virtio-fs` `FS<VirtioFsNode, handle>`
+ * contract with interned object nodes (valid `WeakMap` keys for inode tracking) and
+ * `FSError` mapping.
+ */
+export function adaptHostFsToVirtioFS(
+	hostFs: HostFs,
+	readOnly = false,
+	FSErrorCtor?: new (code: string, message?: string) => Error & { errno: number },
+): VirtioFSContract {
+	const nodes = new Map<string, VirtioFsNode>();
+	const intern = (p: string): VirtioFsNode => {
+		const norm = p === "" ? "/" : p;
+		let node = nodes.get(norm);
+		if (!node) {
+			node = { path: norm };
+			nodes.set(norm, node);
+		}
+		return node;
+	};
+	const toVirtioErr = (err: unknown): never => {
+		if (err && typeof err === "object") {
+			const e = err as { code?: unknown; message?: unknown };
+			if (typeof e.code === "string" && e.code in POSIX_ERRNO_MAP) {
+				if (FSErrorCtor) {
+					throw new FSErrorCtor(e.code, typeof e.message === "string" ? e.message : e.code);
+				}
+				throw makeFsError(e.code, typeof e.message === "string" ? e.message : e.code);
+			}
+		}
+		return normalizeFsError(err);
+	};
+	const strFs = adaptHostFsToKernelFS(hostFs, readOnly);
+	const fs: VirtioFSContract = {
+		root: intern("/"),
+		async lookup(parent, name) {
+			const childPath = await strFs.lookup(parent.path, name);
+			return childPath === undefined ? undefined : intern(childPath);
+		},
+		async getattr(node) {
+			try {
+				return await strFs.getattr(node.path);
+			} catch (e) {
+				return toVirtioErr(e);
+			}
+		},
+		async open(node) {
+			try {
+				return await strFs.open!(node.path);
+			} catch (e) {
+				return toVirtioErr(e);
+			}
+		},
+		async read(node, handle, offset, length) {
+			try {
+				return await strFs.read!(node.path, handle, offset, length);
+			} catch (e) {
+				return toVirtioErr(e);
+			}
+		},
+		async release() {},
+		async opendir(node) {
+			try {
+				return await strFs.opendir!(node.path);
+			} catch (e) {
+				return toVirtioErr(e);
+			}
+		},
+		async readdir(node) {
+			try {
+				const entries = await strFs.readdir!(node.path);
+				return entries.map((e) => ({ name: e.name, node: intern(e.node), type: e.type }));
+			} catch (e) {
+				return toVirtioErr(e);
+			}
+		},
+		async releasedir() {},
+		async statfs() {
+			return {
+				blocks: 1048576n,
+				blocksFree: 524288n,
+				blocksAvailable: 524288n,
+				files: 100000n,
+				filesFree: 50000n,
+				blockSize: 4096,
+				fragmentSize: 4096,
+				nameLength: 255,
+			};
+		},
+	};
+	if (!readOnly) {
+		fs.setattr = async (node, attrs) => {
+			try {
+				return await strFs.setattr!(node.path, attrs);
+			} catch (e) {
+				return toVirtioErr(e);
+			}
+		};
+		fs.mkdir = async (parent, name) => {
+			try {
+				const created = await strFs.mkdir!(parent.path, name);
+				return intern(created);
+			} catch (e) {
+				return toVirtioErr(e);
+			}
+		};
+		fs.unlink = async (parent, name) => {
+			try {
+				await strFs.unlink!(parent.path, name);
+				nodes.delete(joinChildPath(parent.path, name));
+			} catch (e) {
+				return toVirtioErr(e);
+			}
+		};
+		fs.rmdir = async (parent, name) => {
+			try {
+				await strFs.rmdir!(parent.path, name);
+				nodes.delete(joinChildPath(parent.path, name));
+			} catch (e) {
+				return toVirtioErr(e);
+			}
+		};
+		fs.rename = async (oldParent, oldName, newParent, newName) => {
+			try {
+				await strFs.rename!(oldParent.path, oldName, newParent.path, newName);
+				const oldPath = joinChildPath(oldParent.path, oldName);
+				const newPath = joinChildPath(newParent.path, newName);
+				const prev = nodes.get(oldPath);
+				nodes.delete(oldPath);
+				if (prev) nodes.set(newPath, { path: newPath });
+			} catch (e) {
+				return toVirtioErr(e);
+			}
+		};
+		fs.create = async (parent, name) => {
+			try {
+				const res = await strFs.create!(parent.path, name);
+				return { node: intern(res.node), handle: res.handle };
+			} catch (e) {
+				return toVirtioErr(e);
+			}
+		};
+		fs.write = async (node, handle, offset, data) => {
+			try {
+				return await strFs.write!(node.path, handle, offset, data);
+			} catch (e) {
+				return toVirtioErr(e);
+			}
+		};
+		fs.flush = async () => {};
+		fs.fsync = async () => {};
+	}
+	return fs;
 }
 
 export interface RuntimeConsoleDevice {
@@ -217,6 +556,7 @@ export interface KernelRuntimeModule {
 		output: WritableStream<Uint8Array> | null,
 	): RuntimeConsoleDevice;
 	fileSystemDevice?(fs: HostFs, opts?: { mountPath?: string; readOnly?: boolean }): unknown;
+	FSError?: new (code: string, message?: string) => Error & { errno: number };
 	blockDevice?(storage: unknown): unknown;
 	entropyDevice?(): unknown;
 	gpuDevice?(opts?: unknown): unknown;
@@ -313,13 +653,17 @@ export async function bootWithRuntime(
 	if (runtime.fileSystemDevice) {
 		for (const [mountPath, entry] of mountMgr.mounts) {
 			const tag = mountPath === "/" ? "root" : mountPath.replace(/^\/+|\/+$/g, "").replace(/[^a-zA-Z0-9._-]+/g, "_") || "fs";
-			const adapted = adaptHostFsToKernelFS(entry.fs, entry.readOnly);
+			const adapted = adaptHostFsToVirtioFS(entry.fs, entry.readOnly, runtime.FSError);
 			plugins.push(runtime.fileSystemDevice(adapted as unknown as HostFs, { tag, mountPath, readOnly: entry.readOnly } as { mountPath?: string; readOnly?: boolean }));
 		}
 	}
-	if (opts.disks && runtime.blockDevice) {
-		for (const disk of opts.disks) {
-			plugins.push(runtime.blockDevice(disk));
+	const diskEntries: unknown[] = [...(opts.disks ?? [])];
+	if (opts.distro && typeof opts.distro === "object" && ("sizeBytes" in opts.distro || "capacity" in opts.distro)) {
+		if (!diskEntries.includes(opts.distro)) diskEntries.unshift(opts.distro);
+	}
+	if (diskEntries.length > 0 && runtime.blockDevice) {
+		for (const disk of diskEntries) {
+			plugins.push(runtime.blockDevice(adaptDiskToBlockDeviceStorage(disk)));
 		}
 	}
 	if (opts.gpu && runtime.gpuDevice) {
@@ -412,10 +756,34 @@ export async function bootWithRuntime(
 			devices?.vsock?.attachDevice(vsockDev);
 		}
 	}
-	let ethNet: { close(): void } | undefined;
+	let ethNet: { addPort?(receive: (frame: Uint8Array) => void | PromiseLike<void>): { send(frame: Uint8Array): Promise<void>; close(): void }; close(): void } | undefined;
+	let ethPort: { send(frame: Uint8Array): Promise<void>; close(): void } | undefined;
 	if (opts.net && runtime.ethernetDevice) {
 		if (runtime.ethernetNetwork) {
 			ethNet = runtime.ethernetNetwork();
+			const netObj = opts.net as {
+				onFrame?: (cb: (frame: Uint8Array) => void) => void;
+				sendFrame?: (frame: Uint8Array) => Promise<void> | void;
+				send?: (frame: Uint8Array) => Promise<void> | void;
+				attachPort?: (port: { send(frame: Uint8Array): Promise<void>; close(): void }, receive: (frame: Uint8Array) => void) => void;
+			};
+			if (
+				typeof ethNet.addPort === "function" &&
+				(typeof netObj.onFrame === "function" ||
+					typeof netObj.sendFrame === "function" ||
+					typeof netObj.send === "function" ||
+					typeof netObj.attachPort === "function")
+			) {
+				ethPort = ethNet.addPort((frame) => {
+					if (typeof netObj.sendFrame === "function") return netObj.sendFrame(frame);
+					if (typeof netObj.send === "function") return netObj.send(frame);
+				});
+				if (typeof netObj.attachPort === "function") {
+					netObj.attachPort(ethPort, (frame) => void ethPort?.send(frame));
+				} else if (typeof netObj.onFrame === "function") {
+					netObj.onFrame((frame) => void ethPort?.send(frame));
+				}
+			}
 			plugins.push(runtime.ethernetDevice(ethNet));
 		} else {
 			plugins.push(runtime.ethernetDevice(opts.net));
@@ -495,6 +863,11 @@ export async function bootWithRuntime(
 			unsubInput?.();
 			try {
 				vsockDev?.close?.();
+			} catch {
+				// ignore
+			}
+			try {
+				ethPort?.close();
 			} catch {
 				// ignore
 			}

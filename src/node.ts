@@ -7,7 +7,9 @@ import { fileURLToPath } from "node:url";
 import { createNodeAssetResolver } from "@wasys-dev/core/node";
 
 import { createKernelWithBackend, ensureWasysBackendRegistered } from "./core/backend.ts";
+import { normalizeDistroArch } from "./core/binary.ts";
 import { createKernelOn, type KernelInstance } from "./core/kernel.ts";
+import { fetchDistroFrom } from "./node/distro-fetch.ts";
 import { decodeKwsparse, gunzipIfNeeded } from "@wasys-dev/unkernel/core/internals";
 import { loadBytes as coreLoadBytes, loadKernelModule as coreLoadKernelModule } from "./core/load.ts";
 import type {
@@ -197,18 +199,26 @@ export async function createImageFromKwsparse(
 
 export interface FetchDistroOptions {
 	/** Target rootfs architecture (default: `"x86_64"`). */
-	arch?: DistroArch;
+	arch?: DistroArch | string;
 	cacheDir?: string;
 	/** Optional OCI/EROFS registry base URL (e.g. unoci-compatible endpoint). */
 	baseUrl?: string;
+	/** Release directory URL holding `distros.json` and distro images. */
+	releaseUrl?: string;
+	local?: boolean;
 	onProgress?: (p: FetchDistroProgress) => void;
 	signal?: AbortSignal;
 }
 
 export async function fetchDistro(name: string, opts: FetchDistroOptions = {}): Promise<DistroImage> {
-	const arch = opts.arch ?? "x86_64";
+	const arch = normalizeDistroArch(opts.arch);
 	if (name.startsWith("http://") || name.startsWith("https://")) {
 		return { name: name.split("/").pop() || "distro", arch, path: name };
+	}
+	if (opts.releaseUrl || process.env.WASYS_RELEASE_URL || process.env.UNKERNEL_RELEASE_URL) {
+		const pkgRoot = fileURLToPath(new URL("..", import.meta.url));
+		const resolved = await fetchDistroFrom(pkgRoot, name, { ...opts, arch });
+		return { name, arch, path: resolved };
 	}
 	if (opts.baseUrl) {
 		const trimmed = opts.baseUrl.replace(/\/+$/, "");

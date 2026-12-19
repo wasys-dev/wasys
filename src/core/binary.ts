@@ -3,6 +3,46 @@ export type BinaryArch = "wasm" | GuestArch | "unknown";
 export type DistroArch = "wasm" | GuestArch;
 
 /**
+ * Normalize external architecture aliases (`amd64`, `aarch64`, `riscv64`, etc.)
+ * to canonical `DistroArch`, defaulting to `"x86_64"` when omitted.
+ */
+export function normalizeDistroArch(arch?: string): DistroArch {
+	if (!arch) return "x86_64";
+	switch (arch.toLowerCase()) {
+	case "x86_64":
+	case "amd64":
+	case "x64":
+		return "x86_64";
+	case "x86_32":
+	case "x86":
+	case "i386":
+	case "i686":
+	case "ia32":
+		return "x86_32";
+	case "arm64":
+	case "aarch64":
+		return "arm64";
+	case "arm32":
+	case "arm":
+	case "armv7l":
+	case "armhf":
+		return "arm32";
+	case "riscv64":
+	case "rv64":
+		return "riscv64";
+	case "riscv32":
+	case "rv32":
+		return "riscv32";
+	case "wasm":
+	case "wasm64":
+	case "wasm32":
+		return "wasm";
+	default:
+		return "x86_64";
+	}
+}
+
+/**
  * Inspect the magic header of a binary (Wasm `\0asm` or ELF `e_machine` + `EI_CLASS`)
  * so `vmlinux.wasm` / `wafex` can route native Wasm and cross-arch ELFs automatically.
  */

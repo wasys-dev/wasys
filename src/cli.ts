@@ -9,7 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { BackendName } from "@wasys-dev/core";
-import type { BinaryArch, GuestArch } from "./core/binary.ts";
+import { normalizeDistroArch, type BinaryArch, type GuestArch } from "./core/binary.ts";
 import type { BluetoothOption } from "@wasys-dev/unkernel/core/internals";
 import type { CameraOption } from "@wasys-dev/unkernel/core/internals";
 import type { KernelSnapshot } from "./core/kernel-snapshot.ts";
@@ -648,7 +648,7 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
 	}
 
 	const distro = opts.distro
-		? await fetchDistro(opts.distro, opts.arch ? { arch: opts.arch as "x86_64" | "arm64" | "riscv64" } : undefined)
+		? await fetchDistro(opts.distro, { arch: normalizeDistroArch(opts.arch) })
 		: undefined;
 
 	const kernelOpts = buildKernelOptionsFromCli(opts, {

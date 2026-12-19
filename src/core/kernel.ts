@@ -529,9 +529,13 @@ export async function createKernelOn(platform: Platform, opts: KernelConfig = {}
 		for (const [p, entry] of vm.mounts) {
 			mountMgr.mount(p, entry.fs, { readOnly: entry.readOnly });
 		}
+		const runtimeOpts =
+			resolvedOpts.cmdline === undefined && (resolvedOpts.zram || resolvedOpts.zswap || resolvedOpts.aslr)
+				? { ...resolvedOpts, cmdline: vm.cmdline }
+				: resolvedOpts;
 		const handle = await bootWithRuntime(
 			resolvedOpts.runtime,
-			resolvedOpts,
+			runtimeOpts,
 			mountMgr,
 			vm.codeArena,
 			(bytes) => vm.emitOutput(bytes),

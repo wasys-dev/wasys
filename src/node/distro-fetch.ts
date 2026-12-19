@@ -31,8 +31,14 @@ import { type BigIntStats, accessSync, constants, createWriteStream, existsSync,
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isCheckout } from "@wasys-dev/unkernel/node/internals";
+import { normalizeDistroArch, type DistroArch } from "../core/binary.ts";
+
+export { isCheckout };
+
 export interface DistroIndexEntry {
 	name: string;
+	arch?: DistroArch;
 	file: string;
 	size: number;
 	sha256: string;
@@ -70,15 +76,17 @@ export interface FetchDistroProgress {
 }
 
 export interface FetchDistroOptions {
+	/** Target guest architecture (default: `"x86_64"`). */
+	arch?: DistroArch | string;
 	/**
 	 * The release directory holding distros.json and the images, as a URL
-	 * (ending in "/" or not). Default: $UNKERNEL_RELEASE_URL, else
-	 * https://github.com/pithings/unkernel/releases/download/v<version>/ for
-	 * the package's version. Its distros.json is read on every call (falling
-	 * back to the cached copy), since such a location can change; the
-	 * versioned release's is read once.
+	 * (ending in "/" or not). Default: $WASYS_RELEASE_URL / $UNKERNEL_RELEASE_URL, else
+	 * https://github.com/wasys-dev/distro/releases/download/v<version>/ for
+	 * the package's version.
 	 */
 	releaseUrl?: string;
+	/** Alias for `releaseUrl` for consistency with `wasys` Node/OCI APIs. */
+	baseUrl?: string;
 	/**
 	 * Where downloads are kept: a directory per release under it. Default:
 	 * defaultCacheDir().
@@ -103,34 +111,30 @@ export class DistroFetchError extends Error {
 	}
 }
 
-/** Is `root` a source checkout (as opposed to an installed package)? */
-export function isCheckout(root: string): boolean {
-	return existsSync(path.join(root, "kernel/build.sh"));
-}
-
 /**
- * The default cache directory: $UNKERNEL_CACHE_DIR, else
- * $XDG_CACHE_HOME/unkernel or ~/.cache/unkernel when it can be created and
- * written, else <os.tmpdir()>/unkernel-cache-<uid>. Throws a
+ * The default cache directory: $WASYS_CACHE_DIR / $UNKERNEL_CACHE_DIR, else
+ * $XDG_CACHE_HOME/wasys or ~/.cache/wasys when it can be created and
+ * written, else <os.tmpdir()>/wasys-cache-<uid>. Throws a
  * DistroFetchError when none of them can be used.
  */
 export function defaultCacheDir(): string {
-	if (process.env.UNKERNEL_CACHE_DIR) return path.resolve(process.env.UNKERNEL_CACHE_DIR);
+	const envDir = process.env.WASYS_CACHE_DIR || process.env.UNKERNEL_CACHE_DIR;
+	if (envDir) return path.resolve(envDir);
 	let home: string | undefined;
-	if (process.env.XDG_CACHE_HOME && path.isAbsolute(process.env.XDG_CACHE_HOME)) home = path.join(process.env.XDG_CACHE_HOME, "unkernel");
+	if (process.env.XDG_CACHE_HOME && path.isAbsolute(process.env.XDG_CACHE_HOME)) home = path.join(process.env.XDG_CACHE_HOME, "wasys");
 	else {
 		try {
 			const h = homedir();
-			if (h) home = path.join(h, ".cache", "unkernel");
+			if (h) home = path.join(h, ".cache", "wasys");
 		} catch {}
 	}
 	if (home && writable(home)) return home;
 	// Shared with other users: only a directory of our own (or none yet).
 	const uid = process.getuid?.();
-	const tmp = path.join(tmpdir(), uid === undefined ? "unkernel-cache" : `unkernel-cache-${uid}`);
+	const tmp = path.join(tmpdir(), uid === undefined ? "wasys-cache" : `wasys-cache-${uid}`);
 	if (writable(tmp) && (uid === undefined || !existsSync(tmp) || statSync(tmp).uid === uid)) return tmp;
 	throw new DistroFetchError(`no writable cache directory for distro images (tried ${[home, tmp].filter(Boolean).join(" and ")}); ` +
-		"set UNKERNEL_CACHE_DIR or pass cacheDir");
+		"set WASYS_CACHE_DIR or pass cacheDir");
 }
 
 /** Can `dir` be written, or created (its nearest existing ancestor a writable directory)? */
@@ -215,7 +219,9 @@ function verified(file: string, e: DistroIndexEntry): boolean {
 function checkIndex(j: unknown, where: string): DistroIndex {
 	const ix = j as DistroIndex;
 	const ok = ix && Array.isArray(ix.distros) && ix.distros.every((d) =>
-		d && typeof d.name === "string" && /^[a-z0-9]+$/.test(d.name) && typeof d.file === "string" && /^[a-z0-9]+\.(erofs|ext4)$/.test(d.file) &&
+		d && typeof d.name === "string" && /^[a-z0-9]+$/.test(d.name) &&
+		(d.arch === undefined || typeof d.arch === "string") &&
+		typeof d.file === "string" && /^[a-z0-9_-]+\.(erofs|ext4)$/.test(d.file) &&
 		Number.isSafeInteger(d.size) && typeof d.sha256 === "string" && /^[0-9a-f]{64}$/.test(d.sha256));
 	if (!ok) throw new DistroFetchError(`${where} is not a distros.json index`);
 	return ix;
@@ -230,21 +236,33 @@ function cachedIndex(file: string): DistroIndex | undefined {
 	}
 }
 
+function matchEntry(entry: DistroIndexEntry, name: string, arch: DistroArch): boolean {
+	if (entry.name !== name) return false;
+	if (entry.arch) return normalizeDistroArch(entry.arch) === arch;
+	const archSuffix = new RegExp(`-${arch}\\.(erofs|ext4)$`);
+	if (archSuffix.test(entry.file)) return true;
+	return arch === "x86_64" && !/-(arm64|arm32|riscv64|riscv32|x86_32)\.(erofs|ext4)$/.test(entry.file);
+}
+
 /**
  * The distro `name` as a local image file (see the top). `root` is the
- * package root (the directory with package.json).
+ * package root (the directory with package.json). Defaults to `x86_64` when
+ * `opts.arch` is omitted.
  */
 export async function fetchDistroFrom(root: string, name: string, opts: FetchDistroOptions = {}): Promise<string> {
 	if (!/^[a-z0-9]+$/.test(name)) throw new DistroFetchError(`not a distro name: ${JSON.stringify(name)} (a name is [a-z0-9]+)`);
+	const arch = normalizeDistroArch(opts.arch);
 	const progress = opts.onProgress ?? (() => {});
 	if ((opts.local ?? true) && isCheckout(root)) {
 		const dir = path.join(root, "vendor/build/distro");
-		const found = [`${name}.erofs`, `${name}.ext4`].map((f) => path.join(dir, f)).find((f) => existsSync(f));
-		if (!found) throw new DistroFetchError(`no ${path.join(dir, `${name}.erofs`)} in this source checkout: build it with kernel/build.sh distro ${name}`);
+		const candidates = [`${name}-${arch}.erofs`, `${name}-${arch}.ext4`];
+		if (arch === "x86_64") candidates.push(`${name}.erofs`, `${name}.ext4`);
+		const found = candidates.map((f) => path.join(dir, f)).find((f) => existsSync(f));
+		if (!found) throw new DistroFetchError(`no ${path.join(dir, `${name}-${arch}.erofs`)} in this source checkout: build it with kernel/build.sh distro ${name}`);
 		progress({ stage: "done", name, path: found, cached: true });
 		return found;
 	}
-	const custom = opts.releaseUrl ?? process.env.UNKERNEL_RELEASE_URL;
+	const custom = opts.releaseUrl ?? opts.baseUrl ?? process.env.WASYS_RELEASE_URL ?? process.env.UNKERNEL_RELEASE_URL;
 	let base = custom, tag: string;
 	if (base) {
 		tag = `url-${createHash("sha256").update(base.replace(/\/*$/, "/")).digest("hex").slice(0, 12)}`;
@@ -254,7 +272,7 @@ export async function fetchDistroFrom(root: string, name: string, opts: FetchDis
 	}
 	base = base.replace(/\/*$/, "/");
 	const dir = path.join(opts.cacheDir ? path.resolve(opts.cacheDir) : defaultCacheDir(), tag);
-	const offlineHelp = `unkernel downloads distro images on first use from ${base} and keeps them in ${dir}; ` +
+	const offlineHelp = `wasys downloads distro images on first use from ${base} and keeps them in ${dir}; ` +
 		"connect to the network and try again, or use an image file you have";
 
 	// The index: a versioned release's cached copy as it is (the release
@@ -262,7 +280,7 @@ export async function fetchDistroFrom(root: string, name: string, opts: FetchDis
 	// earlier download.
 	const indexFile = path.join(dir, "distros.json");
 	let index = custom ? undefined : cachedIndex(indexFile);
-	if (index?.distros.some((d) => d.name === name)) progress({ stage: "index", name, url: base, path: indexFile });
+	if (index?.distros.some((d) => matchEntry(d, name, arch))) progress({ stage: "index", name, url: base, path: indexFile });
 	else {
 		progress({ stage: "index", name, url: base });
 		let text: string | undefined;
@@ -289,8 +307,8 @@ export async function fetchDistroFrom(root: string, name: string, opts: FetchDis
 			} catch {}
 		}
 	}
-	const entry = index.distros.find((d) => d.name === name);
-	if (!entry) throw new DistroFetchError(`no distro "${name}" in ${new URL("distros.json", base)} (it has: ${index.distros.map((d) => d.name).join(", ") || "none"})`);
+	const entry = index.distros.find((d) => matchEntry(d, name, arch));
+	if (!entry) throw new DistroFetchError(`no distro "${name}" (${arch}) in ${new URL("distros.json", base)} (it has: ${index.distros.map((d) => d.arch ? `${d.name}:${d.arch}` : d.name).join(", ") || "none"})`);
 	const file = path.join(dir, entry.file), url = new URL(entry.file, base).href;
 
 	if (existsSync(file)) {
