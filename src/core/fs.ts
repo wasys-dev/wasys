@@ -2,7 +2,7 @@ import type { Fs as PosixFs } from "./posix-fs.ts";
 import type { FileStat, HostFs, MountOptions } from "./types.ts";
 
 export function isPosixFs(fs: HostFs | PosixFs): fs is PosixFs {
-	return typeof (fs as PosixFs).open === "function" && typeof (fs as HostFs).readFile !== "function";
+	return typeof (fs as PosixFs).getattr === "function" && typeof (fs as PosixFs).open === "function";
 }
 
 /**
@@ -11,19 +11,26 @@ export function isPosixFs(fs: HostFs | PosixFs): fs is PosixFs {
 export function adaptPosixFsToHostFs(pfs: PosixFs): HostFs {
 	return {
 		async readFile(p: string): Promise<Uint8Array> {
-			const st = await pfs.getattr(p);
 			const file = await pfs.open(p, { read: true, write: false, truncate: false, append: false });
 			try {
-				const total = st.size ?? 0;
-				const out = new Uint8Array(total);
+				const chunks: Uint8Array[] = [];
+				let total = 0;
 				let off = 0;
-				while (off < total) {
-					const chunk = await file.read(off, total - off);
+				for (;;) {
+					const chunk = await file.read(off, 65536);
 					if (chunk.length === 0) break;
-					out.set(chunk, off);
+					chunks.push(chunk);
+					total += chunk.length;
 					off += chunk.length;
 				}
-				return off === out.length ? out : out.subarray(0, off);
+				if (chunks.length === 1) return chunks[0]!;
+				const out = new Uint8Array(total);
+				let pos = 0;
+				for (const c of chunks) {
+					out.set(c, pos);
+					pos += c.length;
+				}
+				return out;
 			} finally {
 				await file.close?.();
 			}
@@ -32,8 +39,11 @@ export function adaptPosixFsToHostFs(pfs: PosixFs): HostFs {
 			let file;
 			try {
 				file = await pfs.open(p, { read: false, write: true, truncate: true, append: false });
-			} catch {
-				if (!pfs.create) throw Object.assign(new Error(`EROFS: ${p}`), { code: "EROFS" });
+			} catch (err) {
+				const code = (err as { code?: string })?.code;
+				if (code !== "ENOENT" || !pfs.create) {
+					throw err;
+				}
 				file = await pfs.create(p, 0o644);
 			}
 			try {
@@ -85,6 +95,14 @@ export function adaptPosixFsToHostFs(pfs: PosixFs): HostFs {
 		async rename(oldPath: string, newPath: string): Promise<void> {
 			if (!pfs.rename) throw Object.assign(new Error(`EROFS: ${oldPath}`), { code: "EROFS" });
 			await pfs.rename(oldPath, newPath);
+		},
+		async symlink(target: string, linkPath: string): Promise<void> {
+			if (!pfs.symlink) throw Object.assign(new Error(`EOPNOTSUPP: ${linkPath}`), { code: "EOPNOTSUPP" });
+			await pfs.symlink(linkPath, target);
+		},
+		async readlink(p: string): Promise<string> {
+			if (!pfs.readlink) throw Object.assign(new Error(`EINVAL: ${p}`), { code: "EINVAL" });
+			return pfs.readlink(p);
 		},
 	};
 }

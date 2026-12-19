@@ -369,6 +369,8 @@ export interface VirtioFSContract {
 	opendir?(node: VirtioFsNode): Promise<KernelFSAdapterHandle>;
 	readdir?(node: VirtioFsNode): Promise<Array<{ name: string; node: VirtioFsNode; type?: "file" | "directory" | "symlink" }>>;
 	releasedir?(): Promise<void>;
+	readlink?(node: VirtioFsNode): Promise<string>;
+	symlink?(parent: VirtioFsNode, name: string, target: string): Promise<VirtioFsNode>;
 	statfs?(): Promise<VirtioFSStat>;
 }
 
@@ -449,6 +451,14 @@ export function adaptHostFsToVirtioFS(
 			}
 		},
 		async releasedir() {},
+		async readlink(node) {
+			if (!hostFs.readlink) throw makeFsError("EINVAL", `EINVAL: ${node.path}`);
+			try {
+				return await hostFs.readlink(node.path);
+			} catch (e) {
+				return toVirtioErr(e);
+			}
+		},
 		async statfs() {
 			return {
 				blocks: 1048576n,
@@ -474,6 +484,16 @@ export function adaptHostFsToVirtioFS(
 			try {
 				const created = await strFs.mkdir!(parent.path, name);
 				return intern(created);
+			} catch (e) {
+				return toVirtioErr(e);
+			}
+		};
+		fs.symlink = async (parent, name, target) => {
+			if (!hostFs.symlink) throw makeFsError("EOPNOTSUPP", `EOPNOTSUPP: ${parent.path}`);
+			try {
+				const child = joinChildPath(parent.path, name);
+				await hostFs.symlink(target, child);
+				return intern(child);
 			} catch (e) {
 				return toVirtioErr(e);
 			}
@@ -666,11 +686,15 @@ export async function bootWithRuntime(
 	if (runtime.entropyDevice) {
 		plugins.push(runtime.entropyDevice());
 	}
+	const wasysMounts: string[] = [];
 	if (runtime.fileSystemDevice) {
 		for (const [mountPath, entry] of mountMgr.mounts) {
 			const tag = mountPath === "/" ? "root" : mountPath.replace(/^\/+|\/+$/g, "").replace(/[^a-zA-Z0-9._-]+/g, "_") || "fs";
 			const adapted = adaptHostFsToVirtioFS(entry.fs, entry.readOnly, runtime.FSError);
 			plugins.push(runtime.fileSystemDevice(adapted as unknown as HostFs, { tag, mountPath, readOnly: entry.readOnly } as { mountPath?: string; readOnly?: boolean }));
+			if (mountPath !== "/") {
+				wasysMounts.push(`${tag}:${mountPath}:${entry.readOnly ? "ro" : "rw"}`);
+			}
 		}
 	}
 	const diskEntries: unknown[] = [...(opts.disks ?? [])];
@@ -903,6 +927,9 @@ export async function bootWithRuntime(
 	}
 
 	const cmdArgs = opts.cmdline ? opts.cmdline.split(/\s+/).filter(Boolean) : [];
+	if (wasysMounts.length > 0 && !cmdArgs.some((a) => a.startsWith("wasys.mounts="))) {
+		cmdArgs.push(`wasys.mounts=${wasysMounts.join(",")}`);
+	}
 	const initcpio = await resolveInitcpio(opts.initcpio ?? opts.initrd);
 
 	const machine = await bootFn({

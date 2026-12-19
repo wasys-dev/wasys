@@ -250,6 +250,8 @@ export interface HostFs {
 	stat(path: string): Promise<FileStat> | FileStat;
 	unlink(path: string): Promise<void> | void;
 	rename?(oldPath: string, newPath: string): Promise<void> | void;
+	symlink?(target: string, linkPath: string): Promise<void> | void;
+	readlink?(path: string): Promise<string> | string;
 }
 
 export interface MountOptions {

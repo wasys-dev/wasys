@@ -128,6 +128,13 @@ export function nodeFs(rootDir: string, opts: NodeHostFsOptions = {}): HostFs {
 			ensureWritable();
 			await fsp.rename(resolveSafe(oldPath), resolveSafe(newPath));
 		},
+		async symlink(target: string, linkPath: string): Promise<void> {
+			ensureWritable();
+			await fsp.symlink(target, resolveSafe(linkPath));
+		},
+		async readlink(p: string): Promise<string> {
+			return fsp.readlink(resolveSafe(p));
+		},
 	};
 }
 

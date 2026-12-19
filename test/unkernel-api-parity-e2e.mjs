@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import test from "node:test";
 
-import { CommandError, createKernel, PtyError } from "../dist/node.js";
+import { CommandError, createKernel, MemoryFs, PtyError } from "../dist/node.js";
 import { buildBaseInitramfs } from "../scripts/build-base-initramfs.mjs";
 
 const RUNTIME_PATH = process.env.WASYS_KERNEL_RUNTIME ?? "/tmp/wafex-arm64-new-kernel-pkg/dist/node-code-arena.js";
@@ -267,3 +268,165 @@ test(
 		}
 	},
 );
+
+test(
+	"Unkernel api.test.ts parity: multi-mount MemoryFs, computed FsTree, readOnly EROFS, EACCES, symlink, sha256",
+	{ skip: !canRun },
+	async () => {
+		const runtime = await import(RUNTIME_PATH);
+		const cpioPath = await buildBaseInitramfs({ arch: "x86_64" });
+		const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
+
+		let reads = 0;
+		const blob = new Uint8Array(256 * 1024);
+		for (let i = 0; i < blob.length; i++) blob[i] = (i * 17 + (i >> 9)) & 0xff;
+		const sha = (buf) => createHash("sha256").update(buf).digest("hex");
+
+		const rw = new MemoryFs({ "f.txt": "one\n" });
+		const ro = new MemoryFs({ "r.txt": "read only\n" });
+		const vm = await createKernel({
+			runtime,
+			cpus: 1,
+			initcpio,
+			mounts: {
+				"/mnt/easy": {
+					"hello.txt": "hi from the host\n",
+					"now.txt": () => `read ${++reads}\n`,
+					dir: {
+						sub: { "deep.txt": "deep\n" },
+						"a.bin": blob,
+					},
+				},
+				"/mnt/rw": rw,
+				"/mnt/rw2": rw,
+				"/mnt/ro": { fs: ro, readOnly: true },
+			},
+		});
+		const sh = (script) => vm.exec("sh", ["-c", script]);
+
+		try {
+			const r1 = await sh(
+				"cat /mnt/easy/hello.txt /mnt/easy/dir/sub/deep.txt; cat /mnt/easy/now.txt; cat /mnt/easy/now.txt; cat /mnt/rw2/f.txt",
+			);
+			assert.equal(r1.code, 0, r1.stderr);
+			assert.match(r1.stdout, /^hi from the host\ndeep\nread \d+\nread \d+\none\n/);
+			const [n1, n2] = [...r1.stdout.matchAll(/read (\d+)/g)].map((m) => Number(m[1]));
+			assert.ok(n2 > n1, r1.stdout);
+
+			// Guest write/mkdir/mv/ln -s/rm reflect in MemoryFs and second mount
+			const r2 = await sh(
+				"echo w > /mnt/rw/w.txt && mkdir /mnt/rw/d && mv /mnt/rw/w.txt /mnt/rw/d/w.txt && ln -s d/w.txt /mnt/rw/lnk && cat /mnt/rw2/lnk",
+			);
+			assert.equal(r2.code, 0, r2.stderr);
+			assert.equal(r2.stdout, "w\n");
+			assert.equal(rw.readText("/d/w.txt"), "w\n");
+			assert.equal(rw.readlink("/lnk"), "d/w.txt");
+
+			// EROFS and EACCES on readOnly / computed mounts
+			const rErr = await sh(
+				"cat /mnt/easy/nope; echo x > /mnt/ro/x; touch /mnt/ro/r.txt; rm /mnt/ro/r.txt; echo x > /mnt/easy/now.txt; cat /mnt/ro/r.txt",
+			);
+			assert.match(rErr.stderr, /No such file or directory/);
+			assert.match(rErr.stderr, /Read-only file system/);
+			assert.match(rErr.stderr, /Permission denied/);
+			assert.equal(rErr.stdout, "read only\n");
+
+			// 256 KB sha256 both ways
+			const rSha = await sh(
+				"sha256sum /mnt/easy/dir/a.bin; dd if=/dev/urandom of=/tmp/up.bin bs=64k count=4 2>/dev/null; cp /tmp/up.bin /mnt/rw/up.bin; sha256sum /tmp/up.bin",
+			);
+			assert.equal(rSha.code, 0, rSha.stderr);
+			const [downHash, upHash] = rSha.stdout.trim().split("\n").map((l) => l.split(/\s+/)[0]);
+			assert.equal(downHash, sha(blob));
+			assert.equal(sha(rw.readFile("/up.bin")), upHash);
+		} finally {
+			await vm.stop().catch(() => {});
+		}
+	},
+);
+
+test(
+	"Unkernel api.test.ts parity: PTY lifecycle (sleep 100 & exit, yes & exit, close during output, close HUP trap)",
+	{ skip: !canRun },
+	async () => {
+		const runtime = await import(RUNTIME_PATH);
+		const cpioPath = await buildBaseInitramfs({ arch: "x86_64" });
+		const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
+
+		const vm = await createKernel({ runtime, cpus: 1, initcpio });
+		try {
+			// 1. sleep 100 & exit ends promptly (<5s)
+			const s1 = await vm.spawn(undefined, [], { rows: 24, cols: 80 });
+			const unsub1 = s1.onData(() => {});
+			const t0 = Date.now();
+			s1.write("sleep 100 & exit\n");
+			assert.deepEqual(await s1.ended, { type: "exit", code: 0 });
+			unsub1();
+			assert.ok(Date.now() - t0 < 5000, `sleep & exit took ${Date.now() - t0} ms`);
+
+			// 2. yes kwtty-bg-test & exit ends and hangs up background job
+			const s2 = await vm.spawn(undefined, [], { rows: 24, cols: 80 });
+			const unsub2 = s2.onData(() => {});
+			s2.write("yes kwtty-bg-test & exit\n");
+			assert.deepEqual(await s2.ended, { type: "exit", code: 0 });
+			unsub2();
+			let bgLeft = "";
+			for (let i = 0; i < 30; i++) {
+				bgLeft = (await vm.exec("sh", ["-c", "ps | grep -c '[y]es kwtty-bg-test' || true"])).stdout.trim();
+				if (bgLeft === "0") break;
+				await new Promise((r) => setTimeout(r, 50));
+			}
+			assert.equal(bgLeft, "0", `leftover yes processes: ${bgLeft}`);
+
+			// 3. close() during continuous output ends { type: "closed" } and cleans up
+			const s3 = await vm.spawn(undefined, [], { rows: 24, cols: 80 });
+			let s3Out = "";
+			const unsub3 = s3.onData((d) => {
+				s3Out += new TextDecoder().decode(d);
+			});
+			s3.write("yes kwtty-close-test\n");
+			const dl3 = Date.now() + 10000;
+			while ((s3Out.match(/kwtty-close-test/g)?.length ?? 0) < 10 && Date.now() < dl3) {
+				await new Promise((r) => setTimeout(r, 30));
+			}
+			assert.ok((s3Out.match(/kwtty-close-test/g)?.length ?? 0) >= 10);
+			await s3.close();
+			assert.deepEqual(await s3.ended, { type: "closed" });
+			unsub3();
+			let closeLeft = "";
+			for (let i = 0; i < 30; i++) {
+				closeLeft = (await vm.exec("sh", ["-c", `echo "$(ps | grep -c '[y]es kwtty-close-test' || true):$([ -d /proc/${s3.pid} ] && echo alive)"`])).stdout.trim();
+				if (closeLeft === "0:") break;
+				await new Promise((r) => setTimeout(r, 50));
+			}
+			assert.equal(closeLeft, "0:", `leftover yes/shell: ${closeLeft}`);
+
+			// 4. close() hangs up foreground job so HUP trap runs
+			await vm.exec("sh", ["-c", "rm -f /tmp/kwtty-hup"]);
+			const s4 = await vm.spawn(undefined, [], { rows: 24, cols: 80 });
+			let s4Out = "";
+			const unsub4 = s4.onData((d) => {
+				s4Out += new TextDecoder().decode(d);
+			});
+			s4.write(`sh -c 'trap "echo hup > /tmp/kwtty-hup; exit" HUP; echo armed-$((2+3)); while :; do sleep 0.1; done'\n`);
+			const dl4 = Date.now() + 10000;
+			while (!s4Out.includes("armed-5") && Date.now() < dl4) {
+				await new Promise((r) => setTimeout(r, 30));
+			}
+			assert.match(s4Out, /armed-5/);
+			await s4.close();
+			assert.deepEqual(await s4.ended, { type: "closed" });
+			unsub4();
+			let hupVal = "";
+			for (let i = 0; i < 30; i++) {
+				hupVal = (await vm.exec("sh", ["-c", "cat /tmp/kwtty-hup 2>/dev/null || true"])).stdout.trim();
+				if (hupVal === "hup") break;
+				await new Promise((r) => setTimeout(r, 50));
+			}
+			assert.equal(hupVal, "hup");
+		} finally {
+			await vm.stop().catch(() => {});
+		}
+	},
+);
+

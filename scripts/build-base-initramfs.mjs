@@ -24,7 +24,7 @@ const BUSYBOX_APPLETS = [
 	"true", "false", "env", "pwd", "head", "tail", "wc", "grep", "sed",
 	"awk", "ip", "ifconfig", "chmod", "chown", "touch", "ln", "which",
 	"id", "whoami", "printf", "test", "[", "readlink", "realpath", "tr",
-	"seq", "nc", "usleep",
+	"seq", "nc", "usleep", "uniq", "stat", "dd", "sha256sum", "yes",
 ];
 
 const WASYS_AGENT_C = String.raw`#define _GNU_SOURCE
@@ -876,10 +876,23 @@ static void handle_client(int cfd) {
 		posix_spawn_file_actions_addclose(&fa, err_pipe[0]);
 		posix_spawn_file_actions_addclose(&fa, err_pipe[1]);
 	} else {
+		char slave_name[64] = "";
+		int ptn = -1;
+		if (ioctl(pty_master, TIOCGPTN, &ptn) == 0 && ptn >= 0) {
+			snprintf(slave_name, sizeof(slave_name), "/dev/pts/%d", ptn);
+		} else if (ptsname_r(pty_master, slave_name, sizeof(slave_name)) != 0) {
+			slave_name[0] = '\0';
+		}
 		posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID);
-		posix_spawn_file_actions_adddup2(&fa, pty_slave, STDIN_FILENO);
-		posix_spawn_file_actions_adddup2(&fa, pty_slave, STDOUT_FILENO);
-		posix_spawn_file_actions_adddup2(&fa, pty_slave, STDERR_FILENO);
+		if (slave_name[0]) {
+			posix_spawn_file_actions_addopen(&fa, STDIN_FILENO, slave_name, O_RDWR, 0);
+			posix_spawn_file_actions_adddup2(&fa, STDIN_FILENO, STDOUT_FILENO);
+			posix_spawn_file_actions_adddup2(&fa, STDIN_FILENO, STDERR_FILENO);
+		} else {
+			posix_spawn_file_actions_adddup2(&fa, pty_slave, STDIN_FILENO);
+			posix_spawn_file_actions_adddup2(&fa, pty_slave, STDOUT_FILENO);
+			posix_spawn_file_actions_adddup2(&fa, pty_slave, STDERR_FILENO);
+		}
 		if (pty_slave > 2) posix_spawn_file_actions_addclose(&fa, pty_slave);
 		posix_spawn_file_actions_addclose(&fa, pty_master);
 	}
@@ -1099,6 +1112,10 @@ static void handle_client(int cfd) {
 					if (use_pipes && fd_in >= 0) {
 						close(fd_in);
 						fd_in = -1;
+					} else if (!use_pipes && fd_out >= 0) {
+						close(fd_out);
+						fd_out = -1;
+						fd_in = -1;
 					}
 					if (!child_done) {
 						pg_killed = 1;
@@ -1152,6 +1169,30 @@ static void handle_client(int cfd) {
 			pid_t w = waitpid(pid, &status, WNOHANG);
 			if (w == pid) child_done = 1;
 		}
+		if (!use_pipes && child_done && fd_out >= 0) {
+			size_t drained = 0;
+			while (drained < 65536) {
+				struct pollfd dp = { .fd = fd_out, .events = POLLIN };
+				if (poll(&dp, 1, 0) <= 0 || !(dp.revents & POLLIN)) break;
+				uint8_t dbuf[4096];
+				ssize_t dn = read(fd_out, dbuf, sizeof(dbuf));
+				if (dn <= 0) break;
+				if (dsess) {
+					pthread_mutex_lock(&detach_lock);
+					replay_append(dsess, dbuf, (size_t)dn);
+					cur_cfd = dsess->cfd;
+					pthread_mutex_unlock(&detach_lock);
+				}
+				if (cur_cfd >= 0) {
+					send_frame(cur_cfd, TTY_DATA, dbuf, (uint16_t)dn);
+				}
+				drained += (size_t)dn;
+			}
+			close(fd_out);
+			fd_out = -1;
+			fd_in = -1;
+			kill(-pid, SIGHUP);
+		}
 	}
 
 	if (!child_done) {
@@ -1159,6 +1200,8 @@ static void handle_client(int cfd) {
 	}
 	if (use_pipes) {
 		while (waitpid(-pid, NULL, pg_killed ? 0 : WNOHANG) > 0 || (pg_killed && errno == EINTR)) {}
+	} else {
+		while (waitpid(-pid, NULL, WNOHANG) > 0) {}
 	}
 	uint8_t ex[3] = {0, 0, 0};
 	if (WIFEXITED(status)) {
@@ -1232,6 +1275,69 @@ static void *client_thread(void *arg) {
 	return NULL;
 }
 
+static void mkdir_p(const char *path) {
+	char tmp[512];
+	snprintf(tmp, sizeof(tmp), "%s", path);
+	size_t len = strlen(tmp);
+	if (len == 0) return;
+	if (tmp[len - 1] == '/') tmp[len - 1] = '\0';
+	for (char *p = tmp + 1; *p; p++) {
+		if (*p == '/') {
+			*p = '\0';
+			mkdir(tmp, 0755);
+			*p = '/';
+		}
+	}
+	mkdir(tmp, 0755);
+}
+
+static void mount_wasys_virtiofs(void) {
+	int fd = open("/proc/cmdline", O_RDONLY);
+	if (fd < 0) {
+		mount("mnt_host", "/mnt/host", "virtiofs", 0, NULL);
+		return;
+	}
+	char cmdline[4096];
+	ssize_t n = read(fd, cmdline, sizeof(cmdline) - 1);
+	close(fd);
+	if (n <= 0) {
+		mount("mnt_host", "/mnt/host", "virtiofs", 0, NULL);
+		return;
+	}
+	cmdline[n] = '\0';
+	char *key = strstr(cmdline, "wasys.mounts=");
+	if (!key) {
+		mount("mnt_host", "/mnt/host", "virtiofs", 0, NULL);
+		return;
+	}
+	char *list = key + 13;
+	char *end = list;
+	while (*end && *end != ' ' && *end != '\t' && *end != '\n' && *end != '\r') end++;
+	*end = '\0';
+
+	int mounted_any = 0;
+	char *saveptr = NULL;
+	for (char *tok = strtok_r(list, ",", &saveptr); tok; tok = strtok_r(NULL, ",", &saveptr)) {
+		char *c1 = strchr(tok, ':');
+		if (!c1) continue;
+		*c1 = '\0';
+		char *c2 = strchr(c1 + 1, ':');
+		if (!c2) continue;
+		*c2 = '\0';
+		const char *tag = tok;
+		const char *mpath = c1 + 1;
+		const char *mode = c2 + 1;
+		if (!tag[0] || !mpath[0]) continue;
+		mkdir_p(mpath);
+		unsigned long flags = (strcmp(mode, "ro") == 0) ? MS_RDONLY : 0;
+		if (mount(tag, mpath, "virtiofs", flags, NULL) == 0) {
+			mounted_any = 1;
+		}
+	}
+	if (!mounted_any) {
+		mount("mnt_host", "/mnt/host", "virtiofs", 0, NULL);
+	}
+}
 static int run_init(void) {
 	signal(SIGPIPE, SIG_IGN);
 	setenv("PATH", "/run/kw/bin:/bin:/usr/bin:/sbin:/usr/sbin", 1);
@@ -1259,7 +1365,7 @@ static int run_init(void) {
 
 	mount("proc", "/proc", "proc", 0, NULL);
 	mount("sysfs", "/sys", "sysfs", 0, NULL);
-	mount("mnt_host", "/mnt/host", "virtiofs", 0, NULL);
+	mount_wasys_virtiofs();
 	mount("binfmt_misc", "/proc/sys/fs/binfmt_misc", "binfmt_misc", 0, NULL);
 	register_binfmt_rule(":wafex-x86_64:M:0:\\x7fELF\\x02\\x01\\x01\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x02\\x00\\x3e\\x00:\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\x00\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xfe\\xff\\xff\\xff:/FEX:OPF");
 	register_binfmt_rule(":wafex-arm64:M:0:\\x7fELF\\x02\\x01\\x01\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x02\\x00\\xb7\\x00:\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\x00\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xfe\\xff\\xff\\xff:/FEX:OPF");

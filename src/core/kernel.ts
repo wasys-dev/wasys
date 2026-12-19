@@ -78,11 +78,11 @@ function parseDistroInfo(distro: DistroSource | undefined): DistroInfo | undefin
 
 function normalizeMountFs(entry: HostFs | PosixFs | FsTree): HostFs | PosixFs {
 	const rec = entry as unknown as Record<string, unknown>;
+	if (typeof rec.getattr === "function" && typeof rec.open === "function") {
+		return entry as PosixFs;
+	}
 	if (typeof rec.readFile === "function" && typeof rec.stat === "function") {
 		return entry as HostFs;
-	}
-	if (typeof rec.open === "function" && typeof rec.stat === "function") {
-		return entry as PosixFs;
 	}
 	return new MemoryFs(entry as FsTree) as unknown as PosixFs;
 }
