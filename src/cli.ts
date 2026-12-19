@@ -25,6 +25,7 @@ export interface CliOptions {
 	assetBaseUrl?: string;
 	offline?: boolean;
 	distro?: string;
+	oci?: string;
 	arch?: GuestArch;
 	kernel?: string;
 	initrd?: string;
@@ -98,6 +99,7 @@ Options:
   --asset-base-url <url>        Base URL for on-demand GPL kernel/renderer assets
   --offline                     Disable remote asset downloads
   --distro <name>               Distro name (alpine, debian, ubuntu, arch)
+  --oci <image>                 Pull & boot OCI image (default arch: x86_64)
   --arch <arch>                 Guest arch (x86_64, arm64, riscv64, wasm32, wasm64)
   --kernel <path|url>           Path or URL to vmlinux.wasm
   --initrd <path|url>           Path or URL to initrd image
@@ -317,6 +319,9 @@ export function parseCliArgs(argv: string[]): CliOptions {
 		switch (arg) {
 			case "--distro":
 				opts.distro = next();
+				break;
+			case "--oci":
+				opts.oci = next();
 				break;
 			case "--arch":
 				opts.arch = next() as GuestArch;
@@ -538,6 +543,7 @@ export function buildKernelOptionsFromCli(
 					}
 				: undefined,
 		distro: extras.distro,
+		oci: opts.oci ? { reference: opts.oci, arch: normalizeDistroArch(opts.arch) as Exclude<ReturnType<typeof normalizeDistroArch>, "wasm"> } : undefined,
 		kernel: opts.kernel,
 		initrd: opts.initrd,
 		cmdline,

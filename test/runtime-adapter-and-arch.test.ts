@@ -11,6 +11,7 @@ import { normalizeDistroArch } from "../src/core/binary.ts";
 import { adaptDiskToBlockDeviceStorage, adaptFsToKernelFS, adaptHostFsToVirtioFS, bootWithRuntime, type KernelRuntimeModule } from "../src/core/runtime-adapter.ts";
 import { fetchDistro, createCodeArenaBridge } from "../src/node.ts";
 import { fetchDistroFrom } from "../src/node/distro-fetch.ts";
+import { buildKernelOptionsFromCli, parseCliArgs } from "../src/cli.ts";
 
 test("normalizeDistroArch defaults to x86_64 and maps aliases", () => {
 	assert.equal(normalizeDistroArch(), "x86_64");
@@ -232,4 +233,25 @@ test("fetchDistroFrom defaults to x86_64 and selects arm64 when requested", asyn
 		globalThis.fetch = originalFetch;
 		await fs.rm(tmpDir, { recursive: true, force: true });
 	}
+});
+
+test("CLI --oci defaults to x86_64 and supports explicit arm64/aarch64", () => {
+	const defaultCli = parseCliArgs(["--oci", "alpine:latest"]);
+	const defaultKernelOpts = buildKernelOptionsFromCli(defaultCli);
+	assert.deepEqual(defaultKernelOpts.oci, { reference: "alpine:latest", arch: "x86_64" });
+
+	const armCli = parseCliArgs(["--oci", "ubuntu:24.04", "--arch", "aarch64"]);
+	const armKernelOpts = buildKernelOptionsFromCli(armCli);
+	assert.deepEqual(armKernelOpts.oci, { reference: "ubuntu:24.04", arch: "arm64" });
+});
+
+test("wasys/unkernel and @wasys-dev/unkernel share @wasys-dev/core registry and default to wasys", async () => {
+	const core = await import("@wasys-dev/core");
+	const wasysUnkernel = await import("../dist/unkernel-node.js");
+	const unkernelPkg = await import("@wasys-dev/unkernel");
+	assert.equal(typeof wasysUnkernel.createKernel, "function");
+	assert.equal(typeof unkernelPkg.createKernel, "function");
+	const names = core.listBackends().map((b) => b.name);
+	assert.ok(names.includes("wasys"));
+	assert.ok(names.includes("unkernel"));
 });
