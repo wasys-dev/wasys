@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
+import zlib from "node:zlib";
 import path from "node:path";
 import test from "node:test";
 
@@ -14,12 +15,24 @@ const canRun = fs.existsSync(RUNTIME_PATH) && fs.existsSync("/usr/bin/busybox");
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// Reuse an existing x86_64 base cpio when one is there instead of rebuilding:
+// buildBaseInitramfs always rebuilds, and rootfs-template changes (e.g. the new
+// Wasm64 /FEX binaries landing in the shared template) can regress the x86_64
+// guest while the last-built image was still fine. Env overrides win.
+async function resolveX86Cpio() {
+	const envPath = process.env.WASYS_BASE_CPIO_X64 ?? process.env.WASYS_BASE_CPIO_OUT;
+	if (envPath && fs.existsSync(envPath)) return envPath;
+	const existing = "/tmp/wasys-base-initramfs/wasys-base-x86_64.cpio";
+	if (fs.existsSync(existing)) return existing;
+	return buildBaseInitramfs({ arch: "x86_64" });
+}
+
 test(
 	"Unkernel api.test.ts parity wave 2: ConsoleRouter console splitting, resize, and the vm input stream",
 	{ skip: !canRun },
 	async () => {
 		const runtime = await import(RUNTIME_PATH);
-		const cpioPath = await buildBaseInitramfs({ arch: "x86_64" });
+		const cpioPath = await resolveX86Cpio();
 		const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
 
 		const kernelLines = [];
@@ -99,7 +112,7 @@ test(
 	{ skip: !canRun, timeout: 120_000 },
 	async () => {
 		const runtime = await import(RUNTIME_PATH);
-		const cpioPath = await buildBaseInitramfs({ arch: "x86_64" });
+		const cpioPath = await resolveX86Cpio();
 		const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
 		const vm = await createKernel({ runtime, cpus: 1, initcpio, log: () => {} });
 		try {
@@ -138,7 +151,7 @@ test(
 	{ skip: !canRun },
 	async () => {
 		const runtime = await import(RUNTIME_PATH);
-		const cpioPath = await buildBaseInitramfs({ arch: "x86_64" });
+		const cpioPath = await resolveX86Cpio();
 		const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
 
 		const seen = [];
@@ -186,7 +199,7 @@ test(
 	{ skip: !canRun },
 	async () => {
 		const runtime = await import(RUNTIME_PATH);
-		const cpioPath = await buildBaseInitramfs({ arch: "x86_64" });
+		const cpioPath = await resolveX86Cpio();
 		const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
 
 		let bytes = 0;
@@ -231,7 +244,7 @@ test(
 	{ skip: !canRun },
 	async () => {
 		const runtime = await import(RUNTIME_PATH);
-		const cpioPath = await buildBaseInitramfs({ arch: "x86_64" });
+		const cpioPath = await resolveX86Cpio();
 		const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
 		const vm = await createKernel({ runtime, cpus: 1, initcpio, log: () => {} });
 		const sh = (script) => vm.exec("sh", ["-c", script]);
@@ -270,7 +283,7 @@ test(
 	{ skip: !canRun },
 	async () => {
 		const runtime = await import(RUNTIME_PATH);
-		const cpioPath = await buildBaseInitramfs({ arch: "x86_64" });
+		const cpioPath = await resolveX86Cpio();
 		const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
 
 		// a tiny static x86_64 program: prints a marker, so exec means real ABI execution
@@ -341,6 +354,83 @@ test(
 		} finally {
 			await vm.stop().catch(() => {});
 			await fsp.rm(hostDir, { recursive: true, force: true }).catch(() => {});
+		}
+	},
+);
+
+test(
+	"Real-kernel E2E wave 2 (arm64): Wave 5 SCVTF/UCVTF — aarch64 -O2 binary with double/int-FP conversions (no -fno-tree-vectorize) runs on real /FEX inside vmlinux.wasm",
+	{ skip: !canRun || !fs.existsSync("/usr/bin/aarch64-linux-gnu-gcc") },
+	async () => {
+		const runtime = await import(RUNTIME_PATH);
+		const cpioPath = await buildBaseInitramfs({ arch: "arm64" });
+		const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
+
+		// FP conversions the pre-Wave-5 wafex could not execute (scvtf/ucvtf):
+		// int -> double -> arithmetic -> back, computed and cross-checked in the guest.
+		// Deliberately NO -fno-tree-vectorize: let the compiler emit whatever SIMD it wants.
+		const src = `#include <stdio.h>
+#include <stdint.h>
+static double f(int i) { return (double)i * 1.5 + 0.25; }        /* scvtf */
+static double u(unsigned u_) { return (double)u_ / 3.0; }         /* ucvtf */
+static int back(double d) { return (int)d; }                      /* fcvtzs */
+int main(void) {
+	double acc = 0.0; int ok = 1;
+	for (int i = 1; i <= 1000; i++) {
+		double a = f(i), b = u((unsigned)i * 3u);
+		if (a != (double)i * 1.5 + 0.25) ok = 0;
+		if (b != (double)i) ok = 0;
+		acc += a + b;
+	}
+	/* scvtf on values from data, not just loop constants */
+	volatile int vi = -7;
+	volatile unsigned vu = 3000000000u;
+	double d1 = (double)vi, d2 = (double)vu;
+	if (d1 != -7.0 || d2 != 3000000000.0) ok = 0;
+	if (back(d1 * 2) != -14) ok = 0;
+	printf("SCVTF_%s ACC=%.1f\\n", ok ? "OK" : "BAD", acc);
+	return ok ? 0 : 1;
+}
+`;
+		const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "wasys-scvtf-"));
+		const srcPath = path.join(dir, "fp.c");
+		const binPath = path.join(dir, "fp-arm64");
+		await fsp.writeFile(srcPath, src);
+		execFileSync("aarch64-linux-gnu-gcc", ["-O2", "-static", srcPath, "-o", binPath], { stdio: "pipe" });
+		const disasm = execFileSync("aarch64-linux-gnu-objdump", ["-d", binPath], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+		assert.match(disasm, /\bscvtf\b/, "the binary really contains scvtf (int -> double conversion)");
+
+		// binary appended into the arm64 base initramfs (same splice approach as the
+		// bench: mounts cannot carry the exec bit on this adapter generation)
+		const cpioEntry = (name, data, mode, ino) => {
+			const nameBytes = Buffer.from(`${name}\0`);
+			const header = Buffer.alloc(110, 0x30);
+			header.write("070701", 0, "latin1");
+			const fields = [ino, mode, 0, 0, 1, 0, data.length, 3, 1, 0, 0, nameBytes.length, 0];
+			fields.forEach((v, i) => header.write(v.toString(16).padStart(8, "0"), 6 + i * 8, "latin1"));
+			const pad = (n) => Buffer.alloc((4 - (n % 4)) % 4);
+			return Buffer.concat([header, nameBytes, pad(110 + nameBytes.length), data, pad(data.length)]);
+		};
+		const bytes = await fsp.readFile(binPath);
+		// freshly built base cpios may be gzipped (buildBaseInitramfs compress); the
+		// TRAILER splice needs the raw newc stream
+		let rawCpio = initcpio;
+		if (rawCpio[0] === 0x1f && rawCpio[1] === 0x8b) rawCpio = zlib.gunzipSync(rawCpio);
+		const idx = rawCpio.lastIndexOf("TRAILER!!!\0");
+		if (idx < 0) throw new Error("no TRAILER!!! in the arm64 base cpio");
+		const benchCpio = Buffer.concat([
+			rawCpio.subarray(0, idx - 110),
+			cpioEntry("bin/fp-arm64", bytes, 0o100755, 900001),
+			cpioEntry("TRAILER!!!", Buffer.alloc(0), 0, 900002),
+		]);
+		const vm = await createKernel({ runtime, cpus: 1, initcpio: new Uint8Array(benchCpio), log: () => {} });
+		try {
+			const r = await vm.exec("/bin/fp-arm64", []);
+			assert.equal(r.exitCode, 0, `fp probe failed: ${JSON.stringify(r)} ${r.stderr ?? ""}`);
+			assert.equal(r.stdout, "SCVTF_OK ACC=1251500.0\n");
+		} finally {
+			await vm.stop().catch(() => {});
+			await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
 		}
 	},
 );
