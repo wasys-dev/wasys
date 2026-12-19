@@ -24,6 +24,11 @@ import type {
 
 export const DEFAULT_DISPLAY_SIZE: DisplaySize = { width: 640, height: 480 };
 
+/** DRM fourcc XR24: packed XRGB8888 rows, the unused alpha byte is undefined. */
+export const FOURCC_XRGB8888 = 0x34325258;
+/** DRM fourcc AR24: ARGB8888 with straight alpha in the high byte (kwfb.alpha=1). */
+export const FOURCC_ARGB8888 = 0x34324142;
+
 /** Parity with unkernel's kwfb host side: frames the guest attached to, and the last close. */
 export interface DisplayStats {
 	attaches: number;
@@ -61,7 +66,12 @@ const EVDEV_QUEUE_MAX = 8192;
 export class DisplayHost {
 	readonly enabled = true;
 	stats: DisplayStats = { attaches: 0, detaches: 0 };
+	/** The pixel format the guest's framebuffer carries (kwfb's AR24 straight alpha by default). */
+	format: number = FOURCC_ARGB8888;
+	/** The framebuffer's row stride in bytes; defaults to width * 4. */
+	stride: number | null = null;
 	mode: DisplayMode | null = null;
+	private attached = false;
 	private currentSize: DisplaySize;
 	private fb: Uint8ClampedArray | null = null;
 	private readonly onDisplay?: (mode: DisplayMode | null) => void;
@@ -96,7 +106,17 @@ export class DisplayHost {
 		}
 	}
 
-	pushFrame(frame: DisplayFrame): void {
+	/** Tell the host which format/stride the guest's framebuffer rows carry (kwfb's attach info). */
+	setFramebufferFormat(format: number, stride?: number): void {
+		this.format = format;
+		this.stride = stride ?? null;
+	}
+
+	pushFrame(frame: DisplayFrame & { stride?: number; format?: number }): void {
+		// Bounds: ignore non-positive or empty frames rather than corrupting the buffer.
+		if (!(frame.width > 0) || !(frame.height > 0) || !(frame.data.length > 0)) return;
+		if (frame.format !== undefined) this.format = frame.format;
+		if (frame.stride !== undefined) this.stride = frame.stride;
 		if (this.mode && (this.mode.width !== frame.width || this.mode.height !== frame.height)) {
 			this.updateSize({ width: frame.width, height: frame.height });
 		}
@@ -106,8 +126,13 @@ export class DisplayHost {
 		this.fb.set(frame.data);
 		if (!this.mode) {
 			this.mode = { width: frame.width, height: frame.height, format: "xrgb8888" };
-			this.stats.attaches++;
 			this.onDisplay?.(this.mode);
+		}
+		// kwfb counts an attach when the guest attaches the fb with pixels; every
+		// frame flush carries pixels, so the first one (and any after a close) is it.
+		if (!this.attached) {
+			this.attached = true;
+			this.stats.attaches++;
 		}
 		for (const listener of this.frameListeners) {
 			listener(frame);
@@ -119,6 +144,7 @@ export class DisplayHost {
 		if (!this.mode) return;
 		this.mode = null;
 		this.fb = null;
+		this.attached = false;
 		this.stats.detaches++;
 		this.onDisplay?.(null);
 	}
@@ -136,6 +162,49 @@ export class DisplayHost {
 		data.set(this.fb);
 		return { width: this.mode.width, height: this.mode.height, data };
 	}
+
+	/**
+	 * The current picture converted to straight RGBA for ImageData
+	 * (parity with unkernel's readRGBA): XRGB rows come out opaque, ARGB
+	 * keeps its straight alpha; stride > width * 4 rows are honored.
+	 */
+	readRGBA(out?: Uint8ClampedArray): DisplayFrame | null {
+		if (!this.mode || !this.fb) return null;
+		return {
+			width: this.mode.width,
+			height: this.mode.height,
+			data: xrgbToRgba(this.fb, this.mode.width, this.mode.height, out, this.format, this.stride ?? undefined),
+		};
+	}
+}
+
+/**
+ * Convert a kwfb or scanout frame (packed rows of 0xAARRGGBB, little endian)
+ * to straight RGBA for ImageData. Older callers supply XRGB rows whose unused
+ * bits must stay opaque (0xff alpha); ARGB carries straight alpha through.
+ * `out` is reused when it has the right size.
+ */
+export function xrgbToRgba(src: Uint8Array | Uint8ClampedArray, width: number, height: number, out?: Uint8ClampedArray,
+	format: number = FOURCC_XRGB8888, stride?: number): Uint8ClampedArray {
+	const n = width * height;
+	const data = out && out.length === n * 4 ? out : new Uint8ClampedArray(n * 4);
+	const dst = new Uint32Array(data.buffer, data.byteOffset, n);
+	// Little endian: 0xAARRGGBB in, 0xAABBGGRR out.
+	const rowStride = Math.max(1, Math.floor((stride ?? width * 4) / 4));
+	const opaque = format === FOURCC_ARGB8888 ? 0 : 0xff000000;
+	const pixels = new Uint32Array(src.buffer, src.byteOffset, Math.min(src.byteLength / 4, (height - 1) * rowStride + width));
+	const columns = Math.min(width, pixels.length);
+	for (let y = 0; y < height; y++) {
+		const sourceRow = y * rowStride;
+		if (sourceRow >= pixels.length) break;
+		const destRow = y * width;
+		const columnsThisRow = y === height - 1 ? Math.min(columns, pixels.length - sourceRow) : columns;
+		for (let x = 0; x < columnsThisRow; x++) {
+			const p = pixels[sourceRow + x]!;
+			dst[destRow + x] = opaque | (p & 0xff00ff00) | ((p & 0xff) << 16) | ((p >>> 16) & 0xff);
+		}
+	}
+	return data;
 }
 
 export interface InputEvent {
