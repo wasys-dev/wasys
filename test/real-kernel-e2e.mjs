@@ -3354,3 +3354,171 @@ test(
 	{ skip: !hasRuntime || !fs.existsSync(ARM64_ROOTFS_DIR) || !hasHostGcc },
 	async () => runNetTunnelE2E("x86_64"),
 );
+
+test(
+	"Real-kernel E2E: @wasys-dev/unkernel compat entrypoint forwards initrd, mounts, zram, net, vsock on vmlinux.wasm",
+	{ skip: !hasRuntime || !fs.existsSync(ARM64_ROOTFS_DIR) || !hasHostGcc },
+	async () => {
+		const runtime = await import(RUNTIME_PATH);
+		const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "wasys-unkernel-full-compat-"));
+		try {
+			const rootfsDir = path.join(tmpDir, "rootfs");
+			await fsp.cp(ARM64_ROOTFS_DIR, rootfsDir, { recursive: true });
+			const srcPath = path.join(tmpDir, "guest_compat.c");
+			const elfPath = path.join(rootfsDir, "x86-write-exit.elf");
+			await fsp.writeFile(
+				srcPath,
+				`#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/mount.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+int main(void) {
+	int cfd = open("/proc/cmdline", O_RDONLY);
+	char cmdline[512] = {0};
+	if (cfd >= 0) {
+		read(cfd, cmdline, sizeof(cmdline) - 1);
+		close(cfd);
+	}
+	mkdir("/mnt", 0755);
+	mkdir("/mnt/host", 0755);
+	if (mount("mnt_host", "/mnt/host", "virtiofs", 0, NULL) != 0) {
+		printf("COMPAT_MOUNT_FAIL\\n");
+		fflush(stdout);
+		return 1;
+	}
+	int mfd = open("/mnt/host/compat.txt", O_RDONLY);
+	char mbuf[64] = {0};
+	if (mfd >= 0) {
+		read(mfd, mbuf, sizeof(mbuf) - 1);
+		close(mfd);
+	}
+	if (!strstr(cmdline, "kw.zram=50%") || strcmp(mbuf, "FROM_UNKERNEL_COMPAT") != 0) {
+		printf("COMPAT_BAD cmdline=%s mbuf=%s\\n", cmdline, mbuf);
+		fflush(stdout);
+		return 2;
+	}
+	printf("UNKERNEL_COMPAT_E2E_PASS\\n");
+	fflush(stdout);
+	return 0;
+}
+`,
+			);
+			execFileSync("gcc", ["-O2", "-static-pie", srcPath, "-o", elfPath], { stdio: "pipe" });
+			const cpioPath = path.join(tmpDir, "initramfs.cpio");
+			execFileSync("sh", ["-c", `cd "${rootfsDir}" && find . -print0 | cpio --null -o --format=newc --quiet > "${cpioPath}"`]);
+			const initrd = new Uint8Array(await fsp.readFile(cpioPath));
+
+			const mem = new MemFs({ "/compat.txt": new TextEncoder().encode("FROM_UNKERNEL_COMPAT") });
+			let output = "";
+			const vm = await createUnkernel({
+				runtime,
+				cpus: 1,
+				initrd,
+				zram: true,
+				vsock: true,
+				net: { kind: "net", backend: { kind: "direct" } },
+				mounts: { "/mnt/host": mem },
+				onOutput: (chunk) => {
+					output += new TextDecoder().decode(chunk);
+				},
+			});
+			try {
+				const deadline = Date.now() + 20000;
+				while (
+					Date.now() < deadline &&
+					!output.includes("UNKERNEL_COMPAT_E2E_PASS") &&
+					!output.includes("::vm-test::") &&
+					!output.includes("exitcode=")
+				) {
+					await new Promise((r) => setTimeout(r, 50));
+				}
+				assert.match(output, /UNKERNEL_COMPAT_E2E_PASS/, `output=${output}`);
+			} finally {
+				await vm.stop().catch(() => {});
+			}
+		} finally {
+			await fsp.rm(tmpDir, { recursive: true, force: true });
+		}
+	},
+);
+
+test(
+	"Real-kernel E2E: zswap cmdline and display framebuffer (/dev/fb0) probe on vmlinux.wasm",
+	{ skip: !hasRuntime || !fs.existsSync(ARM64_ROOTFS_DIR) || !hasHostGcc },
+	async () => {
+		const runtime = await import(RUNTIME_PATH);
+		const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "wasys-fb0-zswap-"));
+		try {
+			const rootfsDir = path.join(tmpDir, "rootfs");
+			await fsp.cp(ARM64_ROOTFS_DIR, rootfsDir, { recursive: true });
+			const srcPath = path.join(tmpDir, "guest_fb0.c");
+			const elfPath = path.join(rootfsDir, "x86-write-exit.elf");
+			await fsp.writeFile(
+				srcPath,
+				`#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+
+#define FBIOGET_VSCREENINFO_VAL 0x4600
+
+int main(void) {
+	int cfd = open("/proc/cmdline", O_RDONLY);
+	char cmdline[512] = {0};
+	if (cfd >= 0) {
+		read(cfd, cmdline, sizeof(cmdline) - 1);
+		close(cfd);
+	}
+	int fbd = open("/dev/fb0", O_RDWR);
+	int fb_ok = (fbd >= 0);
+	if (fbd >= 0) close(fbd);
+	if (!strstr(cmdline, "zswap.enabled=1") || !fb_ok) {
+		printf("FB0_BAD cmdline=%s fbd=%d\\n", cmdline, fbd);
+		fflush(stdout);
+		return 1;
+	}
+	printf("FB0_ZSWAP_PASS fbd=%d\\n", fbd);
+	fflush(stdout);
+	return 0;
+}
+`,
+			);
+			execFileSync("gcc", ["-O2", "-static-pie", srcPath, "-o", elfPath], { stdio: "pipe" });
+			const cpioPath = path.join(tmpDir, "initramfs.cpio");
+			execFileSync("sh", ["-c", `cd "${rootfsDir}" && find . -print0 | cpio --null -o --format=newc --quiet > "${cpioPath}"`]);
+			const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
+
+			let output = "";
+			const vm = await createKernel({
+				runtime,
+				cpus: 1,
+				initcpio,
+				zswap: true,
+				display: true,
+				onOutput: (chunk) => {
+					output += new TextDecoder().decode(chunk);
+				},
+			});
+			try {
+				const deadline = Date.now() + 20000;
+				while (
+					Date.now() < deadline &&
+					!output.includes("FB0_ZSWAP_PASS") &&
+					!output.includes("::vm-test::") &&
+					!output.includes("exitcode=")
+				) {
+					await new Promise((r) => setTimeout(r, 50));
+				}
+				assert.match(output, /FB0_ZSWAP_PASS fbd=\d+/, `output=${output}`);
+			} finally {
+				await vm.stop().catch(() => {});
+			}
+		} finally {
+			await fsp.rm(tmpDir, { recursive: true, force: true });
+		}
+	},
+);
