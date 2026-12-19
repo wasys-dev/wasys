@@ -837,6 +837,65 @@ test("gui bridge provider: host input events land in the guest's event ring (Evd
 	provider.close();
 });
 
+test("gui bridge provider fixes: >=4GiB/unaligned ring pointers rejected without truncation, narrow stride refused, multi-surface destroy keeps the display", () => {
+	const memory = new WebAssembly.Memory({ initial: 1 });
+	const displayModule = importsOnlyWasm([
+		["wasm_display", "surface_create", 5],
+		["wasm_display", "surface_destroy", 1],
+		["wasm_display", "surface_present", 6],
+		["wasm_display", "poll_events", 3],
+	]);
+	const provider = createGuiWorkerImportProvider();
+	const instance = provider.createInstance({ module: displayModule, memory, address: "i64" });
+	const display = new DisplayHost({ width: 4, height: 4 });
+	const bridge = createGuiEventBridge({ display });
+	const onMessage = (m) => bridge.handleMessage(m);
+
+	// (b) strideBytes < width * 4 would make the present copy overrun rows: refused at create.
+	assert.equal(instance.imports.wasm_display.surface_create(16, 8, GUI_FOURCC_ARGB8888, BigInt(8192), 32), -22);
+	assert.equal(instance.imports.wasm_display.surface_create(16, 8, GUI_FOURCC_ARGB8888, BigInt(8192), 0), 1, "stride 0 defaults to width * 4");
+	const handleA = 1;
+
+	// (a) Ring pointers beyond the 32-bit word index must be rejected through the
+	// full-precision bounds check (no truncation: 0x100000000 >>> 2 would alias a
+	// small index back into the first pages of guest memory).
+	const huge = 2n ** 32n + BigInt(4096); // >= 4 GiB
+	assert.equal(instance.imports.wasm_display.poll_events(0, huge, 4), -22, "a >=4GiB ring pointer is out of bounds, not aliased");
+	assert.equal(instance.imports.wasm_display.poll_events(0, (2n ** 32n) - BigInt(GUI_EVENT_RING_HEADER_BYTES), 4), -22);
+	assert.equal(instance.imports.wasm_display.poll_events(0, BigInt(4096) + 2n, 4), -22, "unaligned ring pointers are refused");
+	// A plain in-bounds ring still works after the rejections.
+	const guest = new Uint32Array(memory.buffer);
+	const RING = 4096;
+	guest[RING / 4 + 2] = GUI_EVENT_RING_CAPACITY;
+	instance.pushEvent({ type: GUI_INPUT_EVENT.KEY, keyOrButton: 30 });
+	assert.equal(instance.imports.wasm_display.poll_events(0, BigInt(RING), 4), 1);
+
+	// (c) Two surfaces: destroying a secondary keeps the display attached.
+	const handleB = instance.imports.wasm_display.surface_create(8, 8, GUI_FOURCC_ARGB8888, BigInt(16384), 32);
+	assert.equal(handleB, 2);
+	bridge.handleMessage({ type: "gui_surface_create", handle: handleA, width: 16, height: 8, format: GUI_FOURCC_ARGB8888, strideBytes: 64 });
+	bridge.handleMessage({ type: "gui_surface_create", handle: handleB, width: 8, height: 8, format: GUI_FOURCC_ARGB8888, strideBytes: 32 });
+	assert.deepEqual(display.stats, { attaches: 0, detaches: 0 });
+	bridge.handleMessage({ type: "gui_surface_destroy", handle: handleB });
+	assert.deepEqual(display.stats, { attaches: 0, detaches: 0 }, "a secondary surface's destroy does not detach");
+	assert.equal(bridge.stats().destroyed, 1);
+	// The remaining surface still presents into the display.
+	const guestBytes = new Uint8Array(memory.buffer);
+	const base = 16384;
+	for (let i = 0; i < 8 * 8 * 4; i += 4) {
+		guestBytes[base + i + 0] = 5;
+		guestBytes[base + i + 1] = 6;
+		guestBytes[base + i + 2] = 7;
+		guestBytes[base + i + 3] = 255;
+	}
+	assert.equal(instance.imports.wasm_display.surface_present(handleA, 0, 0, 8, 8, 0), 0, "present still works for the active surface");
+	// Destroying the last surface detaches the display.
+	bridge.handleMessage({ type: "gui_surface_destroy", handle: handleA });
+	assert.deepEqual(display.stats, { attaches: 0, detaches: 1 }, "only the last destroy detaches");
+	assert.equal(bridge.stats().destroyed, 2);
+	provider.close();
+});
+
 test("gui bridge provider: teardown — retire rejects new calls, provider.close retires every instance", () => {
 	const displayModule = importsOnlyWasm([["wasm_display", "surface_create", 5]]);
 	const provider = createGuiWorkerImportProvider();

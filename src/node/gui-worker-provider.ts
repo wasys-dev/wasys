@@ -164,12 +164,16 @@ export function createGuiWorkerImportProvider(options: GuiWorkerImportProviderOp
 				const w = toNum(width);
 				const h = toNum(height);
 				if (w <= 0 || h <= 0) return E_INVAL;
+				const stride = toNum(strideBytes) || w * 4;
+				// Rows must hold a whole pixel line, or the present copy would
+				// overrun into the next rows inside the Wasm import.
+				if (toNum(strideBytes) > 0 && toNum(strideBytes) < w * 4) return E_INVAL;
 				const handle = nextHandle++;
 				surfaceById.set(handle, {
 					width: w,
 					height: h,
 					format: toNum(format),
-					strideBytes: toNum(strideBytes) || w * 4,
+					strideBytes: stride,
 					shmAddr: Number(toBig(shmPtr)),
 				});
 				surfaces++;
@@ -232,11 +236,16 @@ export function createGuiWorkerImportProvider(options: GuiWorkerImportProviderOp
 				if (retired) return E_BADF;
 				const id = toNum(handle);
 				if (id !== 0 && !surfaceById.has(id)) return E_BADF;
-				const addr = Number(toBig(ringPtr));
-				if (!Number.isSafeInteger(addr) || addr < 0) return E_INVAL;
+				const ringBig = toBig(ringPtr);
+				if (ringBig < 0n) return E_INVAL;
+				// Alignment first: the ring words must be 4-byte aligned in guest memory.
+				if ((ringBig & 3n) !== 0n) return E_INVAL;
+				const addr = Number(ringBig);
+				if (!Number.isSafeInteger(addr)) return E_INVAL;
 				const limit = Math.max(0, toNum(maxEvents));
 				const words = guestU32();
-				const w0 = addr >>> 2;
+				// Shift in BigInt space: `addr >>> 2` would truncate pointers >= 4 GiB.
+				const w0 = Number(ringBig >> 2n);
 				if (addr + GUI_EVENT_RING_HEADER_BYTES > words.byteLength * 4) return E_INVAL;
 				const capacity = words[w0 + 2] >>> 0 || GUI_EVENT_RING_CAPACITY;
 				if (addr + GUI_EVENT_RING_HEADER_BYTES + capacity * GUI_EVENT_BYTES > words.byteLength * 4) return E_INVAL;
@@ -403,7 +412,9 @@ export function createGuiEventBridge(options: GuiEventBridgeOptions = {}) {
 				const m = message as Extract<GuiBridgeMessage, { type: "gui_surface_destroy" }>;
 				surfaces.delete(m.handle);
 				stats.destroyed++;
-				hosts.display?.detach();
+				// Only the last surface going away detaches the display; a
+				// secondary surface closing must not tear down the picture.
+				if (surfaces.size === 0) hosts.display?.detach();
 				return true;
 			}
 			case "gui_present": {
