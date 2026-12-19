@@ -254,6 +254,7 @@ static void relay_tcp_connect(int cfd, uint16_t port) {
 static void handle_client(int cfd) {
 	uint8_t hdr[4];
 	if (read_all(cfd, hdr, 4) != 0) {
+		fprintf(stderr, "wasys-agent: read_all hdr failed errno=%d\n", errno);
 		close(cfd);
 		return;
 	}
@@ -266,6 +267,7 @@ static void handle_client(int cfd) {
 	}
 	uint8_t *payload = (uint8_t *)malloc(flen + 1);
 	if (!payload || read_all(cfd, payload, flen) != 0) {
+		fprintf(stderr, "wasys-agent: read_all payload failed errno=%d\n", errno);
 		free(payload);
 		close(cfd);
 		return;
@@ -562,6 +564,7 @@ static void *client_thread(void *arg) {
 }
 
 static int run_init(void) {
+	signal(SIGPIPE, SIG_IGN);
 	setenv("PATH", "/run/kw/bin:/bin:/usr/bin:/sbin:/usr/sbin", 1);
 	mkdir("/dev", 0755);
 	mkdir("/proc", 0755);
@@ -623,9 +626,11 @@ static int run_init(void) {
 			break;
 		}
 		pthread_t th;
-		if (pthread_create(&th, NULL, client_thread, (void *)(intptr_t)cfd) == 0) {
+		int prc = pthread_create(&th, NULL, client_thread, (void *)(intptr_t)cfd);
+		if (prc == 0) {
 			pthread_detach(th);
 		} else {
+			fprintf(stderr, "wasys-agent: pthread_create failed rc=%d\n", prc);
 			close(cfd);
 		}
 	}
@@ -739,7 +744,7 @@ static int run_kwcmd(const char *name, int argc, char **argv) {
 int main(int argc, char **argv) {
 	const char *prog = (argc > 0 && argv[0]) ? strrchr(argv[0], '/') : NULL;
 	prog = prog ? prog + 1 : ((argc > 0 && argv[0]) ? argv[0] : "init");
-	if (strcmp(prog, "init") == 0 || getpid() == 1) {
+	if (strcmp(prog, "init") == 0 || strcmp(prog, "x86-write-exit.elf") == 0 || getpid() == 1) {
 		return run_init();
 	}
 	if (strcmp(prog, "kwbox") == 0) {
@@ -911,7 +916,7 @@ export async function buildBaseInitramfs(opts = {}) {
 
 	if (hasWasm64Sdk) {
 		const agentSrc = path.join(workDir, "wasys-agent.c");
-		const initWasmBin = path.join(rootfsDir, "init");
+		const agentBin = path.join(usrBinDir, "wasys-agent");
 		await fsp.writeFile(agentSrc, WASYS_AGENT_C, "utf8");
 		execFileSync(
 			"bwrap",
@@ -931,17 +936,17 @@ export async function buildBaseInitramfs(opts = {}) {
 				"-fuse-ld=lld",
 				agentSrc,
 				"-o",
-				initWasmBin,
+				agentBin,
 			],
 			{ stdio: "pipe" },
 		);
-		await fsp.chmod(initWasmBin, 0o755);
+		await fsp.chmod(agentBin, 0o755);
 
-		for (const p of [path.join(usrBinDir, "kwbox"), path.join(binDir, "kwbox")]) {
+		for (const p of [path.join(rootfsDir, "init"), path.join(usrBinDir, "kwbox"), path.join(binDir, "kwbox")]) {
 			try {
 				await fsp.unlink(p);
 			} catch {}
-			await fsp.symlink("/init", p);
+			await fsp.symlink("/usr/bin/wasys-agent", p);
 		}
 		for (const leftover of ["x86-write-exit.elf", ".fex-test-binfmt-misc", ".fex-test-arguments"]) {
 			await fsp.rm(path.join(rootfsDir, leftover), { force: true });
