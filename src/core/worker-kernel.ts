@@ -1,5 +1,5 @@
 import { BootError } from "./load.ts";
-import { checkCommandName, MemoryFs, type Bluetooth, type CameraFormat, type FsTree, type GlHost, type HostCommand, type KernelSnapshot, type KernelTransport, type ProfileOptions, type ProfileReport, type Serial, type Shm, type SnapshotOptions, type Usb, type VaHost } from "@wasys-dev/unkernel/core/internals";
+import { checkCommandName, fetchOver, MemoryFs, type Bluetooth, type ByteDuplex, type CameraFormat, type FsTree, type GlHost, type HostCommand, type KernelSnapshot, type KernelTransport, type ProfileOptions, type ProfileReport, type Serial, type Shm, type SnapshotOptions, type Usb, type VaHost } from "@wasys-dev/unkernel/core/internals";
 import type { TailscaleClient } from "@wasys-dev/unkernel/tailscale";
 import { DisplayHost, type InputEvent } from "./devices.ts";
 import { MemoryOverlayStore, type OverlayStore } from "./disk.ts";
@@ -99,6 +99,8 @@ export type WorkerRpcMessage =
 export interface WorkerKernelTransport {
 	postMessage(msg: WorkerRpcRequest): void;
 	onMessage(handler: (msg: WorkerRpcMessage) => void): () => void;
+	connect?(port: number, opts?: { signal?: AbortSignal }): Promise<ByteDuplex>;
+	spawn?(file: string | undefined, args: readonly string[] | undefined, opts?: SpawnOptions): Promise<Pty | Subprocess>;
 	terminate(): Promise<void> | void;
 }
 
@@ -296,6 +298,18 @@ export function createInProcessWorkerTransport(
 		onMessage(handler) {
 			listeners.add(handler);
 			return () => listeners.delete(handler);
+		},
+		async connect(port: number, opts?: { signal?: AbortSignal }): Promise<ByteDuplex> {
+			if (!kernel || typeof kernel.connect !== "function") {
+				throw new BootError("boot", "Worker kernel does not support connect()");
+			}
+			return kernel.connect(port, opts);
+		},
+		async spawn(file: string | undefined, args: readonly string[] | undefined, opts?: SpawnOptions): Promise<Pty | Subprocess> {
+			if (!kernel) {
+				throw new BootError("boot", "Worker kernel not booted");
+			}
+			return kernel.spawn(file, args, opts as never);
 		},
 		async terminate() {
 			unsubOutput?.();
@@ -640,6 +654,9 @@ export class WorkerKernel implements KernelHandle {
 	async spawn(file: string | undefined, args: readonly string[] | undefined, opts: SpawnOptions & { pty: false }): Promise<Subprocess>;
 	async spawn(file?: string, args?: readonly string[], opts?: SpawnOptions): Promise<Pty>;
 	async spawn(file?: string, args: readonly string[] = [], opts: SpawnOptions = {}): Promise<Pty | Subprocess> {
+		if (this.rpcTransport.spawn) {
+			return this.rpcTransport.spawn(file, args, opts);
+		}
 		const dataListeners = new Set<(d: Uint8Array) => void>();
 		const stderrListeners = new Set<(d: Uint8Array) => void>();
 		const execPromise = file
@@ -716,6 +733,17 @@ export class WorkerKernel implements KernelHandle {
 
 	async dispatchFs(req: HostFsRequest): Promise<HostFsResponse> {
 		return this.call<HostFsResponse>({ op: "fs", req } as Omit<WorkerRpcRequest, "id">);
+	}
+
+	async connect(port: number, opts?: { signal?: AbortSignal }): Promise<ByteDuplex> {
+		if (!this.rpcTransport.connect) {
+			throw new BootError("support", "WorkerKernel transport does not support connect()");
+		}
+		return this.rpcTransport.connect(port, opts);
+	}
+
+	fetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
+		return fetchOver((port, opts) => this.connect(port, opts), input, init);
 	}
 }
 

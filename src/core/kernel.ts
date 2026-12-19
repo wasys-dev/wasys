@@ -9,17 +9,30 @@ import { pullOciImage } from "./oci.ts";
 import type { Fs as PosixFs } from "./posix-fs.ts";
 import { Profiler, type ProfileOptions, type ProfileReport } from "@wasys-dev/unkernel/core/internals";
 import { bootWithRuntime, type AttachedRuntimeHandle } from "./runtime-adapter.ts";
-import { attachOn, connectOn, execOn, spawnOn, type AttachOptions, type Pty as TtyPty, type TtySessionSnapshot } from "@wasys-dev/unkernel/core/internals";
-import type {
-	Bluetooth,
-	CameraFormat,
-	GlHost,
-	Serial,
-	Shm,
-	SnapshotOptions,
-	Usb,
+import {
+	attachOn,
+	attachUsbBackends,
+	BluetoothHost,
+	connectOn,
+	execOn,
+	SerialHost,
+	serialPorts,
+	spawnOn,
+	UsbHost,
+	usbPorts,
 	VaHost,
-	Vsock,
+	type AttachOptions,
+	type Bluetooth,
+	type CameraFormat,
+	type GlHost,
+	type Pty as TtyPty,
+	type Serial,
+	type Shm,
+	type SnapshotOptions,
+	type TtySessionSnapshot,
+	type Usb,
+	type VaOptions,
+	type Vsock,
 } from "@wasys-dev/unkernel/core/internals";
 import type { TailscaleClient } from "@wasys-dev/unkernel/tailscale";
 import { VsockHost, execSubprocess, spawnPty } from "./vsock.ts";
@@ -91,11 +104,11 @@ export class KernelInstance implements KernelHandle {
 	readonly vk: { stats(): VkStats } | undefined;
 	readonly vsock: VsockHost | undefined;
 	readonly shm: Shm | undefined = undefined;
-	readonly serial: Serial | undefined = undefined;
-	readonly bluetooth: Bluetooth | undefined = undefined;
-	readonly usb: Usb | undefined = undefined;
+	readonly serial: SerialHost | undefined;
+	readonly bluetooth: BluetoothHost | undefined;
+	readonly usb: UsbHost | undefined;
 	readonly gl: GlHost | undefined = undefined;
-	readonly va: VaHost | undefined = undefined;
+	readonly va: VaHost | undefined;
 	readonly codeArena: CodeArenaBridge;
 	readonly jit: KernelJitHandle;
 
@@ -185,6 +198,42 @@ export class KernelInstance implements KernelHandle {
 		if (opts.vsock !== false) {
 			this.vsock = new VsockHost();
 		}
+		const logFn = opts.log ?? ((msg: string) => console.error(msg));
+		if (opts.serial) {
+			const ports = serialPorts(opts.serial);
+			if (ports > 0) {
+				this.serial = new SerialHost({ ports, send: () => {}, log: logFn });
+				if (typeof opts.serial === "object" && opts.serial.attach) {
+					opts.serial.attach.forEach((b, i) => {
+						if (!b) return;
+						try {
+							this.serial!.attach(b, i);
+						} catch (e) {
+							logFn(`[serial] ${(e as Error).message}`);
+						}
+					});
+				}
+			}
+		}
+		if (opts.bluetooth) {
+			this.bluetooth = new BluetoothHost({ send: () => {}, log: logFn });
+			if (typeof opts.bluetooth === "object" && opts.bluetooth.attach) {
+				void this.bluetooth.attach(opts.bluetooth.attach).catch((e) => logFn(`[bluetooth] ${(e as Error)?.message ?? e}`));
+			}
+		}
+		if (opts.usb) {
+			const ports = usbPorts(opts.usb);
+			if (ports > 0) {
+				this.usb = new UsbHost({ ports, log: logFn });
+				if (typeof opts.usb === "object" && opts.usb.attach) {
+					attachUsbBackends(this.usb, opts.usb.attach, logFn);
+				}
+			}
+		}
+		if (opts.va && this.vsock) {
+			const vaOpts: VaOptions = typeof opts.va === "object" ? opts.va : {};
+			this.va = new VaHost(this.vsock as unknown as Vsock, vaOpts, logFn);
+		}
 		this.initialCommands = parseCommands(opts.commands, Boolean(this.vsock));
 		this.commandTable = new CommandTable(this.vsock as unknown as Vsock | undefined, (msg) => {
 			if (opts.log) opts.log(msg);
@@ -264,6 +313,10 @@ export class KernelInstance implements KernelHandle {
 	finishWithExit(res: ExitResult): void {
 		if (!this.stopped) {
 			this.stopped = true;
+			this.va?.shutdown();
+			this.serial?.shutdown();
+			this.bluetooth?.shutdown();
+			this.usb?.shutdown();
 			this.commandTable.shutdown();
 			this.profiler?.stop();
 			try {
@@ -407,6 +460,9 @@ export class KernelInstance implements KernelHandle {
 			},
 			...(this.vsock ? { vsock: this.vsock.stats() } : {}),
 			...(this.gpu ? { gpu: this.gpu.stats() } : {}),
+			...(this.serial ? { serial: this.serial.stats } : {}),
+			...(this.bluetooth ? { bluetooth: this.bluetooth.stats } : {}),
+			...(this.usb ? { usb: this.usb.stats } : {}),
 		};
 	}
 

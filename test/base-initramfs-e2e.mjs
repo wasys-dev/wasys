@@ -182,6 +182,24 @@ test(
 			const res = await vm.exec("/bin/echo", ["from-worker"]);
 			assert.equal(res.code, 0);
 			assert.equal(res.stdout.trim(), "from-worker");
+
+			const httpd = await vm.spawn("/bin/wasys-test-httpd", ["18082"], { pty: false });
+			let listening = false;
+			const unsub = httpd.onStdout((d) => {
+				if (new TextDecoder().decode(d).includes("HTTPD_LISTENING:18082")) {
+					listening = true;
+				}
+			});
+			const dl = Date.now() + 10000;
+			while (!listening && Date.now() < dl) {
+				await new Promise((r) => setTimeout(r, 50));
+			}
+			assert.ok(listening, "worker httpd did not start listening");
+			unsub();
+			const fetchRes = await vm.fetch("http://127.0.0.1:18082/worker");
+			assert.equal(fetchRes.status, 200);
+			assert.equal(await fetchRes.text(), "WASYS_HTTP_OK");
+			httpd.kill();
 		} finally {
 			await vm.stop().catch(() => {});
 		}

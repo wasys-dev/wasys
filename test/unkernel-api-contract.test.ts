@@ -176,4 +176,19 @@ test("API contract: onProgress emits compiled -> memory -> instantiate -> start 
 	const vmMsg = await createKernel({ worker: true, shared: false });
 	assert.equal(vmMsg.transport, "messages");
 	await vmMsg.stop();
+
+	const vmPeripherals = await createKernel({
+		serial: 2,
+		bluetooth: true,
+		usb: 2,
+		va: true,
+	});
+	assert.equal(vmPeripherals.serial?.ports, 2);
+	assert.ok(vmPeripherals.bluetooth);
+	assert.equal(vmPeripherals.usb?.ports, 2);
+	assert.ok(vmPeripherals.va);
+	assert.ok(vmPeripherals.stats().serial);
+	assert.ok(vmPeripherals.stats().bluetooth);
+	assert.ok(vmPeripherals.stats().usb);
+	await vmPeripherals.stop();
 });
