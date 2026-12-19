@@ -195,11 +195,26 @@ test("soundIn host parity: capture stats (opens, starts, stops, frames, silentFr
 	assert.equal(cap.capturing, false);
 	cap.markOpen();
 	cap.markStart();
-	cap.capture(new Uint8Array(8000 * 2 * 2));
+	const loud = new Uint8Array(8000 * 2 * 2).fill(1);
+	cap.capture(loud);
 	assert.equal(cap.captureStats.opens, 1);
 	assert.equal(cap.captureStats.frames, 8000);
 	assert.equal(cap.captureStats.silentFrames, 0);
 	assert.equal(got.length, 1);
+	// All-zero PCM is silence: counted in silentFrames (and still handed to the sink).
+	const silentBytes = new Uint8Array(4000 * 2 * 2);
+	cap.capture(silentBytes);
+	assert.equal(cap.captureStats.frames, 12000);
+	assert.equal(cap.captureStats.silentFrames, 4000);
+	assert.equal(got.length, 2);
+	assert.equal(got[1], silentBytes.length);
+	// A single non-zero sample makes the buffer data again.
+	const mixed = new Uint8Array(1000 * 2 * 2);
+	mixed[0] = 1;
+	cap.capture(mixed);
+	assert.equal(cap.captureStats.frames, 13000);
+	assert.equal(cap.captureStats.silentFrames, 4000);
+	assert.equal(got.length, 3);
 	cap.markStop();
 	assert.equal(cap.capturing, false);
 	assert.equal(cap.captureStats.stops, 1);
