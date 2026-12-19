@@ -34,6 +34,7 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
+import zlib from "node:zlib";
 
 import { MemoryFs, createKernel } from "../dist/node.js";
 import { buildBaseInitramfs } from "../scripts/build-base-initramfs.mjs";
@@ -234,7 +235,11 @@ function cpioEntry(name, data, mode, ino) {
 async function appendBenchToCpio(arch, cpioPath, binDir) {
 	const outPath = path.join(WORK_DIR, `wasys-base-${arch}-bench.cpio`);
 	if (!COMPILE && fs.existsSync(outPath)) return outPath;
-	const base = await fsp.readFile(cpioPath);
+	let base = await fsp.readFile(cpioPath);
+	// A base cpio built with gzip (buildBaseInitramfs compress or a pre-built .cpio
+	// on disk) must be inflated before the TRAILER splice; the kernel also accepts
+	// plain cpio, so we always write the appended archive uncompressed.
+	if (base[0] === 0x1f && base[1] === 0x8b) base = zlib.gunzipSync(base);
 	const idx = base.lastIndexOf("TRAILER!!!\0");
 	if (idx < 0) throw new Error(`no TRAILER!!! in ${cpioPath}`);
 	const head = base.subarray(0, idx - 110); // drop the trailer's header too
@@ -360,7 +365,10 @@ async function resolveCpio(arch) {
 	for (const p of candidates) {
 		if (fs.existsSync(p)) return { cpioPath: p, built: false };
 	}
-	const cpioPath = await buildBaseInitramfs({ arch });
+	// compress: false — appendBenchToCpio splices a raw newc TRAILER, which only
+	// works on an uncompressed cpio (buildBaseInitramfs ignores unknown opts on
+	// versions without gzip support)
+	const cpioPath = await buildBaseInitramfs({ arch, compress: false });
 	return { cpioPath, built: true };
 }
 
