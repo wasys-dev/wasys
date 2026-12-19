@@ -192,17 +192,29 @@ export function xrgbToRgba(src: Uint8Array | Uint8ClampedArray, width: number, h
 	// Little endian: 0xAARRGGBB in, 0xAABBGGRR out.
 	const rowStride = Math.max(1, Math.floor((stride ?? width * 4) / 4));
 	const opaque = format === FOURCC_ARGB8888 ? 0 : 0xff000000;
-	const pixels = new Uint32Array(src.buffer, src.byteOffset, Math.min(src.byteLength / 4, (height - 1) * rowStride + width));
+	const alignedSrc = (src.byteOffset & 3) === 0 ? src : src.slice();
+	const pixels = new Uint32Array(
+		alignedSrc.buffer,
+		alignedSrc.byteOffset,
+		Math.min(Math.floor(alignedSrc.byteLength / 4), (height - 1) * rowStride + width),
+	);
 	const columns = Math.min(width, pixels.length);
-	for (let y = 0; y < height; y++) {
+	let y = 0;
+	for (; y < height; y++) {
 		const sourceRow = y * rowStride;
 		if (sourceRow >= pixels.length) break;
 		const destRow = y * width;
-		const columnsThisRow = y === height - 1 ? Math.min(columns, pixels.length - sourceRow) : columns;
+		const columnsThisRow = Math.min(columns, pixels.length - sourceRow);
 		for (let x = 0; x < columnsThisRow; x++) {
 			const p = pixels[sourceRow + x]!;
 			dst[destRow + x] = opaque | (p & 0xff00ff00) | ((p & 0xff) << 16) | ((p >>> 16) & 0xff);
 		}
+		if (columnsThisRow < width) {
+			dst.fill(0, destRow + columnsThisRow, destRow + width);
+		}
+	}
+	if (y < height) {
+		dst.fill(0, y * width, n);
 	}
 	return data;
 }

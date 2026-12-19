@@ -598,10 +598,40 @@ export class KernelInstance implements KernelHandle {
 		}
 		const memBuf = this.runtimeHandle?.machine.memory.buffer;
 		const maxCopyBytes = 256 * 1024 * 1024;
-		const memory =
-			memBuf && memBuf.byteLength <= maxCopyBytes
-				? new Uint8Array(memBuf).slice()
-				: new Uint8Array(0);
+		let memory: Uint8Array;
+		if (!memBuf) {
+			memory = new Uint8Array(0);
+		} else if (memBuf.byteLength <= maxCopyBytes) {
+			memory = new Uint8Array(memBuf).slice();
+		} else {
+			// Trim trailing zero 64 KiB pages before enforcing the 256 MiB snapshot limit.
+			const view = new Uint8Array(memBuf);
+			const pageBytes = 65536;
+			let liveEnd = 0;
+			const totalPages = Math.ceil(view.byteLength / pageBytes);
+			for (let p = totalPages - 1; p >= 0; p--) {
+				const start = p * pageBytes;
+				const end = Math.min(start + pageBytes, view.byteLength);
+				let nonZero = false;
+				for (let i = start; i < end; i++) {
+					if (view[i] !== 0) {
+						nonZero = true;
+						break;
+					}
+				}
+				if (nonZero) {
+					liveEnd = Math.min(view.byteLength, (p + 1) * pageBytes);
+					break;
+				}
+			}
+			if (liveEnd > maxCopyBytes) {
+				throw new BootError(
+					"boot",
+					`snapshot: live memory (${Math.ceil(liveEnd / (1024 * 1024))} MiB) exceeds ${maxCopyBytes / (1024 * 1024)} MiB limit`,
+				);
+			}
+			memory = view.subarray(0, liveEnd).slice();
+		}
 		const savedMounts = await captureMountSnapshots(this.mountMgr.mounts);
 		const devices: Record<string, unknown> = {
 			...(this.vsock ? { vsock: null } : {}),

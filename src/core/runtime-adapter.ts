@@ -196,14 +196,16 @@ export function adaptHostFsToKernelFS(hostFs: HostFs, readOnly = false): KernelF
 	const getattr = async (node: string): Promise<KernelFSAttributes> => {
 		try {
 			const st = await hostFs.stat(node);
+			const rawPerm = typeof st.mode === "number" ? st.mode & 0o777 : 0;
+			const defaultPerm = st.type === "dir" ? 0o755 : st.type === "symlink" ? 0o777 : 0o644;
+			const basePerm = rawPerm > 0 ? rawPerm : defaultPerm;
+			const perm = readOnly && st.type !== "symlink" ? basePerm & ~0o222 : basePerm;
 			const mode =
 				st.type === "dir"
-					? 0o040755
+					? 0o040000 | perm
 					: st.type === "symlink"
-						? 0o120777
-						: readOnly
-							? 0o100444
-							: 0o100644;
+						? 0o120000 | perm
+						: 0o100000 | perm;
 			const mtimeMs = st.mtimeMs ?? Date.now();
 			return {
 				mode,

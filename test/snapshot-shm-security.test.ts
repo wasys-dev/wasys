@@ -277,3 +277,65 @@ test("vm.shm: ShmHost/ShmError contract, release/exit lifecycle, ECONNABORTED, a
 	assert.equal(await wf.closed, "exit");
 	await rejectsShm(wvm.shm.open("wbuf"), "ECONNABORTED");
 });
+
+test("MUST-FIX #1: adaptHostFsToKernelFS preserves st.mode bits (0o755 -> 0o100755 rw / 0o100555 ro)", async () => {
+	const { adaptHostFsToKernelFS } = await import("../src/core/runtime-adapter.ts");
+	const hostFs = {
+		async readFile() { return new Uint8Array(0); },
+		async writeFile() {},
+		async mkdir() {},
+		async readdir() { return []; },
+		async stat(p: string) {
+			if (p === "/script.sh") return { type: "file" as const, size: 10, mode: 0o100755, mtimeMs: 0 };
+			if (p === "/bin") return { type: "dir" as const, size: 0, mode: 0o040750, mtimeMs: 0 };
+			return { type: "file" as const, size: 0, mode: 0, mtimeMs: 0 };
+		},
+		async unlink() {},
+	};
+	const rw = adaptHostFsToKernelFS(hostFs, false);
+	const ro = adaptHostFsToKernelFS(hostFs, true);
+	assert.equal((await rw.getattr("/script.sh")).mode, 0o100755);
+	assert.equal((await ro.getattr("/script.sh")).mode, 0o100555);
+	assert.equal((await rw.getattr("/bin")).mode, 0o040750);
+	assert.equal((await ro.getattr("/bin")).mode, 0o040550);
+	assert.equal((await rw.getattr("/default.txt")).mode, 0o100644);
+	assert.equal((await ro.getattr("/default.txt")).mode, 0o100444);
+});
+
+test("MUST-FIX #2: snapshot() trims trailing zero pages above 256 MiB and throws BootError when live bytes exceed 256 MiB", async () => {
+	const { BootError } = await import("../src/core/load.ts");
+	// 257 MiB linear memory (4112 pages of 64 KiB)
+	const mem = new WebAssembly.Memory({ initial: 4112 });
+	const view = new Uint8Array(mem.buffer);
+	view[64] = 0x42; // live data in page 0 only
+
+	const vm = await createKernel({ runtime: makeMockRuntime(mem) });
+	try {
+		const snap = await vm.snapshot!();
+		assert.equal(snap.memory.byteLength, 65536, "trailing zero pages trimmed to 1 live 64 KiB page");
+		assert.equal(snap.memory[64], 0x42);
+
+		// Touch the final page (> 256 MiB live) -> must throw BootError instead of returning empty memory
+		view[256 * 1024 * 1024 + 16] = 0x99;
+		await assert.rejects(
+			vm.snapshot!(),
+			(e: Error) => e instanceof BootError && /exceeds 256 MiB/.test(e.message),
+		);
+	} finally {
+		await vm.stop();
+	}
+});
+
+test("Low nit: xrgbToRgba handles unaligned src.byteOffset and zeroes tail rows in reused out", async () => {
+	const { xrgbToRgba } = await import("../src/core/devices.ts");
+	// 2x2 image with unaligned src (byteOffset = 1) containing only 1 row (2 pixels = 8 bytes)
+	const backing = new Uint8Array(1 + 8);
+	backing[1] = 0x33; backing[2] = 0x22; backing[3] = 0x11; backing[4] = 0x00; // RGB (0x11,0x22,0x33)
+	backing[5] = 0x66; backing[6] = 0x55; backing[7] = 0x44; backing[8] = 0x00; // RGB (0x44,0x55,0x66)
+	const unaligned = backing.subarray(1);
+	const out = new Uint8ClampedArray(2 * 2 * 4).fill(0xaa);
+	const res = xrgbToRgba(unaligned, 2, 2, out);
+	assert.equal(res, out);
+	assert.deepEqual([...res.subarray(0, 8)], [0x11, 0x22, 0x33, 0xff, 0x44, 0x55, 0x66, 0xff]);
+	assert.deepEqual([...res.subarray(8, 16)], [0, 0, 0, 0, 0, 0, 0, 0]);
+});
