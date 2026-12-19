@@ -242,8 +242,17 @@ export interface FileStat {
 	mtimeMs: number;
 }
 
+export interface HostFsReadHandle {
+	read(offset: number, length: number): Promise<Uint8Array> | Uint8Array;
+	close(): Promise<void> | void;
+}
+
 export interface HostFs {
 	readFile(path: string): Promise<Uint8Array> | Uint8Array;
+	/** Optional range reader to avoid loading an entire file per virtio-fs chunk. */
+	readRange?(path: string, offset: number, length: number): Promise<Uint8Array> | Uint8Array;
+	/** Optional handle-based reader so virtio-fs open/read/release reuse a single fd. */
+	openRead?(path: string): Promise<HostFsReadHandle> | HostFsReadHandle;
 	writeFile(path: string, data: Uint8Array): Promise<void> | void;
 	mkdir(path: string, opts?: { recursive?: boolean }): Promise<void> | void;
 	readdir(path: string): Promise<string[]> | string[];

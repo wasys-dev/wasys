@@ -173,6 +173,40 @@ export function nodeFs(rootDir: string, opts: NodeHostFsOptions = {}): HostFs {
 			const full = await resolveRealWithinRoot(resolveSafe(p), true);
 			return new Uint8Array(await fsp.readFile(full));
 		},
+		async readRange(p: string, offset: number, length: number): Promise<Uint8Array> {
+			const off = Math.max(0, Math.floor(offset));
+			const len = Math.max(0, Math.floor(length));
+			if (len === 0) return new Uint8Array(0);
+			const full = await resolveRealWithinRoot(resolveSafe(p), true);
+			const fh = await fsp.open(full, "r");
+			try {
+				const buf = Buffer.allocUnsafe(len);
+				const { bytesRead } = await fh.read(buf, 0, len, off);
+				return new Uint8Array(buf.buffer, buf.byteOffset, bytesRead);
+			} finally {
+				await fh.close();
+			}
+		},
+		async openRead(p: string) {
+			const full = await resolveRealWithinRoot(resolveSafe(p), true);
+			const fh = await fsp.open(full, "r");
+			let closed = false;
+			return {
+				async read(offset: number, length: number): Promise<Uint8Array> {
+					const off = Math.max(0, Math.floor(offset));
+					const len = Math.max(0, Math.floor(length));
+					if (len === 0) return new Uint8Array(0);
+					const buf = Buffer.allocUnsafe(len);
+					const { bytesRead } = await fh.read(buf, 0, len, off);
+					return new Uint8Array(buf.buffer, buf.byteOffset, bytesRead);
+				},
+				async close(): Promise<void> {
+					if (closed) return;
+					closed = true;
+					await fh.close();
+				},
+			};
+		},
 		async writeFile(p: string, data: Uint8Array): Promise<void> {
 			ensureWritable();
 			const full = await resolveRealWithinRoot(resolveSafe(p), true);

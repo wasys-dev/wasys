@@ -5,11 +5,12 @@ import { adaptPosixFsToHostFs, type MountManager } from "./fs.ts";
 import { NetStack, type NetBackend } from "./net.ts";
 import { wispBackend } from "./net-wisp.ts";
 import type { Fs as PosixFs } from "./posix-fs.ts";
-import type { BlockDevice, CreateKernelOptions, ExitResult, FileStat, HostFs } from "./types.ts";
+import type { BlockDevice, CreateKernelOptions, ExitResult, FileStat, HostFs, HostFsReadHandle } from "./types.ts";
 import type { RuntimeVsockDevice, VsockHost } from "./vsock.ts";
 
 export interface KernelFSAdapterHandle {
 	readonly path: string;
+	readonly readHandle?: HostFsReadHandle;
 }
 
 export interface KernelFSAttributes {
@@ -39,7 +40,7 @@ export interface KernelFSContract {
 	write?(node: string, handle: KernelFSAdapterHandle, offset: bigint, data: Uint8Array): Promise<number>;
 	flush?(): Promise<void>;
 	fsync?(): Promise<void>;
-	release?(): Promise<void>;
+	release?(node?: string, handle?: KernelFSAdapterHandle): Promise<void>;
 	opendir?(node: string): Promise<KernelFSAdapterHandle>;
 	readdir?(node: string): Promise<KernelFSDirectoryEntry[]>;
 	releasedir?(): Promise<void>;
@@ -230,16 +231,33 @@ export function adaptHostFsToKernelFS(hostFs: HostFs, readOnly = false): KernelF
 		},
 		getattr,
 		async open(node: string): Promise<KernelFSAdapterHandle> {
-			await hostFs.stat(node);
+			const st = await hostFs.stat(node);
+			if (st.type === "file" && hostFs.openRead) {
+				const readHandle = await hostFs.openRead(node);
+				return { path: node, readHandle };
+			}
 			return { path: node };
 		},
-		async read(node: string, _handle: KernelFSAdapterHandle, offset: bigint, length: number): Promise<Uint8Array> {
+		async read(node: string, handle: KernelFSAdapterHandle, offset: bigint, length: number): Promise<Uint8Array> {
+			const start = Math.max(0, Number(offset));
+			const len = Math.max(0, length);
+			if (len === 0) return new Uint8Array(0);
+			if (handle?.readHandle) {
+				return await handle.readHandle.read(start, len);
+			}
+			if (hostFs.readRange) {
+				return await hostFs.readRange(node, start, len);
+			}
 			const data = await hostFs.readFile(node);
-			const start = Math.max(0, Math.min(data.byteLength, Number(offset)));
-			const end = Math.max(start, Math.min(data.byteLength, start + Math.max(0, length)));
-			return new Uint8Array(data.subarray(start, end));
+			const clampedStart = Math.min(data.byteLength, start);
+			const end = Math.max(clampedStart, Math.min(data.byteLength, clampedStart + len));
+			return new Uint8Array(data.subarray(clampedStart, end));
 		},
-		async release(): Promise<void> {},
+		async release(_node?: string, handle?: KernelFSAdapterHandle): Promise<void> {
+			if (handle?.readHandle) {
+				await handle.readHandle.close();
+			}
+		},
 		async opendir(node: string): Promise<KernelFSAdapterHandle> {
 			await hostFs.stat(node);
 			return { path: node };
@@ -368,7 +386,7 @@ export interface VirtioFSContract {
 	write?(node: VirtioFsNode, handle: KernelFSAdapterHandle, offset: bigint, data: Uint8Array): Promise<number>;
 	flush?(): Promise<void>;
 	fsync?(): Promise<void>;
-	release?(): Promise<void>;
+	release?(node?: VirtioFsNode, handle?: KernelFSAdapterHandle): Promise<void>;
 	opendir?(node: VirtioFsNode): Promise<KernelFSAdapterHandle>;
 	readdir?(node: VirtioFsNode): Promise<Array<{ name: string; node: VirtioFsNode; type?: "file" | "directory" | "symlink" }>>;
 	releasedir?(): Promise<void>;
@@ -437,7 +455,11 @@ export function adaptHostFsToVirtioFS(
 				return toVirtioErr(e);
 			}
 		},
-		async release() {},
+		async release(node?: VirtioFsNode, handle?: KernelFSAdapterHandle) {
+			if (strFs.release) {
+				await strFs.release(node?.path, handle);
+			}
+		},
 		async opendir(node) {
 			try {
 				return await strFs.opendir!(node.path);
@@ -660,6 +682,30 @@ export class DynamicMountRouterFs implements HostFs {
 	async readFile(p: string): Promise<Uint8Array> {
 		const { fs, rel } = this.requireSlot(p);
 		return fs.readFile(rel);
+	}
+
+	async readRange(p: string, offset: number, length: number): Promise<Uint8Array> {
+		const { fs, rel } = this.requireSlot(p);
+		if (fs.readRange) return fs.readRange(rel, offset, length);
+		const data = await fs.readFile(rel);
+		const start = Math.max(0, Math.min(data.byteLength, offset));
+		const end = Math.max(start, Math.min(data.byteLength, start + Math.max(0, length)));
+		return new Uint8Array(data.subarray(start, end));
+	}
+
+	async openRead(p: string): Promise<HostFsReadHandle> {
+		const { fs, rel } = this.requireSlot(p);
+		if (fs.openRead) return fs.openRead(rel);
+		return {
+			read: async (offset: number, length: number) => {
+				if (fs.readRange) return fs.readRange(rel, offset, length);
+				const data = await fs.readFile(rel);
+				const start = Math.max(0, Math.min(data.byteLength, offset));
+				const end = Math.max(start, Math.min(data.byteLength, start + Math.max(0, length)));
+				return new Uint8Array(data.subarray(start, end));
+			},
+			close() {},
+		};
 	}
 
 	async writeFile(p: string, data: Uint8Array): Promise<void> {

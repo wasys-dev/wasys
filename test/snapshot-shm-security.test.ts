@@ -628,3 +628,98 @@ test("Wave 11: bootWithRuntime appends cpus===1 fast-boot cmdline defaults witho
 	assert.ok(!capturedArgs[2]?.includes("rcupdate.rcu_expedited=1"));
 	assert.ok(!capturedArgs[2]?.includes("dhash_entries=4096"));
 });
+
+test("Wave 24b: HostFs openRead/readRange fast path eliminates O(N^2) virtio-fs reads and enforces C1 symlink jail", async () => {
+	const { adaptHostFsToKernelFS, adaptHostFsToVirtioFS, DynamicMountRouterFs } = await import("../src/core/runtime-adapter.ts");
+	const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "wasys-readrange-"));
+	const outside = await fsp.mkdtemp(path.join(os.tmpdir(), "wasys-outside-"));
+	try {
+		const secretPath = path.join(outside, "secret.txt");
+		await fsp.writeFile(secretPath, "top-secret");
+		const dataPath = path.join(dir, "data.bin");
+		const payload = new Uint8Array(64 * 1024);
+		for (let i = 0; i < payload.length; i++) payload[i] = i & 0xff;
+		await fsp.writeFile(dataPath, payload);
+		await fsp.symlink(secretPath, path.join(dir, "escape.link"));
+
+		const hfs = nodeFs(dir, { readOnly: true });
+		const slice = await hfs.readRange!("/data.bin", 100, 32);
+		assert.deepEqual(slice, payload.subarray(100, 132));
+		assert.equal((await hfs.readRange!("/data.bin", 100, 0)).byteLength, 0);
+		assert.equal((await hfs.readRange!("/data.bin", payload.length - 8, 64)).byteLength, 8);
+		await assert.rejects(() => Promise.resolve(hfs.readRange!("/escape.link", 0, 10)), /EACCES/);
+		await assert.rejects(() => Promise.resolve(hfs.openRead!("/escape.link")), /EACCES/);
+
+		// Verify adaptHostFsToVirtioFS uses openRead once and closes on release(node, handle)
+		let openCalls = 0;
+		let readFileCalls = 0;
+		let closeCalls = 0;
+		const wrapped = {
+			...hfs,
+			async readFile(p: string) {
+				readFileCalls++;
+				return hfs.readFile(p);
+			},
+			async openRead(p: string) {
+				openCalls++;
+				const rh = await hfs.openRead!(p);
+				return {
+					read: (off: number, len: number) => rh.read(off, len),
+					close: async () => {
+						closeCalls++;
+						await rh.close();
+					},
+				};
+			},
+		};
+		const vfs = adaptHostFsToVirtioFS(wrapped, true);
+		const node = await vfs.lookup(vfs.root, "data.bin");
+		assert.ok(node);
+		const handle = await vfs.open!(node);
+		const c1 = await vfs.read!(node, handle, 0n, 4096);
+		const c2 = await vfs.read!(node, handle, 4096n, 4096);
+		await vfs.release!(node, handle);
+		assert.equal(openCalls, 1);
+		assert.equal(closeCalls, 1);
+		assert.equal(readFileCalls, 0);
+		assert.deepEqual(c1, payload.subarray(0, 4096));
+		assert.deepEqual(c2, payload.subarray(4096, 8192));
+
+		// Verify adaptHostFsToKernelFS falls back to readRange when openRead is absent
+		let rangeCalls = 0;
+		const rangeOnly = {
+			readFile: async () => {
+				throw new Error("should not call readFile");
+			},
+			readRange: async (_p: string, off: number, len: number) => {
+				rangeCalls++;
+				return payload.subarray(off, off + len);
+			},
+			writeFile: async () => {},
+			mkdir: async () => {},
+			readdir: async () => [],
+			stat: hfs.stat,
+			unlink: async () => {},
+		};
+		const kfs = adaptHostFsToKernelFS(rangeOnly, true);
+		const kh = await kfs.open!("/data.bin");
+		const kr = await kfs.read!("/data.bin", kh, 128n, 16);
+		assert.equal(rangeCalls, 1);
+		assert.deepEqual(kr, payload.subarray(128, 144));
+
+		// Verify DynamicMountRouterFs forwards readRange and openRead
+		const router = new DynamicMountRouterFs();
+		router.register("slot0", hfs, true);
+		const rs = await router.readRange("/slot0/data.bin", 256, 32);
+		assert.deepEqual(rs, payload.subarray(256, 288));
+		const rh = await router.openRead("/slot0/data.bin");
+		try {
+			assert.deepEqual(await rh.read(512, 32), payload.subarray(512, 544));
+		} finally {
+			await rh.close();
+		}
+	} finally {
+		await fsp.rm(dir, { recursive: true, force: true });
+		await fsp.rm(outside, { recursive: true, force: true });
+	}
+});
