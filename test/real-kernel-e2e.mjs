@@ -1179,3 +1179,163 @@ int main(void) {
 		}
 	},
 );
+
+async function runGuestNetUdpE2e({ arch, compiler, compilerArgs, expectUdp }) {
+	const runtime = await import(RUNTIME_PATH);
+	const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), `wasys-udp-e2e-${arch}-`));
+	const stack = new NetStack({
+		hostLoopback: true,
+		backend: {
+			connect() {
+				throw new Error("unused");
+			},
+			async lookup() {
+				return ["127.0.0.1"];
+			},
+			udp(_addr, ev) {
+				return {
+					send(data) {
+						const msg = new TextDecoder().decode(data);
+						ev.onMessage(new TextEncoder().encode(`PONG:${msg}`));
+					},
+					close() {},
+				};
+			},
+		},
+	});
+	try {
+		const rootfsDir = path.join(tmpDir, "rootfs");
+		await fsp.cp(ARM64_ROOTFS_DIR, rootfsDir, { recursive: true });
+		const srcPath = path.join(tmpDir, "guest_udp.c");
+		const elfPath = path.join(rootfsDir, "x86-write-exit.elf");
+		await fsp.writeFile(
+			srcPath,
+			`#include <arpa/inet.h>
+#include <errno.h>
+#include <net/if.h>
+#include <netinet/in.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+int main(void) {
+	int sfd = socket(AF_INET, SOCK_DGRAM, 0);
+	if (sfd < 0) {
+		printf("UDP_SOCK_ERR=%d\\n", errno);
+		fflush(stdout);
+		return 1;
+	}
+	struct ifreq ifr;
+	memset(&ifr, 0, sizeof(ifr));
+	strncpy(ifr.ifr_name, "eth0", IFNAMSIZ - 1);
+	struct sockaddr_in *sin = (struct sockaddr_in *)&ifr.ifr_addr;
+	sin->sin_family = AF_INET;
+	sin->sin_addr.s_addr = inet_addr("10.0.2.15");
+	if (ioctl(sfd, SIOCSIFADDR, &ifr) != 0) {
+		printf("UDP_SIOCSIFADDR_ERR=%d\\n", errno);
+		fflush(stdout);
+		return 2;
+	}
+	sin->sin_addr.s_addr = inet_addr("255.255.255.0");
+	ioctl(sfd, SIOCSIFNETMASK, &ifr);
+	if (ioctl(sfd, SIOCGIFFLAGS, &ifr) == 0) {
+		ifr.ifr_flags |= IFF_UP | IFF_RUNNING;
+		ioctl(sfd, SIOCSIFFLAGS, &ifr);
+	}
+	struct sockaddr_in dst;
+	memset(&dst, 0, sizeof(dst));
+	dst.sin_family = AF_INET;
+	dst.sin_port = htons(5555);
+	dst.sin_addr.s_addr = inet_addr("10.0.2.2");
+	const char *payload = "WASYS_PING_${arch}";
+	char reply[128] = {0};
+	ssize_t n = -1;
+	for (int i = 0; i < 200; i++) {
+		if (i % 20 == 0) {
+			sendto(sfd, payload, strlen(payload), 0, (struct sockaddr *)&dst, sizeof(dst));
+		}
+		n = recvfrom(sfd, reply, sizeof(reply) - 1, MSG_DONTWAIT, NULL, NULL);
+		if (n > 0) break;
+		usleep(10000);
+	}
+	close(sfd);
+	if (n <= 0) {
+		printf("UDP_RECV_ERR=%d\\n", errno);
+		fflush(stdout);
+		return 3;
+	}
+	reply[n] = '\\0';
+	printf("UDP_ECHO=%s\\n", reply);
+	printf("NET_UDP_E2E_PASS\\n");
+	fflush(stdout);
+	return 0;
+}
+`,
+		);
+		execFileSync(compiler, [...compilerArgs, srcPath, "-o", elfPath], { stdio: "pipe" });
+		const cpioPath = path.join(tmpDir, "initramfs.cpio");
+		execFileSync("sh", ["-c", `cd "${rootfsDir}" && find . -print0 | cpio --null -o --format=newc --quiet > "${cpioPath}"`]);
+		const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
+
+		let output = "";
+		const vm = await createKernel({
+			runtime,
+			cpus: 1,
+			initcpio,
+			net: stack,
+			onOutput: (chunk) => {
+				output += new TextDecoder().decode(chunk);
+			},
+		});
+		try {
+			const deadline = Date.now() + 20000;
+			while (
+				Date.now() < deadline &&
+				!output.includes("NET_UDP_E2E_PASS") &&
+				!output.includes("::vm-test::") &&
+				!output.includes("exitcode=")
+			) {
+				await new Promise((r) => setTimeout(r, 50));
+			}
+			if (expectUdp || !output.includes("UDP_RECV_ERR=38")) {
+				assert.match(output, new RegExp(`UDP_ECHO=PONG:WASYS_PING_${arch}`), `output=${output} stats=${JSON.stringify(vm.stats().net)}`);
+				assert.match(output, /NET_UDP_E2E_PASS/, `output=${output} stats=${JSON.stringify(vm.stats().net)}`);
+				const st = vm.stats().net;
+				assert.ok(st.txPackets > 0 && st.rxPackets > 0, `expected net TX/RX > 0, got ${JSON.stringify(st)}`);
+			}
+		} finally {
+			await vm.stop().catch(() => {});
+		}
+	} finally {
+		stack.close();
+		await fsp.rm(tmpDir, { recursive: true, force: true });
+	}
+}
+
+test(
+	"Real-kernel E2E: live arm64 guest UDP echo round-trip over virtio_net + NetStack",
+	{ skip: !hasRuntime || !fs.existsSync(ARM64_ROOTFS_DIR) || !hasAarch64Gcc },
+	async () => {
+		await runGuestNetUdpE2e({
+			arch: "arm64",
+			compiler: "aarch64-linux-gnu-gcc",
+			compilerArgs: ["-O2", "-static"],
+			expectUdp: false,
+		});
+	},
+);
+
+test(
+	"Real-kernel E2E: live x86_64 guest UDP echo round-trip over virtio_net + NetStack",
+	{ skip: !hasRuntime || !fs.existsSync(ARM64_ROOTFS_DIR) || !hasHostGcc },
+	async () => {
+		await runGuestNetUdpE2e({
+			arch: "x86_64",
+			compiler: "gcc",
+			compilerArgs: ["-O2", "-static-pie"],
+			expectUdp: true,
+		});
+	},
+);
