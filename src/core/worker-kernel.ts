@@ -840,12 +840,35 @@ export class WorkerKernel implements KernelHandle {
 	exec(file: string, args?: readonly string[], opts?: ExecOptions & { encoding?: "utf8" }): Promise<ExecResult<string>>;
 	exec(file: string, args: readonly string[] | undefined, opts: ExecOptions & { encoding: "buffer" }): Promise<ExecResult<Uint8Array>>;
 	exec(file: string, args: readonly string[] = [], opts: ExecOptions = {}): Promise<ExecResult<string> | ExecResult<Uint8Array>> {
-		return this.call<ExecResult<string> | ExecResult<Uint8Array>>({
+		const { signal, ...serializableOpts } = opts;
+		if (signal?.aborted) {
+			return Promise.reject(new PtyError("ABORTED", "exec() aborted"));
+		}
+		const call = this.call<ExecResult<string> | ExecResult<Uint8Array>>({
 			op: "exec",
 			file,
 			args,
-			opts,
+			opts: serializableOpts,
 		} as Omit<WorkerRpcRequest, "id">);
+		if (!signal) {
+			return call;
+		}
+		return new Promise<ExecResult<string> | ExecResult<Uint8Array>>((resolve, reject) => {
+			const onAbort = () => {
+				reject(new PtyError("ABORTED", "exec() aborted"));
+			};
+			signal.addEventListener("abort", onAbort, { once: true });
+			call.then(
+				(res) => {
+					signal.removeEventListener("abort", onAbort);
+					resolve(res);
+				},
+				(err) => {
+					signal.removeEventListener("abort", onAbort);
+					reject(err);
+				},
+			);
+		});
 	}
 
 	async spawn(file: string | undefined, args: readonly string[] | undefined, opts: SpawnOptions & { pty: false }): Promise<Subprocess>;
@@ -947,6 +970,9 @@ export class WorkerKernel implements KernelHandle {
 	}
 
 	async connect(port: number, opts?: { signal?: AbortSignal }): Promise<ByteDuplex> {
+		if (opts?.signal?.aborted) {
+			throw new PtyError("ABORTED", "connect() aborted");
+		}
 		if (this.bootedOpts.vsock === false) {
 			throw new PtyError("ENODEV", "connect() requires vsock");
 		}

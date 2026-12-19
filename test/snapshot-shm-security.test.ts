@@ -446,3 +446,80 @@ test("Wave 3 polish: createKernel({ worker: true }) rejects raw serial/usb/bluet
 		(e: Error) => e.name === "BootError" && /net\.tailscale.*non-transferable/.test(e.message),
 	);
 });
+
+test("Wave 9: AbortSignal cancellation on exec/connect (inline & worker), stats() display/evdev/sound, CowDisk NaN bounds", async () => {
+	const { CowDisk, MemoryOverlayStore } = await import("../src/core/disk.ts");
+	const { PtyError } = await import("@wasys-dev/unkernel/core/internals");
+
+	// Inline KernelInstance: stats() includes display, evdev, sound; pre-aborted exec/connect throw PtyError("ABORTED")
+	const vm = await createKernel({ runtime: makeMockRuntime(), display: true, sound: true });
+	try {
+		const st = vm.stats();
+		assert.deepEqual(st.display, { attaches: 0, detaches: 0 });
+		assert.deepEqual(st.evdev, { delivered: 0, dropped: 0 });
+		assert.equal(st.sound?.opens, 0);
+
+		await assert.rejects(
+			vm.exec("echo", ["hi"], { signal: AbortSignal.abort() }),
+			(e: Error & { code?: string }) => e instanceof PtyError && e.code === "ABORTED",
+		);
+		await assert.rejects(
+			vm.connect!(1234, { signal: AbortSignal.abort() }),
+			(e: Error & { code?: string }) => e instanceof PtyError && e.code === "ABORTED",
+		);
+	} finally {
+		await vm.stop();
+	}
+
+	// WorkerKernel: strips AbortSignal from RPC payload & rejects immediately on pre-abort or mid-flight abort
+	const { WorkerKernel } = await import("../src/core/worker-kernel.ts");
+	let handler: ((msg: unknown) => void) | undefined;
+	let sawSignalProp = false;
+	const transport = {
+		postMessage(req: { id: number; op: string; opts?: Record<string, unknown> }) {
+			if (req.op === "boot") {
+				queueMicrotask(() => handler?.({ type: "reply", id: req.id, ok: true, result: { cmdline: "", memoryMiB: 64, memory64: false } }));
+			} else if (req.op === "deviceStats") {
+				queueMicrotask(() => handler?.({ type: "reply", id: req.id, ok: true, result: {} }));
+			} else if (req.op === "exec") {
+				if (req.opts && "signal" in req.opts) sawSignalProp = true;
+				// deliberately leave pending for mid-flight abort
+			}
+		},
+		onMessage(cb: (msg: unknown) => void) {
+			handler = cb;
+			return () => { handler = undefined; };
+		},
+		terminate() {},
+	};
+	const wk = new WorkerKernel(transport as never);
+	await wk.boot();
+	await assert.rejects(
+		wk.exec("echo", ["hi"], { signal: AbortSignal.abort() }),
+		(e: Error & { code?: string }) => e instanceof PtyError && e.code === "ABORTED",
+	);
+	await assert.rejects(
+		wk.connect(1234, { signal: AbortSignal.abort() }),
+		(e: Error & { code?: string }) => e instanceof PtyError && e.code === "ABORTED",
+	);
+	const ac = new AbortController();
+	const p = wk.exec("sleep", ["10"], { signal: ac.signal });
+	setTimeout(() => ac.abort(), 15);
+	await assert.rejects(
+		p,
+		(e: Error & { code?: string }) => e instanceof PtyError && e.code === "ABORTED",
+	);
+	assert.equal(sawSignalProp, false, "AbortSignal must be stripped before Worker postMessage");
+
+	// CowDisk rejects NaN / non-integer offset & length with RangeError
+	const base = {
+		sectorSize: 512,
+		sizeBytes: 65536,
+		read: async () => new Uint8Array(65536),
+	};
+	const cow = new CowDisk(base, { overlay: new MemoryOverlayStore() });
+	await assert.rejects(cow.read(Number.NaN, 512), RangeError);
+	await assert.rejects(cow.read(0, Number.POSITIVE_INFINITY), RangeError);
+	await assert.rejects(cow.write(Number.NaN, new Uint8Array(4)), RangeError);
+	await assert.rejects(cow.write(1.5, new Uint8Array(4)), RangeError);
+});

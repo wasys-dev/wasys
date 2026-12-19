@@ -130,7 +130,7 @@ export class CowDisk implements BlockDevice {
 	}
 
 	async read(offset: number, length: number): Promise<Uint8Array> {
-		if (offset < 0 || length < 0 || offset + length > this.sizeBytes) {
+		if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(length) || offset < 0 || length < 0 || offset + length > this.sizeBytes) {
 			throw new RangeError(`CowDisk read out of bounds: offset=${offset} length=${length} size=${this.sizeBytes}`);
 		}
 		if (length === 0) return new Uint8Array(0);
@@ -152,7 +152,7 @@ export class CowDisk implements BlockDevice {
 		if (this.readOnly) {
 			throw new Error("EROFS: read-only CowDisk");
 		}
-		if (offset < 0 || offset + data.byteLength > this.sizeBytes) {
+		if (!Number.isSafeInteger(offset) || offset < 0 || offset + data.byteLength > this.sizeBytes) {
 			throw new RangeError(`CowDisk write out of bounds: offset=${offset} length=${data.byteLength} size=${this.sizeBytes}`);
 		}
 		let pos = 0;

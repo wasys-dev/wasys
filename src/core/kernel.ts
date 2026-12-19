@@ -785,6 +785,9 @@ export class KernelInstance implements KernelHandle {
 			},
 			...(this.vsock ? { vsock: this.vsock.stats() } : {}),
 			...(this.shm ? { shm: this.shm.stats } : {}),
+			...(this.displayHost ? { display: { ...this.displayHost.stats } } : {}),
+			...(this.evdev ? { evdev: { ...this.evdev.stats } } : {}),
+			...(this.soundHost ? { sound: { ...this.soundHost.stats } } : {}),
 			...(this.gpu ? { gpu: this.gpu.stats() } : {}),
 			...(this.serial ? { serial: this.serial.stats } : {}),
 			...(this.bluetooth ? { bluetooth: this.bluetooth.stats } : {}),
@@ -800,6 +803,9 @@ export class KernelInstance implements KernelHandle {
 		}
 		if (this.stopped) {
 			throw new PtyError("ECONNABORTED", "exec() on a stopped kernel");
+		}
+		if (opts.signal?.aborted) {
+			throw new PtyError("ABORTED", "exec() aborted");
 		}
 		if (!this.vsock) {
 			throw new BootError("boot", `exec(${file}) requires a booted vmlinux.wasm kernel instance with vsock`);
@@ -1065,6 +1071,9 @@ export class KernelInstance implements KernelHandle {
 	async connect(port: number, opts: { signal?: AbortSignal } = {}): Promise<ByteDuplex> {
 		if (this.stopped) {
 			throw new PtyError("ECONNABORTED", "connect() on a stopped kernel");
+		}
+		if (opts.signal?.aborted) {
+			throw new PtyError("ABORTED", "connect() aborted");
 		}
 		if (!this.vsock) {
 			throw new PtyError("ENODEV", "connect() requires vsock");
