@@ -18,6 +18,7 @@ import {
 	MemFs,
 	MemoryOverlayStore,
 	NetStack,
+	nodeFs,
 	WorkerKernel,
 } from "../dist/node.js";
 import { createKernel as createWasysUnkernel } from "../dist/unkernel-node.js";
@@ -1027,5 +1028,131 @@ test(
 			compilerArgs: ["-O2", "-static-pie"],
 			expectVirtioFs: true,
 		});
+	},
+);
+
+test(
+	"Real-kernel E2E: live x86_64 guest reads/writes real host directory via nodeFs (/mnt/host) and probes virtio_net eth0",
+	{ skip: !hasRuntime || !fs.existsSync(ARM64_ROOTFS_DIR) || !hasHostGcc },
+	async () => {
+		const runtime = await import(RUNTIME_PATH);
+		const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "wasys-nodefs-net-e2e-"));
+		const stack = new NetStack({ backend: {} });
+		try {
+			const hostDir = path.join(tmpDir, "host-share");
+			await fsp.mkdir(hostDir, { recursive: true });
+			await fsp.writeFile(path.join(hostDir, "host-input.txt"), "real-host-disk-data\n");
+
+			const rootfsDir = path.join(tmpDir, "rootfs");
+			await fsp.cp(ARM64_ROOTFS_DIR, rootfsDir, { recursive: true });
+			const srcPath = path.join(tmpDir, "guest_nodefs_net.c");
+			const elfPath = path.join(rootfsDir, "x86-write-exit.elf");
+			await fsp.writeFile(
+				srcPath,
+				`#include <errno.h>
+#include <fcntl.h>
+#include <net/if.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/mount.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+int main(void) {
+	mkdir("/mnt", 0755);
+	mkdir("/mnt/host", 0755);
+	if (mount("mnt_host", "/mnt/host", "virtiofs", 0, NULL) != 0) {
+		printf("NODEFS_MOUNT_ERR=%d\\n", errno);
+		fflush(stdout);
+		return 1;
+	}
+	int rfd = open("/mnt/host/host-input.txt", O_RDONLY);
+	if (rfd < 0) {
+		printf("NODEFS_OPEN_READ_ERR=%d\\n", errno);
+		fflush(stdout);
+		return 2;
+	}
+	char buf[64] = {0};
+	ssize_t rn = read(rfd, buf, sizeof(buf) - 1);
+	close(rfd);
+	while (rn > 0 && (buf[rn - 1] == '\\n' || buf[rn - 1] == '\\r')) buf[--rn] = '\\0';
+	printf("NODEFS_READ=%s\\n", buf);
+
+	int wfd = open("/mnt/host/guest-output.txt", O_CREAT | O_WRONLY | O_TRUNC, 0644);
+	if (wfd < 0) {
+		printf("NODEFS_OPEN_WRITE_ERR=%d\\n", errno);
+		fflush(stdout);
+		return 3;
+	}
+	const char *out = "persisted-to-host-dir\\n";
+	ssize_t wn = write(wfd, out, strlen(out));
+	fsync(wfd);
+	close(wfd);
+	if (wn != (ssize_t)strlen(out)) {
+		printf("NODEFS_WRITE_ERR=%d\\n", errno);
+		fflush(stdout);
+		return 4;
+	}
+	printf("NODEFS_WRITE=ok\\n");
+
+	int sfd = socket(AF_INET, SOCK_DGRAM, 0);
+	if (sfd >= 0) {
+		struct ifreq ifr;
+		memset(&ifr, 0, sizeof(ifr));
+		strncpy(ifr.ifr_name, "eth0", IFNAMSIZ - 1);
+		if (ioctl(sfd, SIOCGIFINDEX, &ifr) == 0) {
+			printf("ETH0_IFINDEX=%d\\n", ifr.ifr_ifindex);
+		} else {
+			printf("ETH0_IOCTL_ERR=%d\\n", errno);
+		}
+		close(sfd);
+	}
+	printf("NODEFS_NET_E2E_PASS\\n");
+	fflush(stdout);
+	return 0;
+}
+`,
+			);
+			execFileSync("gcc", ["-O2", "-static-pie", srcPath, "-o", elfPath], { stdio: "pipe" });
+			const cpioPath = path.join(tmpDir, "initramfs.cpio");
+			execFileSync("sh", ["-c", `cd "${rootfsDir}" && find . -print0 | cpio --null -o --format=newc --quiet > "${cpioPath}"`]);
+			const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
+
+			let output = "";
+			const vm = await createKernel({
+				runtime,
+				cpus: 1,
+				initcpio,
+				net: stack,
+				mounts: { "/mnt/host": { fs: nodeFs(hostDir), readOnly: false } },
+				onOutput: (chunk) => {
+					output += new TextDecoder().decode(chunk);
+				},
+			});
+			try {
+				const deadline = Date.now() + 20000;
+				while (
+					Date.now() < deadline &&
+					!output.includes("NODEFS_NET_E2E_PASS") &&
+					!output.includes("::vm-test::") &&
+					!output.includes("exitcode=")
+				) {
+					await new Promise((r) => setTimeout(r, 50));
+				}
+				assert.match(output, /NODEFS_READ=real-host-disk-data/, `output=${output}`);
+				assert.match(output, /NODEFS_WRITE=ok/, `output=${output}`);
+				assert.match(output, /ETH0_IFINDEX=\d+/, `output=${output}`);
+				assert.match(output, /NODEFS_NET_E2E_PASS/, `output=${output}`);
+				const persisted = await fsp.readFile(path.join(hostDir, "guest-output.txt"), "utf8");
+				assert.equal(persisted, "persisted-to-host-dir\n");
+			} finally {
+				await vm.stop().catch(() => {});
+			}
+		} finally {
+			stack.close();
+			await fsp.rm(tmpDir, { recursive: true, force: true });
+		}
 	},
 );
