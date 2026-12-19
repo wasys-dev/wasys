@@ -842,6 +842,10 @@ export async function bootWithRuntime(
 		initcpio,
 	});
 
+	if (opts.restore?.memory && opts.restore.memory.byteLength > 0 && machine.memory.buffer.byteLength >= opts.restore.memory.byteLength) {
+		new Uint8Array(machine.memory.buffer).set(opts.restore.memory);
+	}
+
 	let closedByCaller = false;
 
 	// Drain bootConsole asynchronously into emitOutput

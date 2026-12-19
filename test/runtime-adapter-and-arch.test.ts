@@ -9,7 +9,7 @@ import { MemFs } from "../src/core/fs.ts";
 import { MountManager } from "../src/core/fs.ts";
 import { normalizeDistroArch } from "../src/core/binary.ts";
 import { adaptDiskToBlockDeviceStorage, adaptFsToKernelFS, adaptHostFsToVirtioFS, bootWithRuntime, type KernelRuntimeModule } from "../src/core/runtime-adapter.ts";
-import { fetchDistro, createCodeArenaBridge, createKernel, NetStack, parseImageReference } from "../src/node.ts";
+import { fetchDistro, createCodeArenaBridge, createKernel, decodeKernelSnapshot, encodeKernelSnapshot, NetStack, parseImageReference } from "../src/node.ts";
 import { fetchDistroFrom } from "../src/node/distro-fetch.ts";
 import { CLI_HELP, buildKernelOptionsFromCli, parseCliArgs } from "../src/cli.ts";
 
@@ -429,4 +429,35 @@ test("createKernel tracks block and net telemetry in vm.stats()", async () => {
 	assert.ok((st.net?.rxBytes ?? 0) >= 42);
 	await vm.stop();
 	stack.close();
+});
+
+test("KernelInstance.snapshot() captures memory and round-trips through createKernel({ restore })", async () => {
+	const mem1 = new WebAssembly.Memory({ initial: 1 });
+	new Uint8Array(mem1.buffer).set([0xde, 0xad, 0xbe, 0xef], 64);
+	const mem2 = new WebAssembly.Memory({ initial: 1 });
+	const makeRuntime = (memory: WebAssembly.Memory): KernelRuntimeModule => ({
+		async bootMachine() {
+			let resolveClosed!: () => void;
+			const closed = new Promise<void>((r) => {
+				resolveClosed = r;
+			});
+			return {
+				memory,
+				bootConsole: new ReadableStream({ start(c) { c.close(); } }),
+				closed,
+				close() {
+					resolveClosed();
+				},
+			};
+		},
+	});
+	const vm1 = await createKernel({ runtime: makeRuntime(mem1), cpus: 2, memory64: false });
+	const snap = await vm1.snapshot!();
+	assert.equal(snap.version, 1);
+	assert.equal(snap.cpus, 2);
+	const decoded = decodeKernelSnapshot(encodeKernelSnapshot(snap));
+	const vm2 = await createKernel({ runtime: makeRuntime(mem2), restore: decoded });
+	assert.deepEqual([...new Uint8Array(mem2.buffer, 64, 4)], [0xde, 0xad, 0xbe, 0xef]);
+	await vm1.stop();
+	await vm2.stop();
 });

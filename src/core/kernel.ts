@@ -1,4 +1,4 @@
-import { CommandTable, parseCommands, type HostCommand } from "@wasys-dev/unkernel/core/internals";
+import { CommandTable, parseCommands, type HostCommand, type KernelSnapshot } from "@wasys-dev/unkernel/core/internals";
 import { DisplayHost, GpuHost, InputHost, SoundHost, VkHost, createCodeArenaBridge, type CodeArenaBridge } from "./devices.ts";
 import { openHttpDisk } from "./disk.ts";
 import { MemFs, MountManager } from "./fs.ts";
@@ -262,6 +262,27 @@ export class KernelInstance implements KernelHandle {
 			return undefined;
 		}
 		return this.profiler.report();
+	}
+
+	async snapshot(): Promise<KernelSnapshot> {
+		const memBuf = this.runtimeHandle?.machine.memory.buffer;
+		const maxCopyBytes = 256 * 1024 * 1024;
+		const memory =
+			memBuf && memBuf.byteLength <= maxCopyBytes
+				? new Uint8Array(memBuf).slice()
+				: new Uint8Array(0);
+		return {
+			version: 1,
+			fingerprint: "wasys-v1",
+			cpus: this.opts.cpus ?? 1,
+			memory64: this.memory64,
+			memory,
+			monotonicMs: Math.max(0, Math.round(performance.now() - this.startTime)),
+			consoleSize: 0,
+			input: new Uint8Array(0),
+			disks: [],
+			devices: {},
+		};
 	}
 
 	async attach(session: string | TtySessionSnapshot, opts?: AttachOptions): Promise<TtyPty> {

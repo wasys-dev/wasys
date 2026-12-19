@@ -444,6 +444,7 @@ export interface KernelHandle {
 	addCommand(name: string, fn: HostCommand): Promise<void>;
 	removeCommand(name: string): Promise<void>;
 	profile?(opts?: ProfileOptions): Promise<ProfileReport | undefined>;
+	snapshot?(opts?: unknown): Promise<KernelSnapshot>;
 	attach?(session: string | TtySessionSnapshot, opts?: AttachOptions): Promise<TtyPty>;
 	stop(res?: { code?: number; reason?: string }): Promise<ExitResult>;
 	stats(): InstanceStats;
