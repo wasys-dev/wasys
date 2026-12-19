@@ -306,17 +306,30 @@ test(
 			}),
 		);
 		const x64ManifestDigest = `sha256:${createHash("sha256").update(x64Manifest).digest("hex")}`;
+		const armLayer = buildSingleFileTarGz("etc/cli-oci-ok", "cli-arm64\n");
+		const armLayerDigest = `sha256:${createHash("sha256").update(armLayer).digest("hex")}`;
+		const armCfg = new TextEncoder().encode(JSON.stringify({ architecture: "arm64", config: { Entrypoint: ["/bin/sh"] } }));
+		const armCfgDigest = `sha256:${createHash("sha256").update(armCfg).digest("hex")}`;
+		const armManifest = new TextEncoder().encode(
+			JSON.stringify({
+				schemaVersion: 2,
+				config: { digest: armCfgDigest, size: armCfg.byteLength },
+				layers: [{ digest: armLayerDigest, size: armLayer.byteLength }],
+			}),
+		);
+		const armManifestDigest = `sha256:${createHash("sha256").update(armManifest).digest("hex")}`;
 		const indexBytes = new TextEncoder().encode(
 			JSON.stringify({
 				schemaVersion: 2,
 				manifests: [
-					{ digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000", size: 1, platform: { architecture: "arm64", os: "linux" } },
+					{ digest: armManifestDigest, size: armManifest.byteLength, platform: { architecture: "arm64", os: "linux" } },
 					{ digest: x64ManifestDigest, size: x64Manifest.byteLength, platform: { architecture: "amd64", os: "linux" } },
 				],
 			}),
 		);
 
 		let requestedX64 = false;
+		let requestedArm64 = false;
 		const server = http.createServer((req, res) => {
 			const u = req.url ?? "";
 			if (u.endsWith("/manifests/latest")) {
@@ -326,12 +339,22 @@ test(
 				requestedX64 = true;
 				res.writeHead(200, { "content-type": "application/vnd.oci.image.manifest.v1+json" });
 				res.end(x64Manifest);
+			} else if (u.endsWith(`/manifests/${armManifestDigest}`)) {
+				requestedArm64 = true;
+				res.writeHead(200, { "content-type": "application/vnd.oci.image.manifest.v1+json" });
+				res.end(armManifest);
 			} else if (u.endsWith(`/blobs/${x64CfgDigest}`)) {
 				res.writeHead(200);
 				res.end(x64Cfg);
 			} else if (u.endsWith(`/blobs/${x64LayerDigest}`)) {
 				res.writeHead(200);
 				res.end(x64Layer);
+			} else if (u.endsWith(`/blobs/${armCfgDigest}`)) {
+				res.writeHead(200);
+				res.end(armCfg);
+			} else if (u.endsWith(`/blobs/${armLayerDigest}`)) {
+				res.writeHead(200);
+				res.end(armLayer);
 			} else {
 				res.writeHead(404);
 				res.end("not found");
@@ -342,38 +365,45 @@ test(
 		const port = typeof addr === "object" && addr ? addr.port : 0;
 		try {
 			const cliPath = new URL("../dist/cli.js", import.meta.url).pathname;
-			const result = await new Promise((resolve, reject) => {
-				const child = spawn(
-					process.execPath,
-					[
-						cliPath,
-						"--oci",
-						`127.0.0.1:${port}/wasys/demo:latest`,
-						"--initrd",
-						ABI_INITCPIO,
-						"--cmdline",
-						"console=hvc0",
-						"--runtime",
-						RUNTIME_PATH,
-						"--timeout",
-						"3",
-					],
-					{ stdio: ["ignore", "pipe", "pipe"] },
-				);
-				let stdout = "";
-				let stderr = "";
-				child.stdout.on("data", (d) => {
-					stdout += d.toString("utf8");
+			const runOciCli = (extraArgs) =>
+				new Promise((resolve, reject) => {
+					const child = spawn(
+						process.execPath,
+						[
+							cliPath,
+							"--oci",
+							`127.0.0.1:${port}/wasys/demo:latest`,
+							"--initrd",
+							ABI_INITCPIO,
+							"--cmdline",
+							"console=hvc0",
+							"--runtime",
+							RUNTIME_PATH,
+							"--timeout",
+							"3",
+							...extraArgs,
+						],
+						{ stdio: ["ignore", "pipe", "pipe"] },
+					);
+					let stdout = "";
+					let stderr = "";
+					child.stdout.on("data", (d) => {
+						stdout += d.toString("utf8");
+					});
+					child.stderr.on("data", (d) => {
+						stderr += d.toString("utf8");
+					});
+					child.on("error", reject);
+					child.on("close", (code) => resolve({ code, stdout, stderr }));
 				});
-				child.stderr.on("data", (d) => {
-					stderr += d.toString("utf8");
-				});
-				child.on("error", reject);
-				child.on("close", (code) => resolve({ code, stdout, stderr }));
-			});
+			const result = await runOciCli([]);
 			assert.equal(requestedX64, true, "CLI --oci should default to x86_64 (amd64) manifest");
 			assert.match(result.stdout, /virtiofs virtio\d+: discovered new tag: root/, `stderr=${result.stderr}`);
 			assert.match(result.stdout, /NEW_KERNEL_ABI_PASS/);
+			const armResult = await runOciCli(["--arch", "arm64"]);
+			assert.equal(requestedArm64, true, "CLI --oci --arch arm64 should select arm64 manifest");
+			assert.match(armResult.stdout, /virtiofs virtio\d+: discovered new tag: root/, `stderr=${armResult.stderr}`);
+			assert.match(armResult.stdout, /NEW_KERNEL_ABI_PASS/);
 		} finally {
 			server.close();
 		}
@@ -630,6 +660,28 @@ test(
 			const st = vm.stats();
 			assert.ok(st.block.reads >= 0);
 			assert.ok(st.net.txPackets >= 0);
+			await vm.stop().catch(() => {});
+
+			let restoredOutput = "";
+			const vm2 = await createKernel({
+				runtime,
+				cpus: 1,
+				initcpio,
+				cmdline: "console=hvc0",
+				restore: roundTripped,
+				onOutput: (chunk) => {
+					restoredOutput += new TextDecoder().decode(chunk);
+				},
+			});
+			try {
+				const d2 = Date.now() + 15000;
+				while (Date.now() < d2 && !restoredOutput.includes("NEW_KERNEL_ABI_PASS")) {
+					await new Promise((r) => setTimeout(r, 50));
+				}
+				assert.match(restoredOutput, /NEW_KERNEL_ABI_PASS/);
+			} finally {
+				await vm2.stop().catch(() => {});
+			}
 		} finally {
 			await vm.stop().catch(() => {});
 			stack.close();
