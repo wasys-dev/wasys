@@ -653,17 +653,17 @@ test(
 			},
 		});
 		try {
-			const deadline = Date.now() + 15000;
-			while (Date.now() < deadline && !output.includes("NEW_KERNEL_ABI_PASS")) {
-				await new Promise((r) => setTimeout(r, 50));
-			}
-			assert.match(output, /NEW_KERNEL_ABI_PASS/);
 			const snap = await vm.snapshot();
 			assert.equal(snap.version, 1);
 			assert.ok(snap.memory.byteLength > 0);
 			const roundTripped = decodeKernelSnapshot(encodeKernelSnapshot(snap));
 			assert.equal(roundTripped.version, 1);
 			assert.equal(roundTripped.memory.byteLength, snap.memory.byteLength);
+			const deadline = Date.now() + 15000;
+			while (Date.now() < deadline && !output.includes("NEW_KERNEL_ABI_PASS")) {
+				await new Promise((r) => setTimeout(r, 50));
+			}
+			assert.match(output, /NEW_KERNEL_ABI_PASS/);
 			const st = vm.stats();
 			assert.ok(st.block.reads >= 0);
 			assert.ok(st.net.txPackets >= 0);
@@ -675,6 +675,8 @@ test(
 				cpus: 1,
 				initcpio,
 				cmdline: "console=hvc0",
+				disks: [blk],
+				net: stack,
 				restore: roundTripped,
 				onOutput: (chunk) => {
 					restoredOutput += new TextDecoder().decode(chunk);
@@ -728,6 +730,9 @@ test(
 		});
 		try {
 			await worker.boot({ cpus: 1, cmdline: "console=hvc0" });
+			const snap = await worker.snapshot();
+			assert.equal(snap.version, 1);
+			assert.ok(snap.memory.byteLength > 0);
 			const deadline = Date.now() + 15000;
 			while (Date.now() < deadline && !output.includes("NEW_KERNEL_ABI_PASS")) {
 				await new Promise((r) => setTimeout(r, 50));
@@ -736,9 +741,6 @@ test(
 			assert.match(output, /NEW_KERNEL_ABI_PASS/);
 			const st = await worker.refreshStats();
 			assert.ok(st.block.reads >= 0);
-			const snap = await worker.snapshot();
-			assert.equal(snap.version, 1);
-			assert.ok(snap.memory.byteLength > 0);
 		} finally {
 			unsub();
 			await worker.stop().catch(() => {});
@@ -785,12 +787,14 @@ test(
 		});
 		const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "wasys-cli-restore-"));
 		try {
+			const snap = await vm.snapshot();
+			assert.ok(snap.memory.byteLength > 0);
+			const snapBytes = encodeKernelSnapshot(snap);
 			const deadline = Date.now() + 15000;
 			while (Date.now() < deadline && !out1.includes("NEW_KERNEL_ABI_PASS")) {
 				await new Promise((r) => setTimeout(r, 50));
 			}
 			assert.match(out1, /NEW_KERNEL_ABI_PASS/);
-			const snapBytes = encodeKernelSnapshot(await vm.snapshot());
 			await vm.stop().catch(() => {});
 
 			const snapPath = path.join(tmpDir, "vm.snap");
