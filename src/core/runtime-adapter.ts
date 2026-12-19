@@ -1,10 +1,11 @@
 import { policyBackend, startTailscale, type NetPolicy, type NetTunnel } from "@wasys-dev/unkernel/core/internals";
 import type { TailscaleClient, TailscaleSpec, tailscaleFromSpec } from "@wasys-dev/unkernel/tailscale";
 import type { CodeArenaBridge, DisplayHost, GpuHost, InputHost, SoundHost } from "./devices.ts";
-import type { MountManager } from "./fs.ts";
+import { adaptPosixFsToHostFs, type MountManager } from "./fs.ts";
 import { NetStack, type NetBackend } from "./net.ts";
 import { wispBackend } from "./net-wisp.ts";
-import type { BlockDevice, CreateKernelOptions, ExitResult, HostFs } from "./types.ts";
+import type { Fs as PosixFs } from "./posix-fs.ts";
+import type { BlockDevice, CreateKernelOptions, ExitResult, FileStat, HostFs } from "./types.ts";
 import type { RuntimeVsockDevice, VsockHost } from "./vsock.ts";
 
 export interface KernelFSAdapterHandle {
@@ -579,7 +580,7 @@ export interface KernelRuntimeModule {
 		input: ReadableStream<Uint8Array> | null,
 		output: WritableStream<Uint8Array> | null,
 	): RuntimeConsoleDevice;
-	fileSystemDevice?(fs: HostFs, opts?: { mountPath?: string; readOnly?: boolean }): unknown;
+	fileSystemDevice?(fs: HostFs, opts?: { tag?: string; mountPath?: string; readOnly?: boolean; cache?: boolean }): unknown;
 	FSError?: new (code: string, message?: string) => Error & { errno: number };
 	blockDevice?(storage: unknown): unknown;
 	entropyDevice?(): unknown;
@@ -597,7 +598,101 @@ export interface AttachedRuntimeHandle {
 	readonly tailscale?: TailscaleClient;
 	write(bytes: Uint8Array): void;
 	resize(cols: number, rows: number): void;
+	registerDynamicMount?(slot: string, fs: HostFs | PosixFs, readOnly: boolean): void;
+	unregisterDynamicMount?(slot: string): void;
 	close(): void;
+}
+
+class DynamicMountRouterFs implements HostFs {
+	private readonly slots = new Map<string, { fs: HostFs; readOnly: boolean }>();
+
+	register(slot: string, fs: HostFs | PosixFs, readOnly: boolean): void {
+		const isPosix =
+			typeof (fs as unknown as { getattr?: unknown; open?: unknown }).getattr === "function" &&
+			typeof (fs as unknown as { open?: unknown }).open === "function";
+		const hostFs: HostFs = isPosix ? adaptPosixFsToHostFs(fs as PosixFs) : (fs as HostFs);
+		this.slots.set(slot, { fs: hostFs, readOnly });
+	}
+
+	unregister(slot: string): void {
+		this.slots.delete(slot);
+	}
+
+	private resolveSlot(p: string): { entry?: { fs: HostFs; readOnly: boolean }; rel: string; isRoot: boolean } {
+		const clean = p.replace(/^\/+|\/+$/g, "");
+		if (!clean) return { rel: "/", isRoot: true };
+		const idx = clean.indexOf("/");
+		const slot = idx === -1 ? clean : clean.slice(0, idx);
+		const rel = idx === -1 ? "/" : `/${clean.slice(idx + 1)}`;
+		return { entry: this.slots.get(slot), rel, isRoot: false };
+	}
+
+	private requireSlot(p: string): { fs: HostFs; readOnly: boolean; rel: string } {
+		const { entry, rel } = this.resolveSlot(p);
+		if (!entry) throw makeFsError("ENOENT", `No such dynamic mount: ${p}`);
+		return { fs: entry.fs, readOnly: entry.readOnly, rel };
+	}
+
+	async stat(p: string): Promise<FileStat> {
+		const { entry, rel, isRoot } = this.resolveSlot(p);
+		if (isRoot) return { type: "dir", size: 0, mode: 0o40755, mtimeMs: 0 };
+		if (!entry) throw makeFsError("ENOENT", `No such file or directory: ${p}`);
+		return entry.fs.stat(rel);
+	}
+
+	async readdir(p: string): Promise<string[]> {
+		const { entry, rel, isRoot } = this.resolveSlot(p);
+		if (isRoot) return [...this.slots.keys()];
+		if (!entry) throw makeFsError("ENOENT", `No such directory: ${p}`);
+		return entry.fs.readdir(rel);
+	}
+
+	async readFile(p: string): Promise<Uint8Array> {
+		const { fs, rel } = this.requireSlot(p);
+		return fs.readFile(rel);
+	}
+
+	async writeFile(p: string, data: Uint8Array): Promise<void> {
+		const { fs, readOnly, rel } = this.requireSlot(p);
+		if (readOnly) throw makeReadOnlyFsError();
+		return fs.writeFile(rel, data);
+	}
+
+	async mkdir(p: string, opts?: { recursive?: boolean }): Promise<void> {
+		const { fs, readOnly, rel } = this.requireSlot(p);
+		if (readOnly) throw makeReadOnlyFsError();
+		return fs.mkdir(rel, opts);
+	}
+
+	async unlink(p: string): Promise<void> {
+		const { fs, readOnly, rel } = this.requireSlot(p);
+		if (readOnly) throw makeReadOnlyFsError();
+		return fs.unlink(rel);
+	}
+
+	async rename(oldPath: string, newPath: string): Promise<void> {
+		const s1 = this.resolveSlot(oldPath);
+		const s2 = this.resolveSlot(newPath);
+		if (!s1.entry || !s2.entry || s1.entry !== s2.entry) {
+			throw makeFsError("EINVAL", "Cross-device rename not supported");
+		}
+		if (s1.entry.readOnly) throw makeReadOnlyFsError();
+		if (!s1.entry.fs.rename) throw makeFsError("ENOSYS", "rename not supported");
+		return s1.entry.fs.rename(s1.rel, s2.rel);
+	}
+
+	async symlink(target: string, linkPath: string): Promise<void> {
+		const { fs, readOnly, rel } = this.requireSlot(linkPath);
+		if (readOnly) throw makeReadOnlyFsError();
+		if (!fs.symlink) throw makeFsError("ENOSYS", "symlink not supported");
+		return fs.symlink(target, rel);
+	}
+
+	async readlink(p: string): Promise<string> {
+		const { fs, rel } = this.requireSlot(p);
+		if (!fs.readlink) throw makeFsError("EINVAL", "not a symlink");
+		return fs.readlink(rel);
+	}
 }
 
 async function resolveInitcpio(
@@ -687,14 +782,19 @@ export async function bootWithRuntime(
 		plugins.push(runtime.entropyDevice());
 	}
 	const wasysMounts: string[] = [];
+	const dynRouter = new DynamicMountRouterFs();
 	if (runtime.fileSystemDevice) {
 		for (const [mountPath, entry] of mountMgr.mounts) {
 			const tag = mountPath === "/" ? "root" : mountPath.replace(/^\/+|\/+$/g, "").replace(/[^a-zA-Z0-9._-]+/g, "_") || "fs";
 			const adapted = adaptHostFsToVirtioFS(entry.fs, entry.readOnly, runtime.FSError);
-			plugins.push(runtime.fileSystemDevice(adapted as unknown as HostFs, { tag, mountPath, readOnly: entry.readOnly } as { mountPath?: string; readOnly?: boolean }));
+			plugins.push(runtime.fileSystemDevice(adapted as unknown as HostFs, { tag, mountPath, readOnly: entry.readOnly }));
 			if (mountPath !== "/") {
 				wasysMounts.push(`${tag}:${mountPath}:${entry.readOnly ? "ro" : "rw"}`);
 			}
+		}
+		if (opts.vsock !== false && runtime.vsockDevice) {
+			const dynAdapted = adaptHostFsToVirtioFS(dynRouter, false, runtime.FSError);
+			plugins.push(runtime.fileSystemDevice(dynAdapted as unknown as HostFs, { tag: "wasys_dyn", cache: false }));
 		}
 	}
 	const diskEntries: unknown[] = [...(opts.disks ?? [])];
@@ -1011,6 +1111,12 @@ export async function bootWithRuntime(
 		},
 		resize(cols: number, rows: number): void {
 			consoleDev?.resize?.(cols, rows);
+		},
+		registerDynamicMount(slot: string, fs: HostFs | PosixFs, readOnly: boolean): void {
+			dynRouter.register(slot, fs, readOnly);
+		},
+		unregisterDynamicMount(slot: string): void {
+			dynRouter.unregister(slot);
 		},
 		close(): void {
 			closedByCaller = true;

@@ -23,6 +23,7 @@ import type {
 	HostFs,
 	InstanceStats,
 	KernelHandle,
+	MountHandle,
 	MountOptions,
 	Pty,
 	SoundState,
@@ -105,6 +106,8 @@ export interface WorkerKernelTransport {
 	addCommand?(name: string, fn: HostCommand, opts?: { timeout?: number }): Promise<void>;
 	removeCommand?(name: string, opts?: { timeout?: number }): Promise<void>;
 	attach?(session: string | TtySessionSnapshot, opts?: AttachOptions): Promise<TtyPty>;
+	mount?(path: string, fs: HostFs | PosixFs | FsTree, opts?: MountOptions): Promise<MountHandle>;
+	umount?(path: string): Promise<void>;
 	getVsock?(): VsockHost | undefined;
 	terminate(): Promise<void> | void;
 }
@@ -338,6 +341,33 @@ export function createInProcessWorkerTransport(
 				throw new BootError("boot", "Worker kernel does not support attach()");
 			}
 			return kernel.attach(session, opts);
+		},
+		async mount(path: string, fs: HostFs | PosixFs | FsTree, opts?: MountOptions): Promise<MountHandle> {
+			if (!kernel) throw new BootError("boot", "Worker kernel not booted");
+			const handle = await kernel.mount(path, fs, opts);
+			const rawFs = isPosixFs(fs as HostFs | PosixFs)
+				? (fs as PosixFs)
+				: typeof (fs as HostFs).readFile === "function" && typeof (fs as HostFs).stat === "function"
+					? (fs as HostFs)
+					: (new MemoryFs(fs as FsTree) as unknown as PosixFs);
+			const hfs = isPosixFs(rawFs) ? adaptPosixFsToHostFs(rawFs) : rawFs;
+			hostFs.mount(path, hfs, { readOnly: opts?.readOnly });
+			return {
+				path: handle.path,
+				readonly: handle.readonly,
+				get mounted() {
+					return handle.mounted;
+				},
+				unmount: async () => {
+					await handle.unmount();
+					hostFs.umount(path);
+				},
+			};
+		},
+		async umount(path: string): Promise<void> {
+			if (!kernel) throw new BootError("boot", "Worker kernel not booted");
+			await kernel.umount(path);
+			hostFs.umount(path);
 		},
 		getVsock(): VsockHost | undefined {
 			return (kernel as { vsock?: VsockHost } | undefined)?.vsock;
@@ -785,7 +815,10 @@ export class WorkerKernel implements KernelHandle {
 		};
 	}
 
-	async mount(path: string, fs: HostFs | PosixFs | FsTree = new MemFs(), opts: MountOptions = {}): Promise<void> {
+	async mount(path: string, fs: HostFs | PosixFs | FsTree = new MemFs(), opts: MountOptions = {}): Promise<MountHandle> {
+		if (this.rpcTransport.mount) {
+			return this.rpcTransport.mount(path, fs, opts);
+		}
 		const rawFs: HostFs | PosixFs = isPosixFs(fs as HostFs | PosixFs)
 			? (fs as PosixFs)
 			: typeof (fs as HostFs).readFile === "function" && typeof (fs as HostFs).stat === "function"
@@ -814,9 +847,21 @@ export class WorkerKernel implements KernelHandle {
 			readOnly: opts.readOnly,
 			initialFiles,
 		} as Omit<WorkerRpcRequest, "id">);
+		const self = this;
+		return {
+			path,
+			readonly: opts.readOnly ?? false,
+			get mounted() {
+				return self.mountsMap.has(path);
+			},
+			unmount: () => self.umount(path),
+		};
 	}
 
 	async umount(path: string): Promise<void> {
+		if (this.rpcTransport.umount) {
+			return this.rpcTransport.umount(path);
+		}
 		this.mountsMap.delete(path);
 		await this.call<void>({ op: "umount", path } as Omit<WorkerRpcRequest, "id">);
 	}

@@ -3693,13 +3693,15 @@ int main(void) {
 
 			const mem = new MemFs({ "/worker.txt": new TextEncoder().encode("WORKER_VFS_OK") });
 			const worker = new WorkerKernel(
-				createInProcessWorkerTransport((bootSpec) =>
-					createKernel({
-						...bootSpec,
-						runtime,
-						mounts: { "/mnt/host": mem },
-						net: { kind: "net", backend: { kind: "direct" } },
-					}),
+				createInProcessWorkerTransport(
+					(bootSpec) =>
+						createKernel({
+							...bootSpec,
+							runtime,
+							mounts: { "/mnt/host": mem },
+							net: { kind: "net", backend: { kind: "direct" } },
+						}),
+					{ mountsHandledAtBoot: true },
 				),
 				{
 					initcpio,
@@ -3711,8 +3713,8 @@ int main(void) {
 			const unsub = worker.onOutput((chunk) => {
 				output += new TextDecoder().decode(chunk);
 			});
-			await worker.boot();
 			try {
+				await worker.boot();
 				const deadline = Date.now() + 20000;
 				while (
 					Date.now() < deadline &&

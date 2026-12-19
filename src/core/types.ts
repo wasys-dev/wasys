@@ -258,6 +258,13 @@ export interface MountOptions {
 	readOnly?: boolean;
 }
 
+export interface MountHandle {
+	readonly path: string;
+	readonly readonly: boolean;
+	readonly mounted: boolean;
+	unmount(): Promise<void>;
+}
+
 export interface MountSpec {
 	path: string;
 	fs: HostFs;
@@ -545,7 +552,7 @@ export interface KernelHandle {
 	spawn(file: string | undefined, args: readonly string[] | undefined, opts: SpawnOptions & { pty: false }): Promise<Subprocess>;
 	spawn(file?: string, args?: readonly string[], opts?: SpawnOptions): Promise<Pty>;
 
-	mount(path: string, fs: HostFs | PosixFs | FsTree, opts?: MountOptions): Promise<void>;
+	mount(path: string, fs: HostFs | PosixFs | FsTree, opts?: MountOptions): Promise<MountHandle>;
 	umount(path: string): Promise<void>;
 	connect?(port: number, opts?: { signal?: AbortSignal }): Promise<ByteDuplex>;
 	fetch?(input: string | URL | Request, init?: RequestInit): Promise<Response>;

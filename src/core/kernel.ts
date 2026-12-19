@@ -15,6 +15,7 @@ import {
 	BluetoothHost,
 	connectOn,
 	execOn,
+	MountError,
 	PtyError,
 	SerialHost,
 	serialPorts,
@@ -52,6 +53,7 @@ import type {
 	InstanceStats,
 	KernelConfig,
 	KernelHandle,
+	MountHandle,
 	MountOptions,
 	Platform,
 	Pty,
@@ -135,6 +137,8 @@ export class KernelInstance implements KernelHandle {
 	private readonly blockStats = { reads: 0, writes: 0, bytesRead: 0, bytesWritten: 0 };
 	private readonly netStats = { rxPackets: 0, txPackets: 0, rxBytes: 0, txBytes: 0 };
 	private readonly detachablePtys = new Set<TtySessionSnapshot>();
+	private nextDynMountId = 0;
+	private readonly dynamicMountSlots = new Map<string, string>();
 
 	get mounts() {
 		return this.mountMgr.mounts;
@@ -674,18 +678,57 @@ export class KernelInstance implements KernelHandle {
 		return pty;
 	}
 
-	async mount(path: string, fs: HostFs | PosixFs | FsTree, opts?: MountOptions): Promise<void> {
+	async mount(path: string, fs: HostFs | PosixFs | FsTree, opts?: MountOptions): Promise<MountHandle> {
 		if (this.stopped) {
-			throw new PtyError("ECONNABORTED", "mount() on a stopped kernel");
+			throw new MountError("ECONNABORTED", "mount() on a stopped kernel");
 		}
-		this.mountMgr.mount(path, normalizeMountFs(fs), opts);
+		const normPath = path === "/" ? "/" : `/${path.replace(/^\/+|\/+$/g, "")}`;
+		if (this.mountMgr.mounts.has(normPath)) {
+			throw new MountError("EBUSY", `${normPath} is already mounted`);
+		}
+		const normFs = normalizeMountFs(fs);
+		const readOnly = Boolean(opts?.readOnly);
+		if (this.runtimeHandle?.registerDynamicMount && this.vsock) {
+			const slot = `m${this.nextDynMountId++}`;
+			this.runtimeHandle.registerDynamicMount(slot, normFs, readOnly);
+			const res = await this.exec("kwbox", ["mount", slot, normPath, readOnly ? "ro" : "rw"]);
+			if (res.code !== 0) {
+				this.runtimeHandle.unregisterDynamicMount?.(slot);
+				const msg = (res.stderr || `mount ${normPath} failed`).trim();
+				const codeMatch = msg.match(/^(EBUSY|ENOTDIR|ENOENT|EACCES|EINVAL|EIO)\b/);
+				throw new MountError((codeMatch?.[1] ?? "EIO") as never, msg);
+			}
+			this.dynamicMountSlots.set(normPath, slot);
+		}
+		this.mountMgr.mount(normPath, normFs, opts);
+		const self = this;
+		return {
+			path: normPath,
+			readonly: readOnly,
+			get mounted() {
+				return self.mountMgr.mounts.has(normPath);
+			},
+			unmount: () => self.umount(normPath),
+		};
 	}
 
 	async umount(path: string): Promise<void> {
 		if (this.stopped) {
-			throw new PtyError("ECONNABORTED", "umount() on a stopped kernel");
+			throw new MountError("ECONNABORTED", "umount() on a stopped kernel");
 		}
-		this.mountMgr.umount(path);
+		const normPath = path === "/" ? "/" : `/${path.replace(/^\/+|\/+$/g, "")}`;
+		const slot = this.dynamicMountSlots.get(normPath);
+		if (slot && this.vsock) {
+			const res = await this.exec("kwbox", ["umount", normPath]);
+			if (res.code !== 0) {
+				const msg = (res.stderr || `umount ${normPath} failed`).trim();
+				const codeMatch = msg.match(/^(EBUSY|ENOTDIR|ENOENT|EACCES|EINVAL|EIO)\b/);
+				throw new MountError((codeMatch?.[1] ?? "EIO") as never, msg);
+			}
+			this.dynamicMountSlots.delete(normPath);
+			this.runtimeHandle?.unregisterDynamicMount?.(slot);
+		}
+		this.mountMgr.umount(normPath);
 	}
 
 	async connect(port: number, opts: { signal?: AbortSignal } = {}): Promise<ByteDuplex> {

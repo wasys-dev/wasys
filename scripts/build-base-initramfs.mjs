@@ -498,6 +498,40 @@ static void handle_inproc_kwcmd(int cfd, const char *prog, int argc, char **argv
                                 int envc, char **env_buf, const char *cwd,
                                 const char *term, uint16_t rows, uint16_t cols, int use_pipes);
 
+static void mkdir_p(const char *dir);
+
+static int is_proc_mountpoint(const char *dst) {
+	FILE *f = fopen("/proc/mounts", "r");
+	if (!f) return 0;
+	char line[2048];
+	int found = 0;
+	while (fgets(line, sizeof(line), f)) {
+		char *sp1 = strchr(line, ' ');
+		if (!sp1) continue;
+		char *mp = sp1 + 1;
+		char *sp2 = strchr(mp, ' ');
+		if (!sp2) continue;
+		*sp2 = '\0';
+		if (strcmp(mp, dst) == 0) {
+			found = 1;
+			break;
+		}
+	}
+	fclose(f);
+	return found;
+}
+
+static const char *mount_err_name(int e) {
+	switch (e) {
+		case EBUSY: return "EBUSY";
+		case ENOTDIR: return "ENOTDIR";
+		case ENOENT: return "ENOENT";
+		case EACCES: return "EACCES";
+		case EINVAL: return "EINVAL";
+		default: return "EIO";
+	}
+}
+
 static void handle_inproc_kwbox(int cfd, int argc, char **argv, int envc, char **env_buf,
                                 const char *cwd, const char *term, uint16_t rows, uint16_t cols,
                                 int use_pipes) {
@@ -516,6 +550,45 @@ static void handle_inproc_kwbox(int cfd, int argc, char **argv, int envc, char *
 		sync();
 		reboot(RB_POWER_OFF);
 		ec = 0;
+	} else if (argc >= 5 && strcmp(argv[1], "mount") == 0) {
+		const char *slot = argv[2];
+		const char *dst = argv[3];
+		const char *mode = argv[4];
+		char errmsg[512] = "";
+		if (is_proc_mountpoint(dst)) {
+			snprintf(errmsg, sizeof(errmsg), "EBUSY: %s is already a mount point\n", dst);
+		} else {
+			struct stat st;
+			if (lstat(dst, &st) == 0 && !S_ISDIR(st.st_mode)) {
+				snprintf(errmsg, sizeof(errmsg), "ENOTDIR: %s is not a directory\n", dst);
+			} else {
+				mkdir_p(dst);
+				char src[512];
+				snprintf(src, sizeof(src), "/run/wasys/mounts/%s", slot);
+				if (mount(src, dst, NULL, MS_BIND, NULL) != 0) {
+					int e = errno;
+					snprintf(errmsg, sizeof(errmsg), "%s: mount %s: %s\n", mount_err_name(e), dst, strerror(e));
+				} else {
+					if (strcmp(mode, "ro") == 0) {
+						mount(NULL, dst, NULL, MS_BIND | MS_REMOUNT | MS_RDONLY, NULL);
+					}
+					ec = 0;
+				}
+			}
+		}
+		if (ec != 0 && errmsg[0]) {
+			send_frame(cfd, use_pipes ? TTY_STDERR : TTY_DATA, errmsg, (uint16_t)strlen(errmsg));
+		}
+	} else if (argc >= 3 && strcmp(argv[1], "umount") == 0) {
+		const char *dst = argv[2];
+		if (umount2(dst, 0) == 0) {
+			ec = 0;
+		} else {
+			int e = errno;
+			char errmsg[512];
+			snprintf(errmsg, sizeof(errmsg), "%s: umount %s: %s\n", mount_err_name(e), dst, strerror(e));
+			send_frame(cfd, use_pipes ? TTY_STDERR : TTY_DATA, errmsg, (uint16_t)strlen(errmsg));
+		}
 	}
 	send_tty_exit(cfd, 0, (uint8_t)ec);
 	shutdown(cfd, SHUT_WR);
@@ -1440,6 +1513,8 @@ static int run_init(void) {
 	mount("proc", "/proc", "proc", 0, NULL);
 	mount("sysfs", "/sys", "sysfs", 0, NULL);
 	mount_wasys_virtiofs();
+	mkdir_p("/run/wasys/mounts");
+	mount("wasys_dyn", "/run/wasys/mounts", "virtiofs", 0, NULL);
 	mount("binfmt_misc", "/proc/sys/fs/binfmt_misc", "binfmt_misc", 0, NULL);
 	register_binfmt_rule(":wafex-x86_64:M:0:\\x7fELF\\x02\\x01\\x01\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x02\\x00\\x3e\\x00:\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\x00\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xfe\\xff\\xff\\xff:/FEX:OPF");
 	register_binfmt_rule(":wafex-arm64:M:0:\\x7fELF\\x02\\x01\\x01\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x02\\x00\\xb7\\x00:\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\x00\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xfe\\xff\\xff\\xff:/FEX:OPF");

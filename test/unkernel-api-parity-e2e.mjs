@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { CommandError, createKernel, directBackend, FileDisk, MemoryFs, NetStack, PtyError, VsockError } from "../dist/node.js";
+import { CommandError, createKernel, directBackend, FileDisk, MemoryFs, MountError, NetStack, nodeFs, PtyError, VsockError } from "../dist/node.js";
 import { buildBaseInitramfs } from "../scripts/build-base-initramfs.mjs";
 
 const RUNTIME_PATH = process.env.WASYS_KERNEL_RUNTIME ?? "/tmp/wafex-arm64-new-kernel-pkg/dist/node-code-arena.js";
@@ -783,7 +783,7 @@ test(
 		// 4. Operations on stopped kernel reject with ECONNABORTED
 		await assert.rejects(
 			() => vm.mount("/x", { a: "b" }),
-			(e) => e instanceof PtyError && e.code === "ECONNABORTED",
+			(e) => (e instanceof MountError || e instanceof PtyError) && e.code === "ECONNABORTED",
 		);
 		await assert.rejects(
 			() => vm.exec("true"),
@@ -1052,6 +1052,128 @@ test(
 				assert.equal(res.stdout, "worker-vsock-ok\n");
 				assert.equal(await echoed, "closed");
 				l.close();
+			} finally {
+				await vm.stop().catch(() => {});
+			}
+		}
+	},
+);
+
+test(
+	"Unkernel api.test.ts parity: runtime vm.mount()/unmount() + MountError (EBUSY/ENOTDIR) + nodeFs + arm64 + worker + execModuleCache",
+	{ skip: !canRun },
+	async () => {
+		const runtime = await import(RUNTIME_PATH);
+
+		// 1. x86_64 runtime vm.mount / unmount / MountError / repeated /bin/echo latency
+		{
+			const cpioPath = await buildBaseInitramfs({ arch: "x86_64" });
+			const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
+			const scratch = await fsp.mkdtemp(path.join(os.tmpdir(), "wasys-dyn-mount-"));
+			await fsp.mkdir(path.join(scratch, "sub"), { recursive: true });
+			await fsp.writeFile(path.join(scratch, "sub", "h.txt"), "host file\n");
+
+			const vm = await createKernel({ runtime, cpus: 1, initcpio });
+			try {
+				await vm.exec("sh", ["-c", "mkdir -p /etc && echo root:x:0:0::/root:/bin/sh > /etc/passwd"]);
+				const m = await vm.mount("/work", nodeFs(scratch));
+				assert.equal(m.mounted, true);
+
+				await assert.rejects(
+					() => vm.mount("/work", { a: "b" }),
+					(e) => e instanceof MountError && e.code === "EBUSY",
+				);
+				await assert.rejects(
+					() => vm.mount("/proc", { a: "b" }),
+					(e) => e instanceof MountError && e.code === "EBUSY" && /already a mount point/.test(e.message),
+				);
+				await assert.rejects(
+					() => vm.mount("/etc/passwd", { a: "b" }),
+					(e) => e instanceof MountError && e.code === "ENOTDIR",
+				);
+
+				const r = await vm.exec("sh", [
+					"-c",
+					"cat /work/sub/h.txt; echo made > /work/sub/g.txt; mkdir /work/nd; ln -s sub/g.txt /work/gl; mv /work/sub/g.txt /work/nd/g.txt; ls /work",
+				]);
+				assert.equal(r.exitCode, 0, r.stderr);
+				assert.match(r.stdout, /host file\n/);
+				assert.equal(await fsp.readFile(path.join(scratch, "nd", "g.txt"), "utf8"), "made\n");
+				assert.ok((await fsp.lstat(path.join(scratch, "gl"))).isSymbolicLink());
+
+				// Busy mount cannot be unmounted while holder has cwd there
+				const holder = await vm.spawn("sh", ["-c", "cd /work && echo in && read _"], { pty: false });
+				const hr = holder.stdout.getReader();
+				let hOut = "";
+				while (!hOut.includes("in\n")) {
+					const { done, value } = await hr.read();
+					if (done) break;
+					hOut += new TextDecoder().decode(value);
+				}
+				void (async () => {
+					try {
+						while (!(await hr.read()).done) {}
+					} catch {}
+				})();
+				void new Response(holder.stderr).arrayBuffer().catch(() => {});
+				await assert.rejects(
+					() => m.unmount(),
+					(e) => e instanceof MountError && e.code === "EBUSY",
+				);
+				assert.equal(m.mounted, true);
+
+				const hw = holder.stdin.getWriter();
+				await hw.write("\n");
+				await hw.close();
+				assert.deepEqual(await holder.ended, { type: "exit", code: 0 });
+
+				await m.unmount();
+				assert.equal(m.mounted, false);
+				assert.equal(vm.mounts.has("/work"), false);
+				assert.equal((await vm.exec("sh", ["-c", "grep -c ' /work ' /proc/mounts || true"])).stdout.trim(), "0");
+
+				// Repeated /bin/echo execs hit execModuleCache cleanly
+				const t0 = performance.now();
+				for (let i = 0; i < 5; i++) {
+					const er = await vm.exec("/bin/echo", ["cached", String(i)]);
+					assert.equal(er.exitCode, 0);
+					assert.equal(er.stdout, `cached ${i}\n`);
+				}
+				const avgMs = (performance.now() - t0) / 5;
+				console.log(`wasys x86_64 cached /bin/echo avg: ${avgMs.toFixed(1)} ms`);
+			} finally {
+				await vm.stop().catch(() => {});
+				await fsp.rm(scratch, { recursive: true, force: true });
+			}
+		}
+
+		// 2. arm64 runtime vm.mount / unmount
+		{
+			const cpioPath = await buildBaseInitramfs({ arch: "arm64" });
+			const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
+			const vm = await createKernel({ runtime, cpus: 1, initcpio });
+			try {
+				const m = await vm.mount("/mnt/dyn", new MemoryFs({ "a.txt": "arm64-dyn\n" }));
+				assert.equal(m.mounted, true);
+				assert.equal((await vm.exec("/bin/cat", ["/mnt/dyn/a.txt"])).stdout, "arm64-dyn\n");
+				await m.unmount();
+				assert.equal(m.mounted, false);
+			} finally {
+				await vm.stop().catch(() => {});
+			}
+		}
+
+		// 3. worker: true runtime vm.mount / unmount
+		{
+			const cpioPath = await buildBaseInitramfs({ arch: "x86_64" });
+			const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
+			const vm = await createKernel({ worker: true, runtime, cpus: 1, initcpio });
+			try {
+				const m = await vm.mount("/mnt/wdyn", new MemoryFs({ "w.txt": "worker-dyn\n" }));
+				assert.equal(m.mounted, true);
+				assert.equal((await vm.exec("cat", ["/mnt/wdyn/w.txt"])).stdout, "worker-dyn\n");
+				await m.unmount();
+				assert.equal(m.mounted, false);
 			} finally {
 				await vm.stop().catch(() => {});
 			}
