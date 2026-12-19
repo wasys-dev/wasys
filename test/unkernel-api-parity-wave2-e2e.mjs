@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 
-import { ConsoleRouter, createKernel } from "../dist/node.js";
+import { ConsoleRouter, MemoryFs, createKernel, nodeFs } from "../dist/node.js";
 import { buildBaseInitramfs } from "../scripts/build-base-initramfs.mjs";
 
 const RUNTIME_PATH = process.env.WASYS_KERNEL_RUNTIME ?? "/tmp/wafex-arm64-new-kernel-pkg/dist/node-code-arena.js";
@@ -258,6 +261,86 @@ test(
 			assert.equal((await sh("echo alive-$((7*6))")).stdout, "alive-42\n");
 		} finally {
 			await vm.stop().catch(() => {});
+		}
+	},
+);
+
+test(
+	"Real-kernel E2E wave 2: exec-from-mount on vmlinux.wasm x86_64 — nodeFs 0o755, MemoryFs 0o755, readOnly preserves 0o555 exec and rejects writes",
+	{ skip: !canRun },
+	async () => {
+		const runtime = await import(RUNTIME_PATH);
+		const cpioPath = await buildBaseInitramfs({ arch: "x86_64" });
+		const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
+
+		// a tiny static x86_64 program: prints a marker, so exec means real ABI execution
+		const hostDir = await fsp.mkdtemp(path.join(os.tmpdir(), "wasys-exec-mount-"));
+		const src = path.join(hostDir, "hello.c");
+		const bin = path.join(hostDir, "hello-x86_64");
+		const roDir = path.join(hostDir, "ro");
+		await fsp.mkdir(roDir, { recursive: true });
+		const roBin = path.join(roDir, "hello-ro");
+		await fsp.writeFile(src, '#include <unistd.h>\nint main(void){write(1, "mounted-exec-ok\\n", 16);return 0;}\n');
+		execFileSync("gcc", ["-O2", "-static", src, "-o", bin], { stdio: "pipe" });
+		await fsp.copyFile(bin, roBin);
+		await fsp.chmod(bin, 0o755);
+		await fsp.chmod(roBin, 0o555);
+
+		const mfs = new MemoryFs();
+		await mfs.writeFile("/hello-mem", await fsp.readFile(bin));
+		await mfs.setattr("/hello-mem", { mode: 0o755, uid: 0, gid: 0 });
+
+		const roMfs = new MemoryFs();
+		await roMfs.writeFile("/hello-romem", await fsp.readFile(bin));
+		await roMfs.setattr("/hello-romem", { mode: 0o555, uid: 0, gid: 0 });
+
+		const vm = await createKernel({
+			runtime,
+			cpus: 1,
+			initcpio,
+			log: () => {},
+			mounts: {
+				"/mnt/host": { fs: nodeFs(hostDir), readOnly: false },
+				"/mnt/ro": { fs: nodeFs(roDir), readOnly: true },
+				"/mnt/mem": { fs: mfs, readOnly: false },
+				"/mnt/romem": { fs: roMfs, readOnly: true },
+			},
+		});
+		const sh = (script) => vm.exec("sh", ["-c", script]);
+		try {
+			// nodeFs 0o755: executed directly from the mount
+			const r = await vm.exec("/mnt/host/hello-x86_64", []);
+			assert.equal(r.exitCode, 0);
+			assert.equal(r.stdout, "mounted-exec-ok\n");
+
+			// MemoryFs 0o755: same, through the 9p/virtio-fs memory mount
+			const r2 = await vm.exec("/mnt/mem/hello-mem", []);
+			assert.equal(r2.exitCode, 0);
+			assert.equal(r2.stdout, "mounted-exec-ok\n");
+
+			// readOnly mount preserves the 0o555 exec bit but strips writes
+			const r3 = await vm.exec("/mnt/ro/hello-ro", []);
+			assert.equal(r3.exitCode, 0);
+			assert.equal(r3.stdout, "mounted-exec-ok\n");
+			// the shell reports the refused write via exit code and stderr
+			const rw = await sh("echo x > /mnt/ro/nope.txt; echo rc=$?");
+			assert.match(rw.stderr, /EROFS|EACCES|Read-only|Permission/i, "write to a readOnly mount is refused");
+			assert.match(rw.stdout, /rc=1\n$/);
+
+			// readOnly MemoryFs with 0o555: exec still works, write refused
+			const r4 = await vm.exec("/mnt/romem/hello-romem", []);
+			assert.equal(r4.exitCode, 0);
+			assert.equal(r4.stdout, "mounted-exec-ok\n");
+			const rw2 = await sh("echo x > /mnt/romem/nope.txt; echo rc=$?");
+			assert.match(rw2.stderr, /EROFS|EACCES|Read-only|Permission/i, "write to a readOnly MemoryFs mount is refused");
+			assert.match(rw2.stdout, /rc=1\n$/);
+
+			// the guest can still see and use the mode bits: stat agrees with the host
+			const st = await sh("ls -l /mnt/ro/hello-ro | cut -c1-10; stat -c %a /mnt/ro/hello-ro 2>/dev/null || true");
+			assert.match(st.stdout, /r-xr-xr-x/);
+		} finally {
+			await vm.stop().catch(() => {});
+			await fsp.rm(hostDir, { recursive: true, force: true }).catch(() => {});
 		}
 	},
 );
