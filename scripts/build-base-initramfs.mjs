@@ -252,6 +252,296 @@ static void relay_tcp_connect(int cfd, uint16_t port) {
 }
 
 static pthread_mutex_t spawn_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t cmd_sync_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static int cmd_sync(int argc, char **argv);
+
+static int detect_inproc_cmd(const char *cmd, char *prog_out, size_t prog_sz) {
+	if (!cmd || !cmd[0]) return 0;
+	if (strcmp(cmd, "kwbox") == 0 || strcmp(cmd, "/usr/bin/kwbox") == 0 ||
+	    strcmp(cmd, "/bin/kwbox") == 0 || strcmp(cmd, "/usr/bin/wasys-agent") == 0) {
+		snprintf(prog_out, prog_sz, "kwbox");
+		return 1;
+	}
+	if (strncmp(cmd, "/run/kw/bin/", 12) == 0 && cmd[12] != '\0' && strchr(cmd + 12, '/') == NULL) {
+		struct stat st;
+		pthread_mutex_lock(&cmd_sync_lock);
+		int ok = (lstat(cmd, &st) == 0);
+		pthread_mutex_unlock(&cmd_sync_lock);
+		if (ok) {
+			snprintf(prog_out, prog_sz, "%s", cmd + 12);
+			return 2;
+		}
+		return 0;
+	}
+	if (strchr(cmd, '/') == NULL) {
+		char p[512];
+		struct stat st;
+		snprintf(p, sizeof(p), "/run/kw/bin/%s", cmd);
+		pthread_mutex_lock(&cmd_sync_lock);
+		int ok = (lstat(p, &st) == 0);
+		pthread_mutex_unlock(&cmd_sync_lock);
+		if (ok) {
+			snprintf(prog_out, prog_sz, "%s", cmd);
+			return 2;
+		}
+	}
+	return 0;
+}
+
+static void send_tty_opened(int cfd, pid_t pid) {
+	uint8_t opened[14];
+	memset(opened, 0, sizeof(opened));
+	opened[0] = 1; // version = 1
+	opened[2] = 3; // features = TTY_FEATURE_PIPES (1) | TTY_FEATURE_CONNECT (2)
+	uint32_t upid = (uint32_t)pid;
+	opened[6] = (uint8_t)(upid & 0xff);
+	opened[7] = (uint8_t)((upid >> 8) & 0xff);
+	opened[8] = (uint8_t)((upid >> 16) & 0xff);
+	opened[9] = (uint8_t)((upid >> 24) & 0xff);
+	opened[10] = 0xff; opened[11] = 0xff; opened[12] = 0xff; opened[13] = 0xff;
+	send_frame(cfd, TTY_OPENED, opened, sizeof(opened));
+}
+
+static void send_tty_exit(int cfd, uint8_t kind, uint8_t code) {
+	uint8_t ex[3] = {kind, code, 0};
+	send_frame(cfd, TTY_EXIT, ex, 3);
+}
+
+static void handle_inproc_kwbox(int cfd, int argc, char **argv) {
+	send_tty_opened(cfd, getpid());
+	int ec = 1;
+	if (argc >= 3 && strcmp(argv[1], "cmd") == 0 && strcmp(argv[2], "sync") == 0) {
+		ec = cmd_sync(argc - 3, argv + 3);
+	} else if (argc >= 2 && strcmp(argv[1], "sync") == 0) {
+		sync();
+		ec = 0;
+	} else if (argc >= 2 && strcmp(argv[1], "poweroff") == 0) {
+		sync();
+		reboot(RB_POWER_OFF);
+		ec = 0;
+	}
+	send_tty_exit(cfd, 0, (uint8_t)ec);
+	shutdown(cfd, SHUT_WR);
+	close(cfd);
+}
+
+static void handle_inproc_kwcmd(int cfd, const char *prog, int argc, char **argv,
+                                int envc, char **env_buf, const char *cwd,
+                                const char *term, int use_pipes) {
+	send_tty_opened(cfd, getpid());
+
+	int cmd_fd = socket(AF_VSOCK_VAL, SOCK_STREAM, 0);
+	if (cmd_fd < 0) {
+		send_tty_exit(cfd, 0, 127);
+		close(cfd);
+		return;
+	}
+	struct sockaddr_vm_raw addr;
+	memset(&addr, 0, sizeof(addr));
+	addr.svm_family = AF_VSOCK_VAL;
+	addr.svm_port = CMD_PORT;
+	addr.svm_cid = VMADDR_CID_HOST_VAL;
+	if (connect(cmd_fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+		close(cmd_fd);
+		send_tty_exit(cfd, 0, 127);
+		close(cfd);
+		return;
+	}
+
+	send_frame(cmd_fd, CMD_ARG, prog, (uint16_t)strlen(prog));
+	for (int i = 1; i < argc; i++) {
+		size_t alen = strlen(argv[i]);
+		if (alen <= 65535) send_frame(cmd_fd, CMD_ARG, argv[i], (uint16_t)alen);
+	}
+	static const char *const base_env[] = {
+		"PATH=/run/kw/bin:/bin:/usr/bin:/sbin:/usr/sbin",
+		"HOME=/root",
+		"TMPDIR=/tmp",
+		"XDG_RUNTIME_DIR=/run",
+	};
+	for (size_t i = 0; i < sizeof(base_env) / sizeof(base_env[0]); i++) {
+		send_frame(cmd_fd, CMD_ENV, base_env[i], (uint16_t)strlen(base_env[i]));
+	}
+	if (!use_pipes && term && term[0]) {
+		char term_env[140];
+		snprintf(term_env, sizeof(term_env), "TERM=%s", term);
+		send_frame(cmd_fd, CMD_ENV, term_env, (uint16_t)strlen(term_env));
+	}
+	for (int i = 0; i < envc; i++) {
+		size_t elen = strlen(env_buf[i]);
+		if (elen <= 65535) send_frame(cmd_fd, CMD_ENV, env_buf[i], (uint16_t)elen);
+	}
+
+	const char *eff_cwd = (cwd && cwd[0]) ? cwd : "/";
+	size_t cwdlen = strlen(eff_cwd);
+	if (cwdlen > 511) cwdlen = 511;
+	uint8_t start[20 + 512];
+	memset(start, 0, 20);
+	start[0] = 1; // version = 1
+	uint32_t pid = (uint32_t)getpid();
+	uint32_t uid = (uint32_t)getuid();
+	uint32_t gid = (uint32_t)getgid();
+	memcpy(start + 8, &pid, 4);
+	memcpy(start + 12, &uid, 4);
+	memcpy(start + 16, &gid, 4);
+	memcpy(start + 20, eff_cwd, cwdlen);
+	send_frame(cmd_fd, CMD_START, start, (uint16_t)(20 + cwdlen));
+
+	uint8_t *tty_rx = (uint8_t *)malloc(70000);
+	uint8_t *cmd_rx = (uint8_t *)malloc(70000);
+	uint8_t *stdin_buf = NULL;
+	size_t tty_off = 0, cmd_off = 0;
+	size_t stdin_len = 0, stdin_cap = 0, stdin_off = 0;
+	int sock_eof = 0;
+	int stdin_eof = 0;
+	int cmd_stdin_requested = 0;
+	uint8_t exit_kind = 0, exit_code = 0;
+
+	if (!tty_rx || !cmd_rx) {
+		free(tty_rx);
+		free(cmd_rx);
+		close(cmd_fd);
+		send_tty_exit(cfd, 0, 127);
+		close(cfd);
+		return;
+	}
+
+	int done = 0;
+	while (!done) {
+		struct pollfd pfds[2];
+		int nfds = 0;
+		int idx_sock = -1, idx_cmd = -1;
+		if (!sock_eof) {
+			idx_sock = nfds;
+			pfds[nfds].fd = cfd;
+			pfds[nfds].events = POLLIN;
+			nfds++;
+		}
+		idx_cmd = nfds;
+		pfds[nfds].fd = cmd_fd;
+		pfds[nfds].events = POLLIN;
+		nfds++;
+
+		int pr = poll(pfds, nfds, 50);
+		if (pr < 0 && errno == EINTR) continue;
+
+		if (idx_sock >= 0 && (pfds[idx_sock].revents & (POLLIN | POLLHUP | POLLERR))) {
+			ssize_t n = read(cfd, tty_rx + tty_off, 70000 - tty_off);
+			if (n <= 0) {
+				sock_eof = 1;
+				stdin_eof = 1;
+			} else {
+				tty_off += (size_t)n;
+				size_t p = 0;
+				while (p + 4 <= tty_off) {
+					uint8_t t = tty_rx[p];
+					uint16_t l = (uint16_t)(tty_rx[p + 2] | (tty_rx[p + 3] << 8));
+					if (p + 4 + l > tty_off) break;
+					const uint8_t *pl = tty_rx + p + 4;
+					if (t == TTY_DATA && l > 0) {
+						size_t avail = stdin_len - stdin_off;
+						if (stdin_off > 0 && avail > 0) {
+							memmove(stdin_buf, stdin_buf + stdin_off, avail);
+						}
+						stdin_off = 0;
+						stdin_len = avail;
+						if (stdin_len + l > stdin_cap) {
+							size_t ncap = stdin_cap ? stdin_cap * 2 : 16384;
+							while (ncap < stdin_len + l) ncap *= 2;
+							uint8_t *nb = (uint8_t *)realloc(stdin_buf, ncap);
+							if (nb) {
+								stdin_buf = nb;
+								stdin_cap = ncap;
+							}
+						}
+						if (stdin_buf && stdin_len + l <= stdin_cap) {
+							memcpy(stdin_buf + stdin_len, pl, l);
+							stdin_len += l;
+						}
+					} else if (t == TTY_EOF) {
+						stdin_eof = 1;
+					} else if (t == TTY_SIGNAL && l > 0) {
+						exit_kind = 1;
+						exit_code = SIGTERM;
+						done = 1;
+						break;
+					}
+					p += 4 + l;
+				}
+				if (p > 0) {
+					memmove(tty_rx, tty_rx + p, tty_off - p);
+					tty_off -= p;
+				}
+			}
+		}
+
+		if (!done && idx_cmd >= 0 && (pfds[idx_cmd].revents & (POLLIN | POLLHUP | POLLERR))) {
+			ssize_t n = read(cmd_fd, cmd_rx + cmd_off, 70000 - cmd_off);
+			if (n <= 0) {
+				done = 1;
+			} else {
+				cmd_off += (size_t)n;
+				size_t p = 0;
+				while (p + 4 <= cmd_off) {
+					uint8_t t = cmd_rx[p];
+					uint16_t l = (uint16_t)(cmd_rx[p + 2] | (cmd_rx[p + 3] << 8));
+					if (p + 4 + l > cmd_off) break;
+					const uint8_t *pl = cmd_rx + p + 4;
+					if (t == CMD_DATA && l > 0) {
+						send_frame(cfd, TTY_DATA, pl, l);
+					} else if (t == CMD_STDERR && l > 0) {
+						send_frame(cfd, use_pipes ? TTY_STDERR : TTY_DATA, pl, l);
+					} else if (t == CMD_STDIN) {
+						cmd_stdin_requested = 1;
+					} else if (t == CMD_ERROR) {
+						if (l > 0) send_frame(cfd, use_pipes ? TTY_STDERR : TTY_DATA, pl, l);
+						send_frame(cfd, use_pipes ? TTY_STDERR : TTY_DATA, "\n", 1);
+						exit_kind = 0;
+						exit_code = 127;
+						done = 1;
+						break;
+					} else if (t == CMD_EXIT && l >= 2) {
+						exit_kind = pl[0] ? 1 : 0;
+						exit_code = pl[1];
+						done = 1;
+						break;
+					}
+					p += 4 + l;
+				}
+				if (p > 0) {
+					memmove(cmd_rx, cmd_rx + p, cmd_off - p);
+					cmd_off -= p;
+				}
+			}
+		}
+
+		if (!done && cmd_stdin_requested) {
+			if (stdin_off < stdin_len) {
+				size_t avail = stdin_len - stdin_off;
+				uint16_t chunk = (uint16_t)(avail > 16384 ? 16384 : avail);
+				send_frame(cmd_fd, CMD_DATA, stdin_buf + stdin_off, chunk);
+				stdin_off += chunk;
+				if (stdin_off == stdin_len) {
+					stdin_off = 0;
+					stdin_len = 0;
+				}
+				cmd_stdin_requested = 0;
+			} else if (stdin_eof) {
+				send_frame(cmd_fd, CMD_EOF, NULL, 0);
+				cmd_stdin_requested = 0;
+			}
+		}
+	}
+
+	free(stdin_buf);
+	free(cmd_rx);
+	free(tty_rx);
+	close(cmd_fd);
+	send_tty_exit(cfd, exit_kind, exit_code);
+	shutdown(cfd, SHUT_WR);
+	close(cfd);
+}
 
 static void handle_client(int cfd) {
 	uint8_t hdr[4];
@@ -330,6 +620,21 @@ static void handle_client(int cfd) {
 		argv_buf[argc++] = strdup("/bin/sh");
 	}
 	argv_buf[argc] = NULL;
+
+	char inproc_prog[256];
+	int inproc_kind = detect_inproc_cmd(argv_buf[0], inproc_prog, sizeof(inproc_prog));
+	if (inproc_kind == 1) {
+		handle_inproc_kwbox(cfd, argc, argv_buf);
+		for (int i = 0; i < argc; i++) free(argv_buf[i]);
+		for (int i = 0; i < envc; i++) free(env_buf[i]);
+		return;
+	}
+	if (inproc_kind == 2) {
+		handle_inproc_kwcmd(cfd, inproc_prog, argc, argv_buf, envc, env_buf, cwd, term, use_pipes);
+		for (int i = 0; i < argc; i++) free(argv_buf[i]);
+		for (int i = 0; i < envc; i++) free(env_buf[i]);
+		return;
+	}
 
 	int in_pipe[2] = {-1, -1};
 	int out_pipe[2] = {-1, -1};
@@ -567,6 +872,39 @@ static void handle_client(int cfd) {
 	for (int i = 0; i < envc; i++) free(env_buf[i]);
 }
 
+#define WASYS_POOL_SIZE 8
+#define WASYS_POOL_QUEUE_CAP 64
+
+static int pool_q[WASYS_POOL_QUEUE_CAP];
+static int pool_head = 0;
+static int pool_tail = 0;
+static int pool_count = 0;
+static int pool_busy = 0;
+static pthread_mutex_t pool_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t pool_cond = PTHREAD_COND_INITIALIZER;
+
+static void *pool_worker(void *arg) {
+	(void)arg;
+	for (;;) {
+		pthread_mutex_lock(&pool_lock);
+		while (pool_count == 0) {
+			pthread_cond_wait(&pool_cond, &pool_lock);
+		}
+		int cfd = pool_q[pool_head];
+		pool_head = (pool_head + 1) % WASYS_POOL_QUEUE_CAP;
+		pool_count--;
+		pool_busy++;
+		pthread_mutex_unlock(&pool_lock);
+
+		handle_client(cfd);
+
+		pthread_mutex_lock(&pool_lock);
+		pool_busy--;
+		pthread_mutex_unlock(&pool_lock);
+	}
+	return NULL;
+}
+
 static void *client_thread(void *arg) {
 	int cfd = (int)(intptr_t)arg;
 	handle_client(cfd);
@@ -621,9 +959,22 @@ static int run_init(void) {
 		perror("vsock bind");
 		return 2;
 	}
-	if (listen(lfd, 16) != 0) {
+	if (listen(lfd, 64) != 0) {
 		perror("vsock listen");
 		return 3;
+	}
+
+	for (int i = 0; i < WASYS_POOL_SIZE; i++) {
+		pthread_t th;
+		pthread_attr_t pattr;
+		pthread_attr_init(&pattr);
+		pthread_attr_setdetachstate(&pattr, PTHREAD_CREATE_DETACHED);
+		pthread_attr_setstacksize(&pattr, 256 * 1024);
+		int prc = pthread_create(&th, &pattr, pool_worker, NULL);
+		pthread_attr_destroy(&pattr);
+		if (prc != 0) {
+			fprintf(stderr, "wasys-agent: pool pthread_create(%d) failed rc=%d\n", i, prc);
+		}
 	}
 
 	printf("WASYS_BASE_READY\n");
@@ -635,16 +986,28 @@ static int run_init(void) {
 			if (errno == EINTR) continue;
 			break;
 		}
-		pthread_t th;
-		pthread_attr_t pattr;
-		pthread_attr_init(&pattr);
-		pthread_attr_setdetachstate(&pattr, PTHREAD_CREATE_DETACHED);
-		pthread_attr_setstacksize(&pattr, 256 * 1024);
-		int prc = pthread_create(&th, &pattr, client_thread, (void *)(intptr_t)cfd);
-		pthread_attr_destroy(&pattr);
-		if (prc != 0) {
-			fprintf(stderr, "wasys-agent: pthread_create failed rc=%d\n", prc);
-			close(cfd);
+		int dispatched = 0;
+		pthread_mutex_lock(&pool_lock);
+		if (pool_busy + pool_count < WASYS_POOL_SIZE && pool_count < WASYS_POOL_QUEUE_CAP) {
+			pool_q[pool_tail] = cfd;
+			pool_tail = (pool_tail + 1) % WASYS_POOL_QUEUE_CAP;
+			pool_count++;
+			pthread_cond_signal(&pool_cond);
+			dispatched = 1;
+		}
+		pthread_mutex_unlock(&pool_lock);
+		if (!dispatched) {
+			pthread_t th;
+			pthread_attr_t pattr;
+			pthread_attr_init(&pattr);
+			pthread_attr_setdetachstate(&pattr, PTHREAD_CREATE_DETACHED);
+			pthread_attr_setstacksize(&pattr, 256 * 1024);
+			int prc = pthread_create(&th, &pattr, client_thread, (void *)(intptr_t)cfd);
+			pthread_attr_destroy(&pattr);
+			if (prc != 0) {
+				fprintf(stderr, "wasys-agent: pthread_create failed rc=%d\n", prc);
+				close(cfd);
+			}
 		}
 	}
 	close(lfd);
@@ -652,6 +1015,7 @@ static int run_init(void) {
 }
 
 static int cmd_sync(int argc, char **argv) {
+	pthread_mutex_lock(&cmd_sync_lock);
 	mkdir("/run", 0755);
 	mkdir("/run/kw", 0755);
 	mkdir("/run/kw/bin", 0755);
@@ -671,6 +1035,7 @@ static int cmd_sync(int argc, char **argv) {
 		snprintf(p, sizeof(p), "/run/kw/bin/%s", argv[i]);
 		symlink("/usr/bin/kwbox", p);
 	}
+	pthread_mutex_unlock(&cmd_sync_lock);
 	return 0;
 }
 

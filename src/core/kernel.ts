@@ -313,6 +313,7 @@ export class KernelInstance implements KernelHandle {
 	finishWithExit(res: ExitResult): void {
 		if (!this.stopped) {
 			this.stopped = true;
+			this.vsock?.markClosed();
 			this.va?.shutdown();
 			this.serial?.shutdown();
 			this.bluetooth?.shutdown();
@@ -406,6 +407,7 @@ export class KernelInstance implements KernelHandle {
 	}
 
 	async stop(res?: { code?: number; reason?: string }): Promise<ExitResult> {
+		this.vsock?.markClosed();
 		this.commandTable.shutdown();
 		if (this.runtimeHandle) {
 			this.runtimeHandle.close();

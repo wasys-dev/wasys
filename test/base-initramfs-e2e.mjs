@@ -36,6 +36,17 @@ test(
 			},
 			commands: {
 				hosthello: (ctx) => `hello:${ctx.args.join(",")}\n`,
+				hoststdin: async (ctx) => {
+					const chunks = [];
+					const reader = ctx.stdin.getReader();
+					for (;;) {
+						const { done, value } = await reader.read();
+						if (done) break;
+						chunks.push(value);
+					}
+					const text = new TextDecoder().decode(Buffer.concat(chunks));
+					return `stdin:${text}`;
+				},
 			},
 			onProgress: (p) => stages.push(p.stage),
 			onOutput: (chunk) => {
@@ -73,6 +84,10 @@ test(
 			const directCatRes = await vm.exec("/bin/cat", ["/mnt/host/greeting.txt"]);
 			assert.equal(directCatRes.code, 0, `directCatRes=${JSON.stringify(directCatRes)}`);
 			assert.equal(directCatRes.stdout.trim(), "hello-fstree");
+
+			const shCatRes = await vm.exec("/bin/sh", ["-c", "cat /mnt/host/greeting.txt"]);
+			assert.equal(shCatRes.code, 0, `shCatRes=${JSON.stringify(shCatRes)}`);
+			assert.equal(shCatRes.stdout.trim(), "hello-fstree");
 
 			const shRes = await vm.exec("/bin/sh", ["-c", "echo SH_BUILTIN_OK"]);
 			assert.equal(shRes.code, 0, `shRes=${JSON.stringify(shRes)}`);
@@ -155,10 +170,22 @@ test(
 			assert.equal(fetchRes.status, 200);
 			assert.equal(await fetchRes.text(), "WASYS_HTTP_OK");
 
-			// 5. Host commands via /usr/bin/kwbox (opts.commands + addCommand + removeCommand)
+			// 5. Host commands via in-process wasys-agent (opts.commands + stdin + parallel + addCommand + removeCommand)
 			const cmdRes = await vm.exec("hosthello", ["wasys", "x86_64"]);
 			assert.equal(cmdRes.code, 0, `cmdRes=${JSON.stringify(cmdRes)}`);
 			assert.equal(cmdRes.stdout, "hello:wasys,x86_64\n");
+
+			const cmdStdinRes = await vm.exec("hoststdin", [], { input: "hello-inproc-stdin" });
+			assert.equal(cmdStdinRes.code, 0, `cmdStdinRes=${JSON.stringify(cmdStdinRes)}`);
+			assert.equal(cmdStdinRes.stdout, "stdin:hello-inproc-stdin");
+
+			const parResults = await Promise.all(
+				Array.from({ length: 10 }, (_, i) => vm.exec("hosthello", ["p", String(i)])),
+			);
+			for (let i = 0; i < 10; i++) {
+				assert.equal(parResults[i].code, 0, `parResults[${i}]=${JSON.stringify(parResults[i])}`);
+				assert.equal(parResults[i].stdout, `hello:p,${i}\n`);
+			}
 
 			await vm.addCommand("dynadd", (ctx) => `sum:${Number(ctx.args[0]) + Number(ctx.args[1])}\n`);
 			const dynRes = await vm.exec("dynadd", ["20", "22"]);

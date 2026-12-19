@@ -182,6 +182,11 @@ export class VsockHost implements Vsock {
 	private totalConnections = 0;
 	private bytesTx = 0;
 	private bytesRx = 0;
+	private closed = false;
+
+	markClosed(): void {
+		this.closed = true;
+	}
 
 	attachDevice(dev: RuntimeVsockDevice): void {
 		this.runtimeDevice = dev;
@@ -248,7 +253,7 @@ export class VsockHost implements Vsock {
 			if (isClosed) return;
 			const copy = new Uint8Array(data);
 			this.bytesTx += copy.byteLength;
-			void raw.write(copy).catch(() => finishClose());
+			void raw.write(copy).catch(() => {});
 		};
 
 		return {
@@ -261,10 +266,6 @@ export class VsockHost implements Vsock {
 					let unsubClose: (() => void) | undefined;
 					readableCache = new ReadableStream<Uint8Array>({
 						start(controller) {
-							if (isClosed) {
-								controller.close();
-								return;
-							}
 							unsubData = onData((chunk) => {
 								try {
 									controller.enqueue(chunk);
@@ -272,6 +273,15 @@ export class VsockHost implements Vsock {
 									// stream closed
 								}
 							});
+							if (isClosed) {
+								unsubData?.();
+								try {
+									controller.close();
+								} catch {
+									// already closed
+								}
+								return;
+							}
 							unsubClose = onClose(() => {
 								unsubData?.();
 								try {
@@ -349,7 +359,10 @@ export class VsockHost implements Vsock {
 				return this.wrapRuntimeConnection(port, raw);
 			} catch (err) {
 				const msg = err instanceof Error ? err.message : String(err);
-				if (/reset|refused|ECONNREFUSED/i.test(msg)) {
+				const retryablePattern = this.closed
+					? /reset|refused|ECONNREFUSED/i
+					: /reset|refused|ECONNREFUSED|closed while connecting/i;
+				if (retryablePattern.test(msg)) {
 					throw Object.assign(new Error(`ECONNREFUSED: ${msg}`), { code: "ECONNREFUSED", cause: err });
 				}
 				throw err;
