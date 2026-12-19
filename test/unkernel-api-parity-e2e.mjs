@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { CommandError, createKernel, directBackend, FileDisk, MemoryFs, MountError, NetStack, nodeFs, PtyError, VsockError } from "../dist/node.js";
+import { BootError, CommandError, createKernel, directBackend, FileDisk, MemoryFs, MountError, NetStack, nodeFs, PtyError, VsockError } from "../dist/node.js";
 import { buildBaseInitramfs } from "../scripts/build-base-initramfs.mjs";
 
 const RUNTIME_PATH = process.env.WASYS_KERNEL_RUNTIME ?? "/tmp/wafex-arm64-new-kernel-pkg/dist/node-code-arena.js";
@@ -1180,4 +1180,130 @@ test(
 		}
 	},
 );
+
+test(
+	"Unkernel api.test.ts parity: EREMOTE start failures, resize/stty, 300 KB binary exec, detachable RangeError, >16 disks, poweroff & mount close()",
+	{ skip: !canRun },
+	async () => {
+		const runtime = await import(RUNTIME_PATH);
+
+		// 1. Pre-boot validation: vsock:false + commands -> CommandError("ENODEV"), >16 disks -> BootError
+		await assert.rejects(
+			() => createKernel({ runtime, vsock: false, commands: { x: () => 0 } }),
+			(e) => e instanceof CommandError && e.code === "ENODEV",
+		);
+		const tooManyDisks = Array.from({ length: 17 }, () => new Uint8Array(4096));
+		await assert.rejects(
+			() => createKernel({ runtime, disks: tooManyDisks }),
+			(e) => e instanceof BootError,
+		);
+
+		for (const arch of ["x86_64", "arm64"]) {
+			const cpioPath = await buildBaseInitramfs({ arch });
+			const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
+			let mountClosedCount = 0;
+			const mem = new MemoryFs({ "probe.txt": "ok\n" });
+			const origClose = mem.close?.bind(mem);
+			mem.close = () => {
+				mountClosedCount++;
+				origClose?.();
+			};
+
+			const vm = await createKernel({
+				runtime,
+				cpus: 1,
+				initcpio,
+				mounts: { "/mnt/tracked": mem },
+			});
+			try {
+				// 2. EREMOTE start failures: exec/spawn/spawn(pty:false) with stage & guestCode
+				const f = "/mnt/tracked/probe.txt";
+				const cases = [
+					["/no/such/program", {}, "exec", "ENOENT", /^kwtty: exec \/no\/such\/program: No such file or directory$/],
+					[f, {}, "exec", "EACCES", /^kwtty: exec \/mnt\/tracked\/probe\.txt: Permission denied$/],
+					["true", { cwd: "/no/such/dir" }, "chdir", "ENOENT", /^kwtty: chdir \/no\/such\/dir: No such file or directory$/],
+					["true", { cwd: f }, "chdir", "ENOTDIR", /^kwtty: chdir \/mnt\/tracked\/probe\.txt: Not a directory$/],
+					["true", { user: "kwtty-nobody" }, "user", undefined, /^kwtty: no user kwtty-nobody$/],
+				];
+				for (const [file, opts, stage, guestCode, message] of cases) {
+					const want = (e) =>
+						e instanceof PtyError &&
+						e.code === "EREMOTE" &&
+						message.test(e.message) &&
+						e.stage === stage &&
+						e.guestCode === guestCode;
+					await assert.rejects(() => vm.exec(file, [], opts), want, `${arch} exec ${file}`);
+					await assert.rejects(() => vm.spawn(file, [], opts), want, `${arch} spawn ${file}`);
+					await assert.rejects(() => vm.spawn(file, [], { ...opts, pty: false }), want, `${arch} spawn(pipes) ${file}`);
+				}
+
+				// 3. RangeError on detachable pipes / exec
+				await assert.rejects(() => vm.exec("true", [], { detachable: true }), RangeError);
+				await assert.rejects(() => vm.spawn("true", [], { pty: false, detachable: true }), RangeError);
+
+				// 4. PTY resize() -> stty size -> exit
+				if (arch === "x86_64") {
+					const pty = await vm.spawn(undefined, [], { rows: 24, cols: 80 });
+					const ptyOut = [];
+					const reader = pty.output.getReader();
+					const drain = (async () => {
+						while (true) {
+							const { done, value } = await reader.read();
+							if (done) break;
+							ptyOut.push(value);
+						}
+					})();
+					await pty.resize(132, 50);
+					assert.deepEqual([pty.cols, pty.rows], [132, 50]);
+					await pty.write("stty size; exit 3\n");
+					assert.deepEqual(await pty.ended, { type: "exit", code: 3 });
+					await drain;
+					const ptyText = Buffer.concat(ptyOut.map((c) => Buffer.from(c))).toString("utf8");
+					assert.match(ptyText, /^50 132\r?$/m, ptyText);
+				} else {
+					const pty = await vm.spawn("stty", ["size"], { rows: 50, cols: 132 });
+					const ptyOut = [];
+					const reader = pty.output.getReader();
+					const drain = (async () => {
+						while (true) {
+							const { done, value } = await reader.read();
+							if (done) break;
+							ptyOut.push(value);
+						}
+					})();
+					assert.deepEqual([pty.cols, pty.rows], [132, 50]);
+					assert.deepEqual(await pty.ended, { type: "exit", code: 0 });
+					await drain;
+					const ptyText = Buffer.concat(ptyOut.map((c) => Buffer.from(c))).toString("utf8");
+					assert.match(ptyText, /^50 132\r?$/m, ptyText);
+				}
+
+				// 5. 300 KB binary exec() byte-for-byte round-trip
+				const payload = new Uint8Array(300 * 1024);
+				for (let i = 0; i < payload.length; i++) payload[i] = (i * 31 + (i >> 8)) & 0xff;
+				const binRes = await vm.exec("cat", [], { input: payload, encoding: "buffer" });
+				assert.equal(binRes.exitCode, 0);
+				assert.equal(binRes.stdout.byteLength, payload.byteLength);
+				assert.ok(Buffer.from(binRes.stdout).equals(Buffer.from(payload)), `${arch} 300KB binary mismatch`);
+
+				// 6. poweroff -> vm.exited.code === 0, mount close() called once, vsock connect -> ECONNABORTED
+				if (arch === "x86_64") {
+					const ps = await vm.spawn(undefined, [], { rows: 24, cols: 80 });
+					void new Response(ps.output).arrayBuffer().catch(() => {});
+					await ps.write("poweroff\n");
+				} else {
+					void vm.exec("poweroff").catch(() => {});
+				}
+				const exited = await vm.exited;
+				assert.equal(exited.code, 0);
+				assert.equal(mountClosedCount, 1);
+				await assert.rejects(() => vm.vsock.connect(5001), (e) => e instanceof VsockError && e.code === "ECONNABORTED");
+			} finally {
+				await vm.stop().catch(() => {});
+			}
+			assert.equal(mountClosedCount, 1);
+		}
+	},
+);
+
 

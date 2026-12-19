@@ -23,7 +23,7 @@ const BUSYBOX_APPLETS = [
 	"mkdir", "rm", "rmdir", "cp", "mv", "ps", "sleep", "poweroff", "halt",
 	"true", "false", "env", "pwd", "head", "tail", "wc", "grep", "sed",
 	"awk", "ip", "ifconfig", "chmod", "chown", "touch", "ln", "which",
-	"id", "whoami", "printf", "test", "[", "readlink", "realpath", "tr",
+	"id", "whoami", "printf", "test", "[", "readlink", "realpath", "tr", "stty",
 	"seq", "nc", "usleep", "uniq", "stat", "dd", "sha256sum", "yes", "wget", "udhcpc",
 ];
 
@@ -37,6 +37,7 @@ const WASYS_AGENT_C = String.raw`#define _GNU_SOURCE
 #include <poll.h>
 #include <pthread.h>
 #include <pty.h>
+#include <pwd.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdint.h>
@@ -856,6 +857,7 @@ static void handle_client(int cfd) {
 	int envc = 0;
 	char cwd[512] = "";
 	char term[128] = "xterm-256color";
+	char user[128] = "";
 	int use_pipes = 0;
 	uint16_t connect_port = 0;
 	char detach_id[65] = "";
@@ -900,6 +902,9 @@ static void handle_client(int cfd) {
 			attach_id[tlen] = 0;
 		} else if (tag == TTY_OPT_REPLAY) {
 			want_replay = 1;
+		} else if (tag == TTY_OPT_USER && tlen < sizeof(user)) {
+			memcpy(user, payload + pos, tlen);
+			user[tlen] = 0;
 		}
 		pos += tlen;
 	}
@@ -978,6 +983,79 @@ static void handle_client(int cfd) {
 		for (int i = 0; i < argc; i++) free(argv_buf[i]);
 		for (int i = 0; i < envc; i++) free(env_buf[i]);
 		return;
+	}
+
+	if (user[0] != '\0' && strcmp(user, "root") != 0 && strcmp(user, "0") != 0) {
+		struct passwd *pw = getpwnam(user);
+		if (!pw) {
+			char emsg[256];
+			snprintf(emsg, sizeof(emsg), "no user %s", user);
+			send_error(cfd, emsg);
+			shutdown(cfd, SHUT_WR);
+			close(cfd);
+			for (int i = 0; i < argc; i++) free(argv_buf[i]);
+			for (int i = 0; i < envc; i++) free(env_buf[i]);
+			return;
+		}
+	}
+
+	if (cwd[0] != '\0') {
+		struct stat cst;
+		if (stat(cwd, &cst) != 0) {
+			char emsg[600];
+			snprintf(emsg, sizeof(emsg), "chdir %s: %s", cwd, strerror(errno));
+			send_error(cfd, emsg);
+			shutdown(cfd, SHUT_WR);
+			close(cfd);
+			for (int i = 0; i < argc; i++) free(argv_buf[i]);
+			for (int i = 0; i < envc; i++) free(env_buf[i]);
+			return;
+		}
+		if (!S_ISDIR(cst.st_mode)) {
+			char emsg[600];
+			snprintf(emsg, sizeof(emsg), "chdir %s: %s", cwd, strerror(ENOTDIR));
+			send_error(cfd, emsg);
+			shutdown(cfd, SHUT_WR);
+			close(cfd);
+			for (int i = 0; i < argc; i++) free(argv_buf[i]);
+			for (int i = 0; i < envc; i++) free(env_buf[i]);
+			return;
+		}
+		if (access(cwd, X_OK) != 0) {
+			char emsg[600];
+			snprintf(emsg, sizeof(emsg), "chdir %s: %s", cwd, strerror(errno));
+			send_error(cfd, emsg);
+			shutdown(cfd, SHUT_WR);
+			close(cfd);
+			for (int i = 0; i < argc; i++) free(argv_buf[i]);
+			for (int i = 0; i < envc; i++) free(env_buf[i]);
+			return;
+		}
+	}
+
+	if (strchr(argv_buf[0], '/') != NULL) {
+		struct stat est;
+		if (stat(argv_buf[0], &est) != 0) {
+			char emsg[600];
+			snprintf(emsg, sizeof(emsg), "exec %s: %s", argv_buf[0], strerror(errno));
+			send_error(cfd, emsg);
+			shutdown(cfd, SHUT_WR);
+			close(cfd);
+			for (int i = 0; i < argc; i++) free(argv_buf[i]);
+			for (int i = 0; i < envc; i++) free(env_buf[i]);
+			return;
+		}
+		if (S_ISDIR(est.st_mode) || access(argv_buf[0], X_OK) != 0) {
+			int ecode = S_ISDIR(est.st_mode) ? EACCES : errno;
+			char emsg[600];
+			snprintf(emsg, sizeof(emsg), "exec %s: %s", argv_buf[0], strerror(ecode));
+			send_error(cfd, emsg);
+			shutdown(cfd, SHUT_WR);
+			close(cfd);
+			for (int i = 0; i < argc; i++) free(argv_buf[i]);
+			for (int i = 0; i < envc; i++) free(env_buf[i]);
+			return;
+		}
 	}
 
 	int in_pipe[2] = {-1, -1};
@@ -1076,6 +1154,7 @@ static void handle_client(int cfd) {
 		char emsg[256];
 		snprintf(emsg, sizeof(emsg), "exec %s: %s", argv_buf[0], strerror(sp_rc ? sp_rc : errno));
 		send_error(cfd, emsg);
+		shutdown(cfd, SHUT_WR);
 		if (use_pipes) {
 			close(in_pipe[0]); close(in_pipe[1]);
 			close(out_pipe[0]); close(out_pipe[1]);
@@ -1485,8 +1564,15 @@ static void mount_wasys_virtiofs(void) {
 		mount("mnt_host", "/mnt/host", "virtiofs", 0, NULL);
 	}
 }
+static void sigusr2_poweroff_handler(int sig) {
+	(void)sig;
+	sync();
+	reboot(RB_POWER_OFF);
+}
+
 static int run_init(void) {
 	signal(SIGPIPE, SIG_IGN);
+	signal(SIGUSR2, sigusr2_poweroff_handler);
 	setenv("PATH", "/run/kw/bin:/bin:/usr/bin:/sbin:/usr/sbin", 1);
 	mkdir("/dev", 0755);
 	mkdir("/proc", 0755);
@@ -1907,6 +1993,11 @@ int main(int argc, char **argv) {
 	if (strcmp(prog, "init") == 0 || strcmp(prog, "x86-write-exit.elf") == 0 || getpid() == 1) {
 		return run_init();
 	}
+	if (strcmp(prog, "poweroff") == 0) {
+		sync();
+		reboot(RB_POWER_OFF);
+		return 0;
+	}
 	if (strcmp(prog, "kwbox") == 0) {
 		if (argc >= 2 && strcmp(argv[1], "vsock") == 0) {
 			return cmd_vsock(argc - 2, argv + 2);
@@ -1973,6 +2064,7 @@ const WASYS_ARM64_TOOLS_C = String.raw`#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/utsname.h>
 #include <unistd.h>
 
@@ -2015,6 +2107,12 @@ int main(int argc, char **argv) {
 	if (strcmp(prog, "pwd") == 0) {
 		char cwd[512];
 		if (getcwd(cwd, sizeof(cwd))) printf("%s\n", cwd);
+		return 0;
+	}
+	if (strcmp(prog, "stty") == 0) {
+		struct winsize ws = {0};
+		if (ioctl(STDIN_FILENO, TIOCGWINSZ, &ws) != 0) return 1;
+		printf("%u %u\n", ws.ws_row, ws.ws_col);
 		return 0;
 	}
 	return 127;
@@ -2150,7 +2248,7 @@ export async function buildBaseInitramfs(opts = {}) {
 		const toolsBin = path.join(binDir, "wasys-tools");
 		await fsp.writeFile(toolsSrc, WASYS_ARM64_TOOLS_C, "utf8");
 		execFileSync(cc, ["-O2", "-static-pie", toolsSrc, "-o", toolsBin], { stdio: "pipe" });
-		for (const applet of ["echo", "cat", "uname", "false", "true", "pwd"]) {
+		for (const applet of ["echo", "cat", "uname", "false", "true", "pwd", "stty"]) {
 			const linkPath = path.join(binDir, applet);
 			try {
 				await fsp.unlink(linkPath);
@@ -2200,7 +2298,7 @@ export async function buildBaseInitramfs(opts = {}) {
 		);
 		await fsp.chmod(agentBin, 0o755);
 
-		for (const p of [path.join(rootfsDir, "init"), path.join(usrBinDir, "kwbox"), path.join(binDir, "kwbox")]) {
+		for (const p of [path.join(rootfsDir, "init"), path.join(usrBinDir, "kwbox"), path.join(binDir, "kwbox"), path.join(binDir, "poweroff")]) {
 			try {
 				await fsp.unlink(p);
 			} catch {}

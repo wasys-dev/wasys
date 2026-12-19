@@ -118,6 +118,8 @@ export class KernelInstance implements KernelHandle {
 	private readonly platform: Platform;
 	private readonly opts: CreateKernelOptions;
 	private readonly mountMgr = new MountManager();
+	private readonly mountBackends = new Set<HostFs | PosixFs>();
+	private readonly closedMountBackends = new Set<HostFs | PosixFs>();
 	private readonly outputListeners = new Set<(bytes: Uint8Array) => void>();
 	private readonly displayHost?: DisplayHost;
 	private readonly soundHost?: SoundHost;
@@ -248,15 +250,21 @@ export class KernelInstance implements KernelHandle {
 		if (opts.mounts) {
 			if (Array.isArray(opts.mounts)) {
 				for (const m of opts.mounts) {
-					this.mountMgr.mount(m.path, normalizeMountFs(m.fs), { readOnly: m.readOnly });
+					const norm = normalizeMountFs(m.fs);
+					this.mountBackends.add(norm);
+					this.mountMgr.mount(m.path, norm, { readOnly: m.readOnly });
 				}
 			} else {
 				for (const [p, entry] of Object.entries(opts.mounts)) {
 					if (entry && typeof entry === "object" && "fs" in entry && (entry as { fs?: unknown }).fs) {
 						const m = entry as { fs: HostFs | PosixFs | FsTree; readOnly?: boolean };
-						this.mountMgr.mount(p, normalizeMountFs(m.fs), { readOnly: m.readOnly });
+						const norm = normalizeMountFs(m.fs);
+						this.mountBackends.add(norm);
+						this.mountMgr.mount(p, norm, { readOnly: m.readOnly });
 					} else {
-						this.mountMgr.mount(p, normalizeMountFs(entry as HostFs | PosixFs | FsTree));
+						const norm = normalizeMountFs(entry as HostFs | PosixFs | FsTree);
+						this.mountBackends.add(norm);
+						this.mountMgr.mount(p, norm);
 					}
 				}
 			}
@@ -316,6 +324,21 @@ export class KernelInstance implements KernelHandle {
 		}
 	}
 
+	private closeMountBackendsOnce(): void {
+		for (const fs of this.mountBackends) {
+			if (this.closedMountBackends.has(fs)) continue;
+			this.closedMountBackends.add(fs);
+			const closeFn = (fs as { close?: () => unknown }).close;
+			if (typeof closeFn === "function") {
+				try {
+					void Promise.resolve(closeFn.call(fs)).catch(() => {});
+				} catch {
+					// ignore
+				}
+			}
+		}
+	}
+
 	finishWithExit(res: ExitResult): void {
 		if (!this.stopped) {
 			this.stopped = true;
@@ -326,6 +349,7 @@ export class KernelInstance implements KernelHandle {
 			this.usb?.shutdown();
 			this.commandTable.shutdown();
 			this.profiler?.stop();
+			this.closeMountBackendsOnce();
 			try {
 				this.streamController?.close();
 			} catch {
@@ -419,6 +443,7 @@ export class KernelInstance implements KernelHandle {
 	async stop(res?: { code?: number; reason?: string }): Promise<ExitResult> {
 		this.vsock?.markClosed();
 		this.commandTable.shutdown();
+		this.closeMountBackendsOnce();
 		if (this.runtimeHandle) {
 			this.runtimeHandle.close();
 			return this.exited;
@@ -494,6 +519,9 @@ export class KernelInstance implements KernelHandle {
 	async exec(file: string, args?: readonly string[], opts?: ExecOptions & { encoding?: "utf8" }): Promise<ExecResult<string>>;
 	async exec(file: string, args: readonly string[] | undefined, opts: ExecOptions & { encoding: "buffer" }): Promise<ExecResult<Uint8Array>>;
 	async exec(file: string, args: readonly string[] = [], opts: ExecOptions = {}): Promise<ExecResult<string> | ExecResult<Uint8Array>> {
+		if ((opts as { detachable?: unknown }).detachable !== undefined && (opts as { detachable?: unknown }).detachable !== false) {
+			throw new RangeError("only a session on a pty can be detachable");
+		}
 		if (this.stopped) {
 			throw new PtyError("ECONNABORTED", "exec() on a stopped kernel");
 		}
@@ -513,6 +541,9 @@ export class KernelInstance implements KernelHandle {
 	async spawn(file: string | undefined, args: readonly string[] | undefined, opts: SpawnOptions & { pty: false }): Promise<Subprocess>;
 	async spawn(file?: string, args?: readonly string[], opts?: SpawnOptions): Promise<Pty>;
 	async spawn(file?: string, args: readonly string[] = [], opts: SpawnOptions = {}): Promise<Pty | Subprocess> {
+		if (opts.pty === false && (opts as { detachable?: unknown }).detachable) {
+			throw new RangeError("only a session on a pty can be detachable");
+		}
 		if (this.stopped) {
 			throw new PtyError("ECONNABORTED", "spawn() on a stopped kernel");
 		}
@@ -551,6 +582,9 @@ export class KernelInstance implements KernelHandle {
 				let stdinTail: Promise<void> = Promise.resolve();
 				return {
 					...subHandle,
+					get exitCode() {
+						return (subHandle as { exitCode?: number | null }).exitCode ?? null;
+					},
 					exited,
 					close: () => subHandle.close(),
 					write: (d: string | Uint8Array) => {
@@ -595,13 +629,22 @@ export class KernelInstance implements KernelHandle {
 			}
 			return {
 				...ptyHandle,
+				get cols() {
+					return ptyHandle.cols;
+				},
+				get rows() {
+					return ptyHandle.rows;
+				},
+				get exitCode() {
+					return ptyHandle.exitCode;
+				},
 				exited,
 				close: () => ptyHandle.close(),
 				write: (d: string | Uint8Array) => {
-					void ptyHandle.write(d);
+					return ptyHandle.write(d);
 				},
 				resize: (cols: number, rows: number) => {
-					void ptyHandle.resize(cols, rows);
+					return ptyHandle.resize(cols, rows);
 				},
 				kill: (sig?: string | number) => {
 					void ptyHandle.kill(typeof sig === "string" ? sig : undefined);
@@ -700,6 +743,7 @@ export class KernelInstance implements KernelHandle {
 			}
 			this.dynamicMountSlots.set(normPath, slot);
 		}
+		this.mountBackends.add(normFs);
 		this.mountMgr.mount(normPath, normFs, opts);
 		const self = this;
 		return {
@@ -764,6 +808,10 @@ export async function createKernelOn(platform: Platform, opts: KernelConfig = {}
 	if (opts.signal?.aborted) {
 		throw new BootError("aborted", "Kernel boot aborted");
 	}
+	if (opts.disks && opts.disks.length > 16) {
+		throw new BootError("boot", `Too many disks (${opts.disks.length} > 16)`);
+	}
+	parseCommands(opts.commands, opts.vsock !== false);
 	const t0 = performance.now();
 
 	let resolvedOpts: CreateKernelOptions =
