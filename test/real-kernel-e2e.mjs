@@ -2986,3 +2986,371 @@ int main(void) {
 		}
 	},
 );
+
+test(
+	"Real-kernel E2E: host connectOn() relays kwtty connect stream on AF_VSOCK port 1022",
+	{ skip: !hasRuntime || !fs.existsSync(ARM64_ROOTFS_DIR) || !hasHostGcc },
+	async () => {
+		const { connectOn } = await import("../dist/node.js");
+		const runtime = await import(RUNTIME_PATH);
+		const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "wasys-tty-connect-"));
+		try {
+			const rootfsDir = path.join(tmpDir, "rootfs");
+			await fsp.cp(ARM64_ROOTFS_DIR, rootfsDir, { recursive: true });
+			const srcPath = path.join(tmpDir, "guest_connect_srv.c");
+			const elfPath = path.join(rootfsDir, "x86-write-exit.elf");
+			await fsp.writeFile(
+				srcPath,
+				`#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#define AF_VSOCK_VAL 40
+#define VMADDR_CID_ANY_VAL 0xffffffffU
+
+struct sockaddr_vm_raw {
+	uint16_t svm_family;
+	uint16_t svm_reserved1;
+	uint32_t svm_port;
+	uint32_t svm_cid;
+	uint8_t svm_zero[4];
+};
+
+static int send_frame(int fd, uint8_t type, const void *payload, uint16_t len) {
+	uint8_t hdr[4];
+	hdr[0] = type;
+	hdr[1] = 0;
+	hdr[2] = (uint8_t)(len & 0xff);
+	hdr[3] = (uint8_t)((len >> 8) & 0xff);
+	if (write(fd, hdr, 4) != 4) return -1;
+	if (len > 0 && write(fd, payload, len) != len) return -1;
+	return 0;
+}
+
+int main(void) {
+	int lfd = socket(AF_VSOCK_VAL, SOCK_STREAM, 0);
+	if (lfd < 0) return 1;
+	struct sockaddr_vm_raw addr;
+	memset(&addr, 0, sizeof(addr));
+	addr.svm_family = AF_VSOCK_VAL;
+	addr.svm_port = 1022;
+	addr.svm_cid = VMADDR_CID_ANY_VAL;
+	if (bind(lfd, (struct sockaddr *)&addr, sizeof(addr)) != 0) return 2;
+	if (listen(lfd, 1) != 0) return 3;
+	int cfd = accept(lfd, NULL, NULL);
+	if (cfd < 0) return 4;
+
+	uint8_t opened[14] = {0};
+	opened[0] = 1;
+	opened[2] = 2; /* TTY_FEATURE_CONNECT */
+	opened[6] = 1;
+	if (send_frame(cfd, 1, opened, sizeof(opened)) != 0) return 5;
+
+	/* First read TTY_OPEN frame from host before switching to raw connect stream */
+	uint8_t hdr[4];
+	if (read(cfd, hdr, 4) != 4) return 6;
+	uint16_t open_len = (uint16_t)(hdr[2] | (hdr[3] << 8));
+	uint8_t open_buf[512];
+	size_t ooff = 0;
+	while (ooff < open_len && ooff < sizeof(open_buf)) {
+		ssize_t n = read(cfd, open_buf + ooff, open_len - ooff);
+		if (n <= 0) break;
+		ooff += (size_t)n;
+	}
+
+	char raw_buf[128] = {0};
+	size_t rpos = 0;
+	while (rpos < sizeof(raw_buf) - 1) {
+		ssize_t n = read(cfd, raw_buf + rpos, sizeof(raw_buf) - 1 - rpos);
+		if (n <= 0) break;
+		rpos += (size_t)n;
+		if (strstr(raw_buf, "CONNECT_PING")) break;
+	}
+	if (!strstr(raw_buf, "CONNECT_PING")) return 7;
+	const char *out = "CONNECT_PONG";
+	if (write(cfd, out, strlen(out)) != (ssize_t)strlen(out)) return 8;
+	shutdown(cfd, SHUT_WR);
+	while (read(cfd, raw_buf, sizeof(raw_buf)) > 0) {}
+	close(cfd);
+	close(lfd);
+	printf("TTY_CONNECTON_PASS\\n");
+	fflush(stdout);
+	return 0;
+}
+`,
+			);
+			execFileSync("gcc", ["-O2", "-static-pie", srcPath, "-o", elfPath], { stdio: "pipe" });
+			const cpioPath = path.join(tmpDir, "initramfs.cpio");
+			execFileSync("sh", ["-c", `cd "${rootfsDir}" && find . -print0 | cpio --null -o --format=newc --quiet > "${cpioPath}"`]);
+			const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
+
+			let output = "";
+			const vm = await createKernel({
+				runtime,
+				cpus: 1,
+				initcpio,
+				vsock: true,
+				onOutput: (chunk) => {
+					output += new TextDecoder().decode(chunk);
+				},
+			});
+			try {
+				const deadline = Date.now() + 20000;
+				let sock;
+				while (Date.now() < deadline && !output.includes("::vm-test::")) {
+					try {
+						sock = await connectOn(vm.vsock, 7777);
+						break;
+					} catch {
+						await new Promise((r) => setTimeout(r, 200));
+					}
+				}
+				assert.ok(sock, `expected connectOn to succeed; output=${output}`);
+				let sockOut = "";
+				const reader = sock.readable.getReader();
+				const readAll = (async () => {
+					while (true) {
+						const { done, value } = await reader.read();
+						if (done) break;
+						sockOut += new TextDecoder().decode(value);
+					}
+				})();
+				const writer = sock.writable.getWriter();
+				await writer.write(new TextEncoder().encode("CONNECT_PING"));
+				await readAll;
+				assert.equal(sockOut, "CONNECT_PONG");
+
+				const doneDeadline = Date.now() + 10000;
+				while (Date.now() < doneDeadline && !output.includes("TTY_CONNECTON_PASS")) {
+					await new Promise((r) => setTimeout(r, 50));
+				}
+				assert.match(output, /TTY_CONNECTON_PASS/, `output=${output}`);
+			} finally {
+				await vm.stop().catch(() => {});
+			}
+		} finally {
+			await fsp.rm(tmpDir, { recursive: true, force: true });
+		}
+	},
+);
+
+async function runNetTunnelE2E(arch) {
+	const runtime = await import(RUNTIME_PATH);
+	const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), `wasys-tunnel-${arch}-`));
+	try {
+		const rootfsDir = path.join(tmpDir, "rootfs");
+		await fsp.cp(ARM64_ROOTFS_DIR, rootfsDir, { recursive: true });
+		const srcPath = path.join(tmpDir, `guest_tunnel_${arch}.c`);
+		const elfPath = path.join(rootfsDir, "x86-write-exit.elf");
+		await fsp.writeFile(
+			srcPath,
+			`#include <arpa/inet.h>
+#include <errno.h>
+#include <linux/netlink.h>
+#include <linux/rtnetlink.h>
+#include <net/if.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+
+static int add_default_gw(const char *gw_ip) {
+	int nl = socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE);
+	if (nl < 0) return -errno;
+	struct {
+		struct nlmsghdr nlh;
+		struct rtmsg rtm;
+		char buf[64];
+	} req;
+	memset(&req, 0, sizeof(req));
+	req.nlh.nlmsg_len = NLMSG_LENGTH(sizeof(struct rtmsg));
+	req.nlh.nlmsg_type = RTM_NEWROUTE;
+	req.nlh.nlmsg_flags = NLM_F_REQUEST | NLM_F_CREATE | NLM_F_REPLACE | NLM_F_ACK;
+	req.nlh.nlmsg_seq = 1;
+	req.rtm.rtm_family = AF_INET;
+	req.rtm.rtm_table = RT_TABLE_MAIN;
+	req.rtm.rtm_protocol = RTPROT_BOOT;
+	req.rtm.rtm_scope = RT_SCOPE_UNIVERSE;
+	req.rtm.rtm_type = RTN_UNICAST;
+
+	struct rtattr *rta = (struct rtattr *)((char *)&req + NLMSG_ALIGN(req.nlh.nlmsg_len));
+	rta->rta_type = RTA_GATEWAY;
+	rta->rta_len = RTA_LENGTH(4);
+	struct in_addr gw_addr;
+	inet_pton(AF_INET, gw_ip, &gw_addr);
+	memcpy(RTA_DATA(rta), &gw_addr, 4);
+	req.nlh.nlmsg_len = NLMSG_ALIGN(req.nlh.nlmsg_len) + RTA_ALIGN(rta->rta_len);
+
+	struct sockaddr_nl sa;
+	memset(&sa, 0, sizeof(sa));
+	sa.nl_family = AF_NETLINK;
+	if (sendto(nl, &req, req.nlh.nlmsg_len, 0, (struct sockaddr *)&sa, sizeof(sa)) < 0) {
+		int e = errno;
+		close(nl);
+		return -e;
+	}
+	char resp[256];
+	ssize_t n = recv(nl, resp, sizeof(resp), 0);
+	close(nl);
+	if (n >= (ssize_t)sizeof(struct nlmsghdr)) {
+		struct nlmsghdr *rh = (struct nlmsghdr *)resp;
+		if (rh->nlmsg_type == NLMSG_ERROR) {
+			struct nlmsgerr *err = (struct nlmsgerr *)NLMSG_DATA(rh);
+			if (err->error != 0) return err->error;
+		}
+	}
+	return 0;
+}
+
+static int set_if_addr(int fd, const char *ifname, unsigned long req, const char *ip) {
+	struct ifreq ifr;
+	memset(&ifr, 0, sizeof(ifr));
+	strncpy(ifr.ifr_name, ifname, IFNAMSIZ - 1);
+	struct sockaddr_in *sin = (struct sockaddr_in *)&ifr.ifr_addr;
+	sin->sin_family = AF_INET;
+	inet_pton(AF_INET, ip, &sin->sin_addr);
+	return ioctl(fd, req, &ifr);
+}
+
+int main(void) {
+	int s = socket(AF_INET, SOCK_DGRAM, 0);
+	if (s < 0) return 1;
+	struct ifreq ifr;
+	memset(&ifr, 0, sizeof(ifr));
+	strncpy(ifr.ifr_name, "eth0", IFNAMSIZ - 1);
+	if (ioctl(s, SIOCGIFFLAGS, &ifr) != 0) return 2;
+	ifr.ifr_flags |= IFF_UP | IFF_RUNNING;
+	if (ioctl(s, SIOCSIFFLAGS, &ifr) != 0) return 3;
+	if (set_if_addr(s, "eth0", SIOCSIFADDR, "10.0.2.15") != 0) return 4;
+	if (set_if_addr(s, "eth0", SIOCSIFNETMASK, "255.255.255.0") != 0) return 5;
+
+	int rrc = add_default_gw("10.0.2.2");
+	if (rrc != 0) {
+		printf("TUN_ROUTE_ERR=%d\\n", -rrc);
+		fflush(stdout);
+		return 7;
+	}
+
+	struct sockaddr_in dst;
+	memset(&dst, 0, sizeof(dst));
+	dst.sin_family = AF_INET;
+	dst.sin_port = htons(9000);
+	inet_pton(AF_INET, "100.64.0.2", &dst.sin_addr);
+
+	struct timeval tv = { 0, 200000 };
+	setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+
+	char rbuf[64] = {0};
+	ssize_t rn = -1;
+	for (int i = 0; i < 15; i++) {
+		const char *msg = "TUN_PING";
+		sendto(s, msg, strlen(msg), 0, (struct sockaddr *)&dst, sizeof(dst));
+		rn = recvfrom(s, rbuf, sizeof(rbuf) - 1, 0, NULL, NULL);
+		if (rn > 0) break;
+	}
+	close(s);
+	if (rn <= 0 || strcmp(rbuf, "TUN_PONG") != 0) {
+		printf("TUN_FAIL rn=%zd buf=%s\\n", rn, rbuf);
+		fflush(stdout);
+		return 6;
+	}
+	printf("TUNNEL_E2E_PASS\\n");
+	fflush(stdout);
+	return 0;
+}
+`,
+		);
+		const cc = arch === "arm64" ? "aarch64-linux-gnu-gcc" : "gcc";
+		const flags = arch === "arm64" ? ["-O2", "-static"] : ["-O2", "-static-pie"];
+		execFileSync(cc, [...flags, srcPath, "-o", elfPath], { stdio: "pipe" });
+		const cpioPath = path.join(tmpDir, "initramfs.cpio");
+		execFileSync("sh", ["-c", `cd "${rootfsDir}" && find . -print0 | cpio --null -o --format=newc --quiet > "${cpioPath}"`]);
+		const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
+
+		const ipChecksum = (buf) => {
+			let sum = 0;
+			for (let i = 0; i < buf.length; i += 2) {
+				sum += (buf[i] << 8) | (buf[i + 1] ?? 0);
+			}
+			while (sum >>> 16) sum = (sum & 0xffff) + (sum >>> 16);
+			return (~sum) & 0xffff;
+		};
+
+		let tunneledCount = 0;
+		const tunnel = {
+			ipv4: 0x64400001,
+			routesIPv4: (dstIp) => dstIp === 0x64400002,
+			onPacket: null,
+			sendPacket(ipPkt) {
+				if (ipPkt.byteLength < 28 || ipPkt[9] !== 17) return false;
+				const ihl = (ipPkt[0] & 0x0f) * 4;
+				const srcPort = (ipPkt[ihl] << 8) | ipPkt[ihl + 1];
+				const dstPort = (ipPkt[ihl + 2] << 8) | ipPkt[ihl + 3];
+				if (dstPort !== 9000) return false;
+				tunneledCount++;
+				const payload = new TextEncoder().encode("TUN_PONG");
+				const udpLen = 8 + payload.byteLength;
+				const totalLen = 20 + udpLen;
+				const reply = new Uint8Array(totalLen);
+				reply[0] = 0x45;
+				reply[2] = (totalLen >> 8) & 0xff;
+				reply[3] = totalLen & 0xff;
+				reply[8] = 64;
+				reply[9] = 17;
+				reply.set(ipPkt.subarray(16, 20), 12); // src = 100.64.0.2
+				reply.set(ipPkt.subarray(12, 16), 16); // dst = guest IP
+				const csum = ipChecksum(reply.subarray(0, 20));
+				reply[10] = (csum >> 8) & 0xff;
+				reply[11] = csum & 0xff;
+				reply[20] = (dstPort >> 8) & 0xff;
+				reply[21] = dstPort & 0xff;
+				reply[22] = (srcPort >> 8) & 0xff;
+				reply[23] = srcPort & 0xff;
+				reply[24] = (udpLen >> 8) & 0xff;
+				reply[25] = udpLen & 0xff;
+				reply.set(payload, 28);
+				tunnel.onPacket?.(reply);
+				return true;
+			},
+		};
+
+		let output = "";
+		const vm = await createKernel({
+			runtime,
+			cpus: 1,
+			initcpio,
+			net: { kind: "net", backend: { kind: "direct" }, tunnel },
+			onOutput: (chunk) => {
+				output += new TextDecoder().decode(chunk);
+			},
+		});
+		try {
+			const deadline = Date.now() + 20000;
+			while (
+				Date.now() < deadline &&
+				!output.includes("TUNNEL_E2E_PASS") &&
+				!output.includes("::vm-test::") &&
+				!output.includes("exitcode=")
+			) {
+				await new Promise((r) => setTimeout(r, 50));
+			}
+			assert.match(output, /TUNNEL_E2E_PASS/, `output=${output}`);
+			assert.ok(tunneledCount > 0);
+		} finally {
+			await vm.stop().catch(() => {});
+		}
+	} finally {
+		await fsp.rm(tmpDir, { recursive: true, force: true });
+	}
+}
+
+test(
+	"Real-kernel E2E: live x86_64 guest round-trips L3 IPv4 UDP through NetTunnel (100.64.0.2)",
+	{ skip: !hasRuntime || !fs.existsSync(ARM64_ROOTFS_DIR) || !hasHostGcc },
+	async () => runNetTunnelE2E("x86_64"),
+);
