@@ -461,15 +461,24 @@ export class KernelInstance implements KernelHandle {
 						void reader.cancel().catch(() => {});
 					};
 				};
+				let stdinTail: Promise<void> = Promise.resolve();
 				return {
 					...subHandle,
 					exited,
 					write: (d: string | Uint8Array) => {
-						const w = subHandle.stdin.getWriter();
-						void w.write(d).finally(() => w.releaseLock());
+						stdinTail = stdinTail.then(async () => {
+							const w = subHandle.stdin.getWriter();
+							try {
+								await w.write(d);
+							} finally {
+								w.releaseLock();
+							}
+						}).catch(() => {});
 					},
 					closeStdin: () => {
-						void subHandle.stdin.close().catch(() => {});
+						stdinTail = stdinTail.then(async () => {
+							await subHandle.stdin.close();
+						}).catch(() => {});
 					},
 					kill: (sig?: string | number) => {
 						void subHandle.kill(typeof sig === "string" ? sig : undefined);
@@ -628,6 +637,7 @@ export async function createKernelOn(platform: Platform, opts: KernelConfig = {}
 
 	const kernelSrc = resolvedOpts.kernel ?? opts.module;
 	if (kernelSrc) {
+		opts.onProgress?.({ stage: "compile" });
 		const mod = await loadKernelModule(kernelSrc, {
 			readFile: platform.readFile,
 			signal: resolvedOpts.signal,
@@ -645,6 +655,9 @@ export async function createKernelOn(platform: Platform, opts: KernelConfig = {}
 
 	const compileMs = performance.now() - t0;
 	const vm = new KernelInstance(platform, resolvedOpts, compileMs);
+	opts.onProgress?.({ stage: "compiled", ms: Math.round(compileMs), memory64: vm.memory64 });
+	opts.onProgress?.({ stage: "memory", memoryMiB: vm.memoryMiB });
+	opts.onProgress?.({ stage: "instantiate" });
 	if (resolvedOpts.runtime) {
 		const runtimeMod = resolvedOpts.runtime;
 		if (resolvedOpts.distro && (!resolvedOpts.disks || resolvedOpts.disks.length === 0)) {
@@ -703,6 +716,7 @@ export async function createKernelOn(platform: Platform, opts: KernelConfig = {}
 		);
 		vm.attachRuntime(handle);
 	}
+	opts.onProgress?.({ stage: "start", cmdline: vm.cmdline });
 	return vm;
 }
 

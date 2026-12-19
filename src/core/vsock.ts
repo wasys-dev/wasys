@@ -164,9 +164,7 @@ class DuplexEndpoint implements VsockConnection {
 				write: (chunk) => {
 					this.write(chunk);
 				},
-				close: () => {
-					this.close();
-				},
+				close: () => {},
 				abort: () => {
 					this.close();
 				},
@@ -298,9 +296,7 @@ export class VsockHost implements Vsock {
 						write(chunk) {
 							write(chunk);
 						},
-						close() {
-							finishClose();
-						},
+						close() {},
 						abort() {
 							finishClose();
 						},

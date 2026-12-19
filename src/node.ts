@@ -9,6 +9,7 @@ import { createNodeAssetResolver } from "@wasys-dev/core/node";
 import { createKernelWithBackend, ensureWasysBackendRegistered } from "./core/backend.ts";
 import { normalizeDistroArch } from "./core/binary.ts";
 import { createKernelOn, type KernelInstance } from "./core/kernel.ts";
+import { createInProcessWorkerTransport, createWorkerKernel, type WorkerKernel } from "./core/worker-kernel.ts";
 import { fetchDistroFrom } from "./node/distro-fetch.ts";
 import { directBackend } from "./node/net.ts";
 import { decodeKwsparse, gunzipIfNeeded } from "@wasys-dev/unkernel/core/internals";
@@ -24,6 +25,7 @@ import type {
 	KernelSource,
 	LoadOptions,
 	Platform,
+	WorkerOption,
 } from "./core/types.ts";
 
 export * from "./core/index.ts";
@@ -272,10 +274,33 @@ const nodeAssetResolverFactory = (assetOpts?: Parameters<typeof createNodeAssetR
 	});
 };
 
-ensureWasysBackendRegistered(createKernelOn, defaultNodePlatform, nodeAssetResolverFactory);
+const bootWasysNode = (platform: Platform, opts: CreateKernelOptions & WorkerOption = {}): Promise<KernelInstance | WorkerKernel> => {
+	if (opts.worker) {
+		opts.onProgress?.({ stage: "worker", jspi: true });
+		const transport = createInProcessWorkerTransport((innerOpts) =>
+			createKernelOn(platform, {
+				...innerOpts,
+				runtime: opts.runtime,
+				onProgress: opts.onProgress,
+				net: opts.net,
+				disks: opts.disks,
+				initcpio: opts.initcpio,
+				initrd: opts.initrd,
+				onTailscale: opts.onTailscale,
+			}),
+		);
+		return createWorkerKernel(transport, opts);
+	}
+	return createKernelOn(platform, opts);
+};
 
-export function createKernel(opts: CreateKernelOptions = {}): Promise<KernelInstance> {
-	return createKernelWithBackend(defaultNodePlatform, opts, createKernelOn, nodeAssetResolverFactory);
+ensureWasysBackendRegistered(bootWasysNode, defaultNodePlatform, nodeAssetResolverFactory);
+
+export function createKernel(opts: CreateKernelOptions & { worker: true }): Promise<WorkerKernel>;
+export function createKernel(opts?: CreateKernelOptions & { worker?: false }): Promise<KernelInstance>;
+export function createKernel(opts?: CreateKernelOptions & WorkerOption): Promise<KernelInstance | WorkerKernel>;
+export function createKernel(opts: CreateKernelOptions & WorkerOption = {}): Promise<KernelInstance | WorkerKernel> {
+	return createKernelWithBackend(defaultNodePlatform, opts, bootWasysNode, nodeAssetResolverFactory);
 }
 
 export { nodeDevices } from "./node/devices.ts";

@@ -149,3 +149,31 @@ test("API contract: top-level wisp NetSpec and raw NetBackend auto-wrap into Net
 	assert.equal(netCalls.length, 2);
 	await vmWisp.stop();
 });
+
+test("API contract: onProgress emits compiled -> memory -> instantiate -> start and worker:true returns WorkerKernel", async () => {
+	const stages: string[] = [];
+	const vmInline = await createKernel({
+		onProgress: (p) => stages.push(p.stage),
+	});
+	assert.equal(vmInline.transport, "inline");
+	assert.ok(stages.includes("compiled"));
+	assert.ok(stages.includes("memory"));
+	assert.ok(stages.includes("instantiate"));
+	assert.equal(stages.at(-1), "start");
+	await vmInline.stop();
+
+	const workerStages: string[] = [];
+	const vmWorker = await createKernel({
+		worker: true,
+		onProgress: (p) => workerStages.push(p.stage),
+	});
+	assert.ok(vmWorker instanceof wasysNode.WorkerKernel);
+	assert.equal(vmWorker.transport, "shared");
+	assert.equal(workerStages[0], "worker");
+	assert.equal(workerStages.at(-1), "start");
+	await vmWorker.stop();
+
+	const vmMsg = await createKernel({ worker: true, shared: false });
+	assert.equal(vmMsg.transport, "messages");
+	await vmMsg.stop();
+});

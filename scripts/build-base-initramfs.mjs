@@ -22,8 +22,11 @@ const BUSYBOX_APPLETS = [
 ];
 
 const WASYS_INIT_C = String.raw`#define _GNU_SOURCE
+#include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <net/if.h>
+#include <netinet/in.h>
 #include <poll.h>
 #include <pty.h>
 #include <signal.h>
@@ -117,6 +120,100 @@ static void send_error(int fd, const char *msg) {
 	send_frame(fd, TTY_ERROR, msg, (uint16_t)n);
 }
 
+static void bring_up_loopback(void) {
+	int s = socket(AF_INET, SOCK_DGRAM, 0);
+	if (s < 0) return;
+	struct ifreq ifr;
+	memset(&ifr, 0, sizeof(ifr));
+	strncpy(ifr.ifr_name, "lo", IFNAMSIZ - 1);
+	struct sockaddr_in *sin = (struct sockaddr_in *)&ifr.ifr_addr;
+	sin->sin_family = AF_INET;
+	sin->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	ioctl(s, SIOCSIFADDR, &ifr);
+	if (ioctl(s, SIOCGIFFLAGS, &ifr) == 0) {
+		ifr.ifr_flags |= IFF_UP | IFF_RUNNING;
+		ioctl(s, SIOCSIFFLAGS, &ifr);
+	}
+	close(s);
+}
+
+static void relay_tcp_connect(int cfd, uint16_t port) {
+	int tfd = socket(AF_INET, SOCK_STREAM, 0);
+	if (tfd < 0) {
+		send_error(cfd, "ECONNREFUSED: socket failed");
+		close(cfd);
+		return;
+	}
+	struct sockaddr_in addr;
+	memset(&addr, 0, sizeof(addr));
+	addr.sin_family = AF_INET;
+	addr.sin_port = htons(port);
+	addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	if (connect(tfd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+		char msg[128];
+		const char *ename = errno == ECONNREFUSED ? "ECONNREFUSED" : "EIO";
+		snprintf(msg, sizeof(msg), "%s: connect 127.0.0.1:%u: %s", ename, (unsigned)port, strerror(errno));
+		send_error(cfd, msg);
+		close(tfd);
+		close(cfd);
+		return;
+	}
+	uint8_t opened[14];
+	memset(opened, 0, sizeof(opened));
+	opened[0] = 1; // version = 1
+	opened[2] = 3; // TTY_FEATURE_PIPES (1) | TTY_FEATURE_CONNECT (2)
+	opened[10] = 0xff; opened[11] = 0xff; opened[12] = 0xff; opened[13] = 0xff;
+	if (send_frame(cfd, TTY_OPENED, opened, sizeof(opened)) != 0) {
+		close(tfd);
+		close(cfd);
+		return;
+	}
+	int c_in_open = 1, t_in_open = 1;
+	while (c_in_open || t_in_open) {
+		struct pollfd pfds[2];
+		int nfds = 0;
+		int idx_c = -1, idx_t = -1;
+		if (c_in_open) {
+			idx_c = nfds;
+			pfds[nfds].fd = cfd;
+			pfds[nfds].events = POLLIN;
+			nfds++;
+		}
+		if (t_in_open) {
+			idx_t = nfds;
+			pfds[nfds].fd = tfd;
+			pfds[nfds].events = POLLIN;
+			nfds++;
+		}
+		if (poll(pfds, nfds, 100) < 0) {
+			if (errno == EINTR) continue;
+			break;
+		}
+		if (idx_c >= 0 && (pfds[idx_c].revents & (POLLIN | POLLHUP | POLLERR))) {
+			uint8_t buf[4096];
+			ssize_t n = read(cfd, buf, sizeof(buf));
+			if (n > 0) {
+				if (write_all(tfd, buf, (size_t)n) != 0) break;
+			} else {
+				c_in_open = 0;
+				shutdown(tfd, SHUT_WR);
+			}
+		}
+		if (idx_t >= 0 && (pfds[idx_t].revents & (POLLIN | POLLHUP | POLLERR))) {
+			uint8_t buf[4096];
+			ssize_t n = read(tfd, buf, sizeof(buf));
+			if (n > 0) {
+				if (write_all(cfd, buf, (size_t)n) != 0) break;
+			} else {
+				t_in_open = 0;
+				shutdown(cfd, SHUT_WR);
+			}
+		}
+	}
+	close(tfd);
+	close(cfd);
+}
+
 static void handle_client(int cfd) {
 	uint8_t hdr[4];
 	if (read_all(cfd, hdr, 4) != 0) {
@@ -148,6 +245,7 @@ static void handle_client(int cfd) {
 	char cwd[512] = "";
 	char term[128] = "xterm-256color";
 	int use_pipes = 0;
+	uint16_t connect_port = 0;
 
 	size_t pos = 10;
 	while (pos + 3 <= flen) {
@@ -173,10 +271,19 @@ static void handle_client(int cfd) {
 			term[tlen] = 0;
 		} else if (tag == TTY_OPT_PIPES) {
 			use_pipes = 1;
+		} else if (tag == TTY_OPT_CONNECT && tlen >= 2) {
+			connect_port = (uint16_t)(payload[pos] | (payload[pos + 1] << 8));
 		}
 		pos += tlen;
 	}
 	free(payload);
+
+	if (connect_port > 0) {
+		for (int i = 0; i < argc; i++) free(argv_buf[i]);
+		for (int i = 0; i < envc; i++) free(env_buf[i]);
+		relay_tcp_connect(cfd, connect_port);
+		return;
+	}
 
 	if (argc == 0) {
 		argv_buf[argc++] = strdup("/bin/sh");
@@ -254,7 +361,7 @@ static void handle_client(int cfd) {
 	uint8_t opened[14];
 	memset(opened, 0, sizeof(opened));
 	opened[0] = 1; // version = 1
-	opened[2] = 1; // features = TTY_FEATURE_PIPES (1)
+	opened[2] = 3; // features = TTY_FEATURE_PIPES (1) | TTY_FEATURE_CONNECT (2)
 	uint32_t upid = (uint32_t)pid;
 	opened[6] = (uint8_t)(upid & 0xff);
 	opened[7] = (uint8_t)((upid >> 8) & 0xff);
@@ -398,6 +505,7 @@ int main(void) {
 	mount("sysfs", "/sys", "sysfs", 0, NULL);
 	mount("devpts", "/dev/pts", "devpts", 0, NULL);
 	mount("mnt_host", "/mnt/host", "virtiofs", 0, NULL);
+	bring_up_loopback();
 
 	int lfd = socket(AF_VSOCK_VAL, SOCK_STREAM, 0);
 	if (lfd < 0) {
@@ -422,12 +530,56 @@ int main(void) {
 	fflush(stdout);
 
 	for (;;) {
+		while (waitpid(-1, NULL, WNOHANG) > 0) {}
 		int cfd = accept(lfd, NULL, NULL);
 		if (cfd < 0) {
 			if (errno == EINTR) continue;
 			break;
 		}
-		handle_client(cfd);
+		pid_t worker = fork();
+		if (worker == 0) {
+			close(lfd);
+			handle_client(cfd);
+			_exit(0);
+		}
+		close(cfd);
+	}
+	close(lfd);
+	return 0;
+}
+`;
+
+const WASYS_HTTPD_C = String.raw`#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+int main(int argc, char **argv) {
+	int port = argc > 1 ? atoi(argv[1]) : 18080;
+	int lfd = socket(AF_INET, SOCK_STREAM, 0);
+	if (lfd < 0) return 1;
+	int one = 1;
+	setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+	struct sockaddr_in addr;
+	memset(&addr, 0, sizeof(addr));
+	addr.sin_family = AF_INET;
+	addr.sin_port = htons((uint16_t)port);
+	addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	if (bind(lfd, (struct sockaddr *)&addr, sizeof(addr)) != 0) return 2;
+	if (listen(lfd, 8) != 0) return 3;
+	printf("HTTPD_LISTENING:%d\n", port);
+	fflush(stdout);
+	const char *resp = "HTTP/1.1 200 OK\r\nContent-Length: 13\r\nConnection: close\r\n\r\nWASYS_HTTP_OK";
+	for (int i = 0; i < 4; i++) {
+		int cfd = accept(lfd, NULL, NULL);
+		if (cfd < 0) break;
+		char req[512];
+		read(cfd, req, sizeof(req));
+		write(cfd, resp, strlen(resp));
+		close(cfd);
 	}
 	close(lfd);
 	return 0;
@@ -469,6 +621,12 @@ export async function buildBaseInitramfs(opts = {}) {
 	const initBin = path.join(rootfsDir, "x86-write-exit.elf");
 	await fsp.writeFile(initSrc, WASYS_INIT_C, "utf8");
 	execFileSync("gcc", ["-O2", "-static-pie", initSrc, "-o", initBin], { stdio: "pipe" });
+
+	const httpdSrc = path.join(workDir, "wasys-test-httpd.c");
+	const httpdBin = path.join(binDir, "wasys-test-httpd");
+	await fsp.writeFile(httpdSrc, WASYS_HTTPD_C, "utf8");
+	execFileSync("gcc", ["-O2", "-static-pie", httpdSrc, "-o", httpdBin], { stdio: "pipe" });
+
 	await fsp.writeFile(path.join(rootfsDir, ".fex-test-binfmt-misc"), "", "utf8");
 
 	execFileSync(

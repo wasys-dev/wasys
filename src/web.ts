@@ -2,13 +2,14 @@ import { MemoryOverlayStore, type OverlayStore } from "./core/disk.ts";
 import { createKernelWithBackend, ensureWasysBackendRegistered } from "./core/backend.ts";
 import { createKernelOn, type KernelInstance } from "./core/kernel.ts";
 import { loadBytes as coreLoadBytes, loadKernelModule as coreLoadKernelModule } from "./core/load.ts";
-import type { WorkerKernelTransport, WorkerRpcMessage, WorkerRpcRequest } from "./core/worker-kernel.ts";
+import { createInProcessWorkerTransport, createWorkerKernel, type WorkerKernel, type WorkerKernelTransport, type WorkerRpcMessage, type WorkerRpcRequest } from "./core/worker-kernel.ts";
 import type {
 	BytesSource,
 	CreateKernelOptions,
 	KernelSource,
 	LoadOptions,
 	Platform,
+	WorkerOption,
 } from "./core/types.ts";
 
 export * from "./core/index.ts";
@@ -243,10 +244,33 @@ export function createWebWorkerTransport(worker: WebWorkerLike): WorkerKernelTra
 	};
 }
 
-ensureWasysBackendRegistered(createKernelOn, defaultWebPlatform);
+const bootWasysWeb = (platform: Platform, opts: CreateKernelOptions & WorkerOption = {}): Promise<KernelInstance | WorkerKernel> => {
+	if (opts.worker) {
+		opts.onProgress?.({ stage: "worker", jspi: true });
+		const transport = createInProcessWorkerTransport((innerOpts) =>
+			createKernelOn(platform, {
+				...innerOpts,
+				runtime: opts.runtime,
+				onProgress: opts.onProgress,
+				net: opts.net,
+				disks: opts.disks,
+				initcpio: opts.initcpio,
+				initrd: opts.initrd,
+				onTailscale: opts.onTailscale,
+			}),
+		);
+		return createWorkerKernel(transport, opts);
+	}
+	return createKernelOn(platform, opts);
+};
 
-export function createKernel(opts: CreateKernelOptions = {}): Promise<KernelInstance> {
-	return createKernelWithBackend(defaultWebPlatform, opts, createKernelOn);
+ensureWasysBackendRegistered(bootWasysWeb, defaultWebPlatform);
+
+export function createKernel(opts: CreateKernelOptions & { worker: true }): Promise<WorkerKernel>;
+export function createKernel(opts?: CreateKernelOptions & { worker?: false }): Promise<KernelInstance>;
+export function createKernel(opts?: CreateKernelOptions & WorkerOption): Promise<KernelInstance | WorkerKernel>;
+export function createKernel(opts: CreateKernelOptions & WorkerOption = {}): Promise<KernelInstance | WorkerKernel> {
+	return createKernelWithBackend(defaultWebPlatform, opts, bootWasysWeb);
 }
 
 export { webDevices } from "./web/devices.ts";

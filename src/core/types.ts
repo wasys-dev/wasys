@@ -96,11 +96,15 @@ export interface DownloadProgress {
 	total?: number;
 }
 
-export interface BootProgress {
-	stage: "download" | "compile" | "boot";
-	loaded?: number;
-	total?: number;
-}
+export type BootProgress =
+	| { stage: "worker"; jspi: boolean }
+	| { stage: "download"; loaded: number; total?: number }
+	| { stage: "compile"; loaded?: number; total?: number }
+	| { stage: "compiled"; ms: number; memory64: boolean }
+	| { stage: "memory"; memoryMiB?: number }
+	| { stage: "instantiate" }
+	| { stage: "start"; cmdline?: string }
+	| { stage: "boot"; loaded?: number; total?: number };
 
 export interface LoadOptions {
 	readFile?: (src: URL | string) => Promise<Uint8Array | undefined> | undefined;

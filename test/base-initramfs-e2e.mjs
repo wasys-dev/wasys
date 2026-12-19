@@ -3,7 +3,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import test from "node:test";
 
-import { createKernel, directBackend } from "../dist/node.js";
+import { createKernel, directBackend, WorkerKernel } from "../dist/node.js";
 import { buildBaseInitramfs } from "../scripts/build-base-initramfs.mjs";
 
 const RUNTIME_PATH = process.env.WASYS_KERNEL_RUNTIME ?? "/tmp/wafex-arm64-new-kernel-pkg/dist/node-code-arena.js";
@@ -13,13 +13,14 @@ const BUSYBOX_PATH = process.env.WASYS_BUSYBOX ?? "/usr/bin/busybox";
 const canRun = fs.existsSync(RUNTIME_PATH) && fs.existsSync(ROOTFS_TEMPLATE) && fs.existsSync(BUSYBOX_PATH);
 
 test(
-	"Base initramfs E2E: busybox + wafex + kwtty-agent boots vmlinux.wasm and runs vm.exec() with FsTree mount & default vsock",
+	"Base initramfs E2E (api.test.ts parity): inline exec/spawn/connect/fetch + onProgress + FsTree + directBackend",
 	{ skip: !canRun },
 	async () => {
 		const runtime = await import(RUNTIME_PATH);
 		const cpioPath = await buildBaseInitramfs();
 		const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
 
+		const stages = [];
 		let output = "";
 		let ready = false;
 		const vm = await createKernel({
@@ -33,6 +34,7 @@ test(
 					"greeting.txt": "hello-fstree\n",
 				},
 			},
+			onProgress: (p) => stages.push(p.stage),
 			onOutput: (chunk) => {
 				output += new TextDecoder().decode(chunk);
 				if (output.includes("Run /init as init process")) {
@@ -41,7 +43,14 @@ test(
 			},
 		});
 
+		let httpd;
 		try {
+			assert.equal(vm.transport, "inline");
+			assert.ok(stages.includes("compiled"));
+			assert.ok(stages.includes("memory"));
+			assert.ok(stages.includes("instantiate"));
+			assert.equal(stages.at(-1), "start");
+
 			const deadline = Date.now() + 20000;
 			while (!ready && Date.now() < deadline) {
 				await new Promise((r) => setTimeout(r, 50));
@@ -49,6 +58,7 @@ test(
 			assert.ok(ready, `Base initramfs did not reach /init; output=${output}`);
 			assert.ok(vm.vsock, "vm.vsock should be enabled by default");
 
+			// 1. exec(): echo, uname, FsTree cat, sh builtin
 			const echoRes = await vm.exec("/bin/echo", ["wasys-base-ok"]);
 			assert.equal(echoRes.code, 0, `echoRes=${JSON.stringify(echoRes)}`);
 			assert.equal(echoRes.stdout.trim(), "wasys-base-ok");
@@ -64,6 +74,114 @@ test(
 			const shRes = await vm.exec("/bin/sh", ["-c", "echo SH_BUILTIN_OK"]);
 			assert.equal(shRes.code, 0, `shRes=${JSON.stringify(shRes)}`);
 			assert.equal(shRes.stdout.trim(), "SH_BUILTIN_OK");
+
+			// 2. exec() options: encoding: "buffer", cwd, env, input (stdin), non-zero exit
+			const bufRes = await vm.exec("/bin/echo", ["buf-ok"], { encoding: "buffer" });
+			assert.equal(bufRes.code, 0);
+			assert.ok(bufRes.stdout instanceof Uint8Array);
+			assert.equal(new TextDecoder().decode(bufRes.stdout).trim(), "buf-ok");
+
+			const envPwdRes = await vm.exec("/bin/sh", ["-c", "pwd; echo $WASYS_ENV_TEST"], {
+				cwd: "/mnt/host",
+				env: { WASYS_ENV_TEST: "42" },
+			});
+			assert.equal(envPwdRes.code, 0, `envPwdRes=${JSON.stringify(envPwdRes)}`);
+			assert.equal(envPwdRes.stdout.trim(), "/mnt/host\n42");
+
+			const stdinRes = await vm.exec("/bin/cat", [], { input: "from-stdin\n" });
+			assert.equal(stdinRes.code, 0, `stdinRes=${JSON.stringify(stdinRes)}`);
+			assert.equal(stdinRes.stdout, "from-stdin\n");
+
+			const falseRes = await vm.exec("/bin/false");
+			assert.equal(falseRes.code, 1);
+
+			// 3. spawn({ pty: false }) pipes + spawn() PTY
+			const pipeProc = await vm.spawn("/bin/cat", [], { pty: false });
+			const pipeChunks = [];
+			const unsubPipe = pipeProc.onStdout((d) => pipeChunks.push(new TextDecoder().decode(d)));
+			pipeProc.write("pipe-line-1\n");
+			pipeProc.closeStdin();
+			assert.equal(await pipeProc.exited, 0);
+			unsubPipe();
+			assert.equal(pipeChunks.join(""), "pipe-line-1\n");
+
+			const ptyProc = await vm.spawn("/bin/sh", ["-c", "echo PTY_OK"]);
+			const ptyChunks = [];
+			const unsubPty = ptyProc.onData((d) => ptyChunks.push(new TextDecoder().decode(d)));
+			assert.equal(await ptyProc.exited, 0);
+			unsubPty();
+			assert.match(ptyChunks.join(""), /PTY_OK/);
+
+			// 4. Concurrent guest TCP/HTTP server + vm.connect() + vm.fetch() + ECONNREFUSED
+			await assert.rejects(
+				() => vm.connect(18081),
+				(err) => err && (err.code === "EREMOTE" || /ECONNREFUSED/i.test(String(err.message))),
+			);
+
+			httpd = await vm.spawn("/bin/wasys-test-httpd", ["18080"], { pty: false });
+			let listening = false;
+			const unsubHttpd = httpd.onStdout((d) => {
+				if (new TextDecoder().decode(d).includes("HTTPD_LISTENING:18080")) {
+					listening = true;
+				}
+			});
+			const listenDeadline = Date.now() + 10000;
+			while (!listening && Date.now() < listenDeadline) {
+				await new Promise((r) => setTimeout(r, 50));
+			}
+			assert.ok(listening, "guest /bin/wasys-test-httpd did not start listening");
+			unsubHttpd();
+
+			// Raw TCP loopback via vm.connect(18080)
+			const sock = await vm.connect(18080);
+			const w = sock.writable.getWriter();
+			await w.write(new TextEncoder().encode("GET /raw HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"));
+			await w.close();
+			const r = sock.readable.getReader();
+			let rawResp = "";
+			while (!rawResp.includes("WASYS_HTTP_OK")) {
+				const { done, value } = await r.read();
+				if (done) break;
+				rawResp += new TextDecoder().decode(value);
+			}
+			await r.cancel().catch(() => {});
+			assert.match(rawResp, /200 OK[\s\S]*WASYS_HTTP_OK/);
+
+			// HTTP/1.1 fetch via vm.fetch()
+			const fetchRes = await vm.fetch("http://127.0.0.1:18080/ping");
+			assert.equal(fetchRes.status, 200);
+			assert.equal(await fetchRes.text(), "WASYS_HTTP_OK");
+		} finally {
+			httpd?.kill();
+			await vm.stop().catch(() => {});
+		}
+	},
+);
+
+test(
+	"Base initramfs E2E (api.test.ts parity): createKernel({ worker: true }) boots vmlinux.wasm as WorkerKernel",
+	{ skip: !canRun },
+	async () => {
+		const runtime = await import(RUNTIME_PATH);
+		const cpioPath = await buildBaseInitramfs();
+		const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
+
+		const stages = [];
+		const vm = await createKernel({
+			worker: true,
+			runtime,
+			cpus: 1,
+			initcpio,
+			onProgress: (p) => stages.push(p.stage),
+		});
+		try {
+			assert.ok(vm instanceof WorkerKernel);
+			assert.equal(vm.transport, "shared");
+			assert.equal(stages[0], "worker");
+			assert.equal(stages.at(-1), "start");
+			const res = await vm.exec("/bin/echo", ["from-worker"]);
+			assert.equal(res.code, 0);
+			assert.equal(res.stdout.trim(), "from-worker");
 		} finally {
 			await vm.stop().catch(() => {});
 		}

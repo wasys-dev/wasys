@@ -30,6 +30,7 @@ import type {
 	Subprocess,
 	VkStats,
 	GpuStats,
+	WorkerOption,
 } from "./types.ts";
 
 export type SerializableCreateKernelOptions = Omit<
@@ -332,7 +333,7 @@ export class WorkerKernel implements KernelHandle {
 	distro: DistroInfo | undefined;
 	memoryMiB = 256;
 	memory64 = true;
-	readonly transport: KernelTransport = "messages";
+	readonly transport: KernelTransport;
 	readonly exited: Promise<ExitResult>;
 	readonly output: ReadableStream<Uint8Array>;
 	readonly input: WritableStream<Uint8Array | string>;
@@ -366,9 +367,10 @@ export class WorkerKernel implements KernelHandle {
 	};
 	private cachedVsockStats: VsockStats = { activeConnections: 0, totalConnections: 0, bytesTx: 0, bytesRx: 0 };
 
-	constructor(transport: WorkerKernelTransport, opts: CreateKernelOptions = {}) {
+	constructor(transport: WorkerKernelTransport, opts: CreateKernelOptions & WorkerOption = {}) {
 		this.rpcTransport = transport;
 		this.bootedOpts = opts;
+		this.transport = opts.shared === false ? "messages" : "shared";
 		const arenaEnabled = typeof opts.codeArena === "boolean" ? opts.codeArena : (opts.codeArena?.enabled ?? false);
 		this.jitCapabilities = probeJitCapabilities({ enabled: arenaEnabled });
 		this.jit = {
@@ -719,7 +721,7 @@ export class WorkerKernel implements KernelHandle {
 
 export async function createWorkerKernel(
 	transport: WorkerKernelTransport,
-	opts: CreateKernelOptions = {}
+	opts: CreateKernelOptions & WorkerOption = {}
 ): Promise<WorkerKernel> {
 	const wk = new WorkerKernel(transport, opts);
 	return wk.boot();
