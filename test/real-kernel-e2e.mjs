@@ -369,3 +369,115 @@ test(
 		}
 	},
 );
+
+test(
+	"Real-kernel E2E: CLI --distro defaults to x86_64, supports --arch arm64, and attaches virtio_blk [vda]",
+	{ skip: !hasRuntime || !fs.existsSync(ABI_INITCPIO) },
+	async () => {
+		const x64Img = new Uint8Array(64 * 1024);
+		x64Img.set(new TextEncoder().encode("X64EROFS"), 0);
+		const armImg = new Uint8Array(64 * 1024);
+		armImg.set(new TextEncoder().encode("ARMEROFS"), 0);
+		const indexJson = JSON.stringify({
+			abi: 1,
+			base: null,
+			distros: [
+				{
+					name: "alpine",
+					arch: "x86_64",
+					file: "alpine-x86_64.erofs",
+					size: x64Img.byteLength,
+					sha256: createHash("sha256").update(x64Img).digest("hex"),
+					image: "alpine:latest",
+				},
+				{
+					name: "alpine",
+					arch: "arm64",
+					file: "alpine-arm64.erofs",
+					size: armImg.byteLength,
+					sha256: createHash("sha256").update(armImg).digest("hex"),
+					image: "alpine:latest",
+				},
+			],
+		});
+
+		const requestedFiles = [];
+		const server = http.createServer((req, res) => {
+			const u = req.url ?? "";
+			if (u.endsWith("/distros.json")) {
+				res.writeHead(200, { "content-type": "application/json" });
+				res.end(indexJson);
+			} else if (u.endsWith("/alpine-x86_64.erofs")) {
+				requestedFiles.push("alpine-x86_64.erofs");
+				res.writeHead(200);
+				res.end(x64Img);
+			} else if (u.endsWith("/alpine-arm64.erofs")) {
+				requestedFiles.push("alpine-arm64.erofs");
+				res.writeHead(200);
+				res.end(armImg);
+			} else {
+				res.writeHead(404);
+				res.end("not found");
+			}
+		});
+		await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+		const addr = server.address();
+		const port = typeof addr === "object" && addr ? addr.port : 0;
+		const cacheDir = await fsp.mkdtemp(path.join(os.tmpdir(), "wasys-cli-distro-"));
+		const cliPath = new URL("../dist/cli.js", import.meta.url).pathname;
+
+		const runDistroCli = (extraArgs) =>
+			new Promise((resolve, reject) => {
+				const child = spawn(
+					process.execPath,
+					[
+						cliPath,
+						"--distro",
+						"alpine",
+						"--initrd",
+						ABI_INITCPIO,
+						"--cmdline",
+						"console=hvc0",
+						"--runtime",
+						RUNTIME_PATH,
+						"--timeout",
+						"3",
+						...extraArgs,
+					],
+					{
+						env: {
+							...process.env,
+							WASYS_RELEASE_URL: `http://127.0.0.1:${port}/`,
+							WASYS_CACHE_DIR: cacheDir,
+						},
+						stdio: ["ignore", "pipe", "pipe"],
+					},
+				);
+				let stdout = "";
+				let stderr = "";
+				child.stdout.on("data", (d) => {
+					stdout += d.toString("utf8");
+				});
+				child.stderr.on("data", (d) => {
+					stderr += d.toString("utf8");
+				});
+				child.on("error", reject);
+				child.on("close", (code) => resolve({ code, stdout, stderr }));
+			});
+
+		try {
+			const resX64 = await runDistroCli([]);
+			assert.equal(requestedFiles[0], "alpine-x86_64.erofs");
+			assert.match(resX64.stdout, /virtio_blk virtio\d+: \[vda\] 128 512-byte logical blocks/, `stderr=${resX64.stderr}`);
+			assert.match(resX64.stdout, /NEW_KERNEL_ABI_PASS/);
+
+			const resArm = await runDistroCli(["--arch", "arm64"]);
+			assert.equal(requestedFiles[1], "alpine-arm64.erofs");
+			assert.match(resArm.stdout, /virtio_blk virtio\d+: \[vda\] 128 512-byte logical blocks/, `stderr=${resArm.stderr}`);
+			assert.match(resArm.stdout, /NEW_KERNEL_ABI_PASS/);
+		} finally {
+			server.close();
+			await fsp.rm(cacheDir, { recursive: true, force: true });
+		}
+	},
+);

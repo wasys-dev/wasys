@@ -665,6 +665,9 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
 	const distro = opts.distro
 		? await fetchDistro(opts.distro, { arch: normalizeDistroArch(opts.arch) })
 		: undefined;
+	if (distro && !distro.path.startsWith("http://") && !distro.path.startsWith("https://") && fs.existsSync(distro.path)) {
+		disks.unshift(openDisk(distro.path, { readOnly: true }));
+	}
 
 	const runtimeSpec = opts.runtime ?? process.env.WASYS_KERNEL_RUNTIME;
 	const runtime = runtimeSpec
