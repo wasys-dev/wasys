@@ -302,14 +302,11 @@ test(
 			await vm.removeCommand("dynarm");
 			assert.equal(await vm.sync(), true);
 
-			const procArgs = process.env.WASYS_TEST_ARM64_SIGNAL === "1" ? ["--with-signal"] : [];
-			const procRes = await vm.exec("/bin/wasys-arm64-proc-test", procArgs);
+			const procRes = await vm.exec("/bin/wasys-arm64-proc-test", ["--with-signal"]);
 			assert.equal(procRes.code, 0, `procRes=${JSON.stringify(procRes)}`);
 			assert.match(procRes.stdout, /ARM64_EXEC_OK/);
+			assert.match(procRes.stdout, /ARM64_SIG_OK/);
 			assert.match(procRes.stdout, /ARM64_PROC_ALL_OK/);
-			if (process.env.WASYS_TEST_ARM64_SIGNAL === "1") {
-				assert.match(procRes.stdout, /ARM64_SIG_OK/);
-			}
 		} finally {
 			httpd?.kill();
 			await vm.stop().catch(() => {});
