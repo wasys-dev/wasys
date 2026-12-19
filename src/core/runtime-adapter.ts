@@ -1037,6 +1037,20 @@ export async function bootWithRuntime(
 	}
 
 	const cmdArgs = opts.cmdline ? opts.cmdline.split(/\s+/).filter(Boolean) : [];
+	if ((opts.cpus ?? 1) === 1 && !opts.restore) {
+		const fastBootDefaults: ReadonlyArray<readonly [string, string]> = [
+			["rcupdate.rcu_expedited=", "rcupdate.rcu_expedited=1"],
+			["dhash_entries=", "dhash_entries=4096"],
+			["ihash_entries=", "ihash_entries=4096"],
+			["thash_entries=", "thash_entries=1024"],
+			["uhash_entries=", "uhash_entries=256"],
+		];
+		for (const [prefix, arg] of fastBootDefaults) {
+			if (!cmdArgs.some((a) => a.startsWith(prefix))) {
+				cmdArgs.push(arg);
+			}
+		}
+	}
 	if (wasysMounts.length > 0 && !cmdArgs.some((a) => a.startsWith("wasys.mounts="))) {
 		cmdArgs.push(`wasys.mounts=${wasysMounts.join(",")}`);
 	}

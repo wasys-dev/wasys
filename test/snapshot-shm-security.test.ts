@@ -575,3 +575,56 @@ test("Wave 10: ShmHost export parity, WorkerKernel.mounts getter, and full node/
 	await h.unmount();
 	assert.equal(wk.mounts.has("/mnt/test"), false);
 });
+
+test("Wave 11: bootWithRuntime appends cpus===1 fast-boot cmdline defaults without mutating vm.cmdline, and Profiler/profileOff exported", async () => {
+	const wasysNode = await import("../dist/node.js");
+	const wasysWeb = await import("../dist/web.js");
+	assert.equal(typeof wasysNode.Profiler, "function");
+	assert.equal(typeof wasysNode.profileOff, "function");
+	assert.equal(typeof wasysWeb.Profiler, "function");
+	assert.equal(typeof wasysWeb.profileOff, "function");
+
+	const capturedArgs: Array<string[] | undefined> = [];
+	const recordingRuntime: KernelRuntimeModule = {
+		async bootMachine(bootOpts) {
+			capturedArgs.push(bootOpts.args ? [...bootOpts.args] : undefined);
+			let resolveClosed!: () => void;
+			const closed = new Promise<void>((r) => {
+				resolveClosed = r;
+			});
+			return {
+				memory: new WebAssembly.Memory({ initial: 1 }),
+				bootConsole: new ReadableStream({ start(c) { c.close(); } }),
+				closed,
+				close() {
+					resolveClosed();
+				},
+			};
+		},
+	};
+
+	const vm1 = await createKernel({ runtime: recordingRuntime, cpus: 1 });
+	await vm1.stop();
+	assert.equal(vm1.cmdline, "console=ttyS0 kw.aslr=0");
+	assert.ok(capturedArgs[0]?.includes("rcupdate.rcu_expedited=1"));
+	assert.ok(capturedArgs[0]?.includes("dhash_entries=4096"));
+	assert.ok(capturedArgs[0]?.includes("ihash_entries=4096"));
+	assert.ok(capturedArgs[0]?.includes("thash_entries=1024"));
+	assert.ok(capturedArgs[0]?.includes("uhash_entries=256"));
+
+	const vmOverride = await createKernel({
+		runtime: recordingRuntime,
+		cpus: 1,
+		cmdline: "console=hvc0 dhash_entries=8192",
+	});
+	await vmOverride.stop();
+	assert.equal(vmOverride.cmdline, "console=hvc0 dhash_entries=8192");
+	assert.ok(capturedArgs[1]?.includes("dhash_entries=8192"));
+	assert.ok(!capturedArgs[1]?.includes("dhash_entries=4096"));
+	assert.ok(capturedArgs[1]?.includes("rcupdate.rcu_expedited=1"));
+
+	const vmSmp = await createKernel({ runtime: recordingRuntime, cpus: 2 });
+	await vmSmp.stop();
+	assert.ok(!capturedArgs[2]?.includes("rcupdate.rcu_expedited=1"));
+	assert.ok(!capturedArgs[2]?.includes("dhash_entries=4096"));
+});

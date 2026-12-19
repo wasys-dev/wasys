@@ -1058,6 +1058,7 @@ export type { FetchInit } from "./worker-protocol.ts";
 export { createTailscaleClient } from "@wasys-dev/unkernel/core/internals";
 export { ShmHost } from "./shm.ts";
 export type { ShmGuestBridge } from "./shm.ts";
+export { Profiler, profileOff } from "@wasys-dev/unkernel/core/internals";
 export * from "@wasys-dev/core";
 export {
 	WASYS_BACKEND_CAPABILITIES,
