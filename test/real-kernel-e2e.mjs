@@ -3707,3 +3707,172 @@ int main(void) {
 		}
 	},
 );
+
+test(
+	"Real-kernel E2E: CLI --mount <dir>:/mnt/host --net-mtu 1400 boots vmlinux.wasm and reads host file",
+	{ skip: !hasRuntime || !fs.existsSync(ARM64_ROOTFS_DIR) || !hasHostGcc },
+	async () => {
+		const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "wasys-cli-mount-smp-"));
+		try {
+			const hostShare = path.join(tmpDir, "share");
+			await fsp.mkdir(hostShare, { recursive: true });
+			await fsp.writeFile(path.join(hostShare, "cli.txt"), "CLI_HOST_SHARE_OK");
+
+			const rootfsDir = path.join(tmpDir, "rootfs");
+			await fsp.cp(ARM64_ROOTFS_DIR, rootfsDir, { recursive: true });
+			const srcPath = path.join(tmpDir, "guest_cli_mount.c");
+			const elfPath = path.join(rootfsDir, "x86-write-exit.elf");
+			await fsp.writeFile(
+				srcPath,
+				`#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/mount.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+int main(void) {
+	mkdir("/mnt", 0755);
+	mkdir("/mnt/host", 0755);
+	if (mount("mnt_host", "/mnt/host", "virtiofs", 0, NULL) != 0) return 1;
+	int fd = open("/mnt/host/cli.txt", O_RDONLY);
+	char buf[64] = {0};
+	if (fd >= 0) {
+		read(fd, buf, sizeof(buf) - 1);
+		close(fd);
+	}
+	if (strcmp(buf, "CLI_HOST_SHARE_OK") != 0) {
+		printf("CLI_MOUNT_BAD=%s\\n", buf);
+		fflush(stdout);
+		return 2;
+	}
+	printf("CLI_MOUNT_SMP_PASS\\n");
+	fflush(stdout);
+	return 0;
+}
+`,
+			);
+			execFileSync("gcc", ["-O2", "-static-pie", srcPath, "-o", elfPath], { stdio: "pipe" });
+			const cpioPath = path.join(tmpDir, "initramfs.cpio");
+			execFileSync("sh", ["-c", `cd "${rootfsDir}" && find . -print0 | cpio --null -o --format=newc --quiet > "${cpioPath}"`]);
+
+			const cliPath = path.resolve("dist/cli.js");
+			const child = spawn(
+				process.execPath,
+				[
+					cliPath,
+					"--runtime",
+					RUNTIME_PATH,
+					"--initrd",
+					cpioPath,
+					"--mount",
+					`${hostShare}:/mnt/host`,
+					"--net-mtu",
+					"1400",
+				],
+				{ stdio: ["ignore", "pipe", "pipe"] },
+			);
+			let output = "";
+			child.stdout.on("data", (d) => {
+				output += d.toString();
+			});
+			child.stderr.on("data", (d) => {
+				output += d.toString();
+			});
+			try {
+				const deadline = Date.now() + 20000;
+				while (
+					Date.now() < deadline &&
+					!output.includes("CLI_MOUNT_SMP_PASS") &&
+					!output.includes("::vm-test::") &&
+					!output.includes("exitcode=")
+				) {
+					await new Promise((r) => setTimeout(r, 50));
+				}
+				assert.match(output, /virtiofs virtio\d+: discovered new tag: mnt_host/, `output=${output}`);
+				assert.match(output, /CLI_MOUNT_SMP_PASS/, `output=${output}`);
+			} finally {
+				child.kill("SIGTERM");
+				await new Promise((resolve) => child.once("exit", resolve));
+			}
+		} finally {
+			await fsp.rm(tmpDir, { recursive: true, force: true });
+		}
+	},
+);
+
+test(
+	"Real-kernel E2E: wasys/unkernel subpath mounts MemFs and exposes vm.jit telemetry on vmlinux.wasm",
+	{ skip: !hasRuntime || !fs.existsSync(ARM64_ROOTFS_DIR) || !hasHostGcc },
+	async () => {
+		const runtime = await import(RUNTIME_PATH);
+		const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "wasys-subpath-jit-"));
+		try {
+			const rootfsDir = path.join(tmpDir, "rootfs");
+			await fsp.cp(ARM64_ROOTFS_DIR, rootfsDir, { recursive: true });
+			const srcPath = path.join(tmpDir, "guest_subpath.c");
+			const elfPath = path.join(rootfsDir, "x86-write-exit.elf");
+			await fsp.writeFile(
+				srcPath,
+				`#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/mount.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+int main(void) {
+	mkdir("/mnt", 0755);
+	mkdir("/mnt/host", 0755);
+	if (mount("mnt_host", "/mnt/host", "virtiofs", 0, NULL) != 0) return 1;
+	int fd = open("/mnt/host/subpath.txt", O_RDONLY);
+	char buf[64] = {0};
+	if (fd >= 0) {
+		read(fd, buf, sizeof(buf) - 1);
+		close(fd);
+	}
+	if (strcmp(buf, "WASYS_SUBPATH_OK") != 0) return 2;
+	printf("SUBPATH_JIT_PASS\\n");
+	fflush(stdout);
+	return 0;
+}
+`,
+			);
+			execFileSync("gcc", ["-O2", "-static-pie", srcPath, "-o", elfPath], { stdio: "pipe" });
+			const cpioPath = path.join(tmpDir, "initramfs.cpio");
+			execFileSync("sh", ["-c", `cd "${rootfsDir}" && find . -print0 | cpio --null -o --format=newc --quiet > "${cpioPath}"`]);
+			const initrd = new Uint8Array(await fsp.readFile(cpioPath));
+
+			const mem = new MemFs({ "/subpath.txt": new TextEncoder().encode("WASYS_SUBPATH_OK") });
+			let output = "";
+			const vm = await createWasysUnkernel({
+				runtime,
+				cpus: 1,
+				initrd,
+				mounts: { "/mnt/host": mem },
+				onOutput: (chunk) => {
+					output += new TextDecoder().decode(chunk);
+				},
+			});
+			try {
+				const deadline = Date.now() + 20000;
+				while (
+					Date.now() < deadline &&
+					!output.includes("SUBPATH_JIT_PASS") &&
+					!output.includes("::vm-test::") &&
+					!output.includes("exitcode=")
+				) {
+					await new Promise((r) => setTimeout(r, 50));
+				}
+				assert.match(output, /SUBPATH_JIT_PASS/, `output=${output}`);
+				assert.equal(typeof vm.jit.caps(), "number");
+				assert.equal(typeof vm.jit.capabilities().simd, "boolean");
+				assert.equal(typeof vm.jit.stats().compiled, "number");
+			} finally {
+				await vm.stop().catch(() => {});
+			}
+		} finally {
+			await fsp.rm(tmpDir, { recursive: true, force: true });
+		}
+	},
+);
