@@ -70,6 +70,11 @@ export class DisplayHost {
 	format: number = FOURCC_ARGB8888;
 	/** The framebuffer's row stride in bytes; defaults to width * 4. */
 	stride: number | null = null;
+	/** An attached scanout source (parity with unkernel's DisplayHost.setScanout): another pixels provider taking the display over. */
+	private scanout: {
+		mode: { width: number; height: number; stride: number; format: number };
+		pixels: () => Uint8Array;
+	} | null = null;
 	mode: DisplayMode | null = null;
 	private attached = false;
 	private currentSize: DisplaySize;
@@ -110,6 +115,24 @@ export class DisplayHost {
 	setFramebufferFormat(format: number, stride?: number): void {
 		this.format = format;
 		this.stride = stride ?? null;
+	}
+
+	/**
+	 * Attach a pixels source that takes the display over (parity with unkernel's
+	 * setScanout: the virtio-gpu scanout replacing kwfb's fb, and back). Null
+	 * detaches it. Each takeover counts an attach, each detach a detach.
+	 */
+	setScanout(src: { mode: { width: number; height: number; stride: number; format: number }; pixels: () => Uint8Array } | null): void {
+		if (this.scanout && !src) {
+			this.stats.detaches++;
+		} else if (!this.scanout && src) {
+			this.stats.attaches++;
+		}
+		this.scanout = src;
+		if (src) {
+			this.format = src.mode.format;
+			this.stride = src.mode.stride;
+		}
 	}
 
 	pushFrame(frame: DisplayFrame & { stride?: number; format?: number }): void {
@@ -169,6 +192,12 @@ export class DisplayHost {
 	 * keeps its straight alpha; stride > width * 4 rows are honored.
 	 */
 	readRGBA(out?: Uint8ClampedArray): DisplayFrame | null {
+		// An attached scanout wins over kwfb's fb while it is there.
+		if (this.scanout) {
+			const m = this.scanout.mode;
+			const px = this.scanout.pixels();
+			return { width: m.width, height: m.height, data: xrgbToRgba(px, m.width, m.height, out, m.format, m.stride) };
+		}
 		if (!this.mode || !this.fb) return null;
 		return {
 			width: this.mode.width,
@@ -289,6 +318,8 @@ export class SoundHost {
 	readonly enabled = true;
 	readonly state: SoundState = { rate: 48000, channels: 2, format: "s16le" };
 	playing = false;
+	/** The last lifecycle event the guest's PCM went through (parity with unkernel's SoundEvent names). */
+	lastEvent: "open" | "prepare" | "start" | "stop" | "drain" | "close" | null = null;
 	stats: SoundStats = { opens: 0, starts: 0, stops: 0, chunks: 0, frames: 0, maxLagMs: 0 };
 	private openAt = 0;
 	private readonly opt: SoundOption;
@@ -301,17 +332,38 @@ export class SoundHost {
 	markOpen(): void {
 		this.stats.opens++;
 		this.openAt = performance.now();
+		this.lastEvent = "open";
+	}
+
+	/** The guest negotiated the format before starting (kwsnd's prepare). */
+	markPrepare(): void {
+		this.lastEvent = "prepare";
+	}
+
+	/** The guest asked for a drain: everything queued plays out, then the stream stops. */
+	markDrain(): void {
+		this.lastEvent = "drain";
+	}
+
+	/** The guest closed the PCM: the stream ends and the sink is released. */
+	close(): void {
+		const wasPlaying = this.playing;
+		this.lastEvent = "close";
+		this.playing = false;
+		if (wasPlaying) this.emitState();
 	}
 
 	markStart(): void {
 		this.stats.starts++;
 		this.playing = true;
+		this.lastEvent = "start";
 		this.emitState();
 	}
 
 	markStop(): void {
 		this.stats.stops++;
 		this.playing = false;
+		this.lastEvent = "stop";
 		this.emitState();
 	}
 
@@ -334,7 +386,7 @@ export class SoundHost {
 		const lag = this.openAt > 0 ? performance.now() - this.openAt : 0;
 		if (lag > this.stats.maxLagMs) this.stats.maxLagMs = lag;
 		if (typeof this.opt === "object" && this.opt !== null) {
-			this.opt.onChunk(pcm, this.state);
+			this.opt.onChunk?.(pcm, this.state);
 		}
 	}
 }
@@ -368,6 +420,11 @@ export class SoundInHost {
 		this.capturing = false;
 	}
 
+	/** The guest closed the capture substream: the mic is released (kwsnd closeCapture). */
+	close(): void {
+		this.capturing = false;
+	}
+
 	/** Deliver captured audio to the guest; empty or all-zero PCM counts as silent frames. */
 	capture(pcm: Uint8Array): void {
 		if (!this.capturing) {
@@ -394,6 +451,11 @@ export class GpuHost {
 	private readonly backend: "webgl2" | "webgpu" | "swrast";
 	private readonly virgl: boolean;
 	private framesRendered = 0;
+	/** The renderer's device-loss bookkeeping (parity with unkernel's gl-gpu host). */
+	contextLostNow = false;
+	losses = 0;
+	renewals = 0;
+	lastError: string | null = null;
 
 	constructor(opt: GpuOption) {
 		const cfg = typeof opt === "object" && opt !== null ? opt : {};
@@ -405,6 +467,19 @@ export class GpuHost {
 		this.framesRendered++;
 	}
 
+	/** The underlying device was lost: frames stop until a renewal. */
+	contextLost(err?: string): void {
+		if (!this.contextLostNow) this.losses++;
+		this.contextLostNow = true;
+		if (err) this.lastError = err;
+	}
+
+	/** A fresh device took over: rendering resumes. */
+	contextRenewed(): void {
+		if (this.contextLostNow) this.renewals++;
+		this.contextLostNow = false;
+	}
+
 	stats(): GpuStats {
 		return {
 			enabled: true,
@@ -413,11 +488,20 @@ export class GpuHost {
 			framesRendered: this.framesRendered,
 		};
 	}
+
+	/** The renderer's device-loss view (parity with unkernel's gl-gpu host stats extensions). */
+	rendererStats(): { contextLost: boolean; losses: number; renewals: number; lastError: string | null } {
+		return { contextLost: this.contextLostNow, losses: this.losses, renewals: this.renewals, lastError: this.lastError };
+	}
 }
 
 export class VkHost {
 	private readonly naga: boolean;
 	private commandsSubmitted = 0;
+	/** Live renderer connections; drops back to 0 when the streams close (parity with unkernel's vk host). */
+	connections = 0;
+	opened = 0;
+	losses = 0;
 
 	constructor(opt: VkOption) {
 		const cfg = typeof opt === "object" && opt !== null ? opt : {};
@@ -428,12 +512,34 @@ export class VkHost {
 		this.commandsSubmitted++;
 	}
 
+	/** A guest opened a renderer stream. */
+	openStream(): void {
+		this.connections++;
+		this.opened++;
+	}
+
+	/** A guest's renderer stream closed. */
+	closeStream(): void {
+		this.connections = Math.max(0, this.connections - 1);
+	}
+
+	/** The device was lost: live connections drop, the counter stays. */
+	deviceLost(): void {
+		this.losses++;
+		this.connections = 0;
+	}
+
 	stats(): VkStats {
 		return {
 			enabled: true,
 			naga: this.naga,
 			commandsSubmitted: this.commandsSubmitted,
 		};
+	}
+
+	/** The renderer connection view (parity with unkernel's vk host stats extensions). */
+	rendererStats(): { connections: number; opened: number; losses: number } {
+		return { connections: this.connections, opened: this.opened, losses: this.losses };
 	}
 }
 

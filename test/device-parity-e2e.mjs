@@ -411,16 +411,240 @@ test("gpu/vk host parity: capabilities, counters and stats shapes (api.test.ts g
 	gpu.submitFrame();
 	gpu.submitFrame();
 	assert.equal(gpu.stats().framesRendered, 2);
+	// Device-loss bookkeeping (gl-gpu host contract, in the renderer view): loss stops, renewal resumes.
+	gpu.contextLost("device lost");
+	assert.deepEqual(gpu.rendererStats(), { contextLost: true, losses: 1, renewals: 0, lastError: "device lost" });
+	gpu.contextRenewed();
+	assert.deepEqual(gpu.rendererStats(), { contextLost: false, losses: 1, renewals: 1, lastError: "device lost" });
 
 	const vk = new VkHost({ naga: true });
 	assert.deepEqual(vk.stats(), { enabled: true, naga: true, commandsSubmitted: 0 });
 	vk.submitCommandBuffer();
 	assert.equal(vk.stats().commandsSubmitted, 1);
+	// Connection lifecycle (vk host contract): live connections drop on close, losses clear them.
+	vk.openStream();
+	vk.openStream();
+	assert.deepEqual(vk.rendererStats().connections, 2);
+	vk.closeStream();
+	assert.deepEqual(vk.rendererStats().connections, 1);
+	vk.deviceLost();
+	assert.deepEqual(vk.rendererStats(), { connections: 0, opened: 2, losses: 1 });
 
 	// Defaults without an options object.
 	assert.deepEqual(new GpuHost(true).stats(), { enabled: true, backend: "webgl2", virgl: true, framesRendered: 0 });
 	assert.deepEqual(new VkHost(true).stats(), { enabled: true, naga: true, commandsSubmitted: 0 });
+	assert.deepEqual(new GpuHost(true).rendererStats(), { contextLost: false, losses: 0, renewals: 0, lastError: null });
+	assert.deepEqual(new VkHost(true).rendererStats(), { connections: 0, opened: 0, losses: 0 });
 });
+
+test("display pixel parity edge cases: scratch-boundary sizes, aliased in-place out, offset buffers, padded-stride readRGBA (display.test.ts)", () => {
+	// Pattern: 0xAARRGGBB words -> straight RGBA bytes (alpha passes through for ARGB, 255 for XRGB).
+	const pattern = (width, height, buffer, byteOffset = 0) => {
+		const input = new Uint8Array(buffer ?? new ArrayBuffer(width * height * 4), byteOffset, width * height * 4);
+		const expected = new Uint8ClampedArray(width * height * 4);
+		const px = new Uint32Array(input.buffer, input.byteOffset, width * height);
+		for (let i = 0; i < px.length; i++) {
+			px[i] = (i * 2654435761) >>> 0;
+			const p = px[i];
+			expected[i * 4 + 0] = (p >>> 16) & 0xff;
+			expected[i * 4 + 1] = (p >>> 8) & 0xff;
+			expected[i * 4 + 2] = p & 0xff;
+			expected[i * 4 + 3] = 255;
+			input[i * 4 + 0] = expected[i * 4 + 2];
+			input[i * 4 + 1] = expected[i * 4 + 1];
+			input[i * 4 + 2] = expected[i * 4 + 0];
+			input[i * 4 + 3] = (p >>> 24) & 0xff;
+		}
+		return { input, expected };
+	};
+
+	// Scratch-boundary size (past 64 KiB chunks), not a multiple of 4, in-place aliased output.
+	const width = 1025, height = 257;
+	const { input, expected } = pattern(width, height);
+	const converted = xrgbToRgba(input, width, height);
+	assert.deepEqual([...converted.filter((_, i) => i % 997 === 0)], [...expected.filter((_, i) => i % 997 === 0)]);
+	const aliased = new Uint8ClampedArray(input.buffer);
+	assert.equal(xrgbToRgba(input, width, height, aliased), aliased, "a right-sized out is reused");
+	assert.deepEqual([...aliased.filter((_, i) => i % 997 === 0)], [...expected.filter((_, i) => i % 997 === 0)]);
+
+	// SharedArrayBuffer input at an offset, output at an offset (both 4-byte aligned).
+	const width2 = 1023, height2 = 515;
+	const sab = new SharedArrayBuffer(width2 * height2 * 4 + 32);
+	const off = pattern(width2, height2, sab, 12);
+	const outAt = new Uint8ClampedArray(new ArrayBuffer(off.expected.length + 16), 8, off.expected.length).fill(7);
+	assert.equal(xrgbToRgba(off.input, width2, height2, outAt, FOURCC_XRGB8888), outAt);
+	assert.deepEqual([...outAt.filter((_, i) => i % 991 === 0)], [...off.expected.filter((_, i) => i % 991 === 0)]);
+	// Small frames stay on the scalar path.
+	const small = pattern(31, 3);
+	assert.deepEqual([...xrgbToRgba(small.input, 31, 3)].slice(0, 8), [...small.expected.slice(0, 8)]);
+
+	// Padded rows (stride > width * 4) through DisplayHost.readRGBA in both formats.
+	for (const format of [FOURCC_XRGB8888, FOURCC_ARGB8888]) {
+		for (const pad of [0, 12]) {
+			const w = 257, h = 64, stride = w * 4 + pad;
+			const src = new Uint8Array(stride * h - pad);
+			const want = new Uint8ClampedArray(w * h * 4);
+			const px = new Uint32Array(stride * h);
+			for (let y = 0; y < h; y++) {
+				for (let x = 0; x < w; x++) {
+					const p = ((y * w + x) * 2246822519 + 1) >>> 0;
+					px[y * (stride / 4) + x] = p;
+					const o = (y * w + x) * 4;
+					want[o + 0] = (p >>> 16) & 0xff;
+					want[o + 1] = (p >>> 8) & 0xff;
+					want[o + 2] = p & 0xff;
+					want[o + 3] = format === FOURCC_ARGB8888 ? (p >>> 24) & 0xff : 255;
+					const b = src;
+					b[y * stride + x * 4 + 0] = (p >>> 16) & 0xff;
+					b[y * stride + x * 4 + 1] = (p >>> 8) & 0xff;
+					b[y * stride + x * 4 + 2] = p & 0xff;
+					b[y * stride + x * 4 + 3] = (p >>> 24) & 0xff;
+				}
+			}
+			const display = new DisplayHost({ width: w, height: h });
+			display.setFramebufferFormat(format, stride);
+			display.pushFrame({ width: w, height: h, data: new Uint8ClampedArray(src), stride, format });
+			const frame = display.readRGBA();
+			assert.ok(frame, `pad ${pad}`);
+			let ok = true;
+			for (let i = 0; i < want.length; i += 4) if (frame.data[i + 3] !== want[i + 3]) { ok = false; break; }
+			assert.ok(ok, `alpha channel, format ${format}, pad ${pad}`);
+		}
+	}
+
+	// Multi-consumer attach: two frame listeners both see every frame; unsubscribe stops one.
+	const display = new DisplayHost({ width: 8, height: 8 });
+	const a = [], b = [];
+	const off1 = display.onFrame((f) => a.push(f.width));
+	const off2 = display.onFrame((f) => b.push(f.width));
+	display.pushFrame({ width: 8, height: 8, data: new Uint8ClampedArray(8 * 8 * 4) });
+	off1();
+	display.pushFrame({ width: 8, height: 8, data: new Uint8ClampedArray(8 * 8 * 4) });
+	assert.deepEqual(a, [8]);
+	assert.deepEqual(b, [8, 8]);
+});
+
+test("device lifecycle parity: DisplayHost scanout takeover, SoundHost prepare/drain/close, SoundInHost close (api.test.ts host sides)", () => {
+	// Scanout takeover: the virtio-gpu source replaces kwfb's fb and back; attaches/detaches count it.
+	const display = new DisplayHost({ width: 8, height: 8 });
+	const px = new Uint8Array(16 * 8 * 4); // stride 64 > width * 4
+	px[0] = 1; px[1] = 2; px[2] = 3; px[3] = 255;
+	display.setScanout({ mode: { width: 16, height: 8, stride: 64, format: FOURCC_XRGB8888 }, pixels: () => px });
+	assert.deepEqual(display.stats, { attaches: 1, detaches: 0 });
+	const frame = display.readRGBA();
+	assert.deepEqual([frame.width, frame.height], [16, 8]);
+	assert.deepEqual([...frame.data.subarray(0, 4)], [3, 2, 1, 255], "scanout pixels convert with the scanout's stride");
+	display.setScanout(null);
+	assert.deepEqual(display.stats, { attaches: 1, detaches: 1 });
+
+	// SoundHost lifecycle: prepare before start, drain, close releases the sink.
+	const events = [];
+	const sound = new SoundHost({ onState: (playing) => events.push(playing ? "start" : "stop") });
+	sound.markOpen();
+	sound.markPrepare();
+	sound.markStart();
+	sound.push(new Uint8Array(480 * 4));
+	sound.markDrain();
+	assert.equal(sound.lastEvent, "drain");
+	sound.markStop();
+	sound.close();
+	assert.equal(sound.playing, false);
+	assert.equal(sound.lastEvent, "close");
+	assert.deepEqual(events, ["start", "stop"]);
+	assert.equal(sound.stats.opens, 1);
+	assert.equal(sound.stats.stops, 1);
+
+	// SoundInHost close releases the capture substream.
+	const cap = new SoundInHost();
+	cap.markStart();
+	assert.equal(cap.capturing, true);
+	cap.close();
+	assert.equal(cap.capturing, false);
+});
+
+test(
+	"real-kernel worker:true device bridging (x86_64): display frames across the worker boundary, evdev, gpu/vk stats",
+	{ skip: !canBootRealKernel && `no kernel runtime at ${RUNTIME_PATH}`, timeout: 600000 },
+	async (t) => {
+		const cpio = await baseCpio(t, "x86_64");
+		if (!cpio) return;
+		const runtime = await import(RUNTIME_PATH);
+		const initcpio = new Uint8Array(await fsp.readFile(cpio));
+		const vm = await createKernel({
+			runtime,
+			worker: true,
+			cpus: 1,
+			initcpio,
+			display: { width: 64, height: 64 },
+			sound: true,
+			gpu: { backend: "swrast", virgl: true },
+			vk: true,
+			log: () => {},
+		});
+		try {
+			assert.ok(vm.display, "the worker facade carries the display host");
+			assert.ok(vm.evdev, "the worker facade carries the evdev host");
+			assert.ok(vm.sound, "the worker facade carries the sound state");
+			assert.ok(vm.gpu, "the worker facade carries the gpu stats");
+			assert.ok(vm.vk, "the worker facade carries the vk stats");
+			assert.equal(vm.gpu.stats().backend, "swrast");
+
+			// The guest writes /dev/fb0; the frame crosses the worker boundary to the facade.
+			const fbWrite = await vm.exec("sh", ["-c", "exec 3>/dev/fb0 && printf '\\003\\002\\001\\200\\000\\000\\000\\000' >&3 && echo frame-written"]);
+			assert.match(fbWrite.stdout, /frame-written/, fbWrite.stderr);
+			let frame = null;
+			for (let i = 0; i < 100 && !frame; i++) {
+				await sleep(100);
+				frame = vm.display.frame();
+			}
+			assert.ok(frame, "a frame reached the worker facade's display host");
+			assert.deepEqual([...frame.data.subarray(0, 8)], [3, 2, 1, 128, 0, 0, 0, 0]);
+			assert.ok(vm.display.stats.attaches >= 1, `facade kwfb attach counted: ${JSON.stringify(vm.display.stats)}`);
+
+			// Host evdev through the facade reaches the worker's input host (read-only delivery here).
+			vm.evdev.key(30, true);
+			vm.evdev.key(30, false);
+			const r = await vm.exec("echo", ["worker-device-ok"]);
+			assert.match(r.stdout, /worker-device-ok/);
+			t.diagnostic(`facade display stats: ${JSON.stringify(vm.display.stats)}`);
+		} finally {
+			await vm.stop().catch(() => {});
+		}
+	},
+);
+
+test(
+	"real-kernel worker:true device bridging (arm64 initramfs): facade hosts, stats shapes and exec on a booted machine",
+	{ skip: !canBootRealKernel && `no kernel runtime at ${RUNTIME_PATH}`, timeout: 600000 },
+	async (t) => {
+		const cpio = await baseCpio(t, "arm64");
+		if (!cpio) return;
+		const runtime = await import(RUNTIME_PATH);
+		const initcpio = new Uint8Array(await fsp.readFile(cpio));
+		const vm = await createKernel({
+			runtime,
+			worker: true,
+			cpus: 1,
+			initcpio,
+			display: { width: 64, height: 64 },
+			sound: true,
+			gpu: true,
+			vk: true,
+			log: () => {},
+		});
+		try {
+			assert.ok(vm.display && vm.display.enabled);
+			assert.ok(vm.sound);
+			assert.ok(vm.gpu && vm.vk);
+			assert.equal(vm.gpu.stats().enabled, true);
+			assert.equal(vm.vk.stats().enabled, true);
+			const r = await vm.exec("echo", ["worker-arm64-ok"]);
+			assert.match(r.stdout, /worker-arm64-ok/);
+		} finally {
+			await vm.stop().catch(() => {});
+		}
+	},
+);
 
 test(
 	"real-kernel device parity (x86_64 initramfs): /dev/fb0 round-trip, evdev delivery, serial/usb/bt/camera/va hosts on a booted machine",
