@@ -12,6 +12,7 @@ import { bootWithRuntime, type AttachedRuntimeHandle } from "./runtime-adapter.t
 import {
 	attachOn,
 	attachUsbBackends,
+	awakeTimeout,
 	BluetoothHost,
 	connectOn,
 	execOn,
@@ -19,6 +20,9 @@ import {
 	PtyError,
 	SerialHost,
 	serialPorts,
+	SNAPSHOT_COMMIT_TIMEOUT_MS,
+	SnapshotCommitError,
+	snapshotCpuMismatch,
 	spawnOn,
 	UsbHost,
 	usbPorts,
@@ -30,6 +34,7 @@ import {
 	type Pty as TtyPty,
 	type Serial,
 	type Shm,
+	type ShmSnapshot,
 	type SnapshotOptions,
 	type TtySessionSnapshot,
 	type Usb,
@@ -37,6 +42,7 @@ import {
 	type Vsock,
 } from "@wasys-dev/unkernel/core/internals";
 import type { TailscaleClient } from "@wasys-dev/unkernel/tailscale";
+import { ShmError, ShmHost } from "./shm.ts";
 import { VsockHost, execSubprocess, spawnPty } from "./vsock.ts";
 import type {
 	CreateKernelOptions,
@@ -78,6 +84,111 @@ function parseDistroInfo(distro: DistroSource | undefined): DistroInfo | undefin
 	return undefined;
 }
 
+interface WasysMountSnapshotEntry {
+	path: string;
+	readOnly: boolean;
+	files?: string[];
+}
+
+function makeEstaleError(path: string): Error & { code: string; errno: number } {
+	const err = new Error(`ESTALE: stale file handle: ${path}`) as Error & { code: string; errno: number };
+	err.code = "ESTALE";
+	err.errno = 116;
+	return err;
+}
+
+function normalizeMountPath(p: string): string {
+	return p === "/" ? "/" : `/${p.replace(/^\/+|\/+$/g, "")}`;
+}
+
+async function captureMountSnapshots(mounts: ReadonlyMap<string, { fs: HostFs | PosixFs; readOnly: boolean }>): Promise<WasysMountSnapshotEntry[]> {
+	const out: WasysMountSnapshotEntry[] = [];
+	for (const [mountPath, entry] of mounts) {
+		const rec: WasysMountSnapshotEntry = { path: mountPath, readOnly: entry.readOnly };
+		const hostFs = entry.fs as HostFs;
+		if (typeof hostFs.readdir === "function" && typeof hostFs.stat === "function") {
+			const files: string[] = [];
+			const walk = async (dir: string) => {
+				if (files.length >= 256) return;
+				let names: string[];
+				try {
+					names = await hostFs.readdir(dir);
+				} catch {
+					return;
+				}
+				for (const name of names) {
+					if (files.length >= 256) return;
+					const full = dir === "/" ? `/${name}` : `${dir}/${name}`;
+					try {
+						const st = await hostFs.stat(full);
+						if (st.type === "dir") await walk(full);
+						else files.push(full);
+					} catch {
+						// ignore unreadable entries
+					}
+				}
+			};
+			await walk("/");
+			if (files.length > 0) rec.files = files;
+		}
+		out.push(rec);
+	}
+	return out;
+}
+
+function wrapRestoredMountFs(fs: HostFs | PosixFs, savedFiles: string[] | undefined): HostFs | PosixFs {
+	if (!savedFiles || savedFiles.length === 0) return fs;
+	const hostFs = fs as HostFs;
+	if (typeof hostFs.readFile !== "function" || typeof hostFs.stat !== "function") return fs;
+	const known = new Set(savedFiles);
+	const norm = (p: string) => (p.startsWith("/") ? p : `/${p}`);
+	const isEnoent = (err: unknown) => (err as { code?: unknown; errno?: unknown })?.code === "ENOENT" || (err as { errno?: unknown })?.errno === 2;
+	return {
+		...hostFs,
+		async readFile(p: string): Promise<Uint8Array> {
+			const np = norm(p);
+			try {
+				return await hostFs.readFile(p);
+			} catch (err) {
+				if (known.has(np) && isEnoent(err)) throw makeEstaleError(np);
+				throw err;
+			}
+		},
+		async stat(p: string) {
+			const np = norm(p);
+			try {
+				return await hostFs.stat(p);
+			} catch (err) {
+				if (known.has(np) && isEnoent(err)) throw makeEstaleError(np);
+				throw err;
+			}
+		},
+		async writeFile(p: string, data: Uint8Array): Promise<void> {
+			const np = norm(p);
+			await hostFs.writeFile(p, data);
+			known.delete(np);
+		},
+		async unlink(p: string): Promise<void> {
+			const np = norm(p);
+			await hostFs.unlink(p);
+			known.delete(np);
+		},
+		...(hostFs.rename
+			? {
+					async rename(oldPath: string, newPath: string): Promise<void> {
+						await hostFs.rename!(oldPath, newPath);
+						known.delete(norm(oldPath));
+						known.delete(norm(newPath));
+					},
+				}
+			: {}),
+		...(hostFs.readdir ? { readdir: (p: string) => hostFs.readdir(p) } : {}),
+		...(hostFs.mkdir ? { mkdir: (p: string, opts?: { recursive?: boolean }) => hostFs.mkdir(p, opts) } : {}),
+		...(hostFs.symlink ? { symlink: (t: string, l: string) => hostFs.symlink!(t, l) } : {}),
+		...(hostFs.readlink ? { readlink: (p: string) => hostFs.readlink!(p) } : {}),
+	};
+}
+
 function normalizeMountFs(entry: HostFs | PosixFs | FsTree): HostFs | PosixFs {
 	const rec = entry as unknown as Record<string, unknown>;
 	if (typeof rec.getattr === "function" && typeof rec.open === "function") {
@@ -106,7 +217,7 @@ export class KernelInstance implements KernelHandle {
 	readonly gpu: { stats(): GpuStats } | undefined;
 	readonly vk: { stats(): VkStats } | undefined;
 	readonly vsock: VsockHost | undefined;
-	readonly shm: Shm | undefined = undefined;
+	readonly shm: ShmHost | undefined;
 	readonly serial: SerialHost | undefined;
 	readonly bluetooth: BluetoothHost | undefined;
 	readonly usb: UsbHost | undefined;
@@ -132,6 +243,7 @@ export class KernelInstance implements KernelHandle {
 	private readonly startTime = performance.now();
 	private compileMs: number;
 	private stopped = false;
+	private pendingStopResult?: { code?: number; reason?: string };
 	private syscalls = 0;
 	private jitBlocksCompiled = 0;
 	private stdoutBytes = 0;
@@ -205,6 +317,54 @@ export class KernelInstance implements KernelHandle {
 		}
 		if (opts.vsock !== false) {
 			this.vsock = new VsockHost();
+		}
+		if (opts.shm) {
+			this.shm = new ShmHost({
+				isLive: () => !this.stopped && Boolean(this.runtimeHandle?.hasVsock && this.vsock),
+				readFile: async (name: string) => {
+					const guestPath = `/dev/shm/${name}`;
+					const stRes = await this.exec("sh", ["-c", "if [ -d \"$1\" ]; then echo DIR; elif [ -e \"$1\" ]; then echo FILE; else echo MISS; fi", "sh", guestPath]);
+					const kind = (stRes.stdout ?? "").trim();
+					if (kind === "MISS") throw new ShmError("ENOENT", `shm: ${guestPath}: ENOENT`);
+					if (kind === "DIR") throw new ShmError("EISDIR", `shm: ${guestPath}: EISDIR`);
+					const readRes = await this.exec("cat", [guestPath], { encoding: "buffer" });
+					if (readRes.code !== 0) {
+						throw new ShmError("EIO", `shm: read ${guestPath} failed (code=${readRes.code})`);
+					}
+					return readRes.stdout instanceof Uint8Array ? readRes.stdout : new Uint8Array(0);
+				},
+				writeFile: async (name: string, data: Uint8Array, mode?: number, exclusive?: boolean) => {
+					const guestPath = `/dev/shm/${name}`;
+					if (exclusive) {
+						const check = await this.exec("sh", ["-c", "[ -e \"$1\" ] && echo EXISTS || echo OK", "sh", guestPath]);
+						if ((check.stdout ?? "").trim() === "EXISTS") {
+							throw new ShmError("EEXIST", `shm: ${guestPath}: EEXIST`);
+						}
+					}
+					const modeStr = mode !== undefined ? mode.toString(8) : "";
+					const script = modeStr
+						? "cat > \"$1\" && chmod \"$2\" \"$1\""
+						: "cat > \"$1\"";
+					const args = modeStr ? ["-c", script, "sh", guestPath, modeStr] : ["-c", script, "sh", guestPath];
+					const wr = await this.exec("sh", args, { input: data });
+					if (wr.code !== 0) {
+						throw new ShmError("EIO", `shm: write ${guestPath} failed (code=${wr.code})`);
+					}
+				},
+				statFile: async (name: string) => {
+					const guestPath = `/dev/shm/${name}`;
+					const res = await this.exec("sh", ["-c", "if [ -d \"$1\" ]; then echo DIR; elif [ -e \"$1\" ]; then wc -c < \"$1\"; else echo MISS; fi", "sh", guestPath]);
+					const out = (res.stdout ?? "").trim();
+					if (out === "MISS") return null;
+					if (out === "DIR") return { size: 0, isDir: true };
+					const size = Number.parseInt(out, 10);
+					return { size: Number.isFinite(size) && size >= 0 ? size : 0, isDir: false };
+				},
+			});
+			const savedShm = opts.restore?.devices?.shm as ShmSnapshot | null | undefined;
+			if (savedShm) {
+				this.shm.restore(savedShm);
+			}
 		}
 		const logFn = opts.log ?? ((msg: string) => console.error(msg));
 		if (opts.serial) {
@@ -342,6 +502,7 @@ export class KernelInstance implements KernelHandle {
 	finishWithExit(res: ExitResult): void {
 		if (!this.stopped) {
 			this.stopped = true;
+			this.shm?.shutdown();
 			this.vsock?.markClosed();
 			this.va?.shutdown();
 			this.serial?.shutdown();
@@ -355,7 +516,19 @@ export class KernelInstance implements KernelHandle {
 			} catch {
 				// ignore
 			}
-			this.resolveExited(res);
+			this.resolveExited(
+				this.pendingStopResult
+					? {
+							kind: res.kind,
+							code: this.pendingStopResult.code ?? res.code,
+							...(this.pendingStopResult.reason !== undefined
+								? { reason: this.pendingStopResult.reason }
+								: res.reason !== undefined
+									? { reason: res.reason }
+									: {}),
+						}
+					: res,
+			);
 		}
 	}
 
@@ -411,14 +584,29 @@ export class KernelInstance implements KernelHandle {
 		return this.profiler.report();
 	}
 
-	async snapshot(_opts?: SnapshotOptions): Promise<KernelSnapshot> {
+	async snapshot(opts?: SnapshotOptions): Promise<KernelSnapshot> {
+		if (this.stopped) {
+			throw new PtyError("ECONNABORTED", "snapshot() on a stopped kernel");
+		}
 		const memBuf = this.runtimeHandle?.machine.memory.buffer;
 		const maxCopyBytes = 256 * 1024 * 1024;
 		const memory =
 			memBuf && memBuf.byteLength <= maxCopyBytes
 				? new Uint8Array(memBuf).slice()
 				: new Uint8Array(0);
-		return {
+		const savedMounts = await captureMountSnapshots(this.mountMgr.mounts);
+		const devices: Record<string, unknown> = {
+			...(this.vsock ? { vsock: null } : {}),
+			...(this.shm ? { shm: this.shm.snapshot() } : {}),
+			...(this.display ? { display: null } : {}),
+			...(this.sound ? { sound: null } : {}),
+			...(this.soundIn ? { soundIn: null } : {}),
+			...(this.camera ? { camera: null } : {}),
+			...(this.gpu ? { gpu: null } : {}),
+			...(this.opts.net ? { network: null } : {}),
+			...(savedMounts.length > 0 ? { wasysMounts: savedMounts } : {}),
+		};
+		const snap: KernelSnapshot = {
 			version: 1,
 			fingerprint: "wasys-v1",
 			cpus: this.opts.cpus ?? 1,
@@ -428,9 +616,56 @@ export class KernelInstance implements KernelHandle {
 			consoleSize: 0,
 			input: new Uint8Array(0),
 			disks: [],
-			devices: {},
+			devices: devices as KernelSnapshot["devices"],
 			...(this.detachablePtys.size > 0 ? { ttys: [...this.detachablePtys] } : {}),
 		};
+		if (opts?.commit) {
+			const timeoutMs = opts.commitTimeoutMs ?? SNAPSHOT_COMMIT_TIMEOUT_MS;
+			const controller = new AbortController();
+			let timedOut = false;
+			const cancelTimer = awakeTimeout(() => {
+				timedOut = true;
+				controller.abort(new SnapshotCommitError(`snapshot: commit timed out after ${timeoutMs}ms`, { timedOut: true }));
+			}, timeoutMs);
+			let rejectAbort: (err: unknown) => void = () => {};
+			const abortPromise = new Promise<never>((_resolve, reject) => {
+				rejectAbort = reject;
+			});
+			const onAbort = () => {
+				rejectAbort(
+					controller.signal.reason ??
+						new SnapshotCommitError("snapshot: commit aborted", { timedOut }),
+				);
+			};
+			controller.signal.addEventListener("abort", onAbort, { once: true });
+			try {
+				await Promise.race([
+					Promise.resolve().then(() => opts.commit!(snap, controller.signal)),
+					abortPromise,
+				]);
+			} catch (err) {
+				if (err instanceof SnapshotCommitError) throw err;
+				throw new SnapshotCommitError(
+					`snapshot: not committed (${(err as Error)?.message ?? String(err)}); the kernel runs on`,
+					{ timedOut, cause: err },
+				);
+			} finally {
+				cancelTimer();
+				controller.signal.removeEventListener("abort", onAbort);
+			}
+			if (opts.hold) {
+				const holdController = new AbortController();
+				const decision = await opts.hold(snap, holdController.signal);
+				if (decision === "stop") {
+					await this.stop({ code: 0, reason: "stopped after a snapshot" });
+				}
+				return snap;
+			}
+		}
+		if (opts?.stop) {
+			await this.stop({ code: 0, reason: "stopped after a snapshot" });
+		}
+		return snap;
 	}
 
 	async attach(session: string | TtySessionSnapshot, opts?: AttachOptions): Promise<TtyPty> {
@@ -441,6 +676,8 @@ export class KernelInstance implements KernelHandle {
 	}
 
 	async stop(res?: { code?: number; reason?: string }): Promise<ExitResult> {
+		if (res) this.pendingStopResult = res;
+		this.shm?.shutdown();
 		this.vsock?.markClosed();
 		this.commandTable.shutdown();
 		this.closeMountBackendsOnce();
@@ -509,6 +746,7 @@ export class KernelInstance implements KernelHandle {
 				directHits: hits,
 			},
 			...(this.vsock ? { vsock: this.vsock.stats() } : {}),
+			...(this.shm ? { shm: this.shm.stats } : {}),
 			...(this.gpu ? { gpu: this.gpu.stats() } : {}),
 			...(this.serial ? { serial: this.serial.stats } : {}),
 			...(this.bluetooth ? { bluetooth: this.bluetooth.stats } : {}),
@@ -810,6 +1048,64 @@ export async function createKernelOn(platform: Platform, opts: KernelConfig = {}
 	}
 	if (opts.disks && opts.disks.length > 16) {
 		throw new BootError("boot", `Too many disks (${opts.disks.length} > 16)`);
+	}
+	if (opts.restore) {
+		const targetCpus = opts.cpus ?? opts.restore.cpus ?? 1;
+		const cpuErr = snapshotCpuMismatch(opts.restore, targetCpus);
+		if (cpuErr) {
+			throw new BootError("boot", `snapshot: ${cpuErr}`);
+		}
+		const savedMounts = (opts.restore.devices as Record<string, unknown> | undefined)?.wasysMounts as WasysMountSnapshotEntry[] | undefined;
+		if (Array.isArray(savedMounts) && savedMounts.length > 0) {
+			const given = new Map<string, { fs: HostFs | PosixFs | FsTree; readOnly: boolean }>();
+			if (opts.mounts) {
+				if (Array.isArray(opts.mounts)) {
+					for (const m of opts.mounts) {
+						given.set(normalizeMountPath(m.path), { fs: m.fs, readOnly: Boolean(m.readOnly) });
+					}
+				} else {
+					for (const [p, entry] of Object.entries(opts.mounts)) {
+						const normP = normalizeMountPath(p);
+						if (entry && typeof entry === "object" && "fs" in entry && (entry as { fs?: unknown }).fs) {
+							const m = entry as { fs: HostFs | PosixFs | FsTree; readOnly?: boolean };
+							given.set(normP, { fs: m.fs, readOnly: Boolean(m.readOnly) });
+						} else {
+							given.set(normP, { fs: entry as HostFs | PosixFs | FsTree, readOnly: false });
+						}
+					}
+				}
+			}
+			for (const sm of savedMounts) {
+				const normP = normalizeMountPath(sm.path);
+				const match = given.get(normP);
+				if (!match) {
+					throw new BootError("mount", `snapshot: the snapshot has a host file system at ${normP}, which this machine is not given`);
+				}
+				if (!sm.readOnly && match.readOnly) {
+					throw new BootError("mount", `snapshot: ${normP} is not read-only in the snapshot`);
+				}
+				if (sm.readOnly && !match.readOnly) {
+					throw new BootError("mount", `snapshot: ${normP} is read-only in the snapshot`);
+				}
+			}
+			// Wrap restored mounts for ESTALE detection of files deleted between snapshot and restore.
+			const wrappedMounts: Record<string, { fs: HostFs | PosixFs; readOnly: boolean }> = {};
+			for (const [p, entry] of given.entries()) {
+				const saved = savedMounts.find((s) => normalizeMountPath(s.path) === p);
+				const normFs = normalizeMountFs(entry.fs);
+				wrappedMounts[p] = {
+					fs: wrapRestoredMountFs(normFs, saved?.files),
+					readOnly: entry.readOnly,
+				};
+			}
+			opts = {
+				...opts,
+				cpus: targetCpus,
+				mounts: wrappedMounts,
+			};
+		} else if (opts.cpus === undefined && opts.restore.cpus) {
+			opts = { ...opts, cpus: targetCpus };
+		}
 	}
 	parseCommands(opts.commands, opts.vsock !== false);
 	const t0 = performance.now();

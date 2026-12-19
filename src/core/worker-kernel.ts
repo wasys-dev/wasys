@@ -1,5 +1,5 @@
 import { BootError } from "./load.ts";
-import { checkCommandName, CommandError, fetchOver, MemoryFs, PtyError, type Bluetooth, type ByteDuplex, type CameraFormat, type FsTree, type GlHost, type HostCommand, type KernelSnapshot, type KernelTransport, type ProfileOptions, type ProfileReport, type Serial, type Shm, type SnapshotOptions, type Usb, type VaHost } from "@wasys-dev/unkernel/core/internals";
+import { checkCommandName, CommandError, fetchOver, MemoryFs, PtyError, type Bluetooth, type ByteDuplex, type CameraFormat, type FsTree, type GlHost, type HostCommand, type KernelSnapshot, type KernelTransport, type ProfileOptions, type ProfileReport, type Serial, type Shm, type ShmStats, type SnapshotOptions, type Usb, type VaHost } from "@wasys-dev/unkernel/core/internals";
 import type { TailscaleClient } from "@wasys-dev/unkernel/tailscale";
 import { DisplayHost, type InputEvent } from "./devices.ts";
 import { MemoryOverlayStore, type OverlayStore } from "./disk.ts";
@@ -79,7 +79,7 @@ export type WorkerRpcRequest =
 	| { id: number; op: "stop"; res?: { code?: number; reason?: string } }
 	| { id: number; op: "stats" }
 	| { id: number; op: "saveSnapshot" }
-	| { id: number; op: "kernelSnapshot" }
+	| { id: number; op: "kernelSnapshot"; opts?: { stop?: boolean } }
 	| { id: number; op: "restoreSnapshot"; snapshot: VmSnapshot }
 	| { id: number; op: "mount"; path: string; readOnly?: boolean; initialFiles?: Record<string, Uint8Array> }
 	| { id: number; op: "umount"; path: string }
@@ -109,6 +109,7 @@ export interface WorkerKernelTransport {
 	mount?(path: string, fs: HostFs | PosixFs | FsTree, opts?: MountOptions): Promise<MountHandle>;
 	umount?(path: string): Promise<void>;
 	getVsock?(): VsockHost | undefined;
+	getShm?(): Shm | undefined;
 	terminate(): Promise<void> | void;
 }
 
@@ -239,6 +240,7 @@ export function createInProcessWorkerTransport(
 								vk: kernel.vk?.stats(),
 								sound: kernel.sound ? { state: kernel.sound.state, playing: kernel.sound.playing } : undefined,
 								vsock: (kernel as { vsock?: { stats(): VsockStats } }).vsock?.stats(),
+								shm: kernel.shm?.stats,
 							},
 						});
 						break;
@@ -256,7 +258,7 @@ export function createInProcessWorkerTransport(
 					case "kernelSnapshot": {
 						if (!kernel) throw new BootError("boot", "Worker kernel not booted");
 						if (!kernel.snapshot) throw new BootError("boot", "Worker kernel does not support snapshot");
-						const snap = await kernel.snapshot();
+						const snap = await kernel.snapshot(req.opts);
 						emit({ type: "reply", id: req.id, ok: true, result: snap });
 						break;
 					}
@@ -372,6 +374,9 @@ export function createInProcessWorkerTransport(
 		getVsock(): VsockHost | undefined {
 			return (kernel as { vsock?: VsockHost } | undefined)?.vsock;
 		},
+		getShm(): Shm | undefined {
+			return kernel?.shm;
+		},
 		async terminate() {
 			unsubOutput?.();
 			unsubDisplayFrame?.();
@@ -444,6 +449,14 @@ export class WorkerKernel implements KernelHandle {
 	private cachedSoundState: { state: SoundState; playing: boolean } = {
 		state: { rate: 48000, channels: 2, format: "s16le" },
 		playing: false,
+	};
+	private cachedShmStats: ShmStats = {
+		open: 0,
+		reads: 0,
+		bytesRead: 0,
+		inPlaceReads: 0,
+		writes: 0,
+		bytesWritten: 0,
 	};
 	private cachedVsockStats: VsockStats = {
 		activeConnections: 0,
@@ -518,6 +531,32 @@ export class WorkerKernel implements KernelHandle {
 					return v.listen(port, handler);
 				},
 				stats: () => self.rpcTransport.getVsock?.()?.stats() ?? { ...this.cachedVsockStats },
+			};
+		}
+		if (opts.shm) {
+			const self = this;
+			this.shm = {
+				get inPlace() {
+					return self.rpcTransport.getShm?.()?.inPlace ?? false;
+				},
+				get stats() {
+					return self.rpcTransport.getShm?.()?.stats ?? { ...self.cachedShmStats };
+				},
+				open(name, openOpts) {
+					const s = self.rpcTransport.getShm?.();
+					if (!s) return Promise.reject(new BootError("support", "WorkerKernel transport does not support shm.open()"));
+					return s.open(name, openOpts);
+				},
+				create(name, size, createOpts) {
+					const s = self.rpcTransport.getShm?.();
+					if (!s) return Promise.reject(new BootError("support", "WorkerKernel transport does not support shm.create()"));
+					return s.create(name, size, createOpts);
+				},
+				openId(id) {
+					const s = self.rpcTransport.getShm?.();
+					if (!s) return Promise.reject(new BootError("support", "WorkerKernel transport does not support shm.openId()"));
+					return s.openId(id);
+				},
 			};
 		}
 		if (opts.sound) {
@@ -619,15 +658,16 @@ export class WorkerKernel implements KernelHandle {
 	}
 
 	private async syncDeviceStats(): Promise<void> {
-		if (!this.gpu && !this.vk && !this.sound && !this.vsock) return;
+		if (!this.gpu && !this.vk && !this.sound && !this.vsock && !this.shm) return;
 		try {
-			const dev = await this.call<{ gpu?: GpuStats; vk?: VkStats; sound?: { state: SoundState; playing: boolean }; vsock?: VsockStats }>({
+			const dev = await this.call<{ gpu?: GpuStats; vk?: VkStats; sound?: { state: SoundState; playing: boolean }; vsock?: VsockStats; shm?: ShmStats }>({
 				op: "deviceStats",
 			} as Omit<WorkerRpcRequest, "id">);
 			if (dev.gpu) this.cachedGpuStats = dev.gpu;
 			if (dev.vk) this.cachedVkStats = dev.vk;
 			if (dev.sound) this.cachedSoundState = dev.sound;
 			if (dev.vsock) this.cachedVsockStats = dev.vsock;
+			if (dev.shm) this.cachedShmStats = dev.shm;
 		} catch {
 			// Custom transports may omit deviceStats RPC.
 		}
@@ -740,7 +780,10 @@ export class WorkerKernel implements KernelHandle {
 	}
 
 	stats(): InstanceStats {
-		return { ...this.cachedStats };
+		return {
+			...this.cachedStats,
+			...(this.shm ? { shm: this.shm.stats } : {}),
+		};
 	}
 
 	async refreshStats(): Promise<InstanceStats> {
@@ -753,8 +796,22 @@ export class WorkerKernel implements KernelHandle {
 		return this.call<VmSnapshot>({ op: "saveSnapshot" } as Omit<WorkerRpcRequest, "id">);
 	}
 
-	async snapshot(_opts?: SnapshotOptions): Promise<KernelSnapshot> {
-		return this.call<KernelSnapshot>({ op: "kernelSnapshot" } as Omit<WorkerRpcRequest, "id">);
+	async snapshot(opts?: SnapshotOptions): Promise<KernelSnapshot> {
+		const snap = await this.call<KernelSnapshot>({
+			op: "kernelSnapshot",
+			...(opts?.stop !== undefined ? { opts: { stop: opts.stop } } : {}),
+		} as Omit<WorkerRpcRequest, "id">);
+		if (opts?.commit) {
+			const controller = new AbortController();
+			await opts.commit(snap, controller.signal);
+			if (opts.hold) {
+				const decision = await opts.hold(snap, new AbortController().signal);
+				if (decision === "stop") {
+					await this.stop({ code: 0, reason: "stopped after a snapshot" });
+				}
+			}
+		}
+		return snap;
 	}
 
 	async restoreSnapshot(snapshot: VmSnapshot): Promise<void> {

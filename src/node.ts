@@ -100,24 +100,96 @@ export function nodeFs(rootDir: string, opts: NodeHostFsOptions = {}): HostFs {
 		}
 		return full;
 	};
+	const isInside = (candidate: string, base: string) => candidate === base || candidate.startsWith(base + path.sep);
+	const getRealRoot = async () => {
+		try {
+			return await fsp.realpath(root);
+		} catch {
+			return root;
+		}
+	};
+	const resolveRealWithinRoot = async (full: string, followFinal: boolean): Promise<string> => {
+		const realRoot = await getRealRoot();
+		if (followFinal) {
+			const tail: string[] = [];
+			let cursor = full;
+			while (true) {
+				try {
+					const realCursor = await fsp.realpath(cursor);
+					const resolved = tail.length > 0 ? path.join(realCursor, ...tail) : realCursor;
+					if (!isInside(resolved, realRoot)) {
+						throw Object.assign(new Error(`EACCES: path escapes root ${rootDir}`), { code: "EACCES" });
+					}
+					return resolved;
+				} catch (err) {
+					const code = (err as NodeJS.ErrnoException)?.code;
+					if (code === "EACCES" && (err as Error).message.includes("escapes root")) {
+						throw err;
+					}
+					if (code !== "ENOENT") {
+						throw err;
+					}
+					// Catch dangling symlinks whose target escapes rootDir.
+					if (tail.length === 0) {
+						try {
+							const lst = await fsp.lstat(cursor);
+							if (lst.isSymbolicLink()) {
+								const linkTarget = await fsp.readlink(cursor);
+								const parentReal = await resolveRealWithinRoot(path.dirname(cursor), true);
+								const targetFull = path.resolve(parentReal, linkTarget);
+								if (!isInside(targetFull, realRoot)) {
+									throw Object.assign(new Error(`EACCES: symlink target escapes root ${rootDir}`), { code: "EACCES" });
+								}
+								return targetFull;
+							}
+						} catch (lerr) {
+							const lcode = (lerr as NodeJS.ErrnoException)?.code;
+							if (lcode === "EACCES" && (lerr as Error).message.includes("escapes root")) {
+								throw lerr;
+							}
+						}
+					}
+					const parent = path.dirname(cursor);
+					if (parent === cursor) {
+						throw err;
+					}
+					tail.unshift(path.basename(cursor));
+					cursor = parent;
+				}
+			}
+		} else {
+			if (full === root) return realRoot;
+			const parentReal = await resolveRealWithinRoot(path.dirname(full), true);
+			const resolved = path.join(parentReal, path.basename(full));
+			if (!isInside(resolved, realRoot)) {
+				throw Object.assign(new Error(`EACCES: path escapes root ${rootDir}`), { code: "EACCES" });
+			}
+			return resolved;
+		}
+	};
 
 	return {
 		async readFile(p: string): Promise<Uint8Array> {
-			return new Uint8Array(await fsp.readFile(resolveSafe(p)));
+			const full = await resolveRealWithinRoot(resolveSafe(p), true);
+			return new Uint8Array(await fsp.readFile(full));
 		},
 		async writeFile(p: string, data: Uint8Array): Promise<void> {
 			ensureWritable();
-			await fsp.writeFile(resolveSafe(p), data);
+			const full = await resolveRealWithinRoot(resolveSafe(p), true);
+			await fsp.writeFile(full, data);
 		},
 		async mkdir(p: string, mkdirOpts?: { recursive?: boolean }): Promise<void> {
 			ensureWritable();
-			await fsp.mkdir(resolveSafe(p), mkdirOpts);
+			const full = await resolveRealWithinRoot(resolveSafe(p), true);
+			await fsp.mkdir(full, mkdirOpts);
 		},
 		async readdir(p: string): Promise<string[]> {
-			return fsp.readdir(resolveSafe(p));
+			const full = await resolveRealWithinRoot(resolveSafe(p), true);
+			return fsp.readdir(full);
 		},
 		async stat(p: string): Promise<FileStat> {
-			const st = await fsp.lstat(resolveSafe(p));
+			const full = await resolveRealWithinRoot(resolveSafe(p), false);
+			const st = await fsp.lstat(full);
 			return {
 				type: st.isSymbolicLink() ? "symlink" : st.isDirectory() ? "dir" : "file",
 				size: st.size,
@@ -127,18 +199,35 @@ export function nodeFs(rootDir: string, opts: NodeHostFsOptions = {}): HostFs {
 		},
 		async unlink(p: string): Promise<void> {
 			ensureWritable();
-			await fsp.unlink(resolveSafe(p));
+			const full = await resolveRealWithinRoot(resolveSafe(p), false);
+			await fsp.unlink(full);
 		},
 		async rename(oldPath: string, newPath: string): Promise<void> {
 			ensureWritable();
-			await fsp.rename(resolveSafe(oldPath), resolveSafe(newPath));
+			const oldFull = await resolveRealWithinRoot(resolveSafe(oldPath), false);
+			const newFull = await resolveRealWithinRoot(resolveSafe(newPath), false);
+			await fsp.rename(oldFull, newFull);
 		},
 		async symlink(target: string, linkPath: string): Promise<void> {
 			ensureWritable();
-			await fsp.symlink(target, resolveSafe(linkPath));
+			const linkFull = await resolveRealWithinRoot(resolveSafe(linkPath), false);
+			const realRoot = await getRealRoot();
+			if (path.isAbsolute(target)) {
+				const resolvedAbs = path.resolve(target);
+				if (!isInside(resolvedAbs, realRoot)) {
+					throw Object.assign(new Error(`EACCES: symlink target escapes root ${rootDir}`), { code: "EACCES" });
+				}
+			} else {
+				const resolvedRel = path.resolve(path.dirname(linkFull), target);
+				if (!isInside(resolvedRel, realRoot)) {
+					throw Object.assign(new Error(`EACCES: symlink target escapes root ${rootDir}`), { code: "EACCES" });
+				}
+			}
+			await fsp.symlink(target, linkFull);
 		},
 		async readlink(p: string): Promise<string> {
-			return fsp.readlink(resolveSafe(p));
+			const full = await resolveRealWithinRoot(resolveSafe(p), false);
+			return fsp.readlink(full);
 		},
 	};
 }

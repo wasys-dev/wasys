@@ -596,6 +596,7 @@ export interface KernelRuntimeModule {
 export interface AttachedRuntimeHandle {
 	readonly machine: RuntimeMachine;
 	readonly tailscale?: TailscaleClient;
+	readonly hasVsock?: boolean;
 	write(bytes: Uint8Array): void;
 	resize(cols: number, rows: number): void;
 	registerDynamicMount?(slot: string, fs: HostFs | PosixFs, readOnly: boolean): void;
@@ -603,7 +604,7 @@ export interface AttachedRuntimeHandle {
 	close(): void;
 }
 
-class DynamicMountRouterFs implements HostFs {
+export class DynamicMountRouterFs implements HostFs {
 	private readonly slots = new Map<string, { fs: HostFs; readOnly: boolean }>();
 
 	register(slot: string, fs: HostFs | PosixFs, readOnly: boolean): void {
@@ -619,11 +620,18 @@ class DynamicMountRouterFs implements HostFs {
 	}
 
 	private resolveSlot(p: string): { entry?: { fs: HostFs; readOnly: boolean }; rel: string; isRoot: boolean } {
-		const clean = p.replace(/^\/+|\/+$/g, "");
-		if (!clean) return { rel: "/", isRoot: true };
-		const idx = clean.indexOf("/");
-		const slot = idx === -1 ? clean : clean.slice(0, idx);
-		const rel = idx === -1 ? "/" : `/${clean.slice(idx + 1)}`;
+		const stack: string[] = [];
+		for (const seg of p.split("/")) {
+			if (!seg || seg === ".") continue;
+			if (seg === "..") {
+				stack.pop();
+				continue;
+			}
+			stack.push(seg);
+		}
+		if (stack.length === 0) return { rel: "/", isRoot: true };
+		const slot = stack[0]!;
+		const rel = stack.length === 1 ? "/" : `/${stack.slice(1).join("/")}`;
 		return { entry: this.slots.get(slot), rel, isRoot: false };
 	}
 
@@ -1102,6 +1110,7 @@ export async function bootWithRuntime(
 	return {
 		machine,
 		tailscale: ownedTailscale,
+		hasVsock: Boolean(vsockDev),
 		write(bytes: Uint8Array): void {
 			try {
 				stdinController?.enqueue(new Uint8Array(bytes));
