@@ -763,3 +763,72 @@ test(
 		assert.match(output, /BENCH syscall_getpid\s+ms=.*chk=0x0000000000186a00/);
 	},
 );
+
+test(
+	"Real-kernel E2E: CLI --restore <snapshotFile> --net-mtu 1400 restores snapshot and attaches NetStack on vmlinux.wasm",
+	{ skip: !hasRuntime || !fs.existsSync(ABI_INITCPIO) },
+	async () => {
+		const runtime = await import(RUNTIME_PATH);
+		const initcpio = new Uint8Array(await fsp.readFile(ABI_INITCPIO));
+		let out1 = "";
+		const vm = await createKernel({
+			runtime,
+			cpus: 1,
+			initcpio,
+			cmdline: "console=hvc0",
+			onOutput: (chunk) => {
+				out1 += new TextDecoder().decode(chunk);
+			},
+		});
+		const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "wasys-cli-restore-"));
+		try {
+			const deadline = Date.now() + 15000;
+			while (Date.now() < deadline && !out1.includes("NEW_KERNEL_ABI_PASS")) {
+				await new Promise((r) => setTimeout(r, 50));
+			}
+			assert.match(out1, /NEW_KERNEL_ABI_PASS/);
+			const snapBytes = encodeKernelSnapshot(await vm.snapshot());
+			await vm.stop().catch(() => {});
+
+			const snapPath = path.join(tmpDir, "vm.snap");
+			await fsp.writeFile(snapPath, snapBytes);
+
+			const cliPath = new URL("../dist/cli.js", import.meta.url).pathname;
+			const res = await new Promise((resolve, reject) => {
+				const child = spawn(
+					process.execPath,
+					[
+						cliPath,
+						"--restore",
+						snapPath,
+						"--net-mtu",
+						"1400",
+						"--initrd",
+						ABI_INITCPIO,
+						"--cmdline",
+						"console=hvc0",
+						"--runtime",
+						RUNTIME_PATH,
+						"--timeout",
+						"3",
+					],
+					{ stdio: ["ignore", "pipe", "pipe"] },
+				);
+				let stdout = "";
+				let stderr = "";
+				child.stdout.on("data", (d) => {
+					stdout += d.toString("utf8");
+				});
+				child.stderr.on("data", (d) => {
+					stderr += d.toString("utf8");
+				});
+				child.on("error", reject);
+				child.on("close", (code) => resolve({ code, stdout, stderr }));
+			});
+			assert.match(res.stdout, /NEW_KERNEL_ABI_PASS/, `stderr=${res.stderr}`);
+		} finally {
+			await vm.stop().catch(() => {});
+			await fsp.rm(tmpDir, { recursive: true, force: true });
+		}
+	},
+);
