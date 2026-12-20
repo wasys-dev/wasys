@@ -45,7 +45,7 @@ import {
 import type { TailscaleClient } from "@wasys-dev/unkernel/tailscale";
 import { ShmError, ShmHost } from "./shm.ts";
 import { ShmProtoUnsupportedError, shmProtoRead, shmProtoStat, shmProtoWrite } from "./shm-proto.ts";
-import { VsockHost } from "./vsock.ts";
+import { TTY_PORT, VsockHost } from "./vsock.ts";
 import type {
 	CreateKernelOptions,
 	DisplayFrame,
@@ -416,6 +416,7 @@ function adaptVsockForUnkernel(hostVsock: VsockHost): Vsock {
 		listen: (port: number, onConnection?: (conn: unknown) => void) =>
 			hostVsock.listen(port, onConnection as never),
 		connect: (port: number) => hostVsock.connect(port),
+		onKnock: (port: number, cb: () => void) => hostVsock.onKnock(port, cb),
 		get stats() {
 			return hostVsock.stats();
 		},
@@ -492,6 +493,8 @@ export class KernelInstance implements KernelHandle {
 	private readonly startTime = performance.now();
 	private compileMs: number;
 	private stopped = false;
+	private baseReadyNotified = false;
+	private baseReadyTail = "";
 	private pendingStopResult?: { code?: number; reason?: string };
 	private syscalls = 0;
 	private jitBlocksCompiled = 0;
@@ -760,6 +763,20 @@ export class KernelInstance implements KernelHandle {
 
 	emitOutput(bytes: Uint8Array): void {
 		this.stdoutBytes += bytes.byteLength;
+		if (!this.baseReadyNotified && this.vsock && bytes.byteLength > 0) {
+			let chunk = "";
+			for (let i = 0; i < bytes.byteLength; i++) {
+				chunk += String.fromCharCode(bytes[i]!);
+			}
+			const combined = this.baseReadyTail + chunk;
+			if (combined.includes("WASYS_BASE_READY")) {
+				this.baseReadyNotified = true;
+				this.baseReadyTail = "";
+				this.vsock.notifyKnock(TTY_PORT);
+			} else {
+				this.baseReadyTail = combined.length > 32 ? combined.slice(-32) : combined;
+			}
+		}
 		for (const listener of this.outputListeners) {
 			listener(bytes);
 		}

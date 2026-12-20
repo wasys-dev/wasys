@@ -219,6 +219,7 @@ export class VsockHost implements Vsock {
 	private readonly listeners = new Map<number, Set<(conn: VsockConnection) => void>>();
 	private readonly activeListenerPorts = new Set<number>();
 	private readonly listenerCloses = new Map<number, Set<() => void>>();
+	private readonly knockListeners = new Map<number, Set<() => void>>();
 	private runtimeDevice?: RuntimeVsockDevice;
 	private activeConnections = 0;
 	private totalConnections = 0;
@@ -240,6 +241,28 @@ export class VsockHost implements Vsock {
 			for (const close of [...closes]) close();
 		}
 		this.listenerCloses.clear();
+		this.knockListeners.clear();
+	}
+
+	onKnock(port: number, cb: () => void): () => void {
+		let set = this.knockListeners.get(port);
+		if (!set) {
+			set = new Set();
+			this.knockListeners.set(port, set);
+		}
+		set.add(cb);
+		return () => {
+			set!.delete(cb);
+			if (set!.size === 0) this.knockListeners.delete(port);
+		};
+	}
+
+	notifyKnock(port: number): void {
+		const set = this.knockListeners.get(port);
+		if (!set || set.size === 0) return;
+		for (const cb of [...set]) {
+			cb();
+		}
 	}
 
 	attachDevice(dev: RuntimeVsockDevice): void {
