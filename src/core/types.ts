@@ -288,11 +288,17 @@ export interface ExecOptions {
 	user?: string;
 	input?: string | Uint8Array;
 	encoding?: "utf8" | "buffer";
+	/** The most bytes stdout and stderr may hold, each; beyond it the program gets SIGKILL and exec() rejects with ENOBUFS. Default 64 MiB. */
+	maxBuffer?: number;
 	signal?: AbortSignal;
 }
 
 export interface ExecResult<T extends string | Uint8Array = string> {
 	code: number;
+	/** The exit status, or null when a signal ended the program. */
+	exitCode: number | null;
+	/** The signal's number in the guest, or null when the program exited. */
+	signal: number | null;
 	stdout: T;
 	stderr: T;
 }
@@ -304,6 +310,10 @@ export interface SpawnOptions {
 	cols?: number;
 	rows?: number;
 	pty?: boolean;
+	/** The guest server's port. Default TTY_PORT (1022). */
+	port?: number;
+	/** How long to wait for the guest server, in ms: connect retries and the handshake together. Default 30000. */
+	timeout?: number;
 }
 
 export interface Pty {
