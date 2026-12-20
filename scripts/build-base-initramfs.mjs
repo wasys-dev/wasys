@@ -3882,10 +3882,17 @@ export async function buildBaseInitramfs(opts = {}) {
 		}
 	}
 
-	const compress =
-		opts.gzip ??
-		opts.compress ??
-		(process.env.WASYS_BASE_CPIO_GZIP !== "0" && process.env.WASYS_BASE_CPIO_COMPRESS !== "0");
+	// Default local builds to raw (uncompressed) CPIO to skip guest-Wasm
+	// single-threaded gunzip (~45-46 ms faster initramfs unpack; -52 to -74 ms
+	// to WASYS_BASE_READY). Opt into gzip -1 for CDN/HTTP distribution via
+	// --gzip, opts.gzip = true, or WASYS_BASE_CPIO_GZIP=1.
+	const cliArgs = process.argv.slice(2);
+	const envRaw = process.env.WASYS_BASE_CPIO_RAW === "1" || cliArgs.includes("--raw");
+	const envGzip =
+		cliArgs.includes("--gzip") ||
+		process.env.WASYS_BASE_CPIO_GZIP === "1" ||
+		process.env.WASYS_BASE_CPIO_COMPRESS === "1";
+	const compress = opts.gzip ?? opts.compress ?? (!envRaw && envGzip);
 	const findExcludes = `! -name '*.bak' ! -name '*.bak-*' ! -name '*.bak.*' ! -name '*.bak_*' ! -name '*.tmp' ! -name '*.orig'`;
 	const packCmd = compress
 		? `cd "${rootfsDir}" && find . ${findExcludes} -print0 | cpio --null -o --format=newc --quiet | gzip -1 > "${outPath}"`
@@ -3897,5 +3904,8 @@ export async function buildBaseInitramfs(opts = {}) {
 if (process.argv[1] && import.meta.url === new URL(`file://${fs.realpathSync(process.argv[1])}`).href) {
 	const out = await buildBaseInitramfs();
 	const st = await fsp.stat(out);
-	console.log(`Built ${out} (${st.size} bytes)`);
+	const mode = process.argv.includes("--gzip") || process.env.WASYS_BASE_CPIO_GZIP === "1" || process.env.WASYS_BASE_CPIO_COMPRESS === "1"
+		? "gzip"
+		: "raw";
+	console.log(`Built ${out} (${st.size} bytes, ${mode})`);
 }
