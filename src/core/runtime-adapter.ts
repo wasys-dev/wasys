@@ -723,6 +723,7 @@ export interface RuntimeMachine {
 }
 
 export interface BootMachineLikeOptions {
+	kernelImage?: { bytes: Uint8Array; module: WebAssembly.Module };
 	cpus: number;
 	/** Optional guest RAM cap in MiB for runtimes that support capping FDT /memory. */
 	memoryMiB?: number;
@@ -1036,7 +1037,7 @@ export interface RuntimeDeviceHosts {
 
 export async function bootWithRuntime(
 	runtime: KernelRuntimeModule,
-	opts: CreateKernelOptions,
+	opts: CreateKernelOptions & Pick<BootMachineLikeOptions, "kernelImage">,
 	mountMgr: MountManager,
 	codeArena: CodeArenaBridge,
 	emitOutput: (bytes: Uint8Array) => void,
@@ -1428,6 +1429,7 @@ export async function bootWithRuntime(
 	const initcpio = await resolveInitcpio(opts.initcpio ?? opts.initrd);
 
 	machine = await bootFn({
+		...(opts.kernelImage ? { kernelImage: opts.kernelImage } : {}),
 		cpus: opts.cpus ?? 1,
 		memoryMiB: opts.memoryMiB ?? 512,
 		args: cmdArgs.length > 0 ? cmdArgs : undefined,

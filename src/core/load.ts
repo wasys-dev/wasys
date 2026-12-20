@@ -99,16 +99,26 @@ function htmlKernelError(src: KernelSource): BootError {
 	);
 }
 
+// WebAssembly.Module does not expose the kernel's imported memory limits.
+// Keep the original bytes available for live boot while a caller holds the module.
+const moduleSources = new WeakMap<WebAssembly.Module, Uint8Array>();
+
 export async function loadKernelModule(src: KernelSource, opts: LoadOptions = {}): Promise<WebAssembly.Module> {
+	const { module, bytes } = await loadKernelImage(src, opts);
+	if (bytes) moduleSources.set(module, bytes);
+	return module;
+}
+
+export async function loadKernelImage(src: KernelSource, opts: LoadOptions = {}) {
 	if (src instanceof WebAssembly.Module) {
-		return src;
+		return { module: src, bytes: moduleSources.get(src) };
 	}
 	try {
-		const bytes = await loadBytes(src as BytesSource, opts);
+		const bytes = new Uint8Array(await loadBytes(src as BytesSource, opts));
 		if (looksLikeHtml(bytes)) {
 			throw htmlKernelError(src);
 		}
-		return await WebAssembly.compile(bytes as BufferSource);
+		return { bytes, module: await WebAssembly.compile(bytes as BufferSource) };
 	} catch (err) {
 		if (err instanceof BootError) throw err;
 		throw new BootError("compile", `Failed to compile WebAssembly kernel: ${String(err)}`, err);

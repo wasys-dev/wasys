@@ -405,6 +405,8 @@ export interface OciImageOption extends OciPullOptions {
 export type OciKernelOption = string | OciImageOption;
 
 export interface CreateKernelOptions {
+	/** Select the userland in the optional base image package. Defaults to x86_64. */
+	arch?: DistroArch;
 	/** Kernel wasm source (`vmlinux.wasm`). */
 	kernel?: KernelSource;
 	/** Optional `@wasys-dev/kernel`-compatible runtime module for live booting. */

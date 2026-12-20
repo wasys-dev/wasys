@@ -48,11 +48,25 @@ test("KernelInstance.emitOutput fires vsock knock on WASYS_BASE_READY across chu
 test("vm.exec wakes immediately on WASYS_BASE_READY instead of sleeping 100ms RETRY_MS", async () => {
 	const vm = new KernelInstance({ vsock: true, log: () => {} }, nodePlatform(new URL(import.meta.url)));
 	const vsock = (vm as unknown as { vsock: VsockHost }).vsock;
+	vm.attachRuntime({
+		machine: {
+			memory: new WebAssembly.Memory({ initial: 1 }),
+			bootConsole: new ReadableStream(),
+			closed: vm.exited.then(() => {}),
+			close() { vm.finishWithExit({ kind: "stopped", code: 0 }); },
+		},
+		hasVsock: true,
+		write() {},
+		resize() {},
+		close() { this.machine.close(); },
+	});
 
+	let accepted = false;
 	const t0 = performance.now();
 	// Simulate guest binding TTY_PORT and emitting WASYS_BASE_READY after 10ms.
 	setTimeout(() => {
 		const stop = vsock.listen(TTY_PORT, (conn) => {
+			accepted = true;
 			// Immediately close after accept so exec fails fast once connected.
 			conn.close();
 			stop();
@@ -62,6 +76,7 @@ test("vm.exec wakes immediately on WASYS_BASE_READY instead of sleeping 100ms RE
 
 	await assert.rejects(() => vm.exec("/bin/echo", ["hi"], { timeout: 2000 }));
 	const elapsed = performance.now() - t0;
+	assert.equal(accepted, true);
 	// Without onKnock, unkernel/js/core/tty.ts sleeps 100ms (RETRY_MS) after initial ECONNREFUSED.
 	assert.ok(elapsed < 80, `expected wake via onKnock well under 100ms RETRY_MS, got ${elapsed.toFixed(1)}ms`);
 

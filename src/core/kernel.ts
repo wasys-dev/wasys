@@ -4,7 +4,7 @@ import { openHttpDisk } from "./disk.ts";
 import { MemFs, MountManager } from "./fs.ts";
 import { fetchOver, type ByteDuplex } from "@wasys-dev/unkernel/core/internals";
 import type { KernelJitHandle } from "./jit-host.ts";
-import { BootError, bundledBoot, loadKernelModule, moduleIsMemory64 } from "./load.ts";
+import { BootError, bundledBoot, loadKernelImage, moduleIsMemory64 } from "./load.ts";
 import { pullOciImage } from "./oci.ts";
 import type { Fs as PosixFs } from "./posix-fs.ts";
 import { processSignal } from "./process-signal.ts";
@@ -1156,6 +1156,9 @@ export class KernelInstance implements KernelHandle {
 		if (opts.signal?.aborted) {
 			throw new PtyError("ABORTED", "exec() aborted");
 		}
+		if (!this.runtimeHandle) {
+			throw new BootError("boot", "exec() requires a running kernel. Install @wasys-dev/kernel and @wasys-dev/base-assets or pass runtime and initcpio.");
+		}
 		if (!this.vsock) {
 			throw new BootError("boot", `exec(${file}) requires a booted vmlinux.wasm kernel instance with vsock`);
 		}
@@ -1181,6 +1184,9 @@ export class KernelInstance implements KernelHandle {
 		}
 		if (this.stopped) {
 			throw new PtyError("ECONNABORTED", "spawn() on a stopped kernel");
+		}
+		if (!this.runtimeHandle) {
+			throw new BootError("boot", "spawn() requires a running kernel. Install @wasys-dev/kernel and @wasys-dev/base-assets or pass runtime and initcpio.");
 		}
 		if (this.vsock) {
 			const vsock = this.vsock as unknown as Vsock;
@@ -1557,12 +1563,17 @@ export async function createKernelOn(platform: Platform, opts: KernelConfig = {}
 		}
 	};
 	const kernelSrc = resolvedOpts.kernel ?? opts.module;
+	let kernelImage;
 	if (kernelSrc) {
 		progress({ stage: "compile" });
-		const mod = await loadKernelModule(kernelSrc, {
+		const { module: mod, bytes } = await loadKernelImage(kernelSrc, {
 			readFile: platform.readFile,
 			signal: resolvedOpts.signal,
 		});
+		if (resolvedOpts.runtime && !bytes) {
+			throw new BootError("compile", "Live boot requires kernel bytes to read memory limits. Provide a URL, bytes or a module from loadKernelModule().");
+		}
+		if (bytes) kernelImage = { module: mod, bytes };
 		const bundled = bundledBoot(mod);
 		const detectedMem64 = moduleIsMemory64(mod);
 		resolvedOpts = {
@@ -1620,7 +1631,7 @@ export async function createKernelOn(platform: Platform, opts: KernelConfig = {}
 				: resolvedOpts;
 		const handle = await bootWithRuntime(
 			runtimeMod,
-			runtimeOpts,
+			{ ...runtimeOpts, kernelImage },
 			mountMgr,
 			vm.codeArena,
 			(bytes) => vm.emitOutput(bytes),
