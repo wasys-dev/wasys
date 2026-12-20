@@ -18,7 +18,7 @@
  *     9. fsrw: sequential 4 MiB virtio-fs/9p read then write, MB/s.
  *    10. pipe4m: in-guest fork+pipe 4 MiB round trip, MB/s (pure kernel pipe).
  *
- * Usage: node test/bench-vs-unkernel.mjs [--json-only]
+ * Usage: node test/bench-vs-unkernel.mjs [--json-only] [--zygote] [--guest-trials N]
  *
  * Environment:
  *   WASYS_KERNEL_RUNTIME  wafex runtime module (default /tmp/wafex-arm64-new-kernel-pkg/dist/node-code-arena.js)
@@ -619,6 +619,7 @@ function makeBlob() {
 
 async function main() {
 	const jsonOnly = process.argv.includes("--json-only");
+	const includeZygote = process.argv.includes("--zygote") || process.env.WASYS_BENCH_ZYGOTE === "1";
 	const guestTrials = parseGuestTrials(process.argv.slice(2));
 	const candidates = [];
 	const binDirs = {};
@@ -675,6 +676,17 @@ async function main() {
 				progs,
 				gzBoot,
 			});
+			if (includeZygote) {
+				const zygoteCmdline = "console=ttyS0 kw.aslr=0 wasys.zygote=1";
+				const zygoteGzBoot = (onOutput, useGz) =>
+					createKernel({ runtime, cpus: 1, cmdline: zygoteCmdline, initcpio: useGz ? new Uint8Array(gzInitcpio) : initcpio, onOutput, log: () => {} });
+				candidates.push({
+					name: `wasys-wafex-${arch}-zygote`,
+					boot: () => createKernel({ runtime, cpus: 1, cmdline: zygoteCmdline, initcpio, commands: { vpipe: vpipeCommand }, mounts: { "/mnt/bench": { "blob.bin": fsBlob() } } }),
+					progs,
+					gzBoot: zygoteGzBoot,
+				});
+			}
 		}
 	} else {
 		console.warn(`bench: wasys runtime missing (${RUNTIME_PATH}); skipping wasys candidates`);
