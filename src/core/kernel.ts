@@ -471,6 +471,12 @@ export class KernelInstance implements KernelHandle {
 		this.compileMs = compileMs;
 		this.memoryMiB = opts.memoryMiB ?? platform.defaultMemoryMiB?.() ?? 256;
 		this.memory64 = opts.memory64 ?? true;
+		if (opts.memoryMiB !== undefined && (!Number.isFinite(opts.memoryMiB) || opts.memoryMiB < 8)) {
+			throw new BootError("boot", `memoryMiB must be a finite number >= 8 (got ${opts.memoryMiB})`);
+		}
+		if (opts.cpus !== undefined && (!Number.isInteger(opts.cpus) || opts.cpus < 1 || opts.cpus > 64)) {
+			throw new BootError("boot", `cpus must be an integer between 1 and 64 (got ${opts.cpus})`);
+		}
 		if (opts.zram && opts.zswap && !opts.restore) {
 			throw new BootError("boot", "zram and zswap cannot both be enabled");
 		}
@@ -669,6 +675,7 @@ export class KernelInstance implements KernelHandle {
 	}
 
 	onOutput(listener: (bytes: Uint8Array) => void): () => void {
+		if (this.stopped) return () => {};
 		this.outputListeners.add(listener);
 		return () => {
 			this.outputListeners.delete(listener);
@@ -723,6 +730,9 @@ export class KernelInstance implements KernelHandle {
 			} catch {
 				// ignore
 			}
+			// Listeners can never see output again once the stream is closed: drop them
+			// so an exited kernel does not pin its callbacks.
+			this.outputListeners.clear();
 			this.resolveExited(
 				this.pendingStopResult
 					? {
@@ -917,6 +927,7 @@ export class KernelInstance implements KernelHandle {
 			} catch {
 				// ignore
 			}
+			this.outputListeners.clear();
 			this.resolveExited({
 				kind: "stopped",
 				code: res?.code ?? 0,
@@ -1404,7 +1415,8 @@ export async function createKernelOn(platform: Platform, opts: KernelConfig = {}
 	opts.onProgress?.({ stage: "compiled", ms: Math.round(compileMs), memory64: vm.memory64 });
 	opts.onProgress?.({ stage: "memory", memoryMiB: vm.memoryMiB });
 	opts.onProgress?.({ stage: "instantiate" });
-	if (resolvedOpts.runtime) {
+	try {
+		if (resolvedOpts.runtime) {
 		const runtimeMod = resolvedOpts.runtime;
 		if (resolvedOpts.distro && (!resolvedOpts.disks || resolvedOpts.disks.length === 0)) {
 			let distroPath: string | undefined;
@@ -1462,6 +1474,12 @@ export async function createKernelOn(platform: Platform, opts: KernelConfig = {}
 			},
 		);
 		vm.attachRuntime(handle);
+		}
+	} catch (err) {
+		// A failed boot must not leak the half-attached instance's device hosts,
+		// mount backends or output stream: tear the instance down before rethrowing.
+		vm.finishWithExit({ kind: "stopped", code: 1, reason: err instanceof Error ? err.message : String(err) });
+		throw err;
 	}
 	opts.onProgress?.({ stage: "start", cmdline: vm.cmdline });
 	return vm;
