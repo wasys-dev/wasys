@@ -15,6 +15,7 @@ import type {
 import { checkJspi } from "./load.ts";
 import type { Platform } from "./types.ts";
 import type {
+	FromWorker,
 	ToWorker,
 	WorkerBootSpec,
 	WorkerExit,
@@ -47,12 +48,20 @@ export function serveKernel(port: WorkerPort, platform: ServeKernelPlatform): vo
 	let instance: ServedKernelInstance | undefined;
 	let booted = false;
 
+	const safePost = (msg: FromWorker): void => {
+		try {
+			port.post(msg);
+		} catch {
+			// port is gone; nothing more to do
+		}
+	};
+
 	const safeStats = (): WorkerInstanceStats =>
 		instance?.stats ? instance.stats() : { idles: 0, yields: 0, switches: 0 };
 
 	void checkJspi()
-		.then((r) => port.post({ t: "ready", jspi: r.ok }))
-		.catch(() => port.post({ t: "ready", jspi: false }));
+		.then((r) => safePost({ t: "ready", jspi: r.ok }))
+		.catch(() => safePost({ t: "ready", jspi: false }));
 
 	const handleMessage = async (msg: ToWorker): Promise<void> => {
 		switch (msg.t) {
@@ -83,10 +92,10 @@ export function serveKernel(port: WorkerPort, platform: ServeKernelPlatform): vo
 					});
 					void instance.exited.then(
 						(result) => {
-							port.post({ t: "exit", result, stats: safeStats(), disks: [] });
+							safePost({ t: "exit", result, stats: safeStats(), disks: [] });
 						},
 						(err: unknown) => {
-							port.post({
+							safePost({
 								t: "exit",
 								result: {
 									code: 1,
@@ -112,11 +121,17 @@ export function serveKernel(port: WorkerPort, platform: ServeKernelPlatform): vo
 				instance?.write?.(msg.data);
 				return;
 			case "resize":
-				instance?.resize?.(msg.cols, msg.rows);
+				if (Number.isFinite(msg.cols) && Number.isFinite(msg.rows) && msg.cols > 0 && msg.rows > 0) {
+					instance?.resize?.(msg.cols, msg.rows);
+				}
 				return;
 			case "sync": {
-				const ok = instance?.sync ? await instance.sync(msg.timeout) : true;
-				port.post({ t: "synced", id: msg.id, ok });
+				const timeout =
+					typeof msg.timeout === "number" && Number.isFinite(msg.timeout) && msg.timeout >= 0
+						? msg.timeout
+						: undefined;
+				const ok = instance?.sync ? await instance.sync(timeout) : true;
+				safePost({ t: "synced", id: msg.id, ok });
 				return;
 			}
 			case "stop":

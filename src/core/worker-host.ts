@@ -148,6 +148,9 @@ export async function createWorkerHost(
 		pendingSnapshots.clear();
 		for (const [, resolve] of pendingProfiles) resolve(undefined);
 		pendingProfiles.clear();
+		outputListeners.clear();
+		logListeners.clear();
+		statsListeners.clear();
 		resolveExit(result);
 	};
 
