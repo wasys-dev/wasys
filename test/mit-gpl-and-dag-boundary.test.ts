@@ -1,11 +1,16 @@
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { AssetError, AssetResolver } from "@wasys-dev/core";
 
+const REPO_ROOT = dirname(fileURLToPath(import.meta.url)) + "/..";
+
 function readJson(path: string): Record<string, { dependencies?: Record<string, string>; peerDependencies?: Record<string, string>; devDependencies?: Record<string, string>; license?: string }> {
-	return JSON.parse(readFileSync(new URL(`../${path}`, import.meta.url), "utf8"));
+	return JSON.parse(readFileSync(join(REPO_ROOT, path), "utf8"));
 }
 
 test("DAG boundary: wasys -> {unkernel, core}; core depends on nothing upstream; unkernel -> core only", () => {
@@ -46,21 +51,48 @@ test("MIT licensing: wasys and @wasys-dev/core declare license MIT (unkernel too
 	}
 });
 
+const GPL_BINARIES = ["vmlinux.wasm", "unkernel.wasm", "virgl.wasm", "kwvk-naga.wasm", "FEX", "FEXServer"];
+
 test("Zero embedded GPL binaries in src/, dist/, packages/core/src/, packages/core/dist/", () => {
-	const banned = ["vmlinux.wasm", "unkernel.wasm", "virgl.wasm", "kwvk-naga.wasm", "FEX", "FEXServer"];
 	const roots = ["src", "dist", "packages/core/src", "packages/core/dist"];
+	const scanned: Record<string, number> = {};
 	for (const root of roots) {
 		let files: string[] = [];
 		try {
-			files = walk(rootUrl(root));
+			files = walk(join(REPO_ROOT, root));
 		} catch {
 			continue; // dist may not exist before a build
 		}
+		scanned[root] = files.length;
 		for (const f of files) {
-			for (const b of banned) {
+			for (const b of GPL_BINARIES) {
 				assert.ok(!f.endsWith(`/${b}`) && !f.endsWith(b), `GPL binary must not be embedded: ${f}`);
 			}
 		}
+	}
+	// The scanner must have genuinely descended (regression guard against path bugs
+	// that silently scan nothing): src/ and dist/ are far larger than 20 files.
+	assert.ok(scanned["src"] !== undefined, "src/ must exist and be scanned");
+	assert.ok((scanned["src"] ?? 0) >= 20, `src/ scan must cover >=20 files, got ${scanned["src"]}`);
+	assert.ok(scanned["dist"] !== undefined, "dist/ must exist (run npm run build) and be scanned");
+	assert.ok((scanned["dist"] ?? 0) >= 20, `dist/ scan must cover >=20 files, got ${scanned["dist"]}`);
+});
+
+test("scanner self-check: walk() + GPL_BINARIES catch a planted fake 'FEX' in a temp tree", () => {
+	const tmp = mkdtempSync(join(tmpdir(), "wasys-gpl-selfcheck-"));
+	try {
+		writeFileSync(join(tmp, "FEX"), "fake gpl binary");
+		writeFileSync(join(tmp, "ok.ts"), "export {};\n");
+		const nested = join(tmp, "nested");
+		mkdirSync(nested, { recursive: true });
+		writeFileSync(join(nested, "virgl.wasm"), "fake");
+		const files = walk(tmp);
+		assert.equal(files.length, 3, `walk must descend recursively, got ${JSON.stringify(files)}`);
+		const hits = files.filter((f) => GPL_BINARIES.some((b) => f === b || f.endsWith(`/${b}`)));
+		const hitNames = hits.map((h) => h.split("/").pop()).sort();
+		assert.deepEqual(hitNames, ["FEX", "virgl.wasm"], "scanner must flag the planted GPL binaries by exact basename");
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
 	}
 });
 
@@ -101,15 +133,12 @@ test("AssetResolver offline mode rejects missing assets cleanly with AssetError(
 });
 
 // --- helpers ---
-function rootUrl(root: string): URL {
-	return new URL(`../${root}`, import.meta.url);
-}
-
-function walk(dir: URL): string[] {
+function walk(dir: string): string[] {
 	const out: string[] = [];
 	for (const e of readdirSync(dir, { withFileTypes: true })) {
-		if (e.isDirectory()) out.push(...walk(new URL(`${e.name}/`, dir)));
-		else out.push(new URL(e.name, dir).pathname);
+		const p = join(dir, e.name);
+		if (e.isDirectory()) out.push(...walk(p));
+		else out.push(p);
 	}
 	return out;
 }
