@@ -341,7 +341,7 @@ export class VsockHost implements Vsock {
 						for (let rOff = 0; rOff < rest.byteLength; rOff += WRITE_CHUNK_BYTES) {
 							if (isClosed || closeRequested || sendClosed) return;
 							const rEnd = Math.min(rOff + WRITE_CHUNK_BYTES, rest.byteLength);
-							const rSlice = rest.slice(rOff, rEnd);
+							const rSlice = rest.subarray(rOff, rEnd);
 							this.bytesTx += rSlice.byteLength;
 							const rAtCap = inFlightCount + 1 >= MAX_IN_FLIGHT_CHUNKS || inFlightBytes + rSlice.byteLength >= MAX_IN_FLIGHT_BYTES;
 							const rWait = trackWrite(rSlice);
