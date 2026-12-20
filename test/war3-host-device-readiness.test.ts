@@ -57,6 +57,33 @@ test("superseded buffered presents count as dropped; one frame flushes on attach
 	assert.equal(detached, 0);
 });
 
+// ---- Chrome 153 consumption contract: gui_present pixels are ImageData-ready ----
+
+test("attached presents carry exactly width*height*4 pixels (ImageData-safe) across resizes", () => {
+	const frames: Array<{ width: number; height: number; data: Uint8ClampedArray }> = [];
+	const bridge = createGuiEventBridge({
+		display: { pushFrame: (f) => frames.push({ width: f.width, height: f.height, data: f.data }), detach: () => {} },
+	});
+	// Chrome does: new ImageData(new Uint8ClampedArray(msg.pixels), msg.width, msg.height)
+	const asImageData = (f: { width: number; height: number; data: Uint8ClampedArray }) => {
+		assert.equal(f.data.length, f.width * f.height * 4, "ImageData requires an exact pixel count");
+		return { w: f.width, h: f.height };
+	};
+	bridge.handleMessage({ type: "gui_surface_create", handle: 1, width: 640, height: 480, format: 0x34325258, strideBytes: 2560 });
+	const present = (count: number) =>
+		bridge.handleMessage({
+			type: "gui_present", handle: 1, x: 0, y: 0, width: 640, height: 480,
+			surfaceWidth: 640, surfaceHeight: 480, format: 0x34325258, strideBytes: 2560, count,
+			pixels: new Uint8Array(640 * 480 * 4),
+		});
+	present(1);
+	assert.deepEqual(asImageData(frames[frames.length - 1]!), { w: 640, h: 480 });
+	// War3 switches in-game resolution: the composed frame follows the new size.
+	bridge.handleMessage({ type: "gui_surface_create", handle: 1, width: 1024, height: 768, format: 0x34325258, strideBytes: 4096 });
+	present(2);
+	assert.deepEqual(asImageData(frames[frames.length - 1]!), { w: 1024, h: 768 });
+});
+
 // ---- SoundHost: continuous PCM streaming ----
 
 test("SoundHost.push accumulates frames, tracks lag, and auto-restarts after close", () => {
