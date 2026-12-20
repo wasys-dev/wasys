@@ -54,9 +54,10 @@ export async function nodeReadLocalFile(src: URL | string): Promise<Uint8Array |
 
 export async function probeNodeOptionalAssetPackage(descriptor: AssetDescriptor): Promise<URL | undefined> {
 	const candidates = [`${descriptor.packageName}/${descriptor.packageSubpath}`];
-	if (descriptor.kind === "wasys-kernel") {
+	if (descriptor.kind === "wasys-kernel" && descriptor.packageName === "@wasys-dev/kernel-assets") {
+		// The runtime package keeps the kernel beside dist/, not inside it.
 		candidates.push("@wasys-dev/kernel/vmlinux.wasm");
-	} else if (descriptor.kind === "unkernel-kernel") {
+	} else if (descriptor.kind === "unkernel-kernel" && descriptor.packageName === "@wasys-dev/unkernel-assets") {
 		candidates.push("unkernel/unkernel.wasm");
 	}
 	for (const spec of candidates) {

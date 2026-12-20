@@ -1,7 +1,7 @@
 {
   "name": "wasys",
   "version": "0.1.0",
-  "description": "Linux on WebAssembly SDK: Unkernel-compatible TypeScript API for booting vmlinux.wasm and running multi-arch (arm64, arm32, riscv64, riscv32, x86_64) Linux ELF binaries in Node and browsers",
+  "description": "Linux on WebAssembly for Node.js and browsers with x86_64 and arm64 user programs and an Unkernel compatibility API",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -65,6 +65,7 @@
     "node": ">=22"
   },
   "scripts": {
+    "pack:release": "node scripts/pack-release.mjs",
     "build": "npm --prefix packages/core run build && node -e \"import('node:fs').then(fs=>fs.rmSync('dist',{recursive:true,force:true}))\" && tsc",
     "typecheck": "npm --prefix packages/core run typecheck && tsc --noEmit",
     "test": "npm --prefix packages/core test && node --test test/*.test.ts",
