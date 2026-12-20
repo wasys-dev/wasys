@@ -2,19 +2,55 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // Adapted from pithings/unkernel (MIT) js/node/platform.ts for wasys.
 
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { createRequire } from "node:module";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { Worker } from "node:worker_threads";
 import type { DeviceRegistry, DiskSpec } from "@wasys-dev/unkernel/core/internals";
 import { BootError } from "../core/load.ts";
 import type { SamplerHandle, SamplerInit } from "@wasys-dev/unkernel/core/internals";
-import { loadTailscale } from "@wasys-dev/unkernel/core/internals";
+import { loadTailscale, serveWasiProgramsWith } from "@wasys-dev/unkernel/core/internals";
 import type { Platform } from "../core/types.ts";
 import { spawnNodeCpu } from "./cpu.ts";
 import { nodeDevices } from "./devices.ts";
 import { spawnNodeSampler } from "@wasys-dev/unkernel/node/internals";
-import { serveWasiPrograms } from "@wasys-dev/unkernel/node";
 import { spawnNodeWorker } from "./worker.ts";
+
+let cachedWasiEntryUrl: URL | undefined;
+function resolveWasiEntryUrl(): URL {
+	if (cachedWasiEntryUrl) return cachedWasiEntryUrl;
+	const req = createRequire(import.meta.url);
+	const pkgDir = dirname(req.resolve("@wasys-dev/unkernel/package.json"));
+	const jsPath = join(pkgDir, "dist", "node", "wasi-entry.js");
+	const tsPath = join(pkgDir, "js", "node", "wasi-entry.ts");
+	cachedWasiEntryUrl = pathToFileURL(existsSync(jsPath) ? jsPath : tsPath);
+	return cachedWasiEntryUrl;
+}
+
+export function spawnNodeWasiWorker() {
+	const w = new Worker(resolveWasiEntryUrl(), { name: "wasys-wasi" });
+	return {
+		post: (msg: unknown, transfer?: Transferable[]) => w.postMessage(msg, transfer as never),
+		listen(h: { message: (m: never) => void; error: (e: unknown) => void; exit: () => void }) {
+			w.on("message", (m) => h.message(m as never));
+			w.on("error", h.error);
+			w.on("exit", () => h.exit());
+			w.unref();
+		},
+		terminate: () => void w.terminate(),
+		...(typeof (w as { cpuUsage?: () => Promise<{ user: number; system: number }> }).cpuUsage === "function" && {
+			cpuUsage: () =>
+				(w as { cpuUsage: () => Promise<{ user: number; system: number }> })
+					.cpuUsage()
+					.then((u) => u.user + u.system),
+		}),
+	};
+}
+
+export const serveNodeWasi: NonNullable<Platform["serveWasi"]> = (vsock, opts) =>
+	serveWasiProgramsWith(vsock, { ...opts, spawn: spawnNodeWasiWorker as never });
 
 export interface NodePlatform extends Platform {
 	readonly name: "node";
@@ -77,6 +113,6 @@ export function nodePlatform(bundledKernel: URL): NodePlatform {
 		devices: nodeDevices,
 		distroSpec: nodeDistroSpec,
 		tailscale: loadTailscale,
-		serveWasi: (vsock, opts) => serveWasiPrograms(vsock, opts),
+		serveWasi: serveNodeWasi,
 	};
 }
