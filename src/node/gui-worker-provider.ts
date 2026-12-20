@@ -572,6 +572,7 @@ export function createGuiEventBridge(options: GuiEventBridgeOptions = {}) {
 		surfaces: 0,
 		presents: 0,
 		framesDelivered: 0,
+		framesDropped: 0,
 		submits: 0,
 		destroyed: 0,
 		clipboardSets: 0,
@@ -623,6 +624,9 @@ export function createGuiEventBridge(options: GuiEventBridgeOptions = {}) {
 				const m = message as Extract<GuiBridgeMessage, { type: "gui_present" }>;
 				const surface = surfaces.get(m.handle);
 				if (!surface || !m.pixels) return true;
+				// Backpressure accounting: a present that supersedes a still
+				// unflushed buffer (no display attached yet) drops that frame.
+				if (surface.latest !== null) stats.framesDropped++;
 				surface.latest = composeSurfaceFrame(surface, m, surface.latest);
 				stats.presents++;
 				if (hosts.display) {

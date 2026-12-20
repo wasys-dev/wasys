@@ -181,7 +181,9 @@ export class DisplayHost {
 
 	frame(out?: Uint8ClampedArray): DisplayFrame | null {
 		if (!this.mode || !this.fb) return null;
-		const data = out ?? new Uint8ClampedArray(this.fb.length);
+		// Only reuse `out` when it fits: a stale/short caller buffer must not
+		// throw mid-copy at 60 fps after a resolution switch.
+		const data = out && out.length === this.fb.length ? out : new Uint8ClampedArray(this.fb.length);
 		data.set(this.fb);
 		return { width: this.mode.width, height: this.mode.height, data };
 	}
