@@ -49,6 +49,7 @@ import type {
 	UsbStats,
 	VaHost,
 	VaOption,
+	VkPlatform,
 	VsockStats,
 } from "@wasys-dev/unkernel/core/internals";
 import type { KernelJitHandle } from "./jit-host.ts";
@@ -611,4 +612,5 @@ export interface Platform {
 		vsock: Vsock,
 		opts?: { log?: (msg: string) => void; port?: number },
 	) => { readonly port?: number; readonly shared?: boolean; readonly stats?: object; close(): void };
+	vk?: () => VkPlatform;
 }

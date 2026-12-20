@@ -18,6 +18,7 @@ import {
 	connectOn,
 	execOn,
 	MountError,
+	prepareVk,
 	PtyError,
 	SerialHost,
 	serialPorts,
@@ -25,6 +26,7 @@ import {
 	SnapshotCommitError,
 	snapshotCpuMismatch,
 	spawnOn,
+	startVk,
 	UsbHost,
 	usbPorts,
 	VaHost,
@@ -36,6 +38,7 @@ import {
 	type SnapshotOptions,
 	type TtySessionSnapshot,
 	type VaOptions,
+	type VkHost as UnkernelVkHost,
 	type Vsock,
 	type SerialUp,
 } from "@wasys-dev/unkernel/core/internals";
@@ -442,6 +445,7 @@ export class KernelInstance implements KernelHandle {
 	readonly usb: UsbHost | undefined;
 	readonly gl: GlHost | undefined = undefined;
 	readonly va: VaHost | undefined;
+	readonly vkServer: UnkernelVkHost | undefined;
 	readonly codeArena: CodeArenaBridge;
 	readonly jit: KernelJitHandle;
 
@@ -680,6 +684,12 @@ export class KernelInstance implements KernelHandle {
 			const vaOpts: VaOptions = typeof opts.va === "object" ? opts.va : {};
 			this.va = new VaHost(unkernelVsock, vaOpts, logFn);
 		}
+		if (opts.vk && unkernelVsock && platform.vk) {
+			const prep = prepareVk(opts.vk as never, Boolean(this.vsock), platform.vk(), logFn);
+			if (prep) {
+				this.vkServer = startVk(prep, unkernelVsock, logFn);
+			}
+		}
 		this.initialCommands = parseCommands(opts.commands, Boolean(this.vsock));
 		this.commandTable = new CommandTable(unkernelVsock, (msg) => {
 			if (opts.log) opts.log(msg);
@@ -811,6 +821,7 @@ export class KernelInstance implements KernelHandle {
 			this.shm?.shutdown();
 			this.vsock?.markClosed();
 			this.va?.shutdown();
+			this.vkServer?.shutdown();
 			this.serial?.shutdown();
 			this.bluetooth?.shutdown();
 			this.usb?.shutdown();
@@ -1011,6 +1022,7 @@ export class KernelInstance implements KernelHandle {
 		this.commandTable.shutdown();
 		this.wasiServer?.close();
 		this.wasiServer = undefined;
+		this.vkServer?.shutdown();
 		this.profiler?.stop();
 		this.closeMountBackendsOnce();
 		if (this.runtimeHandle) {
