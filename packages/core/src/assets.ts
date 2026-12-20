@@ -261,11 +261,28 @@ export class AssetResolver {
 		if (typeof fetchImpl !== "function") {
 			throw new AssetError("download", kind, `fetch() is unavailable to download asset '${kind}' (${url})`);
 		}
-		const res = await fetchImpl(url, { signal: this.opts.signal });
-		if (!res.ok) {
-			throw new AssetError("download", kind, `HTTP ${res.status} ${res.statusText} fetching '${kind}' from ${url}`);
+		let res: Response;
+		try {
+			res = await fetchImpl(url, { signal: this.opts.signal });
+			if (!res.ok) {
+				throw new AssetError("download", kind, `HTTP ${res.status} ${res.statusText} fetching '${kind}' from ${url}`);
+			}
+		} catch (err) {
+			if (err instanceof AssetError) throw err;
+			if (this.opts.signal?.aborted || (err as Error).name === "AbortError") {
+				throw new AssetError("aborted", kind, `Asset download aborted for '${kind}' (${url})`, err);
+			}
+			throw new AssetError("download", kind, `Network error fetching '${kind}' from ${url}: ${(err as Error).message}`, err);
 		}
-		const buf = await res.arrayBuffer();
+		let buf: ArrayBuffer;
+		try {
+			buf = await res.arrayBuffer();
+		} catch (err) {
+			if (this.opts.signal?.aborted || (err as Error).name === "AbortError") {
+				throw new AssetError("aborted", kind, `Asset download aborted for '${kind}' (${url})`, err);
+			}
+			throw new AssetError("download", kind, `Reading response body for '${kind}' failed: ${(err as Error).message}`, err);
+		}
 		const bytes = new Uint8Array(buf);
 		this.opts.onProgress?.({ kind, loaded: bytes.byteLength, total: bytes.byteLength });
 		return bytes;
@@ -330,8 +347,13 @@ export class AssetResolver {
 		if (this.opts.readCache) {
 			const cached = await this.opts.readCache(cacheKey);
 			if (cached) {
-				const sha256 = verify ? await verifyAssetSha256(kind, cached, desc.sha256) : await computeSha256Hex(cached);
-				return { descriptor: desc, bytes: cached, source: "cache", url, sha256 };
+				try {
+					const sha256 = verify ? await verifyAssetSha256(kind, cached, desc.sha256) : await computeSha256Hex(cached);
+					return { descriptor: desc, bytes: cached, source: "cache", url, sha256 };
+				} catch (err) {
+					if (!(err instanceof AssetError) || err.code !== "checksum") throw err;
+					// Corrupted cache entry: discard it and fall through to a fresh download.
+				}
 			}
 		}
 
