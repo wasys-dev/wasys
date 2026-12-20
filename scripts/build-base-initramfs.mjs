@@ -2217,6 +2217,9 @@ static int run_init(void) {
 	register_binfmt_rule(":wafex-x86_64:M:0:\\x7fELF\\x02\\x01\\x01\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x02\\x00\\x3e\\x00:\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\x00\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xfe\\xff\\xff\\xff:/FEX:OPF");
 	register_binfmt_rule(":wafex-arm64:M:0:\\x7fELF\\x02\\x01\\x01\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x02\\x00\\xb7\\x00:\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\x00\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xfe\\xff\\xff\\xff:/FEX:OPF");
 	register_binfmt_rule(":wafex-riscv64:M:0:\\x7fELF\\x02\\x01\\x01\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x02\\x00\\xf3\\x00:\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\x00\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xfe\\xff\\xff\\xff:/FEX:OPF");
+	/* Match by .wasm extension so native extensionless wasm64 Linux binaries
+	 * (/usr/bin/wasys-agent, /usr/bin/wasys-wasi, /FEX) stay handled by binfmt_wasm. */
+	register_binfmt_rule(":wasi:E::wasm::/usr/bin/wasys-wasi:OPF");
 	bring_up_loopback();
 
 	int lfd = socket(AF_VSOCK_VAL, SOCK_STREAM, 0);
@@ -2896,6 +2899,450 @@ export function isCachedCpioFresh(cpioPath, inputPaths = []) {
 	return true;
 }
 
+const WASYS_WASI_C = String.raw`// SPDX-License-Identifier: MIT
+/*
+ * Minimal pure-MIT guest trampoline for WASI programs (protocol v3) executed
+ * by the host over AF_VSOCK CID 2 port 1021 (vm.wasi / wasi-exec.ts).
+ *
+ * Supports: OP_START (1), OP_MODULE (4), OP_DATA (5), OP_END (6),
+ *           OP_EXIT (3), OP_REPLY (2), and core stdio/fd ops:
+ *           R_READ (16), R_WRITE (18), R_CLOSE (21), R_FSTAT (22), R_FDSTAT (23).
+ * Unsupported ops reply cleanly with Linux ENOSYS.
+ */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <time.h>
+#include <unistd.h>
+
+extern char **environ;
+
+#define AF_VSOCK_VAL 40
+#define VMADDR_CID_HOST_VAL 2U
+#define WASI_EXEC_PORT 1021U
+
+#define WASI_PROTOCOL_VERSION 3U
+#define WASI_TOKEN_BYTES 16U
+#define IDENTITY_BYTES 40U
+#define CHUNK_MAX (256U * 1024U)
+#define MAX_FRAME (64U * 1024U * 1024U)
+
+#define OP_START  1U
+#define OP_REPLY  2U
+#define OP_EXIT   3U
+#define OP_MODULE 4U
+#define OP_DATA   5U
+#define OP_END    6U
+
+#define R_READ   16U
+#define R_WRITE  18U
+#define R_CLOSE  21U
+#define R_FSTAT  22U
+#define R_FDSTAT 23U
+
+struct sockaddr_vm_raw {
+	unsigned short svm_family;
+	unsigned short svm_reserved1;
+	unsigned int svm_port;
+	unsigned int svm_cid;
+	unsigned char svm_zero[4];
+};
+
+static void put_u32_le(uint8_t *dst, uint32_t v) {
+	dst[0] = (uint8_t)(v & 0xffU);
+	dst[1] = (uint8_t)((v >> 8) & 0xffU);
+	dst[2] = (uint8_t)((v >> 16) & 0xffU);
+	dst[3] = (uint8_t)((v >> 24) & 0xffU);
+}
+
+static void put_u64_le(uint8_t *dst, uint64_t v) {
+	for (int i = 0; i < 8; i++) {
+		dst[i] = (uint8_t)((v >> (i * 8)) & 0xffU);
+	}
+}
+
+static uint32_t get_u32_le(const uint8_t *src) {
+	return (uint32_t)src[0]
+	     | ((uint32_t)src[1] << 8)
+	     | ((uint32_t)src[2] << 16)
+	     | ((uint32_t)src[3] << 24);
+}
+
+static uint64_t now_ns(clockid_t clk) {
+	struct timespec ts;
+	if (clock_gettime(clk, &ts) != 0) return 0;
+	return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
+static void fill_identity(const struct stat *st, uint8_t out[IDENTITY_BYTES]) {
+	put_u64_le(out + 0, (uint64_t)st->st_size);
+	put_u64_le(out + 8, (uint64_t)st->st_dev);
+	put_u64_le(out + 16, (uint64_t)st->st_ino);
+	put_u64_le(out + 24, (uint64_t)st->st_mtim.tv_sec);
+	put_u64_le(out + 32, (uint64_t)st->st_mtim.tv_nsec);
+}
+
+static int write_all(int fd, const void *buf, size_t len) {
+	const uint8_t *p = (const uint8_t *)buf;
+	size_t off = 0;
+	while (off < len) {
+		ssize_t n = write(fd, p + off, len - off);
+		if (n < 0) {
+			if (errno == EINTR) continue;
+			return -1;
+		}
+		if (n == 0) return -1;
+		off += (size_t)n;
+	}
+	return 0;
+}
+
+static int read_exact(int fd, void *buf, size_t len) {
+	uint8_t *p = (uint8_t *)buf;
+	size_t off = 0;
+	while (off < len) {
+		ssize_t n = read(fd, p + off, len - off);
+		if (n < 0) {
+			if (errno == EINTR) continue;
+			return -1;
+		}
+		if (n == 0) return -1;
+		off += (size_t)n;
+	}
+	return 0;
+}
+
+static int send_frame(int sfd, uint32_t op, const void *payload, uint32_t len) {
+	uint8_t hdr[8];
+	put_u32_le(hdr + 0, op);
+	put_u32_le(hdr + 4, len);
+	if (write_all(sfd, hdr, sizeof(hdr)) != 0) return -1;
+	if (len > 0 && payload != NULL) {
+		if (write_all(sfd, payload, len) != 0) return -1;
+	}
+	return 0;
+}
+
+static int send_reply(int sfd, uint32_t err, const void *data, uint32_t data_len) {
+	uint8_t hdr[12];
+	put_u32_le(hdr + 0, OP_REPLY);
+	put_u32_le(hdr + 4, 4U + data_len);
+	put_u32_le(hdr + 8, err);
+	if (write_all(sfd, hdr, sizeof(hdr)) != 0) return -1;
+	if (data_len > 0 && data != NULL) {
+		if (write_all(sfd, data, data_len) != 0) return -1;
+	}
+	return 0;
+}
+
+static int send_start_frame(int sfd, const uint8_t identity[IDENTITY_BYTES],
+                            int w_argc, char *const *w_argv) {
+	int envc = 0;
+	if (environ) {
+		while (environ[envc] != NULL) envc++;
+	}
+	size_t total = 16U + IDENTITY_BYTES + 8U + 16U;
+	for (int i = 0; i < w_argc; i++) total += 4U + strlen(w_argv[i]);
+	for (int i = 0; i < envc; i++) total += 4U + strlen(environ[i]);
+	total += 4U + 4U + 1U; /* one preopen: fd=3, "/" */
+	if (total > MAX_FRAME) return -1;
+
+	uint8_t *buf = (uint8_t *)malloc(total);
+	if (!buf) return -1;
+	size_t at = 0;
+	put_u32_le(buf + at, WASI_PROTOCOL_VERSION); at += 4;
+	put_u32_le(buf + at, (uint32_t)w_argc);      at += 4;
+	put_u32_le(buf + at, (uint32_t)envc);        at += 4;
+	put_u32_le(buf + at, 1U);                    at += 4;
+	memcpy(buf + at, identity, IDENTITY_BYTES);  at += IDENTITY_BYTES;
+	put_u64_le(buf + at, 0ULL);                  at += 8; /* flags */
+	put_u64_le(buf + at, now_ns(CLOCK_REALTIME));  at += 8;
+	put_u64_le(buf + at, now_ns(CLOCK_MONOTONIC)); at += 8;
+	for (int i = 0; i < w_argc; i++) {
+		uint32_t n = (uint32_t)strlen(w_argv[i]);
+		put_u32_le(buf + at, n); at += 4;
+		memcpy(buf + at, w_argv[i], n); at += n;
+	}
+	for (int i = 0; i < envc; i++) {
+		uint32_t n = (uint32_t)strlen(environ[i]);
+		put_u32_le(buf + at, n); at += 4;
+		memcpy(buf + at, environ[i], n); at += n;
+	}
+	put_u32_le(buf + at, 3U); at += 4;
+	put_u32_le(buf + at, 1U); at += 4;
+	buf[at++] = '/';
+
+	int rc = send_frame(sfd, OP_START, buf, (uint32_t)at);
+	free(buf);
+	return rc;
+}
+
+static int send_module(int sfd, int mfd, const uint8_t start_id[IDENTITY_BYTES]) {
+	uint8_t *chunk = (uint8_t *)malloc(CHUNK_MAX);
+	if (!chunk) return -1;
+	if (lseek(mfd, 0, SEEK_SET) < 0) {
+		free(chunk);
+		return -1;
+	}
+	for (;;) {
+		ssize_t n = read(mfd, chunk, CHUNK_MAX);
+		if (n < 0) {
+			if (errno == EINTR) continue;
+			free(chunk);
+			return -1;
+		}
+		if (n == 0) break;
+		if (send_frame(sfd, OP_DATA, chunk, (uint32_t)n) != 0) {
+			free(chunk);
+			return -1;
+		}
+	}
+	free(chunk);
+	uint8_t end_pl[IDENTITY_BYTES + 8U];
+	struct stat st;
+	if (fstat(mfd, &st) == 0) {
+		fill_identity(&st, end_pl);
+	} else {
+		memcpy(end_pl, start_id, IDENTITY_BYTES);
+	}
+	put_u64_le(end_pl + IDENTITY_BYTES, 0ULL);
+	return send_frame(sfd, OP_END, end_pl, sizeof(end_pl));
+}
+
+static void pack_linux_stat(const struct stat *st, uint8_t out[60]) {
+	put_u64_le(out + 0,  (uint64_t)st->st_dev);
+	put_u64_le(out + 8,  (uint64_t)st->st_ino);
+	put_u64_le(out + 16, (uint64_t)st->st_nlink);
+	put_u64_le(out + 24, (uint64_t)st->st_size);
+	put_u64_le(out + 32, (uint64_t)st->st_atim.tv_sec * 1000000000ULL + (uint64_t)st->st_atim.tv_nsec);
+	put_u64_le(out + 40, (uint64_t)st->st_mtim.tv_sec * 1000000000ULL + (uint64_t)st->st_mtim.tv_nsec);
+	put_u64_le(out + 48, (uint64_t)st->st_ctim.tv_sec * 1000000000ULL + (uint64_t)st->st_ctim.tv_nsec);
+	put_u32_le(out + 56, (uint32_t)st->st_mode);
+}
+
+int main(int argc, char **argv) {
+	if (argc < 2) {
+		write_all(STDERR_FILENO, "wasys-wasi: missing .wasm path\n", 31);
+		return 126;
+	}
+	const char *path = argv[1];
+	char *fallback_argv[1] = { argv[1] };
+	int w_argc;
+	char *const *w_argv;
+	if (argc >= 3) {
+		w_argc = argc - 2;
+		w_argv = &argv[2];
+	} else {
+		w_argc = 1;
+		w_argv = fallback_argv;
+	}
+
+	int mfd = open(path, O_RDONLY | O_CLOEXEC);
+	if (mfd < 0) {
+		perror("wasys-wasi: open");
+		return 126;
+	}
+	struct stat mst;
+	if (fstat(mfd, &mst) != 0) {
+		close(mfd);
+		return 126;
+	}
+	uint8_t identity[IDENTITY_BYTES];
+	fill_identity(&mst, identity);
+
+	int raw_sfd = socket(AF_VSOCK_VAL, SOCK_STREAM, 0);
+	if (raw_sfd < 0) {
+		perror("wasys-wasi: vsock");
+		close(mfd);
+		return 126;
+	}
+	/* Keep the host control socket out of guest WASI fd range (0..63). */
+	int sfd = fcntl(raw_sfd, F_DUPFD_CLOEXEC, 64);
+	close(raw_sfd);
+	if (sfd < 0) {
+		close(mfd);
+		return 126;
+	}
+	struct sockaddr_vm_raw addr;
+	memset(&addr, 0, sizeof(addr));
+	addr.svm_family = AF_VSOCK_VAL;
+	addr.svm_cid = VMADDR_CID_HOST_VAL;
+	addr.svm_port = WASI_EXEC_PORT;
+	if (connect(sfd, (const struct sockaddr *)&addr, sizeof(addr)) != 0) {
+		perror("wasys-wasi: connect");
+		close(sfd);
+		close(mfd);
+		return 126;
+	}
+
+	if (send_start_frame(sfd, identity, w_argc, w_argv) != 0) {
+		close(sfd);
+		close(mfd);
+		return 126;
+	}
+
+	uint8_t hdr[8];
+	if (read_exact(sfd, hdr, sizeof(hdr)) != 0) {
+		close(sfd);
+		close(mfd);
+		return 126;
+	}
+	uint32_t op = get_u32_le(hdr);
+	uint32_t len = get_u32_le(hdr + 4);
+	if (op == OP_EXIT) {
+		uint32_t code = 126;
+		if (len >= 4 && len <= MAX_FRAME) {
+			uint8_t *ep = (uint8_t *)malloc(len);
+			if (ep && read_exact(sfd, ep, len) == 0) {
+				code = get_u32_le(ep);
+				if (len > 4) write_all(STDERR_FILENO, ep + 4, len - 4);
+			}
+			free(ep);
+		}
+		close(sfd);
+		close(mfd);
+		return (int)code;
+	}
+	if (op != OP_MODULE || len != 4U + WASI_TOKEN_BYTES) {
+		close(sfd);
+		close(mfd);
+		return 126;
+	}
+	uint8_t mod_pl[4U + WASI_TOKEN_BYTES];
+	if (read_exact(sfd, mod_pl, sizeof(mod_pl)) != 0) {
+		close(sfd);
+		close(mfd);
+		return 126;
+	}
+	uint32_t want = get_u32_le(mod_pl);
+	if (want != 0 && send_module(sfd, mfd, identity) != 0) {
+		close(sfd);
+		close(mfd);
+		return 126;
+	}
+	close(mfd);
+
+	int root_fd = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (root_fd >= 0 && root_fd != 3) {
+		dup2(root_fd, 3);
+		close(root_fd);
+	}
+
+	uint8_t *io_buf = (uint8_t *)malloc(CHUNK_MAX);
+	if (!io_buf) {
+		close(sfd);
+		return 126;
+	}
+
+	int exit_code = 126;
+	for (;;) {
+		if (read_exact(sfd, hdr, sizeof(hdr)) != 0) break;
+		op = get_u32_le(hdr);
+		len = get_u32_le(hdr + 4);
+		if (len > MAX_FRAME) break;
+		uint8_t *pl = len > 0 ? (uint8_t *)malloc(len) : NULL;
+		if (len > 0 && (!pl || read_exact(sfd, pl, len) != 0)) {
+			free(pl);
+			break;
+		}
+
+		if (op == OP_EXIT) {
+			exit_code = (len >= 4) ? (int)get_u32_le(pl) : 0;
+			if (len > 4) write_all(STDERR_FILENO, pl + 4, len - 4);
+			free(pl);
+			break;
+		} else if (op == R_READ && len >= 8) {
+			int fd = (int)get_u32_le(pl);
+			uint32_t want_n = get_u32_le(pl + 4);
+			if (want_n > CHUNK_MAX) want_n = CHUNK_MAX;
+			if (fd == sfd) {
+				send_reply(sfd, EBADF, NULL, 0);
+			} else {
+				ssize_t n = read(fd, io_buf, want_n);
+				if (n < 0) send_reply(sfd, (uint32_t)errno, NULL, 0);
+				else send_reply(sfd, 0, io_buf, (uint32_t)n);
+			}
+		} else if (op == R_WRITE && len >= 4) {
+			int fd = (int)get_u32_le(pl);
+			uint32_t nbytes = len - 4U;
+			uint8_t res[4];
+			if (fd == sfd) {
+				send_reply(sfd, EBADF, NULL, 0);
+			} else if (nbytes == 0) {
+				put_u32_le(res, 0);
+				send_reply(sfd, 0, res, sizeof(res));
+			} else {
+				ssize_t wn = write(fd, pl + 4, nbytes);
+				if (wn < 0) {
+					send_reply(sfd, (uint32_t)errno, NULL, 0);
+				} else {
+					put_u32_le(res, (uint32_t)wn);
+					send_reply(sfd, 0, res, sizeof(res));
+				}
+			}
+		} else if (op == R_CLOSE && len >= 4) {
+			int fd = (int)get_u32_le(pl);
+			if (fd == sfd) {
+				send_reply(sfd, EBADF, NULL, 0);
+			} else if (close(fd) != 0) {
+				send_reply(sfd, (uint32_t)errno, NULL, 0);
+			} else {
+				send_reply(sfd, 0, NULL, 0);
+			}
+		} else if (op == R_FSTAT && len >= 4) {
+			int fd = (int)get_u32_le(pl);
+			struct stat st;
+			if (fd == sfd) {
+				send_reply(sfd, EBADF, NULL, 0);
+			} else if (fstat(fd, &st) != 0) {
+				send_reply(sfd, (uint32_t)errno, NULL, 0);
+			} else {
+				uint8_t out[60];
+				pack_linux_stat(&st, out);
+				send_reply(sfd, 0, out, sizeof(out));
+			}
+		} else if (op == R_FDSTAT && len >= 4) {
+			int fd = (int)get_u32_le(pl);
+			struct stat st;
+			if (fd == sfd) {
+				send_reply(sfd, EBADF, NULL, 0);
+			} else if (fstat(fd, &st) != 0) {
+				send_reply(sfd, (uint32_t)errno, NULL, 0);
+			} else {
+				int fl = fcntl(fd, F_GETFL, 0);
+				if (fl < 0) fl = 0;
+				uint32_t tty = isatty(fd) ? 1U : 0U;
+				int sotype = 0;
+				socklen_t solen = sizeof(sotype);
+				if (S_ISSOCK(st.st_mode)) {
+					if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &sotype, &solen) != 0) sotype = 0;
+				}
+				uint8_t out[16];
+				put_u32_le(out + 0, (uint32_t)st.st_mode);
+				put_u32_le(out + 4, (uint32_t)fl);
+				put_u32_le(out + 8, tty);
+				put_u32_le(out + 12, (uint32_t)sotype);
+				send_reply(sfd, 0, out, sizeof(out));
+			}
+		} else {
+			send_reply(sfd, ENOSYS, NULL, 0);
+		}
+		free(pl);
+	}
+
+	free(io_buf);
+	close(sfd);
+	return exit_code;
+}
+`;
+
 export async function buildBaseInitramfs(opts = {}) {
 	const arch = opts.arch === "arm64" || opts.arch === "aarch64" ? "arm64" : "x86_64";
 	const cc = arch === "arm64" ? "aarch64-linux-gnu-gcc" : "gcc";
@@ -2997,6 +3444,33 @@ export async function buildBaseInitramfs(opts = {}) {
 		);
 		await fsp.chmod(agentBin, 0o755);
 
+		const wasiSrc = path.join(workDir, "wasys-wasi.c");
+		const wasiBin = path.join(usrBinDir, "wasys-wasi");
+		await fsp.writeFile(wasiSrc, WASYS_WASI_C, "utf8");
+		execFileSync(
+			"bwrap",
+			[
+				"--tmpfs", "/",
+				"--ro-bind", "/usr", "/usr",
+				"--ro-bind", "/lib", "/lib",
+				"--ro-bind", "/lib64", "/lib64",
+				"--ro-bind", "/bin", "/bin",
+				"--ro-bind", "/etc", "/etc",
+				"--dev", "/dev",
+				"--proc", "/proc",
+				"--bind", "/tmp", "/tmp",
+				"--ro-bind", wasm64SdkStore, "/nix/store",
+				WASM64_DLOPEN_CC,
+				"-O2",
+				"-fuse-ld=lld",
+				wasiSrc,
+				"-o",
+				wasiBin,
+			],
+			{ stdio: "pipe" },
+		);
+		await fsp.chmod(wasiBin, 0o755);
+
 		for (const p of [path.join(rootfsDir, "init"), path.join(usrBinDir, "kwbox"), path.join(binDir, "kwbox"), path.join(binDir, "poweroff")]) {
 			try {
 				await fsp.unlink(p);
@@ -3011,6 +3485,11 @@ export async function buildBaseInitramfs(opts = {}) {
 		const initBin = path.join(rootfsDir, "x86-write-exit.elf");
 		await fsp.writeFile(agentSrc, WASYS_AGENT_C, "utf8");
 		execFileSync(cc, ["-O2", "-static-pie", agentSrc, "-o", initBin], { stdio: "pipe" });
+		const wasiSrc = path.join(workDir, "wasys-wasi.c");
+		const wasiBin = path.join(usrBinDir, "wasys-wasi");
+		await fsp.writeFile(wasiSrc, WASYS_WASI_C, "utf8");
+		execFileSync(cc, ["-O2", "-static-pie", wasiSrc, "-o", wasiBin], { stdio: "pipe" });
+		await fsp.chmod(wasiBin, 0o755);
 		try {
 			await fsp.unlink(path.join(usrBinDir, "kwbox"));
 		} catch {}
