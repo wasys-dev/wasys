@@ -128,6 +128,51 @@ test("cache keys include BusyBox content and path, tools selection, SDK and root
 	}
 });
 
+test("SDK cache keys resolve Nix links only inside the selected store", () => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wasys-sdk-key-"));
+	try {
+		const rootfsTemplate = path.join(dir, "rootfs");
+		const sdk = path.join(dir, "store");
+		const sdkPackage = "hgww85jfbbda75jq57pmjhs7f15rl415-linux-wasm-dynamic-sdk-wasm64";
+		const bin = path.join(sdk, sdkPackage, "bin");
+		const wrapperDir = path.join(sdk, "wrapper", "bin");
+		fs.mkdirSync(rootfsTemplate);
+		fs.mkdirSync(bin, { recursive: true });
+		fs.mkdirSync(wrapperDir, { recursive: true });
+		fs.mkdirSync(path.join(sdk, "config"));
+		const wrapper = path.join(wrapperDir, "compiler");
+		const config = path.join(sdk, "config", "driver.cfg");
+		fs.symlinkSync("/nix/store/wrapper/bin", path.join(sdk, "wrapper-bin"));
+		fs.symlinkSync("/nix/store/wrapper-bin/compiler", path.join(bin, "wasm-linux-dlopen-cc"));
+		fs.writeFileSync(wrapper, "#!/bin/sh\nexec clang '--config=/nix/store/config/driver.cfg' \"$@\"\n");
+		fs.writeFileSync(config, "target-a");
+		const opts = { arch: "arm64", rootfsTemplate, wasm64SdkStore: sdk, busyboxPath: "" };
+		const key = () => baseInitramfsCacheKey(opts);
+		const original = key();
+		fs.writeFileSync(path.join(sdk, "unrelated"), "ignored");
+		assert.equal(key(), original);
+		fs.writeFileSync(config, "target-b");
+		const configChanged = key();
+		assert.notEqual(configChanged, original);
+		fs.appendFileSync(wrapper, "# changed\n");
+		assert.notEqual(key(), configChanged);
+		fs.unlinkSync(path.join(sdk, "wrapper-bin"));
+		fs.symlinkSync("wrapper/bin", path.join(sdk, "wrapper-bin"));
+		assert.doesNotThrow(key);
+		fs.unlinkSync(path.join(sdk, "wrapper-bin"));
+		fs.symlinkSync(dir, path.join(sdk, "wrapper-bin"));
+		assert.throws(key, /escapes selected store/);
+		fs.unlinkSync(path.join(sdk, "wrapper-bin"));
+		fs.symlinkSync("../../", path.join(sdk, "wrapper-bin"));
+		assert.throws(key, /escapes selected store/);
+		fs.unlinkSync(path.join(sdk, "wrapper-bin"));
+		fs.symlinkSync("/nix/store/wrapper-bin", path.join(sdk, "wrapper-bin"));
+		assert.throws(key, /Too many SDK symlinks/);
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
 test("newc packing normalizes order, ownership, modes and timestamps", {
 	skip: spawnSync("cpio", ["--version"]).status !== 0 || spawnSync("gzip", ["--version"]).status !== 0,
 }, () => {

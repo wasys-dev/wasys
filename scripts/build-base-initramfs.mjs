@@ -3180,6 +3180,55 @@ function hashFile(file) {
 	return createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 }
 
+// Resolve Nix's logical /nix/store paths inside the selected store. Never
+// follow an absolute store link on the host or leave the selected store.
+function resolveSdkFile(store, logicalPath) {
+	let root;
+	try {
+		root = fs.realpathSync(store);
+	} catch (err) {
+		if (err.code === "ENOENT") return null;
+		throw err;
+	}
+	const prefix = "/nix/store/";
+	if (!logicalPath.startsWith(prefix)) throw new Error("Expected a Nix store path");
+	let parts = logicalPath.slice(prefix.length).split("/");
+	let current = root;
+	let links = 0;
+	while (parts.length) {
+		const part = parts.shift();
+		if (!part || part === ".") continue;
+		if (part === "..") {
+			if (current === root) throw new Error("SDK link escapes selected store");
+			current = path.dirname(current);
+			continue;
+		}
+		const next = path.join(current, part);
+		let stat;
+		try {
+			stat = fs.lstatSync(next);
+		} catch (err) {
+			if (err.code === "ENOENT" || err.code === "ENOTDIR") return null;
+			throw err;
+		}
+		if (stat.isSymbolicLink()) {
+			if (++links > 40) throw new Error("Too many SDK symlinks");
+			const target = fs.readlinkSync(next);
+			if (path.isAbsolute(target)) {
+				if (!target.startsWith(prefix)) throw new Error("SDK link escapes selected store");
+				current = root;
+				parts = [...target.slice(prefix.length).split("/"), ...parts];
+			} else {
+				parts = [...target.split("/"), ...parts];
+			}
+		} else {
+			current = next;
+		}
+	}
+	if (!fs.lstatSync(current).isFile()) throw new Error("SDK input is not a file");
+	return { file: current, relative: path.relative(root, current) };
+}
+
 // Include content and resolved input locations so changing a selected tool or
 // SDK cannot reuse an image built with a different configuration.
 export function baseInitramfsCacheKey(opts = {}) {
@@ -3209,8 +3258,24 @@ export function baseInitramfsCacheKey(opts = {}) {
 	add(busybox ? path.resolve(busybox) : "tools");
 	if (busybox) add(hashFile(busybox));
 	add(sdk);
-	const sdkCompiler = path.join(sdk, path.basename(path.dirname(path.dirname(WASM64_DLOPEN_CC))), "bin", "wasm-linux-dlopen-cc");
-	add(fs.existsSync(sdkCompiler) ? hashFile(sdkCompiler) : "no-sdk-compiler");
+	const sdkCompiler = resolveSdkFile(sdk, WASM64_DLOPEN_CC);
+	if (sdkCompiler) {
+		add(sdkCompiler.relative);
+		const wrapper = fs.readFileSync(sdkCompiler.file);
+		add(createHash("sha256").update(wrapper).digest("hex"));
+		// The SDK wrapper may reference a separate clang config. Hash that
+		// selected file without walking the store closure.
+		const config = wrapper.subarray(0, 2).toString() === "#!"
+			? wrapper.toString().match(/--config=(\/nix\/store\/[^\s"'\x60]+)/)?.[1] : undefined;
+		if (config) {
+			const sdkConfig = resolveSdkFile(sdk, config);
+			add(config);
+			add(sdkConfig ? sdkConfig.relative : "no-sdk-config");
+			if (sdkConfig) add(hashFile(sdkConfig.file));
+		}
+	} else {
+		add("no-sdk-compiler");
+	}
 	const cc = arch === "arm64" ? "aarch64-linux-gnu-gcc" : "gcc";
 	const ccPath = (process.env.PATH ?? "").split(path.delimiter).map((dir) => path.resolve(dir, cc)).find((p) => fs.existsSync(p));
 	add(ccPath ?? "no-compiler");
