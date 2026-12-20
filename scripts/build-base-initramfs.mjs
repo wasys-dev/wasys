@@ -565,6 +565,20 @@ static const char *mount_err_name(int e) {
 	}
 }
 
+static pthread_mutex_t dyn_mount_lock = PTHREAD_MUTEX_INITIALIZER;
+static int dyn_mount_done = 0;
+
+static void ensure_wasys_dyn_mounted(void) {
+	pthread_mutex_lock(&dyn_mount_lock);
+	if (!dyn_mount_done) {
+		mkdir_p("/run/wasys/mounts");
+		if (mount("wasys_dyn", "/run/wasys/mounts", "virtiofs", 0, NULL) == 0 || errno == EBUSY) {
+			dyn_mount_done = 1;
+		}
+	}
+	pthread_mutex_unlock(&dyn_mount_lock);
+}
+
 static void handle_inproc_kwbox(int cfd, int argc, char **argv, int envc, char **env_buf,
                                 const char *cwd, const char *term, uint16_t rows, uint16_t cols,
                                 int use_pipes) {
@@ -595,6 +609,7 @@ static void handle_inproc_kwbox(int cfd, int argc, char **argv, int envc, char *
 			if (lstat(dst, &st) == 0 && !S_ISDIR(st.st_mode)) {
 				snprintf(errmsg, sizeof(errmsg), "ENOTDIR: %s is not a directory\n", dst);
 			} else {
+				ensure_wasys_dyn_mounted();
 				mkdir_p(dst);
 				char src[512];
 				snprintf(src, sizeof(src), "/run/wasys/mounts/%s", slot);
@@ -1751,8 +1766,6 @@ static int run_init(void) {
 	mount("proc", "/proc", "proc", 0, NULL);
 	mount("sysfs", "/sys", "sysfs", 0, NULL);
 	mount_wasys_virtiofs();
-	mkdir_p("/run/wasys/mounts");
-	mount("wasys_dyn", "/run/wasys/mounts", "virtiofs", 0, NULL);
 	mount("binfmt_misc", "/proc/sys/fs/binfmt_misc", "binfmt_misc", 0, NULL);
 	register_binfmt_rule(":wafex-x86_64:M:0:\\x7fELF\\x02\\x01\\x01\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x02\\x00\\x3e\\x00:\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\x00\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xfe\\xff\\xff\\xff:/FEX:OPF");
 	register_binfmt_rule(":wafex-arm64:M:0:\\x7fELF\\x02\\x01\\x01\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x02\\x00\\xb7\\x00:\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\x00\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xfe\\xff\\xff\\xff:/FEX:OPF");
