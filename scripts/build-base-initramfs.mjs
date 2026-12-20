@@ -1611,20 +1611,17 @@ static void mkdir_p(const char *path) {
 static void mount_wasys_virtiofs(void) {
 	int fd = open("/proc/cmdline", O_RDONLY);
 	if (fd < 0) {
-		mount("mnt_host", "/mnt/host", "virtiofs", 0, NULL);
 		return;
 	}
 	char cmdline[4096];
 	ssize_t n = read(fd, cmdline, sizeof(cmdline) - 1);
 	close(fd);
 	if (n <= 0) {
-		mount("mnt_host", "/mnt/host", "virtiofs", 0, NULL);
 		return;
 	}
 	cmdline[n] = '\0';
 	char *key = strstr(cmdline, "wasys.mounts=");
 	if (!key) {
-		mount("mnt_host", "/mnt/host", "virtiofs", 0, NULL);
 		return;
 	}
 	char *list = key + 13;
@@ -1632,7 +1629,6 @@ static void mount_wasys_virtiofs(void) {
 	while (*end && *end != ' ' && *end != '\t' && *end != '\n' && *end != '\r') end++;
 	*end = '\0';
 
-	int mounted_any = 0;
 	char *saveptr = NULL;
 	for (char *tok = strtok_r(list, ",", &saveptr); tok; tok = strtok_r(NULL, ",", &saveptr)) {
 		char *c1 = strchr(tok, ':');
@@ -1647,12 +1643,7 @@ static void mount_wasys_virtiofs(void) {
 		if (!tag[0] || !mpath[0]) continue;
 		mkdir_p(mpath);
 		unsigned long flags = (strcmp(mode, "ro") == 0) ? MS_RDONLY : 0;
-		if (mount(tag, mpath, "virtiofs", flags, NULL) == 0) {
-			mounted_any = 1;
-		}
-	}
-	if (!mounted_any) {
-		mount("mnt_host", "/mnt/host", "virtiofs", 0, NULL);
+		mount(tag, mpath, "virtiofs", flags, NULL);
 	}
 }
 static void sigusr2_poweroff_handler(int sig) {
