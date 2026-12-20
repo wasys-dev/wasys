@@ -1754,6 +1754,7 @@ static int run_init(void) {
 
 	mount("devtmpfs", "/dev", "devtmpfs", 0, NULL);
 	mkdir("/dev/pts", 0755);
+	mkdir("/dev/shm", 01777);
 	if (mount("devpts", "/dev/pts", "devpts", 0, "newinstance,ptmxmode=0666") != 0) {
 		mount("devpts", "/dev/pts", "devpts", 0, NULL);
 	}
