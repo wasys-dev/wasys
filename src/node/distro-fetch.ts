@@ -297,7 +297,11 @@ export async function fetchDistroFrom(root: string, name: string, opts: FetchDis
 					: `cannot read ${new URL("distros.json", base)}: ${(e as Error).message}; ${offlineHelp}`, { offline: !http, cause: e });
 			}
 			text = undefined;
-			index = checkIndex(JSON.parse(readFileSync(indexFile, "utf8")), indexFile);
+			try {
+				index = checkIndex(JSON.parse(readFileSync(indexFile, "utf8")), indexFile);
+			} catch (cacheErr) {
+				throw new DistroFetchError(`cannot use the cached copy of distros.json (${indexFile}): ${(cacheErr as Error).message}; ${offlineHelp}`, { offline: true, cause: cacheErr });
+			}
 		}
 		// Kept for later calls; a cache that cannot be written still serves the images it has.
 		if (text !== undefined) {

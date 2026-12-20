@@ -217,7 +217,8 @@ export function extractTarLayerToFs(
 		let fullPath = nextPaxPath ?? (prefix ? `${prefix}/${rawName}` : rawName);
 		nextPaxPath = undefined;
 
-		const parts = fullPath.split("/").filter((s) => s.length > 0 && s !== ".");
+		// Drop "." and ".." components so a layer entry can never climb above the guest root.
+		const parts = fullPath.split("/").filter((s) => s.length > 0 && s !== "." && s !== "..");
 		if (strip > 0) {
 			parts.splice(0, strip);
 		}
@@ -425,6 +426,21 @@ async function fetchWithBearerAuth(
 	return res;
 }
 
+/**
+ * Check a blob against its `sha256:<hex>` content digest when the platform
+ * provides WebCrypto and the digest names SHA-256; other algorithms are not
+ * enforced (a mismatch is fatal: the bytes are not what the manifest vouches for).
+ */
+async function verifyBlobDigest(bytes: Uint8Array, digest: string, what: string): Promise<void> {
+	const match = /^sha256:([0-9a-fA-F]{64})$/.exec(digest);
+	if (!match || typeof globalThis.crypto?.subtle?.digest !== "function") return;
+	const sum = await globalThis.crypto.subtle.digest("SHA-256", bytes as BufferSource);
+	const hex = Array.from(new Uint8Array(sum), (b) => b.toString(16).padStart(2, "0")).join("");
+	if (hex !== match[1]!.toLowerCase()) {
+		throw new Error(`OCI ${what} content digest mismatch: manifest says ${digest}, blob is sha256:${hex}`);
+	}
+}
+
 async function maybeGunzip(bytes: Uint8Array): Promise<Uint8Array> {
 	if (bytes.byteLength >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) {
 		if (typeof DecompressionStream === "undefined") {
@@ -491,7 +507,9 @@ export async function pullOciImage(ref: string, opts: OciPullOptions = {}): Prom
 		tokenCache,
 		() => opts.onProgress?.({ stage: "auth" }),
 	);
-	const config = parseOciImageConfig(await cfgRes.text());
+	const configBytes = new TextEncoder().encode(await cfgRes.text());
+	await verifyBlobDigest(configBytes, manifest.config.digest, "image config");
+	const config = parseOciImageConfig(new TextDecoder().decode(configBytes));
 	const plan = planOciContainerBoot(config, opts.arch ? { arch: opts.arch } : {});
 
 	const fs = new MemFs();
@@ -511,6 +529,7 @@ export async function pullOciImage(ref: string, opts: OciPullOptions = {}): Prom
 			() => opts.onProgress?.({ stage: "auth" }),
 		);
 		const rawBytes = new Uint8Array(await layerRes.arrayBuffer());
+		await verifyBlobDigest(rawBytes, layer.digest, "layer");
 		const tarBytes = await maybeGunzip(rawBytes);
 		extractTarLayerToFs(tarBytes, fs);
 	}
