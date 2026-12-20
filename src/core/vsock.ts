@@ -220,6 +220,7 @@ export class VsockHost implements Vsock {
 	private readonly activeListenerPorts = new Set<number>();
 	private readonly listenerCloses = new Map<number, Set<() => void>>();
 	private readonly knockListeners = new Map<number, Set<() => void>>();
+	private readonly pendingRuntimeBinds = new Map<number, () => void>();
 	private runtimeDevice?: RuntimeVsockDevice;
 	private activeConnections = 0;
 	private totalConnections = 0;
@@ -242,6 +243,7 @@ export class VsockHost implements Vsock {
 		}
 		this.listenerCloses.clear();
 		this.knockListeners.clear();
+		this.pendingRuntimeBinds.clear();
 	}
 
 	onKnock(port: number, cb: () => void): () => void {
@@ -267,6 +269,13 @@ export class VsockHost implements Vsock {
 
 	attachDevice(dev: RuntimeVsockDevice): void {
 		this.runtimeDevice = dev;
+		if (this.pendingRuntimeBinds.size > 0) {
+			const pending = [...this.pendingRuntimeBinds.values()];
+			this.pendingRuntimeBinds.clear();
+			for (const bind of pending) {
+				bind();
+			}
+		}
 	}
 
 	private wrapRuntimeConnection(port: number, raw: RuntimeVsockConnection, isListener = false): VsockConnection {
@@ -691,7 +700,8 @@ export class VsockHost implements Vsock {
 		}
 		set.add(dispatch);
 		let rtListener: RuntimeVsockListener | undefined;
-		if (this.runtimeDevice) {
+		const bindRuntime = () => {
+			if (stopped || rtListener || !this.runtimeDevice) return;
 			try {
 				rtListener = this.runtimeDevice.listen(port);
 			} catch (err) {
@@ -713,10 +723,16 @@ export class VsockHost implements Vsock {
 					// listener closed
 				}
 			})();
+		};
+		if (this.runtimeDevice) {
+			bindRuntime();
+		} else {
+			this.pendingRuntimeBinds.set(port, bindRuntime);
 		}
 		const close = () => {
 			if (stopped) return;
 			stopped = true;
+			this.pendingRuntimeBinds.delete(port);
 			this.activeListenerPorts.delete(port);
 			set?.delete(dispatch);
 			if (set && set.size === 0) {
