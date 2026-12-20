@@ -587,7 +587,7 @@ async function benchCandidate(name, boot, progs = {}, gzBoot = null, guestTrials
 				for (let off = 0; off < PIPE_BYTES; off += chunk.length) await writer.write(chunk);
 				await writer.close();
 			})().catch(() => {});
-			while (got < PIPE_BYTES) {
+			while (true) {
 				const { value, done: rdDone } = await reader.read();
 				if (rdDone) break;
 				got += value.length;
