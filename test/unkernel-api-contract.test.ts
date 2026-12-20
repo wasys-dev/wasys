@@ -192,3 +192,15 @@ test("API contract: onProgress emits compiled -> memory -> instantiate -> start 
 	assert.ok(vmPeripherals.stats().usb);
 	await vmPeripherals.stop();
 });
+
+test("API contract: throwing onProgress callback never aborts boot (unkernel parity)", async () => {
+	const seen: string[] = [];
+	const vm = await createKernel({
+		onProgress(p) {
+			seen.push(p.stage);
+			throw new Error("user callback boom");
+		},
+	});
+	assert.deepEqual(seen, ["compiled", "memory", "instantiate", "start"]);
+	await vm.stop();
+});

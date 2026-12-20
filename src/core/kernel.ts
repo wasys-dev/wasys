@@ -1531,9 +1531,16 @@ export async function createKernelOn(platform: Platform, opts: KernelConfig = {}
 		};
 	}
 
+	const progress = (p: Parameters<NonNullable<CreateKernelOptions["onProgress"]>>[0]) => {
+		try {
+			opts.onProgress?.(p);
+		} catch {
+			// Match unkernel: a throwing onProgress callback must not abort boot.
+		}
+	};
 	const kernelSrc = resolvedOpts.kernel ?? opts.module;
 	if (kernelSrc) {
-		opts.onProgress?.({ stage: "compile" });
+		progress({ stage: "compile" });
 		const mod = await loadKernelModule(kernelSrc, {
 			readFile: platform.readFile,
 			signal: resolvedOpts.signal,
@@ -1551,9 +1558,9 @@ export async function createKernelOn(platform: Platform, opts: KernelConfig = {}
 
 	const compileMs = performance.now() - t0;
 	const vm = new KernelInstance(platform, resolvedOpts, compileMs);
-	opts.onProgress?.({ stage: "compiled", ms: Math.round(compileMs), memory64: vm.memory64 });
-	opts.onProgress?.({ stage: "memory", memoryMiB: vm.memoryMiB });
-	opts.onProgress?.({ stage: "instantiate" });
+	progress({ stage: "compiled", ms: Math.round(compileMs), memory64: vm.memory64 });
+	progress({ stage: "memory", memoryMiB: vm.memoryMiB });
+	progress({ stage: "instantiate" });
 	try {
 		if (resolvedOpts.runtime) {
 		const runtimeMod = resolvedOpts.runtime;
@@ -1625,7 +1632,7 @@ export async function createKernelOn(platform: Platform, opts: KernelConfig = {}
 		vm.finishWithExit({ kind: "stopped", code: 1, reason: err instanceof Error ? err.message : String(err) });
 		throw err;
 	}
-	opts.onProgress?.({ stage: "start", cmdline: vm.cmdline });
+	progress({ stage: "start", cmdline: vm.cmdline });
 	return vm;
 }
 
