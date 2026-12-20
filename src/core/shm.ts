@@ -13,6 +13,9 @@ export type { Shm, ShmCloseReason, ShmFile, ShmInfo, ShmSnapshot, ShmStats };
 
 const PAGE_SIZE = 4096;
 
+/** Upper bound for a single shared-memory export: one oversized create() must not OOM the host. */
+const SHM_MAX_EXPORT_BYTES = 1024 * 1024 * 1024;
+
 export interface ShmGuestBridge {
 	/** Returns true when a live guest runtime with vsock exec is available. */
 	isLive(): boolean;
@@ -209,6 +212,8 @@ export class ShmHost implements Shm {
 	private closed = false;
 	private readonly exportsById = new Map<number, ShmExportRecord>();
 	private readonly exportsByName = new Map<string, ShmExportRecord>();
+	/** In-flight named opens, so two concurrent open(name) calls share one export record. */
+	private readonly openInFlight = new Map<string, Promise<ShmFile>>();
 	private readonly _stats: ShmStats = {
 		open: 0,
 		reads: 0,
@@ -271,6 +276,16 @@ export class ShmHost implements Shm {
 		if (existing && !existing.released) {
 			return new ShmFileHandle(this, existing);
 		}
+		// Two concurrent opens of the same name must not create two divergent
+		// export records (each with its own private copy of the bytes).
+		const inflight = this.openInFlight.get(name);
+		if (inflight) return inflight;
+		const p = this.doOpen(name).finally(() => this.openInFlight.delete(name));
+		this.openInFlight.set(name, p);
+		return p;
+	}
+
+	private async doOpen(name: string): Promise<ShmFile> {
 		if (!this.bridge?.isLive()) {
 			throw new ShmError("ENOENT", `shm: /dev/shm/${name}: ENOENT`);
 		}
@@ -300,6 +315,9 @@ export class ShmHost implements Shm {
 		validateShmName(name);
 		if (!Number.isSafeInteger(size) || size < 0) {
 			throw new ShmError("EINVAL", `shm: invalid size ${size}`);
+		}
+		if (size > SHM_MAX_EXPORT_BYTES) {
+			throw new ShmError("ENOMEM", `shm: size ${size} exceeds the ${SHM_MAX_EXPORT_BYTES}-byte export limit`);
 		}
 		if (this.exportsByName.has(name)) {
 			throw new ShmError("EEXIST", `shm: /dev/shm/${name}: EEXIST`);
