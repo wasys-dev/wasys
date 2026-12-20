@@ -51,7 +51,7 @@ test("spawnWebWorker revokes the inline blob URL once messages flow, and listen 
 		assert.ok(created.includes(url.href.replace("blob:", "blob:fake-") ) || created.length > 0, "createObjectURL used");
 		const messages: unknown[] = [];
 		let errorCount = 0;
-		const ep = spawnWebWorker(new URL("blob:fake-entry"));
+		const ep = spawnWebWorker(url);
 		ep.listen({
 			post: () => {},
 			message: (m) => messages.push(m),
@@ -72,7 +72,7 @@ test("spawnWebWorker revokes the inline blob URL once messages flow, and listen 
 		assert.deepEqual(messages, [{ t: "ready", jspi: false }], "no duplicated message handlers");
 		assert.equal(errorCount, 0);
 		// The inline blob URL is revoked exactly once on the first message.
-		assert.equal(revoked.length, 1, "the inline blob URL must be revoked");
+		assert.deepEqual(revoked, [url.href], "the inline blob URL must be revoked");
 		lastWorker!.emit("message", { data: { t: "ready", jspi: false } });
 		assert.equal(revoked.length, 1, "revocation is once-only");
 	} finally {

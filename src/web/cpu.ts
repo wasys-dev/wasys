@@ -4,10 +4,12 @@
 
 import type { CpuBlocker, CpuEndpoint, CpuInit, CpuMessage } from "@wasys-dev/unkernel/core/internals";
 
-let blobUrl: string | undefined;
+// A normal module worker must not consume another spawn's pending URL.
+const blobUrls = new Set<string>();
 
 export function inlineCpuUrl(code: string): URL {
-	blobUrl = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+	const blobUrl = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+	blobUrls.add(blobUrl);
 	return new URL(blobUrl);
 }
 
@@ -38,16 +40,32 @@ export function webCpuBlock(opts: { worker?: boolean } = {}): CpuBlocker | undef
 }
 
 export function spawnWebCpu(init: CpuInit, entryUrl: URL | string = new URL("./web-cpu-entry.js", import.meta.url)): CpuEndpoint {
-	// Capture (and clear) any blob URL registered via inlineCpuUrl().
-	const url = blobUrl;
-	blobUrl = undefined;
-	const w = new Worker(entryUrl, { type: "module", name: `wasys-cpu${init.cpu}` });
+	const key = typeof entryUrl === "string" ? entryUrl : entryUrl.href;
+	const url = blobUrls.delete(key) ? key : undefined;
+	let revoked = false;
 	const revoke = () => {
-		if (url) URL.revokeObjectURL(url);
+		if (url && !revoked) {
+			revoked = true;
+			URL.revokeObjectURL(url);
+		}
 	};
+	let w: Worker;
+	try {
+		w = new Worker(entryUrl, { type: "module", name: `wasys-cpu${init.cpu}` });
+	} catch (e) {
+		// The spawn failed to start: the registration it consumed is dead with it.
+		revoke();
+		throw e;
+	}
+	try {
+		w.postMessage(init);
+	} catch (e) {
+		w.terminate();
+		revoke();
+		throw e;
+	}
 	w.addEventListener("message", revoke, { once: true });
 	w.addEventListener("error", revoke, { once: true });
-	w.postMessage(init);
 	let listening = false;
 	return {
 		listen(h) {
@@ -63,6 +81,10 @@ export function spawnWebCpu(init: CpuInit, entryUrl: URL | string = new URL("./w
 				h.error(new Error(e.message || `CPU ${init.cpu}'s worker failed to start (its script did not load, or threw before it ran)`));
 			});
 		},
-		terminate: () => w.terminate(),
+		terminate: () => {
+			w.terminate();
+			// Canceled before its first message: the blob's worker is gone.
+			revoke();
+		},
 	};
 }

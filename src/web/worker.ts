@@ -4,22 +4,33 @@
 
 import type { WorkerEndpoint } from "../core/worker-protocol.ts";
 
-let blobUrl: string | undefined;
+// A normal module worker must not consume another spawn's pending URL.
+const blobUrls = new Set<string>();
 
 export function inlineWorkerUrl(code: string): URL {
-	blobUrl = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+	const blobUrl = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+	blobUrls.add(blobUrl);
 	return new URL(blobUrl);
 }
 
 export function spawnWebWorker(entryUrl: URL | string = new URL("./web-worker-entry.js", import.meta.url)): WorkerEndpoint {
-	// Capture the blob URL the caller registered via inlineWorkerUrl() (if any),
-	// then clear it so a later boot cannot revoke someone else's URL.
-	const url = blobUrl;
-	blobUrl = undefined;
-	const w = new Worker(entryUrl, { type: "module", name: "wasys" });
+	const key = typeof entryUrl === "string" ? entryUrl : entryUrl.href;
+	const url = blobUrls.delete(key) ? key : undefined;
+	let revoked = false;
 	const revoke = () => {
-		if (url) URL.revokeObjectURL(url);
+		if (url && !revoked) {
+			revoked = true;
+			URL.revokeObjectURL(url);
+		}
 	};
+	let w: Worker;
+	try {
+		w = new Worker(entryUrl, { type: "module", name: "wasys" });
+	} catch (e) {
+		// The spawn failed to start: the registration it consumed is dead with it.
+		revoke();
+		throw e;
+	}
 	w.addEventListener("message", revoke, { once: true });
 	w.addEventListener("error", revoke, { once: true });
 	let listening = false;
@@ -38,6 +49,10 @@ export function spawnWebWorker(entryUrl: URL | string = new URL("./web-worker-en
 				h.error(new Error(e.message || "the kernel worker failed to start (its script did not load, or threw before it ran)"));
 			});
 		},
-		terminate: () => w.terminate(),
+		terminate: () => {
+			w.terminate();
+			// Canceled before its first message: the blob's worker is gone.
+			revoke();
+		},
 	};
 }

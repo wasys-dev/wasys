@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <link rel="icon" href="data:," />
+  <title>wasys browser regression checks</title>
+  <script type="importmap">
+    {
+      "imports": {
+        "@wasys-dev/core": "/node_modules/@wasys-dev/core/dist/index.js",
+        "@wasys-dev/core/": "/node_modules/@wasys-dev/core/dist/",
+        "@wasys-dev/unkernel/core/internals": "/node_modules/@wasys-dev/unkernel/dist/core-internals.mjs",
+        "@wasys-dev/unkernel/node/internals": "/node_modules/@wasys-dev/unkernel/dist/node-internals.mjs",
+        "@wasys-dev/unkernel/tailscale": "/node_modules/@wasys-dev/unkernel/dist/tailscale-internals.mjs",
+        "@wasys-dev/unkernel/web": "/node_modules/@wasys-dev/unkernel/dist/web.mjs",
+        "@wasys-dev/unkernel/web/internals": "/node_modules/@wasys-dev/unkernel/dist/web-internals.mjs"
+      }
+    }
+  </script>
+</head>
+<body>
+  <h1>wasys browser regression checks</h1>
+  <p>This page checks worker messaging, local HTTP range reads and storage support.
+     It uses no external services and requests no device access. A full Linux boot
+     requires cross-origin isolation and is tested separately.</p>
+  <pre id="report">running...</pre>
+  <script type="module">
+    import {
+      inlineWorkerUrl, spawnWebWorker, inlineCpuUrl, spawnWebCpu, webCpuBlockerInfo,
+      webDevices, opfsAvailableAsync,
+    } from "../dist/web.js";
+    import { encodeKwsparse } from "@wasys-dev/unkernel/core/internals";
+
+    const out = document.getElementById("report");
+    const mock = [];
+    const real = [];
+
+    function record(section, name, ok, detail = "") {
+      section.push(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? ` — ${detail}` : ""}`);
+      render();
+    }
+    function render() {
+      out.textContent =
+        `== Mock payloads and feature checks==\n${mock.join("\n") || "(running)"}\n\n` +
+        `== Live browser, local HTTP and storage checks==\n${real.join("\n") || "(running)"}\n`;
+    }
+
+    const timeout = (ms) => new Promise((_, rej) => setTimeout(() => rej(new Error(`timeout after ${ms}ms`)), ms));
+
+    // ---- Inline worker messaging ------------------------------------
+
+    async function mockBlobWorker() {
+      try {
+        const url = inlineWorkerUrl(`self.onmessage = (e) => self.postMessage({ pong: e.data.ping });`);
+        const ep = spawnWebWorker(url);
+        const got = new Promise((res) => ep.listen({ post: (m) => ep.post(m), message: res, error: (e) => res({ __err: String(e) }), exit: () => {} }));
+        ep.post({ ping: 42 });
+        const msg = await Promise.race([got, timeout(3000)]);
+        ep.terminate();
+        record(mock, "Inline worker round trip", msg?.pong === 42, JSON.stringify(msg));
+      } catch (e) {
+        record(mock, "Inline worker round trip", false, String(e));
+      }
+    }
+
+    async function mockBlobCpu() {
+      try {
+        const url = inlineCpuUrl(`self.onmessage = (init) => self.postMessage({ cpu: init.data.cpu });`);
+        const ep = spawnWebCpu({ cpu: 1 }, url);
+        const got = new Promise((res) => ep.listen({ message: res, error: (e) => res({ __err: String(e) }) }));
+        const msg = await Promise.race([got, timeout(3000)]);
+        ep.terminate();
+        record(mock, "Inline CPU worker receives its init message", msg?.cpu === 1, JSON.stringify(msg));
+      } catch (e) {
+        record(mock, "Inline CPU worker receives its init message", false, String(e));
+      }
+    }
+
+    function mockCpuBlocker() {
+      const why = webCpuBlockerInfo();
+      record(mock, "CPU worker isolation status", typeof why === "string" || why === undefined, why ?? "no blocker");
+    }
+
+    async function realKernelWorkerEntry() {
+      let ep;
+      try {
+        ep = spawnWebWorker();
+        const ready = new Promise((resolve, reject) => ep.listen({
+          post() {}, exit() { reject(new Error("Worker exited before ready")); },
+          message(msg) { if (msg.t === "ready") resolve(msg); },
+          error: reject,
+        }));
+        const msg = await Promise.race([ready, timeout(5000)]);
+        record(real, "Kernel worker ready message", typeof msg.jspi === "boolean", JSON.stringify(msg));
+      } catch (e) {
+        record(real, "Kernel worker ready message", false, String(e));
+      } finally {
+        ep?.terminate();
+      }
+    }
+
+    // The loopback server serves a synthetic disk with range support.
+    // byte[i] = (i*31+7) & 0xff.
+    const IMG_URL = "/__wasys-regression__/fake-disk.img";
+    const IMG_SIZE = 64 * 1024;
+    const byteAt = (i) => (i * 31 + 7) & 0xff;
+
+    async function realHttpDiskReadOnly() {
+      try {
+        const disk = await webDevices.disks.http(
+          { kind: "http", url: IMG_URL, chunkSize: 4096, readOnly: true, prefetch: false, cacheTurns: false },
+          { module: {}, log: () => {}, onDiskError: () => {}, index: 0 },
+        );
+        const view = new Uint8Array(16);
+        await disk.read(0, [view]);
+        const ok = [...view].every((b, i) => b === byteAt(i));
+        const tail = new Uint8Array(8);
+        await disk.read(IMG_SIZE - 8, [tail]);
+        const okTail = [...tail].every((b, i) => b === byteAt(IMG_SIZE - 8 + i));
+        record(real, "Read-only HTTP disk range boundaries", ok && okTail);
+        await disk.close?.();
+      } catch (e) {
+        record(real, "Read-only HTTP disk range boundaries", false, String(e));
+      }
+    }
+
+    async function realHttpDiskOverlay() {
+      try {
+        const disk = await webDevices.disks.http(
+          { kind: "http", url: IMG_URL, chunkSize: 4096, prefetch: false, cacheTurns: false },
+          { module: {}, log: () => {}, onDiskError: () => {}, index: 0 },
+        );
+        const w = new Uint8Array([1, 2, 3, 4]);
+        await disk.write(4096, [w]);
+        await disk.flush?.();
+        const r = new Uint8Array(4);
+        await disk.read(4096, [r]);
+        const ok = r.every((b, i) => b === w[i]);
+        record(real, "HTTP disk in-memory overlay write and read", ok, JSON.stringify([...r]));
+        await disk.close?.();
+      } catch (e) {
+        record(real, "HTTP disk in-memory overlay write and read", false, String(e));
+      }
+    }
+
+    async function realDataDiskSnapshot() {
+      try {
+        const template = encodeKwsparse({ size: 8192, blocks: [[0, new Uint8Array(4096).fill(0xab)]] });
+        const disk = await webDevices.disks.data(
+          { kind: "data", mode: "snapshot", template },
+          { module: {}, log: () => {}, onDiskError: () => {}, index: 0 },
+        );
+        const r = new Uint8Array(4);
+        await disk.read(0, [r]);
+        const ok = r.every((b) => b === 0xab);
+        record(real, "In-memory snapshot disk seed data", ok, `notice=${JSON.stringify(disk.notice ?? null)}`);
+        await disk.close?.();
+      } catch (e) {
+        record(real, "In-memory snapshot disk seed data", false, String(e));
+      }
+    }
+
+    async function realStorageDetected() {
+      let opfs = "?";
+      try { opfs = await opfsAvailableAsync() ? "available" : "unavailable"; } catch { opfs = "error"; }
+      const idb = typeof indexedDB !== "undefined" ? "available" : "unavailable";
+      record(real, "OPFS and IndexedDB support", opfs !== "error" && idb === "available", `OPFS: ${opfs}, IndexedDB: ${idb}`);
+    }
+
+    function realEnvReport() {
+      record(
+        real,
+        "Browser features",
+        true,
+        `crossOriginIsolated=${String(crossOriginIsolated)}, SharedArrayBuffer=${typeof SharedArrayBuffer}, deviceMemory=${navigator.deviceMemory ?? "?"}`,
+      );
+    }
+
+    render();
+    mockCpuBlocker();
+    await mockBlobWorker();
+    await mockBlobCpu();
+    realEnvReport();
+    await realKernelWorkerEntry();
+    await realHttpDiskReadOnly();
+    await realHttpDiskOverlay();
+    await realDataDiskSnapshot();
+    await realStorageDetected();
+    const failed = [...mock, ...real].filter((l) => l.startsWith("FAIL")).length;
+    render();
+    out.textContent += `\n\n${failed === 0 ? "All checks passed" : `${failed} checks failed`}\n`;
+  </script>
+</body>
+</html>
