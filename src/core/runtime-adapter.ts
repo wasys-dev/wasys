@@ -1097,11 +1097,12 @@ export async function bootWithRuntime(
 							: undefined;
 				let backend: NetBackend;
 				if (wispSpec) {
-					const servers = Array.isArray(wispSpec.servers)
+					const rawServers = Array.isArray(wispSpec.servers)
 						? wispSpec.servers
 						: typeof wispSpec.servers === "string"
 							? [wispSpec.servers]
 							: [];
+					const servers = rawServers.map((s) => (typeof s === "string" ? s.trim() : "")).filter(Boolean);
 					if (servers.length === 0) {
 						throw new Error("wisp network requires at least one server URL");
 					}

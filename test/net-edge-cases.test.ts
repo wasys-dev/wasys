@@ -396,6 +396,25 @@ test("runtime-adapter rejects empty wisp servers and accepts single-string serve
 	);
 	assert.equal(directCreated, 0, "empty wisp servers must not fall back to direct host backend");
 
+	await assert.rejects(
+		() =>
+			createKernel({
+				runtime: mock.runtime,
+				devices: {
+					createNetBackend() {
+						directCreated++;
+						return {
+							connect: () => ({ write() {}, end() {}, destroy() {}, pause() {}, resume() {}, buffered: 0 }),
+							lookup: async () => [],
+						};
+					},
+				},
+				net: { kind: "wisp", servers: ["   "] },
+			}),
+		/at least one server URL/i,
+	);
+	assert.equal(directCreated, 0, "whitespace-only wisp servers must not fall back to direct host backend");
+
 	const mock2 = makeMockRuntime();
 	const vm = await createKernel({
 		runtime: mock2.runtime,
