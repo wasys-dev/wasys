@@ -215,6 +215,9 @@ export class DisplayHost {
  */
 export function xrgbToRgba(src: Uint8Array | Uint8ClampedArray, width: number, height: number, out?: Uint8ClampedArray,
 	format: number = FOURCC_XRGB8888, stride?: number): Uint8ClampedArray {
+	if (!(width > 0) || !(height > 0)) {
+		return out && out.length === 0 ? out : new Uint8ClampedArray(0);
+	}
 	const n = width * height;
 	const data = out && out.length === n * 4 ? out : new Uint8ClampedArray(n * 4);
 	const dst = new Uint32Array(data.buffer, data.byteOffset, n);
@@ -425,8 +428,9 @@ export class SoundInHost {
 		this.capturing = false;
 	}
 
-	/** Deliver captured audio to the guest; empty or all-zero PCM counts as silent frames. */
+	/** Deliver captured audio to the guest; all-zero PCM counts as silent frames. Empty buffers are ignored. */
 	capture(pcm: Uint8Array): void {
+		if (pcm.length === 0) return;
 		if (!this.capturing) {
 			this.captureStats.starts++;
 			this.capturing = true;
