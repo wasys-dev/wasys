@@ -2304,7 +2304,6 @@ static int run_init(void) {
 	 * (/usr/bin/wasys-agent, /usr/bin/wasys-wasi, /FEX) stay handled by binfmt_wasm. */
 	register_binfmt_rule(":wasi:E::wasm::/usr/bin/wasys-wasi:OPF");
 	bring_up_loopback();
-	maybe_start_fex_zygote();
 
 	int lfd = socket(AF_VSOCK_VAL, SOCK_STREAM, 0);
 	if (lfd < 0) {
@@ -2327,8 +2326,11 @@ static int run_init(void) {
 
 	// Emit WASYS_BASE_READY immediately (~4.6 ms after /init entry); pool workers
 	// spawn lazily on first accept() so cold boot never stalls on eager pthread_create.
+	// Optional FEX zygote launches asynchronously right after WASYS_BASE_READY so it
+	// boots in parallel with host-side vm.exec() setup without delaying ready.
 	printf("WASYS_BASE_READY\n");
 	fflush(stdout);
+	maybe_start_fex_zygote();
 
 	for (;;) {
 		int cfd = accept(lfd, NULL, NULL);
