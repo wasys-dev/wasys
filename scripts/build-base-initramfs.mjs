@@ -1310,14 +1310,17 @@ static void handle_client(int cfd) {
 	uint64_t detached_at_ms = 0;
 
 	const size_t FRAME_MAX = 61440;
+	const size_t RX_CAP = 131072;
 	uint8_t *io_frame = (uint8_t *)malloc(4 + FRAME_MAX);
-	uint8_t rxbuf[8192];
+	uint8_t *rxbuf = (uint8_t *)malloc(RX_CAP);
 	size_t rxoff = 0;
 	int sock_eof = 0;
 	int status = 0;
 	int child_done = 0;
 	int pg_killed = 0;
-	if (!io_frame) {
+	if (!io_frame || !rxbuf) {
+		free(io_frame);
+		free(rxbuf);
 		send_error(cfd, "oom");
 		shutdown(cfd, SHUT_WR);
 		close(cfd);
@@ -1431,7 +1434,7 @@ static void handle_client(int cfd) {
 			}
 		}
 		if (idx_sock >= 0 && (pfds[idx_sock].revents & (POLLIN | POLLHUP | POLLERR))) {
-			ssize_t n = read(cur_cfd, rxbuf + rxoff, sizeof(rxbuf) - rxoff);
+			ssize_t n = read(cur_cfd, rxbuf + rxoff, RX_CAP - rxoff);
 			if (n <= 0) {
 				if (dsess) {
 					pthread_mutex_lock(&detach_lock);
@@ -1572,6 +1575,7 @@ static void handle_client(int cfd) {
 		close(cur_cfd);
 	}
 	free(io_frame);
+	free(rxbuf);
 	for (int i = 0; i < argc; i++) free(argv_buf[i]);
 	for (int i = 0; i < envc; i++) free(env_buf[i]);
 }
