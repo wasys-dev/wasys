@@ -11,7 +11,25 @@ MIT-licensed TypeScript/JavaScript SDK for Linux-on-WebAssembly (`vmlinux.wasm`)
   - `detectBinaryArch`, `planBinaryExecution`, and `runBinaryOnKernel` route native `.wasm` binaries directly onto `vmlinux.wasm`, and route cross-architecture Linux ELFs (`x86_64`, `x86_32`, `arm64`, `arm32`, `riscv64`, `riscv32`) transparently through `wafex` (`FEXCore::IR` → Wasm64 JIT) or kernel `binfmt_misc`.
 - **OCI / `unoci` Ecosystem Helpers**: `parseOciManifest`, `parseOciImageConfig`, `selectOciPlatformDescriptor`, `extractTarLayerToFs` (including `.wh.<name>` and `.wh..wh..opq` whiteouts), and `planOciContainerBoot`.
 - **Worker & Snapshot Primitives**: `createWorkerKernel`, `WorkerKernel`, `HostFsBridge`, `NinePDispatcher`, `createSnapshot`, `serializeSnapshot`, `deserializeSnapshot`, and `restoreSnapshot`.
-- **100% MIT**: Contains only TypeScript SDK code and runtime interface definitions; no GPL kernel sources are bundled.
+- **100% MIT**: Contains only TypeScript SDK code and runtime interface definitions; no GPL binaries (`*.wasm`, `FEX*`) are bundled.
+
+## Architecture & Entrypoints (Pure MIT)
+
+- **Acyclic 3-package DAG**: `wasys` → `@wasys-dev/unkernel` → `@wasys-dev/core` (and `wasys` → `@wasys-dev/core`). All three packages are pure MIT with zero embedded GPL binaries.
+- **Two entrypoints**:
+  - **Drop-in Unkernel API**: `import { createKernel } from "@wasys-dev/unkernel"` or `import { createKernel } from "wasys/unkernel"` — defaults to the `wasys` backend (standard Linux `vmlinux.wasm` + `wafex`), with explicit `backend: "unkernel"` (`kwemu` + `unkernel.wasm`) switching.
+  - **Full `wasys` SDK**: `import { createKernel } from "wasys"` (`wasys/node`, `wasys/web`, `wasys/core`).
+- **Default architecture**: Both `fetchDistro()` and OCI pulls (`pullOciImage` / `createKernel({ oci })`) default to **`x86_64`**; pass `{ arch: "arm64" }` (or `"riscv64"`, `"arm32"`, `"riscv32"`) to override.
+- **On-demand GPL asset loading**: `vmlinux.wasm`, `unkernel.wasm`, `virgl.mjs`, `virgl.wasm`, and `kwvk-naga.wasm` are resolved on demand via `@wasys-dev/core` `AssetResolver` (CDN default, self-hosted `baseUrl` override, `offline: true` mode, and SHA-256 verification).
+
+```ts
+import { createKernel } from "wasys/unkernel"; // or "@wasys-dev/unkernel"
+
+const vm = await createKernel({
+  backend: "wasys", // default; or "unkernel" for kwemu
+  assets: { baseUrl: "https://assets.example.com/wasys/" }, // or { offline: true }
+});
+```
 
 ## Quick Start (Node.js)
 
