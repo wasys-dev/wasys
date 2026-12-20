@@ -971,6 +971,15 @@ export async function bootWithRuntime(
 					});
 				}
 			},
+			onContextLost: (err?: string) => {
+				devices?.gpu?.contextLost(err);
+			},
+			onContextRenewed: () => {
+				devices?.gpu?.contextRenewed();
+			},
+			onDeviceError: (err?: string) => {
+				devices?.gpu?.contextLost(err);
+			},
 		}));
 	}
 	if (opts.sound && runtime.soundDevice) {

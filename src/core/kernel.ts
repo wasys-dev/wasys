@@ -405,6 +405,18 @@ export function findLiveMemoryEnd(
 	return 0;
 }
 
+function adaptVsockForUnkernel(hostVsock: VsockHost): Vsock {
+	return {
+		guestCid: 3,
+		listen: (port: number, onConnection?: (conn: unknown) => void) =>
+			hostVsock.listen(port, onConnection as never),
+		connect: (port: number) => hostVsock.connect(port),
+		get stats() {
+			return hostVsock.stats();
+		},
+	} as unknown as Vsock;
+}
+
 export class KernelInstance implements KernelHandle {
 	readonly cmdline: string;
 	readonly distro: DistroInfo | undefined;
@@ -644,12 +656,13 @@ export class KernelInstance implements KernelHandle {
 				}
 			}
 		}
-		if (opts.va && this.vsock) {
+		const unkernelVsock = this.vsock ? adaptVsockForUnkernel(this.vsock) : undefined;
+		if (opts.va && unkernelVsock) {
 			const vaOpts: VaOptions = typeof opts.va === "object" ? opts.va : {};
-			this.va = new VaHost(this.vsock as unknown as Vsock, vaOpts, logFn);
+			this.va = new VaHost(unkernelVsock, vaOpts, logFn);
 		}
 		this.initialCommands = parseCommands(opts.commands, Boolean(this.vsock));
-		this.commandTable = new CommandTable(this.vsock as unknown as Vsock | undefined, (msg) => {
+		this.commandTable = new CommandTable(unkernelVsock, (msg) => {
 			if (opts.log) opts.log(msg);
 			else this.emitOutput(new TextEncoder().encode(`${msg}\n`));
 		});
@@ -754,17 +767,7 @@ export class KernelInstance implements KernelHandle {
 			}
 		}
 		if (this.opts.wasi && this.vsock && !this.wasiServer && this.platform.serveWasi) {
-			const hostVsock = this.vsock;
-			const wasiVsock = {
-				guestCid: 3,
-				listen: (port: number, onConnection?: (conn: unknown) => void) =>
-					hostVsock.listen(port, onConnection as never),
-				connect: (port: number) => hostVsock.connect(port),
-				get stats() {
-					return hostVsock.stats();
-				},
-			};
-			this.wasiServer = this.platform.serveWasi(wasiVsock as never, { log: this.opts.log });
+			this.wasiServer = this.platform.serveWasi(adaptVsockForUnkernel(this.vsock), { log: this.opts.log });
 		}
 	}
 
