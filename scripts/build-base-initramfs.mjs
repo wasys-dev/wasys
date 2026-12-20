@@ -122,6 +122,9 @@ static int wfzg_is_zygote_env(const char *entry) {
  * is committed if the socket is unavailable or payload serialization fails so
  * the caller can fall back transparently to posix_spawn.
  */
+static pid_t g_zygote_pid = -1;
+static volatile int g_zygote_boot_done = 0;
+
 static int wfzg_try_send(const char *sock_path, const char *cwd,
                          int argc, char *const *argv, char *const *envp,
                          int stdin_fd, int stdout_fd, int stderr_fd) {
@@ -1228,7 +1231,9 @@ static void handle_shm_op(int cfd, uint8_t ftype, uint16_t flen) {
 	close(cfd);
 }
 
-static void handle_client(int cfd) {
+static void dispatch_client(int cfd);
+
+static void handle_client_ex(int cfd, int inline_lfd) {
 	uint8_t hdr[4];
 	if (read_all(cfd, hdr, 4) != 0) {
 		fprintf(stderr, "wasys-agent: read_all hdr failed errno=%d\n", errno);
@@ -1545,6 +1550,19 @@ static void handle_client(int cfd) {
 		if (zsock && zsock[0]) {
 			zygote_fd = wfzg_try_send(zsock, cwd, argc, argv_buf, child_env,
 			                          in_pipe[0], out_pipe[1], err_pipe[1]);
+			if (zygote_fd < 0 && !g_zygote_boot_done && g_zygote_pid > 0) {
+				// Avoid spawning a second cold /FEX while the just-launched zygote is
+				// still initializing its listening socket.
+				uint64_t deadline_ms = monotonic_ms() + 1000;
+				while (zygote_fd < 0 && kill(g_zygote_pid, 0) == 0 && monotonic_ms() < deadline_ms) {
+					usleep(2000);
+					zygote_fd = wfzg_try_send(zsock, cwd, argc, argv_buf, child_env,
+					                          in_pipe[0], out_pipe[1], err_pipe[1]);
+				}
+				g_zygote_boot_done = 1;
+			} else if (zygote_fd >= 0) {
+				g_zygote_boot_done = 1;
+			}
 			if (zygote_fd >= 0) {
 				int zfl = fcntl(zygote_fd, F_GETFL, 0);
 				if (zfl >= 0) fcntl(zygote_fd, F_SETFL, zfl | O_NONBLOCK);
@@ -1738,9 +1756,9 @@ static void handle_client(int cfd) {
 	}
 
 	while (fd_out >= 0 || fd_err >= 0) {
-		struct pollfd pfds[6];
+		struct pollfd pfds[7];
 		int nfds = 0;
-		int idx_sock = -1, idx_out = -1, idx_err = -1, idx_wake = -1, idx_in = -1, idx_zygote = -1;
+		int idx_sock = -1, idx_out = -1, idx_err = -1, idx_wake = -1, idx_in = -1, idx_zygote = -1, idx_lfd = -1;
 		if (cur_cfd >= 0 && !sock_eof && rxoff < RX_CAP && !stdin_blocked) {
 			idx_sock = nfds;
 			pfds[nfds].fd = cur_cfd;
@@ -1777,8 +1795,19 @@ static void handle_client(int cfd) {
 			pfds[nfds].events = POLLIN | POLLHUP | POLLERR;
 			nfds++;
 		}
+		if (inline_lfd >= 0) {
+			idx_lfd = nfds;
+			pfds[nfds].fd = inline_lfd;
+			pfds[nfds].events = POLLIN;
+			nfds++;
+		}
 		int pr = poll(pfds, nfds, 50);
 		if (pr < 0 && errno == EINTR) continue;
+
+		if (idx_lfd >= 0 && (pfds[idx_lfd].revents & POLLIN)) {
+			int nfd = accept(inline_lfd, NULL, NULL);
+			if (nfd >= 0) dispatch_client(nfd);
+		}
 
 		if (idx_wake >= 0 && (pfds[idx_wake].revents & POLLIN)) {
 			uint8_t wbuf[32];
@@ -2143,6 +2172,10 @@ static int pool_total = 0;
 static pthread_mutex_t pool_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t pool_cond = PTHREAD_COND_INITIALIZER;
 
+static void handle_client(int cfd) {
+	handle_client_ex(cfd, -1);
+}
+
 static void *pool_worker(void *arg) {
 	(void)arg;
 	for (;;) {
@@ -2169,6 +2202,69 @@ static void *client_thread(void *arg) {
 	int cfd = (int)(intptr_t)arg;
 	handle_client(cfd);
 	return NULL;
+}
+
+static void dispatch_client(int cfd) {
+	int dispatched = 0;
+	int spawn_pool = 0;
+	pthread_mutex_lock(&pool_lock);
+	if (pool_busy + pool_count < pool_total && pool_count < WASYS_POOL_QUEUE_CAP) {
+		pool_q[pool_tail] = cfd;
+		pool_tail = (pool_tail + 1) % WASYS_POOL_QUEUE_CAP;
+		pool_count++;
+		pthread_cond_signal(&pool_cond);
+		dispatched = 1;
+	} else if (pool_total < WASYS_POOL_SIZE && pool_count < WASYS_POOL_QUEUE_CAP) {
+		pool_q[pool_tail] = cfd;
+		pool_tail = (pool_tail + 1) % WASYS_POOL_QUEUE_CAP;
+		pool_count++;
+		pool_total++;
+		spawn_pool = 1;
+		dispatched = 1;
+	}
+	pthread_mutex_unlock(&pool_lock);
+	if (spawn_pool) {
+		pthread_t th;
+		pthread_attr_t pattr;
+		pthread_attr_init(&pattr);
+		pthread_attr_setdetachstate(&pattr, PTHREAD_CREATE_DETACHED);
+		pthread_attr_setstacksize(&pattr, 256 * 1024);
+		int prc = pthread_create(&th, &pattr, pool_worker, NULL);
+		pthread_attr_destroy(&pattr);
+		if (prc != 0) {
+			int need_fallback = 0;
+			pthread_mutex_lock(&pool_lock);
+			pool_total--;
+			if (pool_total > 0) {
+				pthread_cond_signal(&pool_cond);
+			} else {
+				need_fallback = 1;
+				// Remove the queued cfd if no pool worker exists yet.
+				if (pool_count > 0) {
+					pool_tail = (pool_tail + WASYS_POOL_QUEUE_CAP - 1) % WASYS_POOL_QUEUE_CAP;
+					pool_count--;
+				}
+			}
+			pthread_mutex_unlock(&pool_lock);
+			fprintf(stderr, "wasys-agent: lazy pool pthread_create failed rc=%d\n", prc);
+			if (need_fallback) {
+				handle_client(cfd);
+			}
+		}
+	}
+	if (!dispatched) {
+		pthread_t th;
+		pthread_attr_t pattr;
+		pthread_attr_init(&pattr);
+		pthread_attr_setdetachstate(&pattr, PTHREAD_CREATE_DETACHED);
+		pthread_attr_setstacksize(&pattr, 256 * 1024);
+		int prc = pthread_create(&th, &pattr, client_thread, (void *)(intptr_t)cfd);
+		pthread_attr_destroy(&pattr);
+		if (prc != 0) {
+			fprintf(stderr, "wasys-agent: pthread_create failed rc=%d\n", prc);
+			close(cfd);
+		}
+	}
 }
 
 static void mkdir_p(const char *path) {
@@ -2307,6 +2403,7 @@ static void maybe_start_fex_zygote(void) {
 	int rc = posix_spawn(&zpid, fex_bin, NULL, NULL, zargv, zenv);
 	pthread_mutex_unlock(&spawn_lock);
 	if (rc == 0 && zpid > 0) {
+		g_zygote_pid = zpid;
 		setenv("WAFEX_ZYGOTE_SOCKET", sock, 1);
 	}
 }
@@ -2389,66 +2486,18 @@ static int run_init(void) {
 			if (errno == EINTR) continue;
 			break;
 		}
-		int dispatched = 0;
-		int spawn_pool = 0;
+		int try_inline = 0;
 		pthread_mutex_lock(&pool_lock);
-		if (pool_busy + pool_count < pool_total && pool_count < WASYS_POOL_QUEUE_CAP) {
-			pool_q[pool_tail] = cfd;
-			pool_tail = (pool_tail + 1) % WASYS_POOL_QUEUE_CAP;
-			pool_count++;
-			pthread_cond_signal(&pool_cond);
-			dispatched = 1;
-		} else if (pool_total < WASYS_POOL_SIZE && pool_count < WASYS_POOL_QUEUE_CAP) {
-			pool_q[pool_tail] = cfd;
-			pool_tail = (pool_tail + 1) % WASYS_POOL_QUEUE_CAP;
-			pool_count++;
-			pool_total++;
-			spawn_pool = 1;
-			dispatched = 1;
-		}
+		try_inline = (pool_total == 0);
 		pthread_mutex_unlock(&pool_lock);
-		if (spawn_pool) {
-			pthread_t th;
-			pthread_attr_t pattr;
-			pthread_attr_init(&pattr);
-			pthread_attr_setdetachstate(&pattr, PTHREAD_CREATE_DETACHED);
-			pthread_attr_setstacksize(&pattr, 256 * 1024);
-			int prc = pthread_create(&th, &pattr, pool_worker, NULL);
-			pthread_attr_destroy(&pattr);
-			if (prc != 0) {
-				int need_fallback = 0;
-				pthread_mutex_lock(&pool_lock);
-				pool_total--;
-				if (pool_total > 0) {
-					pthread_cond_signal(&pool_cond);
-				} else {
-					need_fallback = 1;
-					// Remove the queued cfd if no pool worker exists yet.
-					if (pool_count > 0) {
-						pool_tail = (pool_tail + WASYS_POOL_QUEUE_CAP - 1) % WASYS_POOL_QUEUE_CAP;
-						pool_count--;
-					}
-				}
-				pthread_mutex_unlock(&pool_lock);
-				fprintf(stderr, "wasys-agent: lazy pool pthread_create failed rc=%d\n", prc);
-				if (need_fallback) {
-					handle_client(cfd);
-				}
+		if (try_inline) {
+			struct pollfd lp = { .fd = lfd, .events = POLLIN };
+			if (poll(&lp, 1, 0) <= 0) {
+				handle_client_ex(cfd, lfd);
+				continue;
 			}
 		}
-		if (!dispatched) {
-			pthread_t th;
-			pthread_attr_t pattr;
-			pthread_attr_init(&pattr);
-			pthread_attr_setdetachstate(&pattr, PTHREAD_CREATE_DETACHED);
-			pthread_attr_setstacksize(&pattr, 256 * 1024);
-			int prc = pthread_create(&th, &pattr, client_thread, (void *)(intptr_t)cfd);
-			pthread_attr_destroy(&pattr);
-			if (prc != 0) {
-				fprintf(stderr, "wasys-agent: pthread_create failed rc=%d\n", prc);
-				close(cfd);
-			}
-		}
+		dispatch_client(cfd);
 	}
 	close(lfd);
 	return 0;
