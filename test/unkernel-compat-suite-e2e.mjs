@@ -162,9 +162,9 @@ for (const arch of ["x86_64", "arm64"]) {
 		const runtime = await import(RUNTIME_PATH);
 		const cpio = new Uint8Array(await fsp.readFile(await buildBaseInitramfs({ arch })));
 		const vm = await createKernel({ runtime, cpus: 1, memoryMiB: 256, initcpio: cpio });
+		const hostDir = await fsp.mkdtemp(path.join(os.tmpdir(), `wasys-compat-fs-${arch}-`));
 		try {
 			// --- fs over a 9p mount of a host directory (nodeFs HostFs)
-			const hostDir = await fsp.mkdtemp(path.join(os.tmpdir(), `wasys-compat-fs-${arch}-`));
 			const hfs = nodeFs(hostDir);
 			await vm.mount("/mnt/compat", hfs);
 
@@ -219,6 +219,7 @@ for (const arch of ["x86_64", "arm64"]) {
 			}
 		} finally {
 			await vm.stop().catch(() => {});
+			await fsp.rm(hostDir, { recursive: true, force: true }).catch(() => {});
 		}
 	});
 
