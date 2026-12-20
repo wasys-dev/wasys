@@ -352,6 +352,33 @@ export function adaptHostFsToKernelFS(hostFs: HostFs, readOnly = false): KernelF
 		};
 		base.flush = async (): Promise<void> => {};
 		base.fsync = async (): Promise<void> => {};
+	} else {
+		// Read-only mounts still expose the mutators so downstream adapters get a
+		// clean EROFS instead of a TypeError on a missing function.
+		const ro = () => makeReadOnlyFsError();
+		base.setattr = async () => {
+			throw ro();
+		};
+		base.mkdir = async () => {
+			throw ro();
+		};
+		base.unlink = async () => {
+			throw ro();
+		};
+		base.rmdir = async () => {
+			throw ro();
+		};
+		base.rename = async () => {
+			throw ro();
+		};
+		base.create = async () => {
+			throw ro();
+		};
+		base.write = async () => {
+			throw ro();
+		};
+		base.flush = async (): Promise<void> => {};
+		base.fsync = async (): Promise<void> => {};
 	}
 	base.statfs = async () => ({
 		blocks: 1048576n,
@@ -516,7 +543,7 @@ export function adaptHostFsToVirtioFS(
 			};
 		},
 	};
-	if (!readOnly) {
+	{
 		fs.setattr = async (node, attrs) => {
 			try {
 				return await strFs.setattr!(node.path, attrs);
@@ -533,6 +560,7 @@ export function adaptHostFsToVirtioFS(
 			}
 		};
 		fs.symlink = async (parent, name, target) => {
+			if (readOnly) throw makeReadOnlyFsError();
 			if (!hostFs.symlink) throw makeFsError("EOPNOTSUPP", `EOPNOTSUPP: ${parent.path}`);
 			try {
 				const child = joinChildPath(parent.path, name);
