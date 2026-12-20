@@ -21,10 +21,9 @@
  * Usage: node test/bench-vs-unkernel.mjs [--json-only] [--zygote] [--guest-trials N]
  *
  * Environment:
- *   WASYS_KERNEL_RUNTIME  wafex runtime module (default /tmp/wafex-arm64-new-kernel-pkg/dist/node-code-arena.js)
- *   WASYS_BASE_CPIO_OUT   base initramfs cpio (default /tmp/wasys-swarm-zcode-bench/base.cpio; falls back
- *                         to /tmp/wasys-base-initramfs/wasys-base-<arch>.cpio, or builds one)
- *   UNKERNEL_WASM         kwemu unkernel.wasm path; auto-discovered in the FEX-exp checkout or ~/.cache
+ *   WASYS_KERNEL_RUNTIME  path to the wafex runtime module
+ *   WASYS_BASE_CPIO_OUT   optional base initramfs candidate, checked for each architecture
+ *   UNKERNEL_WASM         kwemu unkernel.wasm path; also searches the sibling checkout or ~/.cache
  *   BENCH_SKIP_COMPILE    set to reuse binaries from a previous run (kept in BENCH_WORK_DIR)
  */
 
@@ -36,15 +35,16 @@ import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import zlib from "node:zlib";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { MemoryFs, createKernel } from "../dist/node.js";
-import { buildBaseInitramfs, isCachedCpioFresh } from "../scripts/build-base-initramfs.mjs";
+import { assertElfArch, assertInitramfsArch, buildBaseInitramfs, DEFAULT_ROOTFS_TEMPLATE, isCachedCpioFresh, readInitramfsEntries } from "../scripts/build-base-initramfs.mjs";
 
-const RUNTIME_PATH = process.env.WASYS_KERNEL_RUNTIME ?? "/tmp/wafex-arm64-new-kernel-pkg/dist/node-code-arena.js";
-const BASE_CPIO_OUT = process.env.WASYS_BASE_CPIO_OUT ?? "/tmp/wasys-swarm-zcode-bench/base.cpio";
-const FEX_UNKERNEL_WASM = "/symlink-mnt/s/VirtualHuman2026/repos/web86/FEX-exp/unkernel/js/unkernel.wasm";
-const JSON_OUT = process.env.WASYS_BENCH_JSON ?? "/tmp/wasys-bench-scorecard.json";
-const WORK_DIR = process.env.BENCH_WORK_DIR ?? "/tmp/wasys-bench-vs-unkernel";
+let MemoryFs, createKernel;
+const RUNTIME_PATH = process.env.WASYS_KERNEL_RUNTIME ? path.resolve(process.env.WASYS_KERNEL_RUNTIME) : null;
+const BASE_CPIO_OUT = process.env.WASYS_BASE_CPIO_OUT ? path.resolve(process.env.WASYS_BASE_CPIO_OUT) : null;
+const SIBLING_UNKERNEL_WASM = fileURLToPath(new URL("../../unkernel/js/unkernel.wasm", import.meta.url));
+const JSON_OUT = process.env.WASYS_BENCH_JSON ?? path.join(os.tmpdir(), "wasys-bench-scorecard.json");
+const WORK_DIR = process.env.BENCH_WORK_DIR ?? path.join(os.tmpdir(), "wasys-bench-vs-unkernel");
 const COMPILE = !process.env.BENCH_SKIP_COMPILE;
 
 const PIPE_BYTES = 4 * 1024 * 1024;
@@ -54,6 +54,7 @@ const WARM_RUNS = 5;
 const CPU_LOOP_ITERS = 2000;
 
 const CC = { x86_64: "gcc", arm64: "aarch64-linux-gnu-gcc" };
+const BENCH_NAMES = ["cpu50m", "crc4m", "memcpy64m", "fsrw", "pipe4m"];
 
 // Optional pass-through for warm-exec measurements: some wafex runtimes read
 // WAFEX_PERSISTENT_BLOCK_CACHE_DIR from the environment at import time, so it
@@ -284,34 +285,73 @@ function cpioEntry(name, data, mode, ino) {
 	return Buffer.concat([header, nameBytes, pad(110 + nameBytes.length), data, pad(data.length)]);
 }
 
-async function appendBenchToCpio(arch, cpioPath, binDir) {
-	const outPath = path.join(WORK_DIR, `wasys-base-${arch}-bench.cpio`);
-	if (!COMPILE && fs.existsSync(outPath)) return outPath;
+const sha256 = (bytes) => crypto.createHash("sha256").update(bytes).digest("hex");
+
+export async function appendBenchToCpio(arch, cpioPath, binDir, { workDir = WORK_DIR, reuse = !COMPILE } = {}) {
+	const outPath = path.join(workDir, `wasys-base-${arch}-bench.cpio`);
+	const stampPath = `${outPath}.json`;
 	let base = await fsp.readFile(cpioPath);
 	// A base cpio built with gzip (buildBaseInitramfs compress or a pre-built .cpio
 	// on disk) must be inflated before the TRAILER splice; the kernel also accepts
 	// plain cpio, so we always write the appended archive uncompressed.
 	if (base[0] === 0x1f && base[1] === 0x8b) base = zlib.gunzipSync(base);
+	assertInitramfsArch(base, arch);
+	const entries = readInitramfsEntries(base);
+	for (const name of [...BENCH_NAMES.map((n) => `bin/${n}`), "bench/blob4m.bin"]) {
+		if (entries.has(name)) throw new Error(`Base initramfs already contains ${name}: ${cpioPath}`);
+	}
+	if (entries.has("bench") && (entries.get("bench").mode & 0xf000) !== 0x4000) {
+		throw new Error("Base initramfs bench path is not a directory");
+	}
+	const binaries = await Promise.all(BENCH_NAMES.map(async (name) => {
+		const bytes = await fsp.readFile(path.join(binDir, name));
+		assertElfArch(bytes, arch, name);
+		return bytes;
+	}));
+	const fingerprint = sha256(Buffer.from(JSON.stringify([1, sha256(base), ...binaries.map(sha256)])));
+	const required = ["/bin/true", "/bin/echo", ...BENCH_NAMES.map((n) => `/bin/${n}`)];
+	if (reuse) {
+		try {
+			const stamp = JSON.parse(await fsp.readFile(stampPath, "utf8"));
+			const cached = await fsp.readFile(outPath);
+			if (stamp.fingerprint === fingerprint && stamp.imageHash === sha256(cached)) {
+				assertInitramfsArch(cached, arch, required);
+				return outPath;
+			}
+		} catch {
+			// Missing, corrupt or stale cache: rebuild below.
+		}
+	}
 	const idx = base.lastIndexOf("TRAILER!!!\0");
-	if (idx < 0) throw new Error(`no TRAILER!!! in ${cpioPath}`);
+	if (idx < 110 || base.toString("ascii", idx - 110, idx - 104) !== "070701") {
+		throw new Error(`Invalid trailer in ${cpioPath}`);
+	}
 	const head = base.subarray(0, idx - 110); // drop the trailer's header too
 	const parts = [head];
 	let ino = 100000;
-	for (const name of ["cpu50m", "crc4m", "memcpy64m", "fsrw", "pipe4m"]) {
-		parts.push(cpioEntry(`bin/${name}`, await fsp.readFile(path.join(binDir, name)), 0o100755, ++ino));
+	for (let i = 0; i < BENCH_NAMES.length; i++) {
+		parts.push(cpioEntry(`bin/${BENCH_NAMES[i]}`, binaries[i], 0o100755, ++ino));
 	}
-	parts.push(cpioEntry("bench", Buffer.alloc(0), 0o40755, ++ino));
+	if (!entries.has("bench")) parts.push(cpioEntry("bench", Buffer.alloc(0), 0o40755, ++ino));
 	parts.push(cpioEntry("bench/blob4m.bin", makeBlob4m(), 0o100644, ++ino));
 	parts.push(cpioEntry("TRAILER!!!", Buffer.alloc(0), 0, ++ino));
 	const out = Buffer.concat(parts);
+	assertInitramfsArch(out, arch, required);
 	await fsp.mkdir(path.dirname(outPath), { recursive: true });
-	await fsp.writeFile(outPath, out);
+	const tmp = await fsp.mkdtemp(path.join(path.dirname(outPath), ".bench-"));
+	try {
+		await fsp.writeFile(path.join(tmp, "image"), out);
+		await fsp.writeFile(path.join(tmp, "stamp"), JSON.stringify({ fingerprint, imageHash: sha256(out) }));
+		await fsp.rename(path.join(tmp, "image"), outPath);
+		await fsp.rename(path.join(tmp, "stamp"), stampPath);
+	} finally {
+		await fsp.rm(tmp, { recursive: true, force: true });
+	}
 	return outPath;
 }
 
 async function compileBenchBins(arch) {
 	const outDir = path.join(WORK_DIR, `bins-${arch}`);
-	if (!COMPILE && fs.existsSync(path.join(outDir, "cpu50m"))) return outDir;
 	const srcDir = path.join(WORK_DIR, "src");
 	await fsp.mkdir(outDir, { recursive: true });
 	await fsp.mkdir(srcDir, { recursive: true });
@@ -326,7 +366,12 @@ async function compileBenchBins(arch) {
 		} catch {
 			// no stamp yet; fall back to recompiling
 		}
-		if (!fs.existsSync(outPath) || (COMPILE && prevHash !== srcHash)) {
+		let validElf = false;
+		try {
+			assertElfArch(await fsp.readFile(outPath), arch, name);
+			validElf = true;
+		} catch {}
+		if (!validElf || (COMPILE && prevHash !== srcHash)) {
 			await fsp.writeFile(srcPath, src);
 			// arm64: plain armv8-a, no vectorization — the wafex FEX build cannot
 			// execute some SIMD instructions the compiler would otherwise emit
@@ -336,6 +381,7 @@ async function compileBenchBins(arch) {
 			await fsp.chmod(outPath, 0o755);
 			await fsp.writeFile(stampPath, `${srcHash}\n`);
 		}
+		assertElfArch(await fsp.readFile(outPath), arch, name);
 	}
 	return outDir;
 }
@@ -395,7 +441,7 @@ async function discoverUnkernelWasm() {
 		if (r) return r;
 		console.warn(`bench: UNKERNEL_WASM=${fromEnv} does not resolve; searching`);
 	}
-	const fex = resolveKernelWasm(FEX_UNKERNEL_WASM);
+	const fex = resolveKernelWasm(SIBLING_UNKERNEL_WASM);
 	if (fex) return fex;
 	const cacheDir = path.join(os.homedir(), ".cache");
 	if (fs.existsSync(cacheDir)) {
@@ -421,21 +467,27 @@ async function discoverUnkernelWasm() {
 	return null;
 }
 
-async function resolveCpio(arch) {
-	const rootfsTemplate = process.env.WASYS_ARM64_ROOTFS ?? "/tmp/wafex-arm64-new-run-work/rootfs";
+export async function resolveCpio(arch, { baseCandidate = BASE_CPIO_OUT, workDir = WORK_DIR, rootfsTemplate = DEFAULT_ROOTFS_TEMPLATE } = {}) {
 	const freshInputs = [
+		rootfsTemplate,
 		path.join(rootfsTemplate, "FEX"),
 		path.join(rootfsTemplate, "FEXServer"),
 		new URL("../scripts/build-base-initramfs.mjs", import.meta.url),
 	];
-	const candidates = [BASE_CPIO_OUT, `/tmp/wasys-base-initramfs/wasys-base-${arch}.cpio`];
+	const localPath = path.join(workDir, `base-${arch}.cpio`);
+	const candidates = [baseCandidate, localPath, path.join(os.tmpdir(), "wasys-base-initramfs", `wasys-base-${arch}.cpio`)].filter(Boolean);
 	for (const p of candidates) {
-		if (isCachedCpioFresh(p, freshInputs)) return { cpioPath: p, built: false };
+		if (isCachedCpioFresh(p, freshInputs, arch)) {
+			const entries = readInitramfsEntries(await fsp.readFile(p));
+			if (!BENCH_NAMES.some((n) => entries.has(`bin/${n}`)) && !entries.has("bench/blob4m.bin")) {
+				return { cpioPath: p, built: false };
+			}
+		}
 	}
 	// compress: false — appendBenchToCpio splices a raw newc TRAILER, which only
 	// works on an uncompressed cpio (buildBaseInitramfs ignores unknown opts on
 	// versions without gzip support)
-	const cpioPath = await buildBaseInitramfs({ arch, compress: false });
+	const cpioPath = await buildBaseInitramfs({ arch, rootfsTemplate, compress: false, outPath: localPath });
 	return { cpioPath, built: true };
 }
 
@@ -672,17 +724,14 @@ function makeBlob() {
 }
 
 async function main() {
+	({ MemoryFs, createKernel } = await import("../dist/node.js"));
 	const jsonOnly = process.argv.includes("--json-only");
 	const includeZygote = process.argv.includes("--zygote") || process.env.WASYS_BENCH_ZYGOTE === "1";
 	const guestTrials = parseGuestTrials(process.argv.slice(2));
 	const candidates = [];
 	const binDirs = {};
 	for (const arch of ["x86_64", "arm64"]) {
-		try {
-			binDirs[arch] = await compileBenchBins(arch);
-		} catch (e) {
-			console.warn(`bench: cannot compile ${arch} benchmarks (${CC[arch]}): ${e.message}`);
-		}
+		binDirs[arch] = await compileBenchBins(arch);
 	}
 
 	// ASCII-only pattern: FsTree mounts strings as UTF-8, so the bytes must stay 1 byte per char
@@ -701,9 +750,9 @@ async function main() {
 		return 0;
 	};
 
-	const runtimeOk = fs.existsSync(RUNTIME_PATH);
+	const runtimeOk = RUNTIME_PATH && fs.existsSync(RUNTIME_PATH);
 	if (runtimeOk) {
-		const runtime = await import(RUNTIME_PATH);
+		const runtime = await import(pathToFileURL(RUNTIME_PATH).href);
 		for (const arch of ["x86_64", "arm64"]) {
 			const { cpioPath, built } = await resolveCpio(arch);
 			if (!jsonOnly) console.log(`bench: ${arch} initramfs: ${cpioPath}${built ? " (freshly built)" : ""}`);
@@ -743,7 +792,7 @@ async function main() {
 			}
 		}
 	} else {
-		console.warn(`bench: wasys runtime missing (${RUNTIME_PATH}); skipping wasys candidates`);
+		console.warn("bench: set WASYS_KERNEL_RUNTIME to a runtime module; skipping wasys candidates");
 	}
 
 	const kwemuWasm = await discoverUnkernelWasm();
@@ -773,6 +822,7 @@ async function main() {
 		console.warn("bench: no local unkernel.wasm found (FEX-exp checkout or ~/.cache); skipping kwemu candidate");
 	}
 
+	if (!candidates.length) throw new Error("No benchmark candidates available");
 	const scorecard = { date: new Date().toISOString(), node: process.version, cpus: os.cpus().length, wafexPersistentBlockCacheDir: BLOCK_CACHE_DIR ?? null, candidates: [] };
 	for (const c of candidates) {
 		if (!jsonOnly) console.log(`bench: running ${c.name} ...`);
@@ -798,7 +848,9 @@ async function main() {
 	}
 }
 
-main().catch((e) => {
-	console.error(e);
-	process.exit(1);
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+	main().catch((e) => {
+		console.error(e);
+		process.exitCode = 1;
+	});
+}

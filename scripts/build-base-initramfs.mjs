@@ -1,20 +1,22 @@
 #!/usr/bin/env node
 /**
  * Builds a pure-userland `wasys` base initramfs (wafex + static busybox + kwtty-compatible AF_VSOCK agent)
- * into `/tmp/wasys-base-initramfs/wasys-base-x86_64.cpio` for `createKernel()` E2E verification.
+ * for createKernel() verification. Use --release to omit test programs and require the Wasm SDK and BusyBox.
  */
 
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
+import os from "node:os";
+import { pathToFileURL } from "node:url";
+import { gunzipSync } from "node:zlib";
 
-const DEFAULT_ROOTFS_TEMPLATE = process.env.WASYS_ARM64_ROOTFS ?? "/tmp/wafex-arm64-new-run-work/rootfs";
-const DEFAULT_BUSYBOX = process.env.WASYS_BUSYBOX ?? "/usr/bin/busybox";
-const DEFAULT_OUT = process.env.WASYS_BASE_CPIO_OUT ?? "/tmp/wasys-base-initramfs/wasys-base-x86_64.cpio";
+export const DEFAULT_ROOTFS_TEMPLATE = process.env.WASYS_ARM64_ROOTFS ?? path.join(os.tmpdir(), "wafex-arm64-new-run-work", "rootfs");
+const DEFAULT_BUSYBOX = "/usr/bin/busybox";
 
-const DEFAULT_WASM64_SDK_STORE =
-	process.env.WASYS_WASM64_SDK_STORE ?? "/tmp/sdk-736384f-store/store";
+const DEFAULT_WASM64_SDK_STORE = path.join(os.tmpdir(), "sdk-736384f-store", "store");
 const WASM64_DLOPEN_CC =
 	"/nix/store/hgww85jfbbda75jq57pmjhs7f15rl415-linux-wasm-dynamic-sdk-wasm64/bin/wasm-linux-dlopen-cc";
 
@@ -3106,12 +3108,180 @@ export function shouldIncludeRootfsEntry(entryPath) {
 	return !/(\.bak($|[._-])|\.tmp$|\.orig$)/i.test(base);
 }
 
-/**
- * Returns true iff `cpioPath` exists and is at least as new as every existing
- * file in `inputPaths` (pure statSync check, < 1 ms). Missing optional inputs
- * are ignored so callers can pass both x86_64/arm64 template binaries.
- */
-export function isCachedCpioFresh(cpioPath, inputPaths = []) {
+// Byte order is independent of the host locale and directory enumeration order.
+function listRootfsEntries(root) {
+	const result = [];
+	function visit(rel) {
+		const full = rel === "." ? root : path.join(root, rel);
+		const stat = fs.lstatSync(full);
+		result.push({ rel, full, stat });
+		if (stat.isDirectory()) {
+			for (const name of fs.readdirSync(full)) {
+				if (shouldIncludeRootfsEntry(name)) visit(rel === "." ? name : `${rel}/${name}`);
+			}
+		}
+	}
+	visit(".");
+	return result.sort((a, b) => a.rel === "." ? -1 : b.rel === "." ? 1 : Buffer.compare(Buffer.from(a.rel), Buffer.from(b.rel)));
+}
+
+function packedPermissions(rel, stat) {
+	if (stat.isSymbolicLink()) return 0o777;
+	if (stat.isDirectory()) {
+		if (rel === "tmp" || rel === "var/tmp") return 0o1777;
+		if (rel === "root" || rel.startsWith("root/")) return 0o700;
+		return 0o755;
+	}
+	if (stat.isFile()) {
+		if (rel === "etc/shadow" || rel === "etc/gshadow" || rel.startsWith("root/")) return stat.mode & 0o111 ? 0o700 : 0o600;
+		return stat.mode & 0o111 ? 0o755 : 0o644;
+	}
+	throw new Error(`Unsupported rootfs entry: ${rel}`);
+}
+
+// Normalize only the private build copy. GNU cpio supplies stable inode numbers.
+export function packReproducibleCpio(root, output, compress = false) {
+	const entries = listRootfsEntries(root);
+	for (const { rel, full, stat } of entries) {
+		const mode = packedPermissions(rel, stat);
+		if (stat.isSymbolicLink()) fs.lutimesSync(full, 0, 0);
+		else {
+			fs.chmodSync(full, mode);
+			fs.utimesSync(full, 0, 0);
+		}
+	}
+	const names = Buffer.from(entries.map(({ rel }) => rel === "." ? ".\0" : `./${rel}\0`).join(""));
+	const fd = fs.openSync(output, "w");
+	try {
+		execFileSync("cpio", ["--null", "-o", "--format=newc", "--quiet", "--reproducible", "--owner=0:0"], {
+			input: names, cwd: root, stdio: ["pipe", fd, "pipe"],
+		});
+	} finally {
+		fs.closeSync(fd);
+	}
+	if (compress) {
+		const compressed = `${output}.gz`;
+		const inFd = fs.openSync(output, "r"), outFd = fs.openSync(compressed, "w");
+		try {
+			execFileSync("gzip", ["-n", "-1", "-c"], { stdio: [inFd, outFd, "pipe"] });
+		} finally {
+			fs.closeSync(inFd);
+			fs.closeSync(outFd);
+		}
+		fs.renameSync(compressed, output);
+	}
+}
+
+function hashFile(file) {
+	return createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+}
+
+// Include content and resolved input locations so changing a selected tool or
+// SDK cannot reuse an image built with a different configuration.
+export function baseInitramfsCacheKey(opts = {}) {
+	const arch = normalizeBaseArch(opts.arch ?? process.env.WASYS_ARCH ?? "x86_64");
+	const root = path.resolve(opts.rootfsTemplate ?? DEFAULT_ROOTFS_TEMPLATE);
+	const busybox = opts.busyboxPath ?? (arch === "arm64" ? process.env.WASYS_ARM64_BUSYBOX : process.env.WASYS_BUSYBOX ?? DEFAULT_BUSYBOX);
+	const sdk = path.resolve(opts.wasm64SdkStore ?? process.env.WASYS_WASM64_SDK_STORE ?? DEFAULT_WASM64_SDK_STORE);
+	const hash = createHash("sha256");
+	const add = (value) => {
+		const data = Buffer.from(String(value));
+		hash.update(`${data.length}:`);
+		hash.update(data);
+	};
+	add("wasys-newc-v1");
+	add(opts.release ? "release" : "test");
+	add(hashFile(new URL(import.meta.url)));
+	add(arch);
+	add(resolveCompressOption(opts) ? "gzip" : "raw");
+	add(root);
+	for (const { rel, full, stat } of listRootfsEntries(root)) {
+		add(rel);
+		add(stat.isDirectory() ? "dir" : stat.isSymbolicLink() ? "link" : stat.isFile() ? "file" : "unsupported");
+		add(packedPermissions(rel, stat));
+		if (stat.isSymbolicLink()) add(fs.readlinkSync(full));
+		else if (stat.isFile()) add(hashFile(full));
+	}
+	add(busybox ? path.resolve(busybox) : "tools");
+	if (busybox) add(hashFile(busybox));
+	add(sdk);
+	const sdkCompiler = path.join(sdk, path.basename(path.dirname(path.dirname(WASM64_DLOPEN_CC))), "bin", "wasm-linux-dlopen-cc");
+	add(fs.existsSync(sdkCompiler) ? hashFile(sdkCompiler) : "no-sdk-compiler");
+	const cc = arch === "arm64" ? "aarch64-linux-gnu-gcc" : "gcc";
+	const ccPath = (process.env.PATH ?? "").split(path.delimiter).map((dir) => path.resolve(dir, cc)).find((p) => fs.existsSync(p));
+	add(ccPath ?? "no-compiler");
+	if (ccPath) add(hashFile(ccPath));
+	return hash.digest("hex");
+}
+
+export function normalizeBaseArch(value = process.env.WASYS_ARCH ?? "x86_64") {
+	if (value === "x86_64" || value === "x64" || value === "amd64") return "x86_64";
+	if (value === "arm64" || value === "aarch64") return "arm64";
+	throw new Error(`Unsupported WASYS_ARCH: ${value}`);
+}
+
+// Read newc entries without extracting symlinks onto the host filesystem.
+export function readInitramfsEntries(bytes) {
+	let buf = Buffer.from(bytes);
+	if (buf[0] === 0x1f && buf[1] === 0x8b) buf = gunzipSync(buf);
+	const entries = new Map();
+	let pos = 0;
+	while (pos + 110 <= buf.length) {
+		if (buf.toString("ascii", pos, pos + 6) !== "070701") throw new Error("Invalid newc header");
+		const field = (n) => {
+			const hex = buf.toString("ascii", pos + 6 + n * 8, pos + 14 + n * 8);
+			if (!/^[0-9a-fA-F]{8}$/.test(hex)) throw new Error("Invalid newc field");
+			return parseInt(hex, 16);
+		};
+		const mode = field(1), size = field(6), namesize = field(11);
+		const nameStart = pos + 110, dataStart = Math.ceil((nameStart + namesize) / 4) * 4;
+		const end = Math.ceil((dataStart + size) / 4) * 4;
+		if (!namesize || end > buf.length || buf[nameStart + namesize - 1] !== 0) throw new Error("Truncated newc entry");
+		const raw = buf.toString("utf8", nameStart, nameStart + namesize - 1);
+		if (raw === "TRAILER!!!") {
+			if (size !== 0 || buf.subarray(end).some((byte) => byte !== 0)) throw new Error("Unexpected data after newc trailer");
+			return entries;
+		}
+		const name = path.posix.normalize(raw).replace(/^\.\//, "");
+		if (!raw || raw.includes("\0") || raw.split("/").includes("..") || name.startsWith("/") || name === ".." || name.startsWith("../") || entries.has(name)) {
+			throw new Error(`Unsafe or duplicate newc entry: ${raw}`);
+		}
+		entries.set(name, { mode, data: buf.subarray(dataStart, dataStart + size) });
+		pos = end;
+	}
+	throw new Error("Missing newc trailer");
+}
+
+export function assertElfArch(data, arch, label = "ELF") {
+	const expected = normalizeBaseArch(arch) === "arm64" ? 183 : 62;
+	if (data.length < 20 || !data.subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46])) ||
+		data[4] !== 2 || data[5] !== 1 || data.readUInt16LE(18) !== expected) {
+		throw new Error(`Wrong ELF architecture: ${label} (expected ${arch})`);
+	}
+	return true;
+}
+
+export function assertInitramfsArch(bytes, arch, requiredElfs = ["/bin/true", "/bin/echo"]) {
+	normalizeBaseArch(arch);
+	const entries = readInitramfsEntries(bytes);
+	for (const requested of requiredElfs) {
+		let name = path.posix.normalize(requested).replace(/^\//, "");
+		let entry;
+		for (let hops = 0; hops < 40; hops++) {
+			entry = entries.get(name);
+			if (!entry || (entry.mode & 0xf000) !== 0xa000) break;
+			const target = entry.data.toString("utf8");
+			name = path.posix.normalize(target.startsWith("/") ? target.slice(1) : path.posix.join(path.posix.dirname(name), target));
+			if (name.startsWith("../") || name === "..") throw new Error(`Invalid symlink: ${requested}`);
+		}
+		if (!entry || (entry.mode & 0xf000) !== 0x8000 || !(entry.mode & 0o111)) throw new Error(`Missing executable: ${requested}`);
+		assertElfArch(entry.data, arch, requested);
+	}
+	return true;
+}
+
+// The optional architecture check is required when a cache may be shared by architectures.
+export function isCachedCpioFresh(cpioPath, inputPaths = [], arch, requiredElfs, cacheOptions = {}) {
 	let cpioMtimeMs;
 	try {
 		cpioMtimeMs = fs.statSync(cpioPath).mtimeMs;
@@ -3124,6 +3294,21 @@ export function isCachedCpioFresh(cpioPath, inputPaths = []) {
 			if (fs.statSync(p).mtimeMs > cpioMtimeMs) return false;
 		} catch {
 			// Optional input absent: ignore.
+		}
+	}
+	if (arch !== undefined) {
+		try {
+			const meta = JSON.parse(fs.readFileSync(`${cpioPath}.meta.json`, "utf8"));
+			let rootfsTemplate = cacheOptions.rootfsTemplate;
+			if (!rootfsTemplate && inputPaths[0]) {
+				try { if (fs.statSync(inputPaths[0]).isDirectory()) rootfsTemplate = inputPaths[0]; } catch {}
+			}
+			if (meta.key !== baseInitramfsCacheKey({ ...cacheOptions, rootfsTemplate, arch })) return false;
+			const image = fs.readFileSync(cpioPath);
+			if (meta.imageHash !== createHash("sha256").update(image).digest("hex")) return false;
+			assertInitramfsArch(image, arch, requiredElfs);
+		} catch {
+			return false;
 		}
 	}
 	return true;
@@ -3869,42 +4054,59 @@ int main(int argc, char **argv) {
 `;
 
 export async function buildBaseInitramfs(opts = {}) {
-	const arch = opts.arch === "arm64" || opts.arch === "aarch64" ? "arm64" : "x86_64";
+	const arch = normalizeBaseArch(opts.arch ?? process.env.WASYS_ARCH ?? "x86_64");
 	const cc = arch === "arm64" ? "aarch64-linux-gnu-gcc" : "gcc";
 	const rootfsTemplate = opts.rootfsTemplate ?? DEFAULT_ROOTFS_TEMPLATE;
-	const busyboxPath = opts.busyboxPath ?? DEFAULT_BUSYBOX;
+	// A native host BusyBox is generally x86_64. Never reuse it for arm64.
+	const busyboxPath = opts.busyboxPath ?? (arch === "arm64" ? process.env.WASYS_ARM64_BUSYBOX : process.env.WASYS_BUSYBOX ?? DEFAULT_BUSYBOX);
 	const envOut = process.env.WASYS_BASE_CPIO_OUT;
+	const armEnvOut = (p) => {
+		const dir = path.dirname(p), base = path.basename(p);
+		const name = base.includes("x86_64") ? base.replace("x86_64", "arm64")
+			: /\.cpio(?:\.gz)?$/.test(base) ? base.replace(/(\.cpio(?:\.gz)?)$/, "-arm64$1") : `${base}-arm64`;
+		return path.join(dir, name);
+	};
 	const outPath =
 		opts.outPath ??
 		(envOut
-			? arch === "arm64"
-				? envOut.replace(/(\.cpio(?:\.gz)?)$/, "-arm64$1")
-				: envOut
-			: `/tmp/wasys-base-initramfs/wasys-base-${arch}.cpio`);
+			? arch === "arm64" ? armEnvOut(envOut) : envOut
+			: path.join(os.tmpdir(), "wasys-base-initramfs", `wasys-base-${arch}.cpio`));
 
 	if (!fs.existsSync(rootfsTemplate)) {
 		throw new Error(`rootfs template not found: ${rootfsTemplate}`);
 	}
-	if (arch === "x86_64" && !fs.existsSync(busyboxPath)) {
-		throw new Error(`busybox binary not found: ${busyboxPath}`);
+	if (busyboxPath) {
+		assertElfArch(await fsp.readFile(busyboxPath), arch, "busybox");
 	}
+	const cacheOptions = { ...opts, arch, rootfsTemplate };
+	const cacheKey = baseInitramfsCacheKey(cacheOptions);
 
 	const outDir = path.dirname(outPath);
-	const workDir = path.join(outDir, `work-${arch}`);
-	const rootfsDir = path.join(workDir, "rootfs");
-	await fsp.rm(workDir, { recursive: true, force: true });
 	await fsp.mkdir(outDir, { recursive: true });
+	const workDir = await fsp.mkdtemp(path.join(outDir, `work-${arch}-`));
+	const rootfsDir = path.join(workDir, "rootfs");
+	try {
 	await fsp.cp(rootfsTemplate, rootfsDir, {
 		recursive: true,
+		verbatimSymlinks: true,
 		filter: shouldIncludeRootfsEntry,
 	});
 
 	const binDir = path.join(rootfsDir, "bin");
 	const usrBinDir = path.join(rootfsDir, "usr", "bin");
-	await fsp.mkdir(binDir, { recursive: true });
-	await fsp.mkdir(usrBinDir, { recursive: true });
+	// Never follow template symlinks while writing generated files on the host.
+	for (const dir of [binDir, path.join(rootfsDir, "usr"), usrBinDir]) {
+		try {
+			if (!(await fsp.lstat(dir)).isDirectory()) throw new Error(`Expected directory: ${dir}`);
+		} catch (err) {
+			if (err.code !== "ENOENT") throw err;
+			await fsp.mkdir(dir);
+		}
+	}
+	const clear = async (p) => fsp.rm(p, { force: true });
 
-	if (arch === "x86_64") {
+	if (busyboxPath) {
+		await clear(path.join(binDir, "busybox"));
 		await fsp.copyFile(busyboxPath, path.join(binDir, "busybox"));
 		await fsp.chmod(path.join(binDir, "busybox"), 0o755);
 		for (const applet of BUSYBOX_APPLETS) {
@@ -3917,6 +4119,7 @@ export async function buildBaseInitramfs(opts = {}) {
 	} else {
 		const toolsSrc = path.join(workDir, "wasys-arm64-tools.c");
 		const toolsBin = path.join(binDir, "wasys-tools");
+		await clear(toolsBin);
 		await fsp.writeFile(toolsSrc, WASYS_ARM64_TOOLS_C, "utf8");
 		execFileSync(cc, ["-O2", "-static-pie", toolsSrc, "-o", toolsBin], { stdio: "pipe" });
 		for (const applet of ["echo", "cat", "uname", "false", "true", "pwd", "stty"]) {
@@ -3926,24 +4129,34 @@ export async function buildBaseInitramfs(opts = {}) {
 			} catch {}
 			await fsp.symlink("wasys-tools", linkPath);
 		}
-		const procTestSrc = path.join(workDir, "wasys-arm64-proc-test.c");
-		const procTestBin = path.join(binDir, "wasys-arm64-proc-test");
-		await fsp.writeFile(procTestSrc, WASYS_ARM64_PROC_TEST_C, "utf8");
-		execFileSync(cc, ["-O2", "-static-pie", "-pthread", procTestSrc, "-o", procTestBin], { stdio: "pipe" });
+	}
+	if (!opts.release) {
+		if (arch === "arm64") {
+			const procTestSrc = path.join(workDir, "wasys-arm64-proc-test.c");
+			const procTestBin = path.join(binDir, "wasys-arm64-proc-test");
+			await clear(procTestBin);
+			await fsp.writeFile(procTestSrc, WASYS_ARM64_PROC_TEST_C, "utf8");
+			execFileSync(cc, ["-O2", "-static-pie", "-pthread", procTestSrc, "-o", procTestBin], { stdio: "pipe" });
+		}
+
+		const httpdSrc = path.join(workDir, "wasys-test-httpd.c");
+		const httpdBin = path.join(binDir, "wasys-test-httpd");
+		await clear(httpdBin);
+		await fsp.writeFile(httpdSrc, WASYS_HTTPD_C, "utf8");
+		execFileSync(cc, ["-O2", "-static-pie", httpdSrc, "-o", httpdBin], { stdio: "pipe" });
 	}
 
-	const httpdSrc = path.join(workDir, "wasys-test-httpd.c");
-	const httpdBin = path.join(binDir, "wasys-test-httpd");
-	await fsp.writeFile(httpdSrc, WASYS_HTTPD_C, "utf8");
-	execFileSync(cc, ["-O2", "-static-pie", httpdSrc, "-o", httpdBin], { stdio: "pipe" });
-
-	const wasm64SdkStore = opts.wasm64SdkStore ?? DEFAULT_WASM64_SDK_STORE;
+	const wasm64SdkStore = opts.wasm64SdkStore ?? process.env.WASYS_WASM64_SDK_STORE ?? DEFAULT_WASM64_SDK_STORE;
 	const hasWasm64Sdk =
 		fs.existsSync(path.join(wasm64SdkStore, "hgww85jfbbda75jq57pmjhs7f15rl415-linux-wasm-dynamic-sdk-wasm64"));
 
+	if (opts.release && (!busyboxPath || !hasWasm64Sdk)) {
+		throw new Error("Release images require a matching BusyBox and the Wasm64 SDK");
+	}
 	if (hasWasm64Sdk) {
 		const agentSrc = path.join(workDir, "wasys-agent.c");
 		const agentBin = path.join(usrBinDir, "wasys-agent");
+		await clear(agentBin);
 		await fsp.writeFile(agentSrc, WASYS_AGENT_C, "utf8");
 		execFileSync(
 			"bwrap",
@@ -3956,14 +4169,15 @@ export async function buildBaseInitramfs(opts = {}) {
 				"--ro-bind", "/etc", "/etc",
 				"--dev", "/dev",
 				"--proc", "/proc",
-				"--bind", "/tmp", "/tmp",
+				"--tmpfs", "/tmp",
+				"--bind", workDir, "/work",
 				"--ro-bind", wasm64SdkStore, "/nix/store",
 				WASM64_DLOPEN_CC,
 				"-O2",
 				"-fuse-ld=lld",
-				agentSrc,
+				"/work/wasys-agent.c",
 				"-o",
-				agentBin,
+				"/work/rootfs/usr/bin/wasys-agent",
 			],
 			{ stdio: "pipe" },
 		);
@@ -3971,6 +4185,7 @@ export async function buildBaseInitramfs(opts = {}) {
 
 		const wasiSrc = path.join(workDir, "wasys-wasi.c");
 		const wasiBin = path.join(usrBinDir, "wasys-wasi");
+		await clear(wasiBin);
 		await fsp.writeFile(wasiSrc, WASYS_WASI_C, "utf8");
 		execFileSync(
 			"bwrap",
@@ -3983,14 +4198,15 @@ export async function buildBaseInitramfs(opts = {}) {
 				"--ro-bind", "/etc", "/etc",
 				"--dev", "/dev",
 				"--proc", "/proc",
-				"--bind", "/tmp", "/tmp",
+				"--tmpfs", "/tmp",
+				"--bind", workDir, "/work",
 				"--ro-bind", wasm64SdkStore, "/nix/store",
 				WASM64_DLOPEN_CC,
 				"-O2",
 				"-fuse-ld=lld",
-				wasiSrc,
+				"/work/wasys-wasi.c",
 				"-o",
-				wasiBin,
+				"/work/rootfs/usr/bin/wasys-wasi",
 			],
 			{ stdio: "pipe" },
 		);
@@ -4007,18 +4223,23 @@ export async function buildBaseInitramfs(opts = {}) {
 		}
 	} else {
 		const agentSrc = path.join(workDir, "wasys-agent.c");
-		const initBin = path.join(rootfsDir, "x86-write-exit.elf");
+		const initName = arch === "arm64" ? "arm64-write-exit.elf" : "x86-write-exit.elf";
+		const initBin = path.join(rootfsDir, initName);
+		await clear(initBin);
 		await fsp.writeFile(agentSrc, WASYS_AGENT_C, "utf8");
 		execFileSync(cc, ["-O2", "-static-pie", agentSrc, "-o", initBin], { stdio: "pipe" });
 		const wasiSrc = path.join(workDir, "wasys-wasi.c");
 		const wasiBin = path.join(usrBinDir, "wasys-wasi");
+		await clear(wasiBin);
 		await fsp.writeFile(wasiSrc, WASYS_WASI_C, "utf8");
 		execFileSync(cc, ["-O2", "-static-pie", wasiSrc, "-o", wasiBin], { stdio: "pipe" });
 		await fsp.chmod(wasiBin, 0o755);
+		await fsp.rm(path.join(rootfsDir, "init"), { force: true });
+		await fsp.symlink(`/${initName}`, path.join(rootfsDir, "init"));
 		try {
 			await fsp.unlink(path.join(usrBinDir, "kwbox"));
 		} catch {}
-		await fsp.symlink("/x86-write-exit.elf", path.join(usrBinDir, "kwbox"));
+		await fsp.symlink(`/${initName}`, path.join(usrBinDir, "kwbox"));
 		try {
 			await fsp.unlink(path.join(binDir, "kwbox"));
 		} catch {}
@@ -4033,12 +4254,18 @@ export async function buildBaseInitramfs(opts = {}) {
 	// to WASYS_BASE_READY). Opt into gzip -1 for CDN/HTTP distribution via
 	// --gzip, opts.gzip = true, or WASYS_BASE_CPIO_GZIP=1.
 	const compress = resolveCompressOption(opts);
-	const findExcludes = `! -name '*.bak' ! -name '*.bak-*' ! -name '*.bak.*' ! -name '*.bak_*' ! -name '*.tmp' ! -name '*.orig'`;
-	const packCmd = compress
-		? `cd "${rootfsDir}" && find . ${findExcludes} -print0 | cpio --null -o --format=newc --quiet | gzip -1 > "${outPath}"`
-		: `cd "${rootfsDir}" && find . ${findExcludes} -print0 | cpio --null -o --format=newc --quiet > "${outPath}"`;
-	execFileSync("sh", ["-c", packCmd], { stdio: "pipe" });
+	const packed = path.join(workDir, "image.cpio");
+	packReproducibleCpio(rootfsDir, packed, compress);
+	assertInitramfsArch(await fsp.readFile(packed), arch);
+	if (baseInitramfsCacheKey(cacheOptions) !== cacheKey) throw new Error("Initramfs inputs changed during build");
+	const metaPath = path.join(workDir, "image.meta.json");
+	await fsp.writeFile(metaPath, JSON.stringify({ key: cacheKey, imageHash: hashFile(packed) }));
+	await fsp.rename(packed, outPath);
+	await fsp.rename(metaPath, `${outPath}.meta.json`);
 	return outPath;
+	} finally {
+		await fsp.rm(workDir, { recursive: true, force: true });
+	}
 }
 
 function resolveCompressOption(opts = {}) {
@@ -4051,8 +4278,8 @@ function resolveCompressOption(opts = {}) {
 	return opts.gzip ?? opts.compress ?? (!envRaw && envGzip);
 }
 
-if (process.argv[1] && import.meta.url === new URL(`file://${fs.realpathSync(process.argv[1])}`).href) {
-	const out = await buildBaseInitramfs();
+if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) {
+	const out = await buildBaseInitramfs({ release: process.argv.includes("--release") });
 	const st = await fsp.stat(out);
 	const mode = resolveCompressOption() ? "gzip" : "raw";
 	console.log(`Built ${out} (${st.size} bytes, ${mode})`);
