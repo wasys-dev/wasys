@@ -200,6 +200,93 @@ function normalizeMountFs(entry: HostFs | PosixFs | FsTree): HostFs | PosixFs {
 	return new MemoryFs(entry as FsTree) as unknown as PosixFs;
 }
 
+/**
+ * Backward-scans `view` in `pageBytes` pages to find the byte offset right
+ * after the last non-zero page (used to trim trailing zero pages before
+ * enforcing snapshot size caps). Uses 8x-unrolled BigUint64Array when aligned,
+ * falling back to 8x-unrolled Uint32Array or byte scan for unaligned views.
+ */
+export function findLiveMemoryEnd(view: Uint8Array, pageBytes = 65536): number {
+	const byteLength = view.byteLength;
+	if (byteLength === 0) return 0;
+	const u64Aligned = (view.byteOffset & 7) === 0 && (pageBytes & 7) === 0;
+	const u32Aligned = !u64Aligned && (view.byteOffset & 3) === 0 && (pageBytes & 3) === 0;
+	const u64 = u64Aligned ? new BigUint64Array(view.buffer, view.byteOffset, byteLength >>> 3) : undefined;
+	const u32 = u32Aligned ? new Uint32Array(view.buffer, view.byteOffset, byteLength >>> 2) : undefined;
+	const totalPages = Math.ceil(byteLength / pageBytes);
+	for (let p = totalPages - 1; p >= 0; p--) {
+		const start = p * pageBytes;
+		const end = Math.min(start + pageBytes, byteLength);
+		const len = end - start;
+		let nonZero = false;
+		if (u64 && (len & 7) === 0) {
+			const wStart = start >>> 3;
+			let w = (end >>> 3) - 1;
+			for (; w - 7 >= wStart; w -= 8) {
+				if (
+					u64[w] !== 0n ||
+					u64[w - 1] !== 0n ||
+					u64[w - 2] !== 0n ||
+					u64[w - 3] !== 0n ||
+					u64[w - 4] !== 0n ||
+					u64[w - 5] !== 0n ||
+					u64[w - 6] !== 0n ||
+					u64[w - 7] !== 0n
+				) {
+					nonZero = true;
+					break;
+				}
+			}
+			if (!nonZero) {
+				for (; w >= wStart; w--) {
+					if (u64[w] !== 0n) {
+						nonZero = true;
+						break;
+					}
+				}
+			}
+		} else if (u32 && (len & 3) === 0) {
+			const wStart = start >>> 2;
+			let w = (end >>> 2) - 1;
+			for (; w - 7 >= wStart; w -= 8) {
+				if (
+					(u32[w] |
+						u32[w - 1] |
+						u32[w - 2] |
+						u32[w - 3] |
+						u32[w - 4] |
+						u32[w - 5] |
+						u32[w - 6] |
+						u32[w - 7]) !==
+					0
+				) {
+					nonZero = true;
+					break;
+				}
+			}
+			if (!nonZero) {
+				for (; w >= wStart; w--) {
+					if (u32[w] !== 0) {
+						nonZero = true;
+						break;
+					}
+				}
+			}
+		} else {
+			for (let i = end - 1; i >= start; i--) {
+				if (view[i] !== 0) {
+					nonZero = true;
+					break;
+				}
+			}
+		}
+		if (nonZero) {
+			return Math.min(byteLength, (p + 1) * pageBytes);
+		}
+	}
+	return 0;
+}
+
 export class KernelInstance implements KernelHandle {
 	readonly cmdline: string;
 	readonly distro: DistroInfo | undefined;
@@ -606,36 +693,7 @@ export class KernelInstance implements KernelHandle {
 		} else {
 			// Trim trailing zero 64 KiB pages before enforcing the snapshot limit.
 			const view = new Uint8Array(memBuf);
-			const pageBytes = 65536;
-			const wordsPerPage = pageBytes >>> 2;
-			const u32 = view.byteLength % 4 === 0 ? new Uint32Array(memBuf) : undefined;
-			let liveEnd = 0;
-			const totalPages = Math.ceil(view.byteLength / pageBytes);
-			for (let p = totalPages - 1; p >= 0; p--) {
-				const start = p * pageBytes;
-				const end = Math.min(start + pageBytes, view.byteLength);
-				let nonZero = false;
-				if (u32 && end - start === pageBytes) {
-					const wStart = p * wordsPerPage;
-					for (let w = wStart + wordsPerPage - 1; w >= wStart; w--) {
-						if (u32[w] !== 0) {
-							nonZero = true;
-							break;
-						}
-					}
-				} else {
-					for (let i = start; i < end; i++) {
-						if (view[i] !== 0) {
-							nonZero = true;
-							break;
-						}
-					}
-				}
-				if (nonZero) {
-					liveEnd = Math.min(view.byteLength, (p + 1) * pageBytes);
-					break;
-				}
-			}
+			const liveEnd = findLiveMemoryEnd(view, 65536);
 			if (liveEnd > maxCopyBytes) {
 				throw new BootError(
 					"boot",

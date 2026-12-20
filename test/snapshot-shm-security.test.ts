@@ -891,3 +891,44 @@ test("Wave 67: buildBaseInitramfs excludes *.bak*, *.tmp, and *.orig backup file
 	assert.equal(shouldIncludeRootfsEntry("/tmp/rootfs/foo.orig"), false);
 	assert.equal(shouldIncludeRootfsEntry("/tmp/rootfs/libbackup.so"), true);
 });
+
+test("Wave 70: findLiveMemoryEnd 8x BigUint64Array scan handles aligned, unaligned, partial-page, and zero buffers", async () => {
+	const { findLiveMemoryEnd } = await import("../src/core/kernel.ts");
+	const page = 65536;
+
+	// Empty and all-zero buffers
+	assert.equal(findLiveMemoryEnd(new Uint8Array(0), page), 0);
+	assert.equal(findLiveMemoryEnd(new Uint8Array(page * 4), page), 0);
+
+	// 8B-aligned: hits across page boundaries & 8-qword unroll boundaries
+	const aligned = new Uint8Array(page * 5);
+	aligned[0] = 1;
+	assert.equal(findLiveMemoryEnd(aligned, page), page);
+	aligned[page + 8] = 0x42;
+	assert.equal(findLiveMemoryEnd(aligned, page), page * 2);
+	aligned[page * 3 + page - 1] = 0xff; // very last byte of page 3
+	assert.equal(findLiveMemoryEnd(aligned, page), page * 4);
+	aligned[page * 3 + page - 1] = 0;
+	aligned[page * 2 + 57] = 7; // inside trailing unroll remainder (< 64B)
+	assert.equal(findLiveMemoryEnd(aligned, page), page * 3);
+
+	// Unaligned byteOffset (4B-aligned u32 path & 1B-aligned byte path)
+	const backing = new Uint8Array(page * 3 + 16);
+	for (const off of [1, 2, 3, 4, 7]) {
+		const slice = backing.subarray(off, off + page * 2 + 13);
+		slice.fill(0);
+		assert.equal(findLiveMemoryEnd(slice, page), 0, `off=${off} zero`);
+		slice[page - 1] = 0x11;
+		assert.equal(findLiveMemoryEnd(slice, page), page, `off=${off} end-of-page-0`);
+		slice[page * 2 + 12] = 0x22;
+		assert.equal(findLiveMemoryEnd(slice, page), page * 2 + 13, `off=${off} partial-last-page`);
+		slice.fill(0);
+	}
+
+	// Non-multiple-of-8 partial last page on 8B-aligned view (byte fallback on last page, u64 on full pages)
+	const partial = new Uint8Array(page * 2 + 5);
+	partial[page + 3] = 9;
+	assert.equal(findLiveMemoryEnd(partial, page), page * 2);
+	partial[page * 2 + 4] = 9;
+	assert.equal(findLiveMemoryEnd(partial, page), page * 2 + 5);
+});
