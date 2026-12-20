@@ -2230,10 +2230,11 @@ static void maybe_start_fex_zygote(void) {
 	int sn = snprintf(sock_env, sizeof(sock_env), "WAFEX_ZYGOTE_SOCKET=%s", sock);
 	if (sn <= 0 || (size_t)sn >= sizeof(sock_env)) return;
 
-	char *zenv[96];
+	char *zenv[100];
 	int zenvc = 0;
+	const int zenv_max = (int)(sizeof(zenv) / sizeof(zenv[0])) - 4;
 	if (environ) {
-		for (int i = 0; environ[i] != NULL && zenvc < 92; i++) {
+		for (int i = 0; environ[i] != NULL && zenvc < zenv_max; i++) {
 			if (wfzg_is_zygote_env(environ[i])) continue;
 			zenv[zenvc++] = environ[i];
 		}
