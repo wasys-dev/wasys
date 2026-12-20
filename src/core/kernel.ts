@@ -203,15 +203,14 @@ function normalizeMountFs(entry: HostFs | PosixFs | FsTree): HostFs | PosixFs {
 /**
  * Backward-scans `view` in `pageBytes` pages to find the byte offset right
  * after the last non-zero page (used to trim trailing zero pages before
- * enforcing snapshot size caps). Uses 8x-unrolled BigUint64Array when aligned,
- * falling back to 8x-unrolled Uint32Array or byte scan for unaligned views.
+ * enforcing snapshot size caps). Uses 8x-unrolled Uint32Array when 4-byte
+ * aligned (avoiding V8 BigInt boxing / GC cliffs seen with BigUint64Array),
+ * falling back to a byte scan for unaligned views or partial last pages.
  */
 export function findLiveMemoryEnd(view: Uint8Array, pageBytes = 65536): number {
 	const byteLength = view.byteLength;
 	if (byteLength === 0) return 0;
-	const u64Aligned = (view.byteOffset & 7) === 0 && (pageBytes & 7) === 0;
-	const u32Aligned = !u64Aligned && (view.byteOffset & 3) === 0 && (pageBytes & 3) === 0;
-	const u64 = u64Aligned ? new BigUint64Array(view.buffer, view.byteOffset, byteLength >>> 3) : undefined;
+	const u32Aligned = (view.byteOffset & 3) === 0 && (pageBytes & 3) === 0;
 	const u32 = u32Aligned ? new Uint32Array(view.buffer, view.byteOffset, byteLength >>> 2) : undefined;
 	const totalPages = Math.ceil(byteLength / pageBytes);
 	for (let p = totalPages - 1; p >= 0; p--) {
@@ -219,33 +218,7 @@ export function findLiveMemoryEnd(view: Uint8Array, pageBytes = 65536): number {
 		const end = Math.min(start + pageBytes, byteLength);
 		const len = end - start;
 		let nonZero = false;
-		if (u64 && (len & 7) === 0) {
-			const wStart = start >>> 3;
-			let w = (end >>> 3) - 1;
-			for (; w - 7 >= wStart; w -= 8) {
-				if (
-					u64[w] !== 0n ||
-					u64[w - 1] !== 0n ||
-					u64[w - 2] !== 0n ||
-					u64[w - 3] !== 0n ||
-					u64[w - 4] !== 0n ||
-					u64[w - 5] !== 0n ||
-					u64[w - 6] !== 0n ||
-					u64[w - 7] !== 0n
-				) {
-					nonZero = true;
-					break;
-				}
-			}
-			if (!nonZero) {
-				for (; w >= wStart; w--) {
-					if (u64[w] !== 0n) {
-						nonZero = true;
-						break;
-					}
-				}
-			}
-		} else if (u32 && (len & 3) === 0) {
+		if (u32 && (len & 3) === 0) {
 			const wStart = start >>> 2;
 			let w = (end >>> 2) - 1;
 			for (; w - 7 >= wStart; w -= 8) {
