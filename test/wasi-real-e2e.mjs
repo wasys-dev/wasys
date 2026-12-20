@@ -5,6 +5,7 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 
 import { createKernel } from "../dist/node.js";
@@ -248,9 +249,11 @@ for (const arch of ["x86_64", "arm64"]) {
 			try {
 				const rootDir = path.join(tmpDir, "root");
 				await fsp.mkdir(rootDir, { recursive: true });
+				const rawCpio = await fsp.readFile(cpioPath);
+				const cpioBytes = rawCpio[0] === 0x1f && rawCpio[1] === 0x8b ? zlib.gunzipSync(rawCpio) : rawCpio;
 				execFileSync("cpio", ["-idmu", "--quiet"], {
 					cwd: rootDir,
-					input: await fsp.readFile(cpioPath),
+					input: cpioBytes,
 					stdio: ["pipe", "pipe", "ignore"],
 				});
 
