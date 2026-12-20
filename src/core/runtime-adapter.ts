@@ -1,3 +1,4 @@
+import { F_RO, type BlockDevice as UnkernelBlockDevice, type DiskBase as UnkernelDiskBase } from "./block.ts";
 import { policyBackend, startTailscale, type NetPolicy, type NetTunnel, type SerialHost, type SerialUp } from "@wasys-dev/unkernel/core/internals";
 import type { TailscaleClient, TailscaleSpec, tailscaleFromSpec } from "@wasys-dev/unkernel/tailscale";
 import type { CodeArenaBridge, DisplayHost, GpuHost, InputHost, SoundHost, SoundInHost } from "./devices.ts";
@@ -106,9 +107,27 @@ function normalizeFsError(err: unknown): never {
 	throw err;
 }
 
+const has = (rec: Record<string | symbol, unknown>, key: string): boolean => rec[key] !== undefined && rec[key] !== null;
+/** Looks like an upstream unkernel `BlockDevice` (views read + a marker no `DiskBase` has). */
+function looksLikeUnkernelBlockDevice(rec: Record<string | symbol, unknown>): boolean {
+	return (
+		typeof rec.read === "function" &&
+		(typeof rec.write === "function" ||
+			has(rec, "flags") ||
+			has(rec, "persistent") ||
+			has(rec, "flushSeq") ||
+			has(rec, "whenFlushed") ||
+			has(rec, "discard") ||
+			has(rec, "writeZeroes") ||
+			has(rec, "snapshotState") ||
+			has(rec, "snapshotSeal"))
+	);
+}
+
 /**
- * Adapts a `wasys` `BlockDevice`, an `unkernel` `Disk` (`read(offset, [buf])`),
- * or an already-compatible `@wasys-dev/kernel` `BlockDeviceStorage` to
+ * Adapts a `wasys` `BlockDevice`, an unkernel-shaped `BlockDevice` or
+ * `DiskBase` (`read(offset, [buf])` / `read(off, len)`), or an
+ * already-compatible `@wasys-dev/kernel` `BlockDeviceStorage` to
  * `RuntimeBlockDeviceStorage`.
  */
 export function adaptDiskToBlockDeviceStorage(
@@ -122,6 +141,54 @@ export function adaptDiskToBlockDeviceStorage(
 	if (rec[BLOCK_STORAGE_SYMBOL] === true) {
 		return disk as RuntimeBlockDeviceStorage;
 	}
+	// unkernel `BlockDevice`: { size, read(off, views), write?(off, views), flags, readOnly }
+	if (typeof rec.sizeBytes !== "number" && typeof rec.size === "number" && looksLikeUnkernelBlockDevice(rec)) {
+		const dev = disk as UnkernelBlockDevice;
+		const readOnly = !!dev.readOnly || ((dev.flags ?? 0) & F_RO) !== 0;
+		const storage: RuntimeBlockDeviceStorage & { [BLOCK_STORAGE_SYMBOL]?: boolean } = {
+			[BLOCK_STORAGE_SYMBOL]: true,
+			capacity: dev.size,
+			async read(offset: number, target: Uint8Array): Promise<number> {
+				const len = Math.min(target.byteLength, Math.max(0, dev.size - offset));
+				if (len <= 0) return 0;
+				const slice = len === target.byteLength ? target : target.subarray(0, len);
+				await dev.read(offset, [slice]);
+				onStats?.({ reads: 1, bytesRead: len });
+				return len;
+			},
+			flush: dev.flush ? async () => void (await dev.flush!()) : undefined,
+			close: undefined,
+		};
+		if (!readOnly && dev.write) {
+			const writeFn = dev.write.bind(dev);
+			storage.write = async (offset: number, data: Uint8Array): Promise<number> => {
+				await writeFn(offset, [data]);
+				onStats?.({ writes: 1, bytesWritten: data.byteLength });
+				return data.byteLength;
+			};
+		}
+		return storage;
+	}
+	// unkernel `DiskBase`: { size, read(off, len) } (e.g. a consumer's chunked image base)
+	if (typeof rec.sizeBytes !== "number" && typeof rec.size === "number" && typeof rec.read === "function") {
+		const base = disk as UnkernelDiskBase;
+		const storage: RuntimeBlockDeviceStorage & { [BLOCK_STORAGE_SYMBOL]?: boolean } = {
+			[BLOCK_STORAGE_SYMBOL]: true,
+			capacity: base.size,
+			async read(offset: number, target: Uint8Array): Promise<number> {
+				const len = Math.min(target.byteLength, Math.max(0, base.size - offset));
+				if (len <= 0) return 0;
+				const data = await base.read(offset, len);
+				const copied = Math.min(len, data.byteLength);
+				target.set(data.subarray(0, copied));
+				onStats?.({ reads: 1, bytesRead: copied });
+				return copied;
+			},
+			flush: undefined,
+			close: undefined,
+		};
+		return storage;
+	}
 	// `wasys` BlockDevice: { sectorSize, sizeBytes, read(offset, length), write?(offset, data) }
 	if (typeof rec.sizeBytes === "number" && typeof rec.read === "function") {
 		const dev = disk as BlockDevice;
@@ -132,7 +199,7 @@ export function adaptDiskToBlockDeviceStorage(
 				const len = Math.min(target.byteLength, Math.max(0, dev.sizeBytes - offset));
 				if (len <= 0) return 0;
 				const data = await dev.read(offset, len);
-				const copied = Math.min(target.byteLength, data.byteLength);
+				const copied = Math.min(len, data.byteLength);
 				target.set(data.subarray(0, copied));
 				onStats?.({ reads: 1, bytesRead: copied });
 				return copied;
@@ -1029,8 +1096,13 @@ export async function bootWithRuntime(
 		}
 	}
 	const diskEntries: unknown[] = [...(opts.disks ?? [])];
-	if (opts.distro && typeof opts.distro === "object" && ("sizeBytes" in opts.distro || "capacity" in opts.distro)) {
-		if (!diskEntries.includes(opts.distro)) diskEntries.unshift(opts.distro);
+	if (opts.distro && typeof opts.distro === "object") {
+		// wasys BlockDevice (sizeBytes/capacity) or an unkernel-shaped BlockDevice /
+		// DiskBase (size + read): the distro image itself attached as a disk.
+		const rec = opts.distro as Record<string, unknown>;
+		if ("sizeBytes" in rec || "capacity" in rec || (typeof rec.size === "number" && typeof rec.read === "function")) {
+			if (!diskEntries.includes(opts.distro)) diskEntries.unshift(opts.distro);
+		}
 	}
 	if (diskEntries.length > 0 && runtime.blockDevice) {
 		for (const disk of diskEntries) {

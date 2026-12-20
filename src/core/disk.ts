@@ -1,3 +1,4 @@
+import type { DiskBase } from "./block.ts";
 import type { BlockDevice } from "./types.ts";
 
 export interface OverlayStore {
@@ -66,7 +67,13 @@ export class CowDisk implements BlockDevice {
 	private overlayWrites = 0;
 	private bytesDownloaded = 0;
 
-	constructor(base: BlockDevice, opts: CowDiskOptions = {}) {
+	constructor(source: BlockDevice | DiskBase, opts: CowDiskOptions = {}) {
+		// DiskBase uses byte lengths like BlockDevice, but names its capacity "size".
+		const base: BlockDevice = "sizeBytes" in source ? source : {
+			sectorSize: 512,
+			sizeBytes: source.size,
+			read: async (offset, length) => source.read(offset, length),
+		};
 		this.base = base;
 		this.sectorSize = base.sectorSize;
 		this.sizeBytes = base.sizeBytes;

@@ -137,14 +137,25 @@ const MEMORY64_PROBE = new Uint8Array([
 	0x05, 0x03, 0x01, 0x04, 0x01, // memory64 min=1
 ]);
 
+/** Synchronous feature probes. Use checkSupportAsync for a JSPI round trip. */
 export function checkSupport(): SupportReport {
 	const wasm = typeof WebAssembly !== "undefined" && typeof WebAssembly.validate === "function";
+	const bigint = typeof BigInt === "function";
+	const jspi = wasm && typeof WebAssembly.Suspending === "function" && typeof WebAssembly.promising === "function";
+	const sharedArrayBuffer = typeof SharedArrayBuffer !== "undefined";
+	const memory64 = wasm && WebAssembly.validate(MEMORY64_PROBE);
+	const simd = wasm && WebAssembly.validate(SIMD_PROBE);
+	const tailCall = wasm && WebAssembly.validate(TAIL_CALL_PROBE);
+	const problems = [];
+	if (!wasm) problems.push("WebAssembly is unavailable");
+	if (!bigint) problems.push("BigInt is unavailable");
+	if (!jspi) problems.push("WebAssembly JSPI is unavailable");
+	if (!memory64) problems.push("WebAssembly memory64 is unavailable");
+	if (!sharedArrayBuffer) problems.push("SharedArrayBuffer is unavailable. Check cross-origin isolation.");
+	if (!simd) problems.push("WebAssembly SIMD is unavailable");
+	if (!tailCall) problems.push("WebAssembly tail calls are unavailable");
 	return {
-		wasm,
-		sharedArrayBuffer: typeof SharedArrayBuffer !== "undefined",
-		memory64: wasm && WebAssembly.validate(MEMORY64_PROBE),
-		simd: wasm && WebAssembly.validate(SIMD_PROBE),
-		tailCall: wasm && WebAssembly.validate(TAIL_CALL_PROBE),
+		ok: problems.length === 0, problems, wasm, bigint, jspi, sharedArrayBuffer, memory64, simd, tailCall,
 		atomicsWaitAsync: typeof Atomics !== "undefined" && typeof (Atomics as unknown as Record<string, unknown>).waitAsync === "function",
 	};
 }

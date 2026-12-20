@@ -591,6 +591,10 @@ export interface KernelHandle {
 }
 
 export interface SupportReport {
+	ok: boolean;
+	problems: string[];
+	bigint: boolean;
+	jspi: boolean;
 	wasm: boolean;
 	sharedArrayBuffer: boolean;
 	memory64: boolean;
