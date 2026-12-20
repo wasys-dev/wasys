@@ -809,7 +809,7 @@ static void handle_inproc_kwcmd(int cfd, const char *prog, int argc, char **argv
 		if (!done && cmd_stdin_requested) {
 			if (stdin_off < stdin_len) {
 				size_t avail = stdin_len - stdin_off;
-				uint16_t chunk = (uint16_t)(avail > 16384 ? 16384 : avail);
+				uint16_t chunk = (uint16_t)(avail > 65532 ? 65532 : avail);
 				send_frame(cmd_fd, CMD_DATA, stdin_buf + stdin_off, chunk);
 				stdin_off += chunk;
 				if (stdin_off == stdin_len) {
