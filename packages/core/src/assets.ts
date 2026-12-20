@@ -24,6 +24,8 @@ export const DEFAULT_ASSET_MANIFEST: AssetManifest = {
 	"wasys-kernel": {
 		kind: "wasys-kernel",
 		filename: "vmlinux.wasm",
+		// linux-wasm-builder 61fd3c6, Linux 3bd582f. Mirrors must match this release.
+		sha256: "3b6d422e2aa917d2283855ab4132d532773d1d31d22004650078700d326d2f02",
 		license: "GPL-2.0-only",
 		sourceRepo: "https://github.com/wasys-dev/linux",
 		packageName: "@wasys-dev/kernel-assets",

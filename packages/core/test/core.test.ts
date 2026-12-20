@@ -137,12 +137,14 @@ test("AssetResolver 4-tier priority, custom baseUrl, SHA-256 verification & offl
 test("createNodeAssetResolver disk cache & resolveDynamicEsm", async () => {
 	const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "wasys-core-test-"));
 	try {
+		const sha = await computeSha256Hex(MINIMAL_WASM);
 		const modFile = path.join(tmpDir, "virgl.mjs");
 		await fsp.writeFile(modFile, "export const VIRGL_MOCK = 42;\n");
 
 		let hits = 0;
 		const resolver = createNodeAssetResolver({
 			cacheDir: path.join(tmpDir, "cache"),
+			manifest: { "wasys-kernel": { sha256: sha } },
 			fetch: async () => {
 				hits++;
 				return new Response(MINIMAL_WASM, { status: 200 });
@@ -168,6 +170,7 @@ test("createNodeAssetResolver disk cache & resolveDynamicEsm", async () => {
 		let remoteOverrideCalled = 0;
 		const rExplicitBase = new AssetResolver({
 			baseUrl: "https://self-hosted.example/custom/",
+			manifest: { "wasys-kernel": { sha256: sha } },
 			resolveLocalPackage: async () => {
 				localProbeCalled++;
 				return MINIMAL_WASM;

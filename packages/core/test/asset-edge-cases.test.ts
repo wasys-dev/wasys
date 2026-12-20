@@ -1,9 +1,26 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 
 import { AssetError, AssetResolver, DEFAULT_ASSET_MANIFEST } from "../src/assets.ts";
 
 const MINIMAL_WASM = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]); // \0asm v1
+
+test("the default kernel pin rejects an altered mirror and allows an explicit trusted manifest", async () => {
+	const pin = "3b6d422e2aa917d2283855ab4132d532773d1d31d22004650078700d326d2f02";
+	assert.equal(DEFAULT_ASSET_MANIFEST["wasys-kernel"].sha256, pin);
+	const fetch = (async () => new Response(MINIMAL_WASM)) as typeof globalThis.fetch;
+	const resolver = new AssetResolver({ baseUrl: "https://mirror.example.test/v1", fetch });
+	await assert.rejects(() => resolver.resolveBytes("wasys-kernel"),
+		(err: unknown) => err instanceof AssetError && err.code === "checksum");
+	const sha256 = createHash("sha256").update(MINIMAL_WASM).digest("hex");
+	const custom = new AssetResolver({
+		baseUrl: "https://mirror.example.test/v2", fetch,
+		manifest: { "wasys-kernel": { sha256, filename: "custom.wasm" } },
+	});
+	assert.equal(custom.resolveUrl("wasys-kernel"), "https://mirror.example.test/v2/custom.wasm");
+	assert.equal((await custom.resolveBytes("wasys-kernel")).sha256, sha256);
+});
 
 function controllerFetch(body: () => Response | Promise<Response>) {
 	let controller!: AbortController;

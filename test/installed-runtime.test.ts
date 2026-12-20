@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import { createKernel, loadKernelModule } from "../src/node.ts";
 import { KernelInstance } from "../src/core/kernel.ts";
@@ -19,7 +20,11 @@ test("a runtime receives the selected kernel bytes, not a second default downloa
 	const bytes = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0);
 	let checked = false;
 	const vm = await createKernel({
-		assets: { offline: true, assets: { "wasys-kernel": bytes } },
+		assets: {
+			offline: true,
+			assets: { "wasys-kernel": bytes },
+			manifest: { "wasys-kernel": { sha256: createHash("sha256").update(bytes).digest("hex") } },
+		},
 		runtime: {
 			async bootMachine({ kernelImage }) {
 				assert.deepEqual(kernelImage?.bytes, bytes);

@@ -11,6 +11,11 @@ import { fileURLToPath } from "node:url";
 import { stageBaseAssets } from "./base-assets.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+// The default is the vmlinux.wasm built by linux-wasm-builder 61fd3c6.
+// Keep this in sync with packages/core/src/assets.ts. Alternate builds require
+// an explicitly supplied trusted digest; never infer trust from the input file.
+const defaultLinuxRevision = "3bd582f3114a8c52766f471842da463a42a19028";
+const defaultKernelSha256 = "3b6d422e2aa917d2283855ab4132d532773d1d31d22004650078700d326d2f02";
 const distro = path.resolve(root, "../linux-wasm-builder/sources/distro");
 const unkernel = path.resolve(root, "../unkernel");
 const args = process.argv.slice(2);
@@ -18,7 +23,7 @@ const flags = new Map();
 for (let i = 0; i < args.length; i++) {
   const key = args[i];
   if (key === "--sdk-only" || key === "--base-only") flags.set(key, true);
-  else if (["--out", "--kernel-wasm", "--kernel-runtime", "--linux-source-url", "--linux-revision", "--linux-license",
+  else if (["--out", "--kernel-wasm", "--kernel-sha256", "--kernel-runtime", "--linux-source-url", "--linux-revision", "--linux-license",
     "--base-x86_64", "--base-arm64", "--base-provenance", "--base-licenses"].includes(key) && args[i + 1] && !args[i + 1].startsWith("--")) flags.set(key, args[++i]);
   else throw new Error(`Unknown or incomplete argument: ${key}`);
 }
@@ -30,15 +35,21 @@ if (includeBase && baseFlags.some(k => !flags.has(k))) {
 }
 if (!flags.has("--out") || (!flags.has("--sdk-only") && !flags.has("--base-only") &&
   ["--kernel-wasm", "--kernel-runtime", "--linux-source-url", "--linux-revision", "--linux-license"].some(k => !flags.has(k)))) {
-  throw new Error("Usage: pack-release.mjs --out NEW_DIR [--sdk-only | --base-only | --kernel-wasm FILE --kernel-runtime DIR --linux-source-url URL --linux-revision REV --linux-license FILE] [--base-x86_64 FILE --base-arm64 FILE --base-provenance JSON --base-licenses DIR]");
+  throw new Error("Usage: pack-release.mjs --out NEW_DIR [--sdk-only | --base-only | --kernel-wasm FILE --kernel-runtime DIR --linux-source-url URL --linux-revision REV --linux-license FILE [--kernel-sha256 TRUSTED_HEX]] [--base-x86_64 FILE --base-arm64 FILE --base-provenance JSON --base-licenses DIR]");
 }
 const out = path.resolve(flags.get("--out"));
 const sdkOnly = flags.has("--sdk-only");
 const baseOnly = flags.has("--base-only");
+if ((sdkOnly || baseOnly) && flags.has("--kernel-sha256")) throw new Error("--kernel-sha256 requires a kernel release");
+const kernelSha256 = String(flags.get("--kernel-sha256") ?? defaultKernelSha256).toLowerCase();
 if (!sdkOnly && !baseOnly) {
   const url = new URL(flags.get("--linux-source-url"));
   if (url.protocol !== "https:" || !/^[0-9a-f]{40}$/i.test(flags.get("--linux-revision"))) {
     throw new Error("Provide an HTTPS source URL and a full Linux commit ID");
+  }
+  if (!/^[0-9a-f]{64}$/.test(kernelSha256)) throw new Error("Provide a trusted SHA256 with --kernel-sha256");
+  if (!flags.has("--kernel-sha256") && flags.get("--linux-revision").toLowerCase() !== defaultLinuxRevision) {
+    throw new Error("Alternate Linux revisions require an explicit trusted --kernel-sha256");
   }
   const file = await fs.open(flags.get("--kernel-wasm"), "r");
   try {
@@ -46,6 +57,9 @@ if (!sdkOnly && !baseOnly) {
     const { bytesRead } = await file.read(magic, 0, 8, 0);
     if (bytesRead !== 8 || !magic.equals(Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]))) throw new Error("Invalid Wasm header");
   } finally { await file.close(); }
+  if (await hash(flags.get("--kernel-wasm")) !== kernelSha256) {
+    throw new Error("Kernel SHA256 does not match the trusted digest; supply --kernel-sha256 for an intentional alternate build");
+  }
   await fs.access(flags.get("--linux-license"));
 }
 const stage = await fs.mkdtemp(path.join(os.tmpdir(), "wasys-pack-"));
@@ -159,6 +173,14 @@ try {
   await fs.mkdir(out);
   if (!baseOnly) {
   const core = await packageDir("core", path.join(root, "packages/core"), ["LICENSE", "README.md"], null, "packages/core/tsconfig.json");
+  // A deliberately selected alternate kernel must also be the SDK's default
+  // for self-hosting. Check the compiled default even for the standard build.
+  const coreAssets = path.join(core, "dist/assets.js");
+  const coreAssetsText = await fs.readFile(coreAssets, "utf8");
+  if (coreAssetsText.split(defaultKernelSha256).length !== 2) throw new Error("Core kernel digest differs from the release pin");
+  if (!sdkOnly && kernelSha256 !== defaultKernelSha256) {
+    await fs.writeFile(coreAssets, coreAssetsText.replace(defaultKernelSha256, kernelSha256));
+  }
   const sdk = await packageDir("wasys", root, ["LICENSE", "THIRD-PARTY.md", "README.md"], null, "tsconfig.json");
   const compat = await packageDir("unkernel", unkernel, ["LICENSE-MIT", "THIRD-PARTY.md", "README.md"], null, path.join(unkernel, "tsconfig.build.json"));
   for (const [name, target] of [["node", "node"], ["web", "web"], ["core/index", "index"],
@@ -201,14 +223,16 @@ try {
     await copy(path.join(distro, "packages/kernel/src/virtio/ninep/LICENSE.MIT"), path.join(kernel, "src/virtio/ninep/LICENSE.MIT"));
     const assets = path.join(stage, "kernel-assets");
     await fs.mkdir(path.join(assets, "dist"), { recursive: true });
-    await copy(flags.get("--kernel-wasm"), path.join(assets, "dist/vmlinux.wasm"));
+    const stagedKernel = path.join(assets, "dist/vmlinux.wasm");
+    await copy(flags.get("--kernel-wasm"), stagedKernel);
+    if (await hash(stagedKernel) !== kernelSha256) throw new Error("Staged kernel SHA256 differs from the trusted digest");
     await copy(flags.get("--linux-license"), path.join(assets, "LICENSE"));
     const manifest = {
       packageName: "@wasys-dev/kernel-assets", version: "0.1.0",
       sourceRepo: flags.get("--linux-source-url"), sourceCommit: flags.get("--linux-revision"),
       assets: { "wasys-kernel": { filename: "vmlinux.wasm", packageSubpath: "dist/vmlinux.wasm",
-        license: "GPL-2.0-only", bytes: (await fs.stat(flags.get("--kernel-wasm"))).size,
-        sha256: await hash(flags.get("--kernel-wasm")) } },
+        license: "GPL-2.0-only", bytes: (await fs.stat(stagedKernel)).size,
+        sha256: kernelSha256 } },
     };
     await writeJson(path.join(assets, "dist/manifest.json"), manifest);
     await writeJson(path.join(assets, "package.json"), {
