@@ -510,6 +510,7 @@ export interface InstanceStats extends KernelStats {
 	bluetooth?: BluetoothStats;
 	usb?: UsbStats;
 	gpu?: GpuStats;
+	vk?: VkStats;
 }
 
 export interface DistroInfo {

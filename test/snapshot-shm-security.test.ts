@@ -932,3 +932,25 @@ test("Wave 70: findLiveMemoryEnd 8x BigUint64Array scan handles aligned, unalign
 	partial[page * 2 + 4] = 9;
 	assert.equal(findLiveMemoryEnd(partial, page), page * 2 + 5);
 });
+
+test("Wave 74: stats() emits additive soundIn, camera, and vk counters when enabled", async () => {
+	const vm = await createKernel({
+		runtime: makeMockRuntime(),
+		soundIn: true,
+		camera: true,
+		vk: true,
+	});
+	try {
+		const st = vm.stats();
+		assert.deepEqual(st.soundIn, { opens: 0, starts: 0, stops: 0, frames: 0, silentFrames: 0 });
+		assert.deepEqual(st.camera, { starts: 0, stops: 0, frames: 0, blackFrames: 0 });
+		assert.equal(st.vk?.enabled, true);
+		assert.equal(st.vk?.commandsSubmitted, 0);
+		// Existing fields remain intact
+		assert.equal(typeof st.syscalls, "number");
+		assert.equal(typeof st.jitBlocksCompiled, "number");
+		assert.equal(typeof st.uptimeMs, "number");
+	} finally {
+		await vm.stop();
+	}
+});
