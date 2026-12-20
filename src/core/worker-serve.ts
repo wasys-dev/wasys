@@ -7,6 +7,7 @@ import type {
 	CpuEndpoint,
 	CpuInit,
 	DeviceRegistry,
+	ProfileReport,
 	SamplerHandle,
 	SamplerInit,
 	UsbBackend,
@@ -27,6 +28,7 @@ export interface ServedKernelInstance {
 	write?(data: Uint8Array | string): void;
 	resize?(cols: number, rows: number): void;
 	sync?(timeoutMs?: number): Promise<boolean>;
+	profile?(): Promise<ProfileReport | undefined> | ProfileReport | undefined;
 	stop?(code?: number, reason?: string): Promise<void> | void;
 	stats?(): WorkerInstanceStats;
 	exited: Promise<WorkerExit>;
@@ -140,9 +142,11 @@ export function serveKernel(port: WorkerPort, platform: ServeKernelPlatform): vo
 			case "abort":
 				await instance?.stop?.(1, "aborted");
 				return;
-			case "profile":
-				port.post({ t: "profile-result", id: msg.id });
+			case "profile": {
+				const report = instance?.profile ? await instance.profile() : undefined;
+				safePost({ t: "profile-result", id: msg.id, report });
 				return;
+			}
 			default:
 				return;
 		}
@@ -152,9 +156,16 @@ export function serveKernel(port: WorkerPort, platform: ServeKernelPlatform): vo
 		void handleMessage(msg).catch((err: unknown) => {
 			// A failing op (e.g. sync throwing) must not become an unhandled
 			// rejection that strands the parent waiting for its reply.
-			if (msg && typeof msg === "object" && (msg as { t?: string }).t === "sync") {
+			const tag = msg && typeof msg === "object" ? (msg as { t?: string }).t : undefined;
+			if (tag === "sync") {
 				try {
 					port.post({ t: "synced", id: (msg as { id: number }).id, ok: false });
+				} catch {
+					// port is gone; nothing more to do
+				}
+			} else if (tag === "profile") {
+				try {
+					port.post({ t: "profile-result", id: (msg as { id: number }).id });
 				} catch {
 					// port is gone; nothing more to do
 				}

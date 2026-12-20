@@ -87,6 +87,7 @@ export type WorkerRpcRequest =
 	| { id: number; op: "updateDisplaySize"; size?: DisplaySize }
 	| { id: number; op: "evdev"; event: InputEvent }
 	| { id: number; op: "deviceStats" }
+	| { id: number; op: "profile"; opts?: ProfileOptions }
 	| { id: number; op: "restart"; opts: SerializableCreateKernelOptions };
 
 export type WorkerRpcMessage =
@@ -239,10 +240,16 @@ export function createInProcessWorkerTransport(
 								gpu: kernel.gpu?.stats(),
 								vk: kernel.vk?.stats(),
 								sound: kernel.sound ? { state: kernel.sound.state, playing: kernel.sound.playing } : undefined,
+								soundIn: kernel.soundIn ? { state: kernel.soundIn.state, capturing: kernel.soundIn.capturing } : undefined,
 								vsock: (kernel as { vsock?: { stats(): VsockStats } }).vsock?.stats(),
 								shm: kernel.shm?.stats,
 							},
 						});
+						break;
+					}
+					case "profile": {
+						const report = kernel?.profile ? await kernel.profile(req.opts) : undefined;
+						emit({ type: "reply", id: req.id, ok: true, result: report });
 						break;
 					}
 					case "saveSnapshot": {
@@ -431,6 +438,7 @@ export class WorkerKernel implements KernelHandle {
 		readonly guestCid: number;
 		connect(port: number): Promise<VsockConnection>;
 		listen(port: number, handler?: (conn: VsockConnection) => void): VsockListener;
+		onKnock?(port: number, cb: () => void): () => void;
 		stats(): VsockStats;
 	} | undefined = undefined;
 	readonly shm: Shm | undefined = undefined;
@@ -455,6 +463,10 @@ export class WorkerKernel implements KernelHandle {
 	private cachedSoundState: { state: SoundState; playing: boolean } = {
 		state: { rate: 48000, channels: 2, format: "s16le" },
 		playing: false,
+	};
+	private cachedSoundInState: { state: SoundState; capturing: boolean } = {
+		state: { rate: 48000, channels: 2, format: "s16le" },
+		capturing: false,
 	};
 	private cachedShmStats: ShmStats = {
 		open: 0,
@@ -536,6 +548,10 @@ export class WorkerKernel implements KernelHandle {
 					if (!v) throw new BootError("support", "WorkerKernel transport does not support vsock.listen()");
 					return v.listen(port, handler);
 				},
+				onKnock(port: number, cb: () => void) {
+					const v = self.rpcTransport.getVsock?.() as { onKnock?: (p: number, fn: () => void) => () => void } | undefined;
+					return v?.onKnock ? v.onKnock(port, cb) : () => {};
+				},
 				stats: () => self.rpcTransport.getVsock?.()?.stats() ?? { ...this.cachedVsockStats },
 			};
 		}
@@ -573,6 +589,17 @@ export class WorkerKernel implements KernelHandle {
 				},
 				get playing() {
 					return self.cachedSoundState.playing;
+				},
+			};
+		}
+		if (opts.soundIn) {
+			const self = this;
+			this.soundIn = {
+				get state() {
+					return self.cachedSoundInState.state;
+				},
+				get capturing() {
+					return self.cachedSoundInState.capturing;
 				},
 			};
 		}
@@ -686,14 +713,22 @@ export class WorkerKernel implements KernelHandle {
 	}
 
 	private async syncDeviceStats(): Promise<void> {
-		if (!this.gpu && !this.vk && !this.sound && !this.vsock && !this.shm) return;
+		if (!this.gpu && !this.vk && !this.sound && !this.soundIn && !this.vsock && !this.shm) return;
 		try {
-			const dev = await this.call<{ gpu?: GpuStats; vk?: VkStats; sound?: { state: SoundState; playing: boolean }; vsock?: VsockStats; shm?: ShmStats }>({
+			const dev = await this.call<{
+				gpu?: GpuStats;
+				vk?: VkStats;
+				sound?: { state: SoundState; playing: boolean };
+				soundIn?: { state: SoundState; capturing: boolean };
+				vsock?: VsockStats;
+				shm?: ShmStats;
+			}>({
 				op: "deviceStats",
 			} as Omit<WorkerRpcRequest, "id">);
 			if (dev.gpu) this.cachedGpuStats = dev.gpu;
 			if (dev.vk) this.cachedVkStats = dev.vk;
 			if (dev.sound) this.cachedSoundState = dev.sound;
+			if (dev.soundIn) this.cachedSoundInState = dev.soundIn;
 			if (dev.vsock) this.cachedVsockStats = dev.vsock;
 			if (dev.shm) this.cachedShmStats = dev.shm;
 		} catch {
@@ -783,8 +818,12 @@ export class WorkerKernel implements KernelHandle {
 		this.hostCommands.delete(name);
 	}
 
-	async profile(_opts?: ProfileOptions): Promise<ProfileReport | undefined> {
-		return undefined;
+	async profile(opts?: ProfileOptions): Promise<ProfileReport | undefined> {
+		try {
+			return await this.call<ProfileReport | undefined>({ op: "profile", opts } as Omit<WorkerRpcRequest, "id">);
+		} catch {
+			return undefined;
+		}
 	}
 
 	async attach(session: string | TtySessionSnapshot, opts?: AttachOptions): Promise<TtyPty> {
