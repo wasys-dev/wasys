@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -130,6 +130,30 @@ test("AssetResolver offline mode rejects missing assets cleanly with AssetError(
 		},
 	);
 	assert.equal(fetchCalls, 0, "offline mode must not attempt any network fetch");
+});
+
+test("Wave 77: every exports, bin, and types target in wasys and @wasys-dev/core resolves after build", () => {
+	const collect = (obj: unknown, out: string[] = []): string[] => {
+		if (typeof obj === "string") out.push(obj);
+		else if (obj && typeof obj === "object") {
+			for (const v of Object.values(obj as Record<string, unknown>)) collect(v, out);
+		}
+		return out;
+	};
+	for (const pkgDir of [REPO_ROOT, join(REPO_ROOT, "packages", "core")]) {
+		const pkg = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8")) as {
+			name: string;
+			exports?: unknown;
+			bin?: unknown;
+			types?: string;
+		};
+		const targets = [...collect(pkg.exports), ...collect(pkg.bin)];
+		if (pkg.types) targets.push(pkg.types);
+		for (const rel of new Set(targets)) {
+			const full = join(pkgDir, rel);
+			assert.ok(existsSync(full), `${pkg.name} declared missing package target: ${rel}`);
+		}
+	}
 });
 
 // --- helpers ---
