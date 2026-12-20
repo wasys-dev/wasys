@@ -28,22 +28,18 @@ import {
 	usbPorts,
 	VaHost,
 	type AttachOptions,
-	type Bluetooth,
 	type CameraFormat,
 	type GlHost,
 	type Pty as TtyPty,
-	type Serial,
-	type Shm,
 	type ShmSnapshot,
 	type SnapshotOptions,
 	type TtySessionSnapshot,
-	type Usb,
 	type VaOptions,
 	type Vsock,
 } from "@wasys-dev/unkernel/core/internals";
 import type { TailscaleClient } from "@wasys-dev/unkernel/tailscale";
 import { ShmError, ShmHost } from "./shm.ts";
-import { VsockHost, execSubprocess, spawnPty } from "./vsock.ts";
+import { VsockHost } from "./vsock.ts";
 import type {
 	CreateKernelOptions,
 	DisplayFrame,
@@ -425,7 +421,6 @@ export class KernelInstance implements KernelHandle {
 	readonly codeArena: CodeArenaBridge;
 	readonly jit: KernelJitHandle;
 
-	private readonly platform: Platform;
 	private readonly opts: CreateKernelOptions;
 	private readonly mountMgr = new MountManager();
 	private readonly mountBackends = new Set<HostFs | PosixFs>();
@@ -466,7 +461,6 @@ export class KernelInstance implements KernelHandle {
 	}
 
 	constructor(platform: Platform, opts: CreateKernelOptions, compileMs: number) {
-		this.platform = platform;
 		this.opts = opts;
 		this.compileMs = compileMs;
 		this.memoryMiB = opts.memoryMiB ?? platform.defaultMemoryMiB?.() ?? 256;

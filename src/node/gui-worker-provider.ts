@@ -634,7 +634,6 @@ export function createGuiEventBridge(options: GuiEventBridgeOptions = {}) {
 				return true;
 			}
 			case "gui_audio_open": {
-				const m = message as Extract<GuiBridgeMessage, { type: "gui_audio_open" }>;
 				stats.audioStreams++;
 				hosts.sound?.markOpen();
 				hosts.sound?.markStart();

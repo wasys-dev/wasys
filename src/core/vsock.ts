@@ -455,7 +455,6 @@ export class VsockHost implements Vsock {
 			if (isClosed || closeRequested || sendClosed) return;
 			void enqueueWrite(data);
 		};
-		const vsockHost = this;
 
 		return {
 			peerCid: VSOCK_GUEST_CID,

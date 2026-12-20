@@ -15,7 +15,6 @@ import type {
 import { checkJspi } from "./load.ts";
 import type { Platform } from "./types.ts";
 import type {
-	FromWorker,
 	ToWorker,
 	WorkerBootSpec,
 	WorkerExit,

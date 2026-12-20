@@ -18,7 +18,6 @@ import type {
 	BlockDevice,
 	BytesSource,
 	CreateKernelOptions,
-	DistroArch,
 	DistroImage,
 	FileStat,
 	HostFs,

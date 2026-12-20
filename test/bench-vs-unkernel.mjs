@@ -405,8 +405,10 @@ function parseGuestTrials(argv) {
 
 function summarizeTrials(values) {
 	const sorted = [...values].sort((a, b) => a - b);
+	const mid = Math.floor(sorted.length / 2);
+	const median = sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 	return {
-		median: sorted[Math.floor((sorted.length - 1) / 2)],
+		median,
 		min: sorted[0],
 		max: sorted[sorted.length - 1],
 		trials: sorted.length,
