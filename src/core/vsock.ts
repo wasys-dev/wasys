@@ -257,18 +257,33 @@ export class VsockHost implements Vsock {
 		// Pipelined writes: the runtime fragments guest-bound data into ~4 KiB
 		// vsock packets; awaiting each one serially pays a full round trip per
 		// packet (~70 MB/s ceiling). Keep a bounded window of in-flight writes
-		// instead, draining only for backpressure and before close. Accounting
-		// is per-write (finally callbacks) so writes pushed while a drain is
-		// pending are never orphaned and the caps are strictly enforced.
+		// instead, waiting down to a low-water mark for backpressure (avoiding
+		// stop-and-wait bubbles on >8 MiB streams) and draining to 0 before
+		// close. Accounting is per-write (then callbacks) so writes pushed
+		// while a drain is pending are never orphaned and the caps are strictly
+		// enforced.
 		const MAX_IN_FLIGHT_CHUNKS = 2048;
 		const MAX_IN_FLIGHT_BYTES = 8 * 1024 * 1024;
+		const LOW_WATER_CHUNKS = MAX_IN_FLIGHT_CHUNKS >>> 1;
+		const LOW_WATER_BYTES = MAX_IN_FLIGHT_BYTES >>> 1;
+		const WRITE_CHUNK_BYTES = 64 * 1024;
 		let inFlightCount = 0;
 		let inFlightBytes = 0;
 		const drainWaiters: Array<() => void> = [];
+		const lowWaterWaiters: Array<() => void> = [];
 		let closeRequested = false;
 		let sendClosed = false;
 		const settleDrain = () => {
+			if (inFlightCount <= LOW_WATER_CHUNKS && inFlightBytes <= LOW_WATER_BYTES) {
+				while (lowWaterWaiters.length > 0) lowWaterWaiters.shift()!();
+			}
 			while (inFlightCount === 0 && drainWaiters.length > 0) drainWaiters.shift()!();
+		};
+		const waitForLowWater = (): Promise<void> => {
+			if (inFlightCount <= LOW_WATER_CHUNKS && inFlightBytes <= LOW_WATER_BYTES) {
+				return Promise.resolve();
+			}
+			return new Promise<void>((resolve) => lowWaterWaiters.push(resolve));
 		};
 		const drainInFlight = (): Promise<void> => {
 			if (inFlightCount === 0) return Promise.resolve();
@@ -289,7 +304,43 @@ export class VsockHost implements Vsock {
 				return Promise.resolve();
 			}
 			if (inFlightCount >= MAX_IN_FLIGHT_CHUNKS || inFlightBytes >= MAX_IN_FLIGHT_BYTES) {
-				return drainInFlight();
+				return waitForLowWater();
+			}
+			return Promise.resolve();
+		};
+		const enqueueWrite = (data: Uint8Array): Promise<void> => {
+			if (data.byteLength <= WRITE_CHUNK_BYTES) {
+				this.bytesTx += data.byteLength;
+				return trackWrite(data.slice());
+			}
+			let buf = data;
+			let off = 0;
+			while (off < buf.byteLength) {
+				if (isClosed || closeRequested || sendClosed) return Promise.resolve();
+				const end = Math.min(off + WRITE_CHUNK_BYTES, buf.byteLength);
+				const slice = buf.slice(off, end);
+				this.bytesTx += slice.byteLength;
+				const atCap = inFlightCount + 1 >= MAX_IN_FLIGHT_CHUNKS || inFlightBytes + slice.byteLength >= MAX_IN_FLIGHT_BYTES;
+				const wait = trackWrite(slice);
+				off = end;
+				if (atCap && off < buf.byteLength) {
+					// Snapshot only the unqueued tail before yielding so caller mutation
+					// immediately after write() returns cannot corrupt later slices.
+					const rest = buf.slice(off);
+					return (async () => {
+						await wait;
+						for (let rOff = 0; rOff < rest.byteLength; rOff += WRITE_CHUNK_BYTES) {
+							if (isClosed || closeRequested || sendClosed) return;
+							const rEnd = Math.min(rOff + WRITE_CHUNK_BYTES, rest.byteLength);
+							const rSlice = rest.slice(rOff, rEnd);
+							this.bytesTx += rSlice.byteLength;
+							const rAtCap = inFlightCount + 1 >= MAX_IN_FLIGHT_CHUNKS || inFlightBytes + rSlice.byteLength >= MAX_IN_FLIGHT_BYTES;
+							const rWait = trackWrite(rSlice);
+							if (rAtCap) await rWait;
+						}
+					})();
+				}
+				if (atCap) return wait;
 			}
 			return Promise.resolve();
 		};
@@ -394,9 +445,7 @@ export class VsockHost implements Vsock {
 		};
 		const write = (data: Uint8Array): void => {
 			if (isClosed || closeRequested || sendClosed) return;
-			const copy = new Uint8Array(data);
-			this.bytesTx += copy.byteLength;
-			trackWrite(copy);
+			void enqueueWrite(data);
 		};
 		const vsockHost = this;
 
@@ -456,11 +505,9 @@ export class VsockHost implements Vsock {
 							if (isClosed || closeRequested || sendClosed) {
 								return Promise.reject(new Error("vsock send side is closed"));
 							}
-							const copy = new Uint8Array(chunk);
-							vsockHost.bytesTx += copy.byteLength;
 							// Pipeline: return immediately while the chunk is in
-							// flight; backpressure only through the window drain.
-							return trackWrite(copy);
+							// flight; backpressure waits only to the low-water mark.
+							return enqueueWrite(chunk);
 						},
 						close() {
 							if (sendClosed) return Promise.resolve();

@@ -216,3 +216,86 @@ test("vsock pipeline: synchronous raw.write throw does not leak in-flight accoun
 	assert.equal(calls, 2);
 	assert.equal(closeReason, "closed");
 });
+
+test("vsock pipeline: backpressure resumes at the 4 MiB low-water mark without draining to 0", async () => {
+	const conn = fakeConn({ gateWrites: true });
+	const host = new VsockHost();
+	host.attachDevice(fakeDevice(conn));
+	const c = await host.connect(9004);
+	const writer = c.writable.getWriter();
+
+	const CHUNK = 64 * 1024;
+	const TOTAL_CHUNKS = 128; // 8 MiB hits MAX_IN_FLIGHT_BYTES
+	let lastWriteResolved = false;
+	let lastPromise: Promise<void> = Promise.resolve();
+	for (let i = 0; i < TOTAL_CHUNKS; i++) {
+		lastPromise = writer.write(new Uint8Array(CHUNK).fill(i & 0xff));
+	}
+	void lastPromise.then(() => {
+		lastWriteResolved = true;
+	});
+	// Wait a microtask turn so the sink has submitted all 128 chunks.
+	await new Promise((r) => setTimeout(r, 0));
+	assert.equal(conn.writeCalls().length, TOTAL_CHUNKS);
+	assert.equal(lastWriteResolved, false, "write must block at the 8 MiB cap");
+
+	// Release 63 chunks (in-flight = 65 > 64 low-water mark): still blocked.
+	for (let i = 0; i < 63; i++) conn.releaseWrite();
+	await new Promise((r) => setTimeout(r, 0));
+	assert.equal(lastWriteResolved, false, "write must stay paused above the 4 MiB low-water mark");
+
+	// Release 1 more chunk (in-flight = 64 === 4 MiB low-water mark): resumes immediately!
+	conn.releaseWrite();
+	await lastPromise;
+	assert.equal(lastWriteResolved, true, "write must resume at the 4 MiB low-water mark without draining to 0");
+
+	// Clean up remaining 64 gated writes through close().
+	const closeP = writer.close();
+	for (let i = 0; i < 64; i++) conn.releaseWrite();
+	await closeP;
+	conn.endReads();
+	await c.closed;
+});
+
+test("vsock pipeline: mutating caller buffer after write() never corrupts queued or backpressured slices", async () => {
+	const conn = fakeConn({ gateWrites: true });
+	const host = new VsockHost();
+	host.attachDevice(fakeDevice(conn));
+	const c = await host.connect(9005);
+
+	// Small write (<= 64 KiB)
+	const small = new Uint8Array(1024).fill(0x5a);
+	c.write(small);
+	small.fill(0xee);
+
+	// Large write (> 8 MiB so it splits into 64 KiB slices and hits backpressure mid-buffer)
+	const large = new Uint8Array(9 * 1024 * 1024).fill(0x3c);
+	c.write(large);
+	large.fill(0xdd);
+
+	// Release all gated writes so the backpressured tail drains completely.
+	for (let i = 0; i < 512; i++) {
+		conn.releaseWrite();
+		if (i % 32 === 0) await new Promise((r) => setTimeout(r, 0));
+	}
+	await c.close();
+	for (let i = 0; i < 512; i++) {
+		conn.releaseWrite();
+		if (i % 32 === 0) await new Promise((r) => setTimeout(r, 0));
+	}
+	conn.endReads();
+	await c.closed;
+
+	const calls = conn.writeCalls();
+	assert.equal(calls[0].bytes, 1024);
+	assert.equal(calls[0].payload[0], 0x5a);
+	assert.equal(calls[0].payload[1023], 0x5a);
+	let totalLarge = 0;
+	for (let i = 1; i < calls.length; i++) {
+		assert.ok(calls[i].bytes <= 64 * 1024, `slice ${i} exceeded 64 KiB: ${calls[i].bytes}`);
+		assert.equal(calls[i].payload[0], 0x3c, `slice ${i} saw mutated caller byte`);
+		assert.equal(calls[i].payload[calls[i].bytes - 1], 0x3c, `slice ${i} tail saw mutated caller byte`);
+		totalLarge += calls[i].bytes;
+	}
+	assert.equal(totalLarge, 9 * 1024 * 1024);
+});
