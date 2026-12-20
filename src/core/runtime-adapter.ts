@@ -352,33 +352,6 @@ export function adaptHostFsToKernelFS(hostFs: HostFs, readOnly = false): KernelF
 		};
 		base.flush = async (): Promise<void> => {};
 		base.fsync = async (): Promise<void> => {};
-	} else {
-		// Read-only mounts still expose the mutators so downstream adapters get a
-		// clean EROFS instead of a TypeError on a missing function.
-		const ro = () => makeReadOnlyFsError();
-		base.setattr = async () => {
-			throw ro();
-		};
-		base.mkdir = async () => {
-			throw ro();
-		};
-		base.unlink = async () => {
-			throw ro();
-		};
-		base.rmdir = async () => {
-			throw ro();
-		};
-		base.rename = async () => {
-			throw ro();
-		};
-		base.create = async () => {
-			throw ro();
-		};
-		base.write = async () => {
-			throw ro();
-		};
-		base.flush = async (): Promise<void> => {};
-		base.fsync = async (): Promise<void> => {};
 	}
 	base.statfs = async () => ({
 		blocks: 1048576n,
@@ -546,14 +519,16 @@ export function adaptHostFsToVirtioFS(
 	{
 		fs.setattr = async (node, attrs) => {
 			try {
-				return await strFs.setattr!(node.path, attrs);
+				if (!strFs.setattr) throw makeReadOnlyFsError();
+				return await strFs.setattr(node.path, attrs);
 			} catch (e) {
 				return toVirtioErr(e);
 			}
 		};
 		fs.mkdir = async (parent, name) => {
 			try {
-				const created = await strFs.mkdir!(parent.path, name);
+				if (!strFs.mkdir) throw makeReadOnlyFsError();
+				const created = await strFs.mkdir(parent.path, name);
 				return intern(created);
 			} catch (e) {
 				return toVirtioErr(e);
@@ -572,7 +547,8 @@ export function adaptHostFsToVirtioFS(
 		};
 		fs.unlink = async (parent, name) => {
 			try {
-				await strFs.unlink!(parent.path, name);
+				if (!strFs.unlink) throw makeReadOnlyFsError();
+				await strFs.unlink(parent.path, name);
 				nodes.delete(joinChildPath(parent.path, name));
 			} catch (e) {
 				return toVirtioErr(e);
@@ -580,7 +556,8 @@ export function adaptHostFsToVirtioFS(
 		};
 		fs.rmdir = async (parent, name) => {
 			try {
-				await strFs.rmdir!(parent.path, name);
+				if (!strFs.rmdir) throw makeReadOnlyFsError();
+				await strFs.rmdir(parent.path, name);
 				nodes.delete(joinChildPath(parent.path, name));
 			} catch (e) {
 				return toVirtioErr(e);
@@ -588,7 +565,8 @@ export function adaptHostFsToVirtioFS(
 		};
 		fs.rename = async (oldParent, oldName, newParent, newName) => {
 			try {
-				await strFs.rename!(oldParent.path, oldName, newParent.path, newName);
+				if (!strFs.rename) throw makeReadOnlyFsError();
+				await strFs.rename(oldParent.path, oldName, newParent.path, newName);
 				const oldPath = joinChildPath(oldParent.path, oldName);
 				const newPath = joinChildPath(newParent.path, newName);
 				const prev = nodes.get(oldPath);
@@ -600,7 +578,8 @@ export function adaptHostFsToVirtioFS(
 		};
 		fs.create = async (parent, name) => {
 			try {
-				const res = await strFs.create!(parent.path, name);
+				if (!strFs.create) throw makeReadOnlyFsError();
+				const res = await strFs.create(parent.path, name);
 				return { node: intern(res.node), handle: res.handle };
 			} catch (e) {
 				return toVirtioErr(e);
@@ -608,7 +587,8 @@ export function adaptHostFsToVirtioFS(
 		};
 		fs.write = async (node, handle, offset, data) => {
 			try {
-				return await strFs.write!(node.path, handle, offset, data);
+				if (!strFs.write) throw makeReadOnlyFsError();
+				return await strFs.write(node.path, handle, offset, data);
 			} catch (e) {
 				return toVirtioErr(e);
 			}
