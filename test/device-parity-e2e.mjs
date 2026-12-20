@@ -1282,7 +1282,10 @@ async function deviceParityOnBootedMachine(t, arch, cpioPath) {
 
 		// --- kwcam / kwva: the host-side shapes the api.test.ts sections report ---
 		assert.ok(vm.camera, "camera host present");
-		assert.deepEqual(vm.camera, { format: null });
+		assert.equal(vm.camera.enabled, true);
+		assert.equal(vm.camera.streaming, false);
+		assert.equal(vm.camera.format, null);
+		assert.deepEqual(vm.camera.stats, { starts: 0, stops: 0, frames: 0, blackFrames: 0 });
 		assert.ok(vm.va, "va host present");
 		const vaStats = vm.va.stats;
 		for (const key of VA_STATS_KEYS) assert.equal(typeof vaStats[key], "number", `va stats.${key}`);

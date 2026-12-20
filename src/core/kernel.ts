@@ -1134,7 +1134,7 @@ export class KernelInstance implements KernelHandle {
 			...(this.evdev ? { evdev: { ...this.evdev.stats } } : {}),
 			...(this.soundHost ? { sound: { ...this.soundHost.stats } } : {}),
 			...(this.soundInHost ? { soundIn: { ...this.soundInHost.captureStats } } : {}),
-			...(this.camera ? { camera: { starts: 0, stops: 0, frames: 0, blackFrames: 0 } } : {}),
+			...(this.camera ? { camera: this.camera.stats } : {}),
 			...(this.gpu ? { gpu: this.gpu.stats() } : {}),
 			...(this.vk ? { vk: this.vk.stats() } : {}),
 			...(this.serial ? { serial: this.serial.stats } : {}),
