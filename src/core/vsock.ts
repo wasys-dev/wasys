@@ -283,7 +283,7 @@ export class VsockHost implements Vsock {
 				settleDrain();
 			};
 			try {
-				void raw.write(copy).catch(() => {}).finally(settleWrite);
+				void raw.write(copy).then(settleWrite, settleWrite);
 			} catch {
 				settleWrite();
 				return Promise.resolve();
