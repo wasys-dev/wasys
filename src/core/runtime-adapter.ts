@@ -1049,6 +1049,41 @@ export async function bootWithRuntime(
 	let ownedNetStack: { close(): void } | undefined;
 	let ownedNetBackend: NetBackend | undefined;
 	let ownedTailscale: TailscaleClient | undefined;
+	const cleanupNetAndVsock = (): void => {
+		try {
+			vsockDev?.close?.();
+		} catch {
+			// ignore
+		}
+		try {
+			void ownedTailscale?.close();
+		} catch {
+			// ignore
+		}
+		try {
+			ownedNetStack?.close();
+		} catch {
+			// ignore
+		}
+		try {
+			ownedNetBackend?.close?.();
+		} catch {
+			// ignore
+		}
+		try {
+			ethPort?.close();
+		} catch {
+			// ignore
+		}
+		try {
+			ethNet?.close();
+		} catch {
+			// ignore
+		}
+	};
+
+	let machine: RuntimeMachine;
+	try {
 	if (opts.net && runtime.ethernetDevice) {
 		if (runtime.ethernetNetwork) {
 			ethNet = runtime.ethernetNetwork();
@@ -1210,7 +1245,7 @@ export async function bootWithRuntime(
 	}
 	const initcpio = await resolveInitcpio(opts.initcpio ?? opts.initrd);
 
-	const machine = await bootFn({
+	machine = await bootFn({
 		cpus: opts.cpus ?? 1,
 		memoryMiB: opts.memoryMiB ?? 512,
 		args: cmdArgs.length > 0 ? cmdArgs : undefined,
@@ -1232,6 +1267,10 @@ export async function bootWithRuntime(
 		},
 		initcpio,
 	});
+	} catch (err) {
+		cleanupNetAndVsock();
+		throw err;
+	}
 
 	if (opts.restore?.memory && opts.restore.memory.byteLength > 0) {
 		if (machine.memory.buffer.byteLength < opts.restore.memory.byteLength) {
@@ -1301,36 +1340,7 @@ export async function bootWithRuntime(
 		close(): void {
 			closedByCaller = true;
 			unsubInput?.();
-			try {
-				vsockDev?.close?.();
-			} catch {
-				// ignore
-			}
-			try {
-				void ownedTailscale?.close();
-			} catch {
-				// ignore
-			}
-			try {
-				ownedNetStack?.close();
-			} catch {
-				// ignore
-			}
-			try {
-				ownedNetBackend?.close?.();
-			} catch {
-				// ignore
-			}
-			try {
-				ethPort?.close();
-			} catch {
-				// ignore
-			}
-			try {
-				ethNet?.close();
-			} catch {
-				// ignore
-			}
+			cleanupNetAndVsock();
 			try {
 				stdinController?.close();
 			} catch {

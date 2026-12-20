@@ -650,7 +650,17 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
 
 	let tailscaleState: ControlState | undefined;
 	if (opts.tailscaleState && fs.existsSync(opts.tailscaleState)) {
-		tailscaleState = JSON.parse(await fsp.readFile(opts.tailscaleState, "utf8")) as ControlState;
+		const raw = await fsp.readFile(opts.tailscaleState, "utf8");
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(raw);
+		} catch (e) {
+			throw new Error(`invalid tailscale state JSON in ${opts.tailscaleState}: ${(e as Error).message}`);
+		}
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+			throw new Error(`invalid tailscale state in ${opts.tailscaleState}: expected a JSON object`);
+		}
+		tailscaleState = parsed as ControlState;
 	}
 
 	let detectedArch: BinaryArch | undefined;
