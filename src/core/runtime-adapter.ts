@@ -332,8 +332,11 @@ export function adaptHostFsToKernelFS(hostFs: HostFs, readOnly = false): KernelF
 			return { node: child, handle: { path: child } };
 		};
 		base.write = async (node: string, _handle: KernelFSAdapterHandle, offset: bigint, data: Uint8Array): Promise<number> => {
-			if (!hostFs.writeFile) throw makeReadOnlyFsError();
+			if (!hostFs.writeFile && !hostFs.writeRange) throw makeReadOnlyFsError();
 			const off = Math.max(0, Number(offset));
+			if (hostFs.writeRange) {
+				return await hostFs.writeRange(node, off, data);
+			}
 			let prev: Uint8Array;
 			try {
 				prev = await hostFs.readFile(node);
@@ -728,6 +731,25 @@ export class DynamicMountRouterFs implements HostFs {
 		const { fs, readOnly, rel } = this.requireSlot(p);
 		if (readOnly) throw makeReadOnlyFsError();
 		return fs.writeFile(rel, data);
+	}
+
+	async writeRange(p: string, offset: number, data: Uint8Array): Promise<number> {
+		const { fs, readOnly, rel } = this.requireSlot(p);
+		if (readOnly) throw makeReadOnlyFsError();
+		if (fs.writeRange) return fs.writeRange(rel, offset, data);
+		const off = Math.max(0, Math.floor(offset));
+		let prev: Uint8Array;
+		try {
+			prev = await fs.readFile(rel);
+		} catch {
+			prev = new Uint8Array(0);
+		}
+		const nextLen = Math.max(prev.byteLength, off + data.byteLength);
+		const next = new Uint8Array(nextLen);
+		next.set(prev);
+		next.set(data, off);
+		await fs.writeFile(rel, next);
+		return data.byteLength;
 	}
 
 	async mkdir(p: string, opts?: { recursive?: boolean }): Promise<void> {

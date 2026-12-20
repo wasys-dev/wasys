@@ -236,6 +236,8 @@ export function nodeFs(rootDir: string, opts: NodeHostFsOptions = {}): HostFs {
 							await fh.close().catch(() => {});
 							throw Object.assign(new Error(`EBADF: read handle closed for ${p}`), { code: "EBADF" });
 						}
+						// Re-check LRU cap after async open so concurrent opens cannot exceed maxOpenReadHandles.
+						await evictIfNeeded();
 						entry.fh = fh;
 						openReadLru.set(entry, entry);
 						return fh;
@@ -267,6 +269,27 @@ export function nodeFs(rootDir: string, opts: NodeHostFsOptions = {}): HostFs {
 			ensureWritable();
 			const full = await resolveRealWithinRoot(resolveSafe(p), true);
 			await fsp.writeFile(full, data);
+		},
+		async writeRange(p: string, offset: number, data: Uint8Array): Promise<number> {
+			ensureWritable();
+			const off = Math.max(0, Math.floor(offset));
+			const full = await resolveRealWithinRoot(resolveSafe(p), true);
+			let fh: fsp.FileHandle;
+			try {
+				fh = await fsp.open(full, "r+");
+			} catch (err) {
+				if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+					throw err;
+				}
+				fh = await fsp.open(full, "w+");
+			}
+			try {
+				if (data.byteLength === 0) return 0;
+				const { bytesWritten } = await fh.write(data, 0, data.byteLength, off);
+				return bytesWritten;
+			} finally {
+				await fh.close();
+			}
 		},
 		async mkdir(p: string, mkdirOpts?: { recursive?: boolean }): Promise<void> {
 			ensureWritable();

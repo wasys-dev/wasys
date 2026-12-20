@@ -254,6 +254,8 @@ export interface HostFs {
 	/** Optional handle-based reader so virtio-fs open/read/release reuse a single fd. */
 	openRead?(path: string): Promise<HostFsReadHandle> | HostFsReadHandle;
 	writeFile(path: string, data: Uint8Array): Promise<void> | void;
+	/** Optional range writer to avoid full-file read-modify-write per virtio-fs chunk. */
+	writeRange?(path: string, offset: number, data: Uint8Array): Promise<number> | number;
 	mkdir(path: string, opts?: { recursive?: boolean }): Promise<void> | void;
 	readdir(path: string): Promise<string[]> | string[];
 	stat(path: string): Promise<FileStat> | FileStat;

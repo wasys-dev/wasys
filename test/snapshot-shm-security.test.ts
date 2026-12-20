@@ -789,3 +789,69 @@ test("Wave 24b: HostFs openRead/readRange fast path eliminates O(N^2) virtio-fs 
 		await fsp.rm(outside, { recursive: true, force: true });
 	}
 });
+
+test("Wave 26: HostFs writeRange fast path eliminates O(N^2) virtio-fs writes and enforces RO + C1 jail", async () => {
+	const { adaptHostFsToKernelFS, DynamicMountRouterFs } = await import("../src/core/runtime-adapter.ts");
+	const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "wasys-writerange-"));
+	const outside = await fsp.mkdtemp(path.join(os.tmpdir(), "wasys-wroutside-"));
+	try {
+		const secretPath = path.join(outside, "secret.txt");
+		await fsp.writeFile(secretPath, "orig");
+		await fsp.symlink(secretPath, path.join(dir, "escape.link"));
+
+		const rwFs = nodeFs(dir, { readOnly: false });
+		const roFs = nodeFs(dir, { readOnly: true });
+
+		// Sequential + sparse offset writeRange (creates file on ENOENT, then overwrites)
+		const n1 = await rwFs.writeRange!("/sparse.bin", 0, new Uint8Array([1, 2, 3, 4]));
+		assert.equal(n1, 4);
+		const n2 = await rwFs.writeRange!("/sparse.bin", 16, new Uint8Array([9, 8]));
+		assert.equal(n2, 2);
+		const n3 = await rwFs.writeRange!("/sparse.bin", 2, new Uint8Array([7, 6]));
+		assert.equal(n3, 2);
+		const full = await rwFs.readFile("/sparse.bin");
+		assert.equal(full.byteLength, 18);
+		assert.deepEqual(full.subarray(0, 4), new Uint8Array([1, 2, 7, 6]));
+		assert.deepEqual(full.subarray(16, 18), new Uint8Array([9, 8]));
+
+		// RO rejection + C1 symlink jail rejection
+		await assert.rejects(() => Promise.resolve(roFs.writeRange!("/sparse.bin", 0, new Uint8Array([1]))), /EROFS/);
+		await assert.rejects(() => Promise.resolve(rwFs.writeRange!("/escape.link", 0, new Uint8Array([1]))), /EACCES/);
+		assert.equal(await fsp.readFile(secretPath, "utf8"), "orig");
+
+		// adaptHostFsToKernelFS.write() prefers writeRange without calling readFile/writeFile
+		let writeRangeCalls = 0;
+		const rangeOnly = {
+			...rwFs,
+			async readFile() {
+				throw new Error("should not call readFile");
+			},
+			async writeFile() {
+				throw new Error("should not call writeFile");
+			},
+			async writeRange(p: string, off: number, data: Uint8Array) {
+				writeRangeCalls++;
+				return rwFs.writeRange!(p, off, data);
+			},
+		};
+		const kfs = adaptHostFsToKernelFS(rangeOnly, false);
+		const written = await kfs.write!("/kfs.bin", { path: "/kfs.bin" }, 4n, new Uint8Array([5, 6, 7]));
+		assert.equal(written, 3);
+		assert.equal(writeRangeCalls, 1);
+		assert.deepEqual((await rwFs.readFile("/kfs.bin")).subarray(4, 7), new Uint8Array([5, 6, 7]));
+
+		// DynamicMountRouterFs forwarding + RO slot rejection
+		const router = new DynamicMountRouterFs();
+		router.register("rw", rwFs, false);
+		router.register("ro", rwFs, true);
+		assert.equal(await router.writeRange("/rw/dyn.bin", 8, new Uint8Array([0xaa, 0xbb])), 2);
+		assert.deepEqual((await rwFs.readFile("/dyn.bin")).subarray(8, 10), new Uint8Array([0xaa, 0xbb]));
+		await assert.rejects(
+			() => router.writeRange("/ro/dyn.bin", 0, new Uint8Array([1])),
+			(err: unknown) => (err as { code?: string })?.code === "EROFS",
+		);
+	} finally {
+		await fsp.rm(dir, { recursive: true, force: true });
+		await fsp.rm(outside, { recursive: true, force: true });
+	}
+});
