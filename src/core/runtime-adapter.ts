@@ -605,6 +605,8 @@ export interface RuntimeMachine {
 
 export interface BootMachineLikeOptions {
 	cpus: number;
+	/** Optional guest RAM cap in MiB for runtimes that support capping FDT /memory. */
+	memoryMiB?: number;
 	args?: readonly string[];
 	plugins?: readonly unknown[];
 	workerImportProviders?: readonly unknown[];
@@ -1145,6 +1147,7 @@ export async function bootWithRuntime(
 
 	const machine = await bootFn({
 		cpus: opts.cpus ?? 1,
+		...(opts.memoryMiB !== undefined ? { memoryMiB: opts.memoryMiB } : {}),
 		args: cmdArgs.length > 0 ? cmdArgs : undefined,
 		plugins: plugins.length > 0 ? plugins : undefined,
 		workerImportProviders: opts.workerImportProviders,

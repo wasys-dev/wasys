@@ -585,9 +585,11 @@ test("Wave 11: bootWithRuntime appends cpus===1 fast-boot cmdline defaults witho
 	assert.equal(typeof wasysWeb.profileOff, "function");
 
 	const capturedArgs: Array<string[] | undefined> = [];
+	const capturedMemoryMiB: Array<number | undefined> = [];
 	const recordingRuntime: KernelRuntimeModule = {
 		async bootMachine(bootOpts) {
 			capturedArgs.push(bootOpts.args ? [...bootOpts.args] : undefined);
+			capturedMemoryMiB.push(bootOpts.memoryMiB);
 			let resolveClosed!: () => void;
 			const closed = new Promise<void>((r) => {
 				resolveClosed = r;
@@ -623,10 +625,12 @@ test("Wave 11: bootWithRuntime appends cpus===1 fast-boot cmdline defaults witho
 	assert.ok(!capturedArgs[1]?.includes("dhash_entries=4096"));
 	assert.ok(capturedArgs[1]?.includes("rcupdate.rcu_expedited=1"));
 
-	const vmSmp = await createKernel({ runtime: recordingRuntime, cpus: 2 });
+	const vmSmp = await createKernel({ runtime: recordingRuntime, cpus: 2, memoryMiB: 512 });
 	await vmSmp.stop();
 	assert.ok(!capturedArgs[2]?.includes("rcupdate.rcu_expedited=1"));
 	assert.ok(!capturedArgs[2]?.includes("dhash_entries=4096"));
+	assert.equal(capturedMemoryMiB[0], undefined);
+	assert.equal(capturedMemoryMiB[2], 512);
 });
 
 test("Wave 24b: HostFs openRead/readRange fast path eliminates O(N^2) virtio-fs reads and enforces C1 symlink jail", async () => {
