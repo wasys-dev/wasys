@@ -1,5 +1,5 @@
 import { CommandTable, MemoryFs, parseCommands, type FsTree, type HostCommand, type KernelSnapshot, type KernelTransport } from "@wasys-dev/unkernel/core/internals";
-import { DisplayHost, GpuHost, InputHost, SoundHost, VkHost, createCodeArenaBridge, type CodeArenaBridge } from "./devices.ts";
+import { DisplayHost, GpuHost, InputHost, SoundHost, SoundInHost, VkHost, createCodeArenaBridge, type CodeArenaBridge } from "./devices.ts";
 import { openHttpDisk } from "./disk.ts";
 import { MemFs, MountManager } from "./fs.ts";
 import { fetchOver, type ByteDuplex } from "@wasys-dev/unkernel/core/internals";
@@ -37,6 +37,7 @@ import {
 	type TtySessionSnapshot,
 	type VaOptions,
 	type Vsock,
+	type SerialUp,
 } from "@wasys-dev/unkernel/core/internals";
 import type { TailscaleClient } from "@wasys-dev/unkernel/tailscale";
 import { ShmError, ShmHost } from "./shm.ts";
@@ -452,12 +453,15 @@ export class KernelInstance implements KernelHandle {
 	private readonly outputListeners = new Set<(bytes: Uint8Array) => void>();
 	private readonly displayHost?: DisplayHost;
 	private readonly soundHost?: SoundHost;
+	private readonly soundInHost?: SoundInHost;
 	private readonly commandTable: CommandTable;
 	private readonly initialCommands: Array<[string, HostCommand]>;
 	private profiler?: Profiler;
 	private wasiServer?: { readonly port?: number; readonly shared?: boolean; readonly stats?: object; close(): void };
 	private shmBinarySupported = true;
 	private runtimeHandle?: AttachedRuntimeHandle;
+	/** Set by the runtime adapter at boot: routes the SerialHost's up batches into the virtio-console serial bridge. */
+	serialUpSink?: (ops: SerialUp[]) => void;
 	private streamController?: ReadableStreamDefaultController<Uint8Array>;
 	private resolveExited!: (res: ExitResult) => void;
 	private readonly startTime = performance.now();
@@ -534,7 +538,8 @@ export class KernelInstance implements KernelHandle {
 			this.sound = this.soundHost;
 		}
 		if (opts.soundIn) {
-			this.soundIn = { state: { rate: 48000, channels: 2, format: "s16le" }, capturing: false };
+			this.soundInHost = new SoundInHost(opts.soundIn);
+			this.soundIn = this.soundInHost;
 		}
 		const logFn = opts.log ?? ((msg: string) => console.error(msg));
 		if (opts.camera) {
@@ -637,7 +642,7 @@ export class KernelInstance implements KernelHandle {
 		if (opts.serial) {
 			const ports = serialPorts(opts.serial);
 			if (ports > 0) {
-				this.serial = new SerialHost({ ports, send: () => {}, log: logFn });
+				this.serial = new SerialHost({ ports, send: (ops) => this.serialUpSink?.(ops), log: logFn });
 				if (typeof opts.serial === "object" && opts.serial.attach) {
 					opts.serial.attach.forEach((b, i) => {
 						if (!b) return;
@@ -1073,7 +1078,7 @@ export class KernelInstance implements KernelHandle {
 			...(this.displayHost ? { display: { ...this.displayHost.stats } } : {}),
 			...(this.evdev ? { evdev: { ...this.evdev.stats } } : {}),
 			...(this.soundHost ? { sound: { ...this.soundHost.stats } } : {}),
-			...(this.soundIn ? { soundIn: { opens: 0, starts: 0, stops: 0, frames: 0, silentFrames: 0 } } : {}),
+			...(this.soundInHost ? { soundIn: { ...this.soundInHost.captureStats } } : {}),
 			...(this.camera ? { camera: { starts: 0, stops: 0, frames: 0, blackFrames: 0 } } : {}),
 			...(this.gpu ? { gpu: this.gpu.stats() } : {}),
 			...(this.vk ? { vk: this.vk.stats() } : {}),
@@ -1562,6 +1567,11 @@ export async function createKernelOn(platform: Platform, opts: KernelConfig = {}
 				input: vm.evdev,
 				gpu: vm.gpu as GpuHost | undefined,
 				sound: vm.sound as SoundHost | undefined,
+				soundIn: vm.soundIn as SoundInHost | undefined,
+				serial: vm.serial as SerialHost | undefined,
+				setSerialSink: (sink) => {
+					vm.serialUpSink = sink;
+				},
 				vsock: vm.vsock,
 				createNetBackend: platform.createNetBackend ? () => platform.createNetBackend!() as never : undefined,
 				loadTailscale: platform.tailscale,

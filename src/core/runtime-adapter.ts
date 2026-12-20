@@ -1,6 +1,6 @@
-import { policyBackend, startTailscale, type NetPolicy, type NetTunnel } from "@wasys-dev/unkernel/core/internals";
+import { policyBackend, startTailscale, type NetPolicy, type NetTunnel, type SerialHost, type SerialUp } from "@wasys-dev/unkernel/core/internals";
 import type { TailscaleClient, TailscaleSpec, tailscaleFromSpec } from "@wasys-dev/unkernel/tailscale";
-import type { CodeArenaBridge, DisplayHost, GpuHost, InputHost, SoundHost } from "./devices.ts";
+import type { CodeArenaBridge, DisplayHost, GpuHost, InputHost, SoundHost, SoundInHost } from "./devices.ts";
 import { adaptPosixFsToHostFs, type MountManager } from "./fs.ts";
 import { NetStack, type NetBackend } from "./net.ts";
 import { wispBackend } from "./net-wisp.ts";
@@ -878,12 +878,88 @@ export interface NetIoStatsUpdate {
 	txBytes?: number;
 }
 
+/**
+ * Serial bridge over the runtime's virtio-console devices: one extra
+ * `consoleDevice(input, output)` per `vm.serial` port (hvcN in the guest).
+ *
+ * Guest TX arrives on the port's output stream and is delivered to the
+ * attached backend as a kwserial `write`; backend RX flows back through the
+ * port's input stream (acknowledged immediately: the console accepts every
+ * byte, so the SerialHost's RX window never blocks). The up sink routes
+ * `vm.serial.send` batches; lifecycle (`attached`/`detached`) maps to the
+ * kwserial `open`/`close` sessions so backend pumps run as usual. Pure
+ * byte transport: the SerialHost API and event contract are unchanged.
+ */
+export function wireSerialConsoleDevices(
+	runtime: KernelRuntimeModule,
+	host: SerialHost,
+	plugins: unknown[],
+	installSink: (sink: ((ops: SerialUp[]) => void) | undefined) => void,
+): () => void {
+	const makeDevice = runtime.consoleDevice;
+	if (!makeDevice) return () => {};
+	const inputs: ReadableStreamDefaultController<Uint8Array>[] = [];
+	const gens: number[] = [];
+	for (let port = 0; port < host.ports; port++) {
+		const input = new ReadableStream<Uint8Array>({
+			start(controller) {
+				inputs[port] = controller;
+			},
+		});
+		const output = new WritableStream<Uint8Array>({
+			write(chunk) {
+				if (chunk.byteLength > 0) host.receive({ op: "write", port, data: chunk });
+			},
+		});
+		plugins.push(makeDevice(input, output));
+	}
+	installSink((ops) => {
+		for (const m of ops) {
+			if (m.op === "rx") {
+				const controller = inputs[m.port];
+				if (!controller) continue;
+				try {
+					controller.enqueue(m.data);
+				} catch {
+					// Port stream already closed: drop the chunk.
+				}
+				host.receive({ op: "consumed", port: m.port, n: m.data.byteLength });
+			} else if (m.op === "attached") {
+				if (m.on) {
+					gens[m.port] = (gens[m.port] ?? 0) + 1;
+					host.receive({ op: "open", port: m.port, gen: gens[m.port]! });
+				} else {
+					host.receive({ op: "close", port: m.port });
+				}
+			}
+			// "levels"/"event"/"written": the virtio-console bridge holds the
+			// ports open and accepts every byte, so there is nothing to mirror.
+		}
+	});
+	host.receive({ op: "init", ports: host.ports });
+	return () => {
+		installSink(undefined);
+		for (const controller of inputs) {
+			try {
+				controller.close();
+			} catch {
+				// Already closed.
+			}
+		}
+	};
+}
+
 export interface RuntimeDeviceHosts {
 	display?: DisplayHost;
 	input?: InputHost;
 	gpu?: GpuHost;
 	sound?: SoundHost;
+	soundIn?: SoundInHost;
 	vsock?: VsockHost;
+	/** The instance's serial ports (`vm.serial`); wired to per-port virtio-console devices when a runtime console factory exists. */
+	serial?: SerialHost;
+	/** Installs the sink the SerialHost's up batches (`vm.serial.send`) flow through; the bridge sets it at boot. */
+	setSerialSink?: (sink: ((ops: SerialUp[]) => void) | undefined) => void;
 	createNetBackend?: () => NetBackend;
 	loadTailscale?: () => Promise<{ tailscaleFromSpec: typeof tailscaleFromSpec }>;
 	onBlockStats?: (delta: BlockIoStatsUpdate) => void;
@@ -926,6 +1002,9 @@ export async function bootWithRuntime(
 			consoleDev.resize?.(opts.consoleSize.cols, opts.consoleSize.rows);
 		}
 	}
+	const closeSerialBridge = devices?.serial && devices.setSerialSink
+		? wireSerialConsoleDevices(runtime, devices.serial, plugins, devices.setSerialSink)
+		: undefined;
 	if (runtime.entropyDevice) {
 		plugins.push(runtime.entropyDevice());
 	}
@@ -982,12 +1061,30 @@ export async function bootWithRuntime(
 			},
 		}));
 	}
-	if (opts.sound && runtime.soundDevice) {
+	if ((opts.sound || opts.soundIn) && runtime.soundDevice) {
 		const soundCfg = typeof opts.sound === "object" ? opts.sound : {};
 		plugins.push(runtime.soundDevice({
 			...soundCfg,
 			onPcm: (_fmt: unknown, pcm: Uint8Array) => {
 				if (pcm) devices?.sound?.push(pcm);
+			},
+			onCapturePcm: (_fmt: unknown, pcm: Uint8Array) => {
+				if (pcm) devices?.soundIn?.capture(pcm);
+			},
+			onCaptureEvent: (event: string, fmt?: { rate?: number; channels?: number; format?: "s16le" | "u8" }) => {
+				const host = devices?.soundIn;
+				if (!host) return;
+				if (fmt) {
+					if (typeof fmt.rate === "number") host.state.rate = fmt.rate;
+					if (typeof fmt.channels === "number") host.state.channels = fmt.channels;
+					if (fmt.format === "s16le" || fmt.format === "u8") host.state.format = fmt.format;
+				}
+				switch (event) {
+					case "open": host.markOpen(); break;
+					case "start": host.markStart(); break;
+					case "stop": host.markStop(); break;
+					case "close": host.close(); break;
+				}
 			},
 		}));
 	}
@@ -1352,6 +1449,7 @@ export async function bootWithRuntime(
 		close(): void {
 			closedByCaller = true;
 			unsubInput?.();
+			closeSerialBridge?.();
 			cleanupNetAndVsock();
 			try {
 				stdinController?.close();

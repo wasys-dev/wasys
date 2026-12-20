@@ -1,3 +1,4 @@
+import type { SoundEvent, SoundInOption, SoundSource } from "@wasys-dev/unkernel/core/internals";
 import {
 	codeArenaStatsToJitStats,
 	createModuleGcTracker,
@@ -405,43 +406,79 @@ export class SoundInHost {
 	readonly state: SoundState = { rate: 48000, channels: 2, format: "s16le" };
 	capturing = false;
 	captureStats: SoundInStats = { opens: 0, starts: 0, stops: 0, frames: 0, silentFrames: 0 };
+	private open = false;
 	private readonly onChunk?: (pcm: Uint8Array, state: SoundState) => void;
+	private readonly source?: SoundSource;
 
-	constructor(opt?: true | ((pcm: Uint8Array, state: SoundState) => void)) {
-		if (typeof opt === "function") this.onChunk = opt;
+	constructor(opt?: SoundInOption | ((pcm: Uint8Array, state: SoundState) => void)) {
+		if (typeof opt === "function") {
+			this.onChunk = opt;
+		} else if (typeof opt === "object" && opt !== null) {
+			this.source = opt;
+		}
+	}
+
+	private emitState(event: SoundEvent): void {
+		const sampleBytes = this.state.format === "u8" ? 1 : 2;
+		const formatCode = this.state.format === "u8" ? 1 : 2;
+		this.source?.onState?.(
+			{
+				open: this.open,
+				playing: this.capturing,
+				format: {
+					rate: this.state.rate,
+					channels: this.state.channels,
+					format: formatCode,
+					frameBytes: this.state.channels * sampleBytes,
+				},
+			},
+			event,
+		);
 	}
 
 	markOpen(): void {
+		this.open = true;
 		this.captureStats.opens++;
+		this.emitState("open");
 	}
 
 	markStart(): void {
+		this.open = true;
 		this.captureStats.starts++;
 		this.capturing = true;
+		this.emitState("start");
 	}
 
 	markStop(): void {
 		this.captureStats.stops++;
 		this.capturing = false;
+		this.emitState("stop");
 	}
 
 	/** The guest closed the capture substream: the mic is released (kwsnd closeCapture). */
 	close(): void {
+		const wasActive = this.open || this.capturing;
+		this.open = false;
 		this.capturing = false;
+		if (wasActive || this.source?.onState) {
+			this.emitState("close");
+		}
 	}
 
 	/** Deliver captured audio to the guest; all-zero PCM counts as silent frames. Empty buffers are ignored. */
 	capture(pcm: Uint8Array): void {
 		if (pcm.length === 0) return;
 		if (!this.capturing) {
+			this.open = true;
 			this.captureStats.starts++;
 			this.capturing = true;
+			this.emitState("start");
 		}
 		const frames = Math.floor(pcm.length / (2 * this.state.channels));
 		this.captureStats.frames += frames;
 		const silent = isSilentPcm(pcm);
 		if (silent) this.captureStats.silentFrames += frames;
-		if (pcm.length > 0) this.onChunk?.(pcm, this.state);
+		this.onChunk?.(pcm, this.state);
 	}
 }
 
