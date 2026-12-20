@@ -1,4 +1,4 @@
-import { TTY_PORT, type Vsock, type VsockConnection } from "./vsock.ts";
+import { TTY_PORT, VsockError, type Vsock, type VsockConnection } from "./vsock.ts";
 import { ShmError } from "./shm.ts";
 
 export const CMD_SHM_READ = 0x40;
@@ -155,9 +155,34 @@ function readU64LEAsSafeNumber(b: Uint8Array, off = 0): number {
 	return Number(val);
 }
 
-export async function shmProtoRead(vsock: Vsock, name: string): Promise<Uint8Array> {
+const SHM_CONNECT_RETRY_MS = 25;
+const SHM_CONNECT_TIMEOUT_MS = 10_000;
+
+export interface ShmProtoOptions {
+	retryConnect?: boolean;
+}
+
+async function connectShmPort(vsock: Vsock, retryConnect: boolean): Promise<VsockConnection> {
+	if (!retryConnect) {
+		return await vsock.connect(TTY_PORT);
+	}
+	const deadline = Date.now() + SHM_CONNECT_TIMEOUT_MS;
+	for (;;) {
+		try {
+			return await vsock.connect(TTY_PORT);
+		} catch (err) {
+			const isRefused = err instanceof VsockError && err.code === "ECONNREFUSED";
+			if (!isRefused || Date.now() >= deadline) {
+				throw err;
+			}
+			await new Promise((r) => setTimeout(r, SHM_CONNECT_RETRY_MS));
+		}
+	}
+}
+
+export async function shmProtoRead(vsock: Vsock, name: string, opts?: ShmProtoOptions): Promise<Uint8Array> {
 	const nameBytes = encodeShmName(name);
-	const conn = await vsock.connect(TTY_PORT);
+	const conn = await connectShmPort(vsock, Boolean(opts?.retryConnect));
 	const reader = new ConnReader(conn);
 	try {
 		conn.write(encodeFrame(CMD_SHM_READ, nameBytes));
@@ -182,6 +207,7 @@ export async function shmProtoWrite(
 	data: Uint8Array,
 	mode?: number,
 	exclusive?: boolean,
+	opts?: ShmProtoOptions,
 ): Promise<void> {
 	const nameBytes = encodeShmName(name);
 	const payload = new Uint8Array(8 + nameBytes.byteLength);
@@ -191,7 +217,7 @@ export async function shmProtoWrite(
 	dv.setUint32(4, data.byteLength >>> 0, true);
 	payload.set(nameBytes, 8);
 
-	const conn = await vsock.connect(TTY_PORT);
+	const conn = await connectShmPort(vsock, Boolean(opts?.retryConnect));
 	const reader = new ConnReader(conn);
 	try {
 		conn.write(encodeFrame(CMD_SHM_WRITE, payload));
@@ -209,9 +235,13 @@ export async function shmProtoWrite(
 	}
 }
 
-export async function shmProtoStat(vsock: Vsock, name: string): Promise<{ size: number; isDir: boolean } | null> {
+export async function shmProtoStat(
+	vsock: Vsock,
+	name: string,
+	opts?: ShmProtoOptions,
+): Promise<{ size: number; isDir: boolean } | null> {
 	const nameBytes = encodeShmName(name);
-	const conn = await vsock.connect(TTY_PORT);
+	const conn = await connectShmPort(vsock, Boolean(opts?.retryConnect));
 	const reader = new ConnReader(conn);
 	try {
 		conn.write(encodeFrame(CMD_SHM_STAT, nameBytes));
@@ -231,9 +261,9 @@ export async function shmProtoStat(vsock: Vsock, name: string): Promise<{ size: 
 	}
 }
 
-export async function shmProtoUnlink(vsock: Vsock, name: string): Promise<void> {
+export async function shmProtoUnlink(vsock: Vsock, name: string, opts?: ShmProtoOptions): Promise<void> {
 	const nameBytes = encodeShmName(name);
-	const conn = await vsock.connect(TTY_PORT);
+	const conn = await connectShmPort(vsock, Boolean(opts?.retryConnect));
 	const reader = new ConnReader(conn);
 	try {
 		conn.write(encodeFrame(CMD_SHM_UNLINK, nameBytes));

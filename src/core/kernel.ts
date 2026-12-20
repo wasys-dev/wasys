@@ -559,7 +559,7 @@ export class KernelInstance implements KernelHandle {
 				readFile: async (name: string) => {
 					if (this.shmBinarySupported && this.vsock) {
 						try {
-							return await shmProtoRead(this.vsock, name);
+							return await shmProtoRead(this.vsock, name, { retryConnect: Boolean(this.runtimeHandle?.hasVsock) });
 						} catch (err) {
 							if (!(err instanceof ShmProtoUnsupportedError)) throw err;
 							this.shmBinarySupported = false;
@@ -578,7 +578,7 @@ export class KernelInstance implements KernelHandle {
 				writeFile: async (name: string, data: Uint8Array, mode?: number, exclusive?: boolean) => {
 					if (this.shmBinarySupported && this.vsock) {
 						try {
-							await shmProtoWrite(this.vsock, name, data, mode, exclusive);
+							await shmProtoWrite(this.vsock, name, data, mode, exclusive, { retryConnect: Boolean(this.runtimeHandle?.hasVsock) });
 							return;
 						} catch (err) {
 							if (!(err instanceof ShmProtoUnsupportedError)) throw err;
@@ -612,7 +612,7 @@ export class KernelInstance implements KernelHandle {
 				statFile: async (name: string) => {
 					if (this.shmBinarySupported && this.vsock) {
 						try {
-							return await shmProtoStat(this.vsock, name);
+							return await shmProtoStat(this.vsock, name, { retryConnect: Boolean(this.runtimeHandle?.hasVsock) });
 						} catch (err) {
 							if (!(err instanceof ShmProtoUnsupportedError)) throw err;
 							this.shmBinarySupported = false;
