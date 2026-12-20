@@ -29,6 +29,7 @@
  */
 
 import { execFileSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
@@ -316,8 +317,16 @@ async function compileBenchBins(arch) {
 	await fsp.mkdir(srcDir, { recursive: true });
 	for (const [name, src] of Object.entries(C_SOURCES)) {
 		const srcPath = path.join(srcDir, `${name}-${arch}.c`);
+		const stampPath = `${srcPath}.sha256`;
 		const outPath = path.join(outDir, name);
-		if (!COMPILE || !fs.existsSync(outPath)) {
+		const srcHash = crypto.createHash("sha256").update(src).digest("hex").slice(0, 16);
+		let prevHash = null;
+		try {
+			prevHash = fs.readFileSync(stampPath, "utf8").trim();
+		} catch {
+			// no stamp yet; fall back to recompiling
+		}
+		if (!fs.existsSync(outPath) || (COMPILE && prevHash !== srcHash)) {
 			await fsp.writeFile(srcPath, src);
 			// arm64: plain armv8-a, no vectorization — the wafex FEX build cannot
 			// execute some SIMD instructions the compiler would otherwise emit
@@ -325,6 +334,7 @@ async function compileBenchBins(arch) {
 			const extra = arch === "arm64" ? ["-march=armv8-a", "-fno-tree-vectorize"] : [];
 			execFileSync(CC[arch], ["-O2", "-static", ...extra, srcPath, "-o", outPath], { stdio: "pipe" });
 			await fsp.chmod(outPath, 0o755);
+			await fsp.writeFile(stampPath, `${srcHash}\n`);
 		}
 	}
 	return outDir;
