@@ -161,7 +161,7 @@ for (const arch of ["x86_64", "arm64"]) {
 	test(`unkernel compat suite (${arch}): 9p fs read/write/stat/readdir/mkdir/unlink, snapshot + restore, block CoW generations`, { skip: !canRun }, async () => {
 		const runtime = await import(RUNTIME_PATH);
 		const cpio = new Uint8Array(await fsp.readFile(await buildBaseInitramfs({ arch })));
-		const vm = await createKernel({ runtime, cpus: 1, memoryMiB: 256, initcpio: cpio });
+		const vm = await createKernel({ runtime, cpus: 1, initcpio: cpio });
 		const hostDir = await fsp.mkdtemp(path.join(os.tmpdir(), `wasys-compat-fs-${arch}-`));
 		try {
 			// --- fs over a 9p mount of a host directory (nodeFs HostFs)
@@ -209,7 +209,7 @@ for (const arch of ["x86_64", "arm64"]) {
 			assert.equal(roundTripped.memory.byteLength, snap.memory.byteLength);
 			await vm.stop().catch(() => {});
 
-			const vm2 = await createKernel({ runtime, cpus: 1, memoryMiB: 256, initcpio: cpio, restore: roundTripped });
+			const vm2 = await createKernel({ runtime, cpus: 1, initcpio: cpio, restore: roundTripped });
 			try {
 				const restored = await vm2.exec("echo", ["restored-ok"]);
 				assert.equal(restored.exitCode, 0, JSON.stringify(restored));

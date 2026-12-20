@@ -597,26 +597,38 @@ export class KernelInstance implements KernelHandle {
 			throw new PtyError("ECONNABORTED", "snapshot() on a stopped kernel");
 		}
 		const memBuf = this.runtimeHandle?.machine.memory.buffer;
-		const maxCopyBytes = 256 * 1024 * 1024;
+		const maxCopyBytes = Math.max(512, Math.ceil(this.memoryMiB)) * 1024 * 1024;
 		let memory: Uint8Array;
 		if (!memBuf) {
 			memory = new Uint8Array(0);
 		} else if (memBuf.byteLength <= maxCopyBytes) {
 			memory = new Uint8Array(memBuf).slice();
 		} else {
-			// Trim trailing zero 64 KiB pages before enforcing the 256 MiB snapshot limit.
+			// Trim trailing zero 64 KiB pages before enforcing the snapshot limit.
 			const view = new Uint8Array(memBuf);
 			const pageBytes = 65536;
+			const wordsPerPage = pageBytes >>> 2;
+			const u32 = view.byteLength % 4 === 0 ? new Uint32Array(memBuf) : undefined;
 			let liveEnd = 0;
 			const totalPages = Math.ceil(view.byteLength / pageBytes);
 			for (let p = totalPages - 1; p >= 0; p--) {
 				const start = p * pageBytes;
 				const end = Math.min(start + pageBytes, view.byteLength);
 				let nonZero = false;
-				for (let i = start; i < end; i++) {
-					if (view[i] !== 0) {
-						nonZero = true;
-						break;
+				if (u32 && end - start === pageBytes) {
+					const wStart = p * wordsPerPage;
+					for (let w = wStart + wordsPerPage - 1; w >= wStart; w--) {
+						if (u32[w] !== 0) {
+							nonZero = true;
+							break;
+						}
+					}
+				} else {
+					for (let i = start; i < end; i++) {
+						if (view[i] !== 0) {
+							nonZero = true;
+							break;
+						}
 					}
 				}
 				if (nonZero) {

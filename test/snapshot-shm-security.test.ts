@@ -302,10 +302,10 @@ test("MUST-FIX #1: adaptHostFsToKernelFS preserves st.mode bits (0o755 -> 0o1007
 	assert.equal((await ro.getattr("/default.txt")).mode, 0o100444);
 });
 
-test("MUST-FIX #2: snapshot() trims trailing zero pages above 256 MiB and throws BootError when live bytes exceed 256 MiB", async () => {
+test("MUST-FIX #2: snapshot() trims trailing zero pages above 512 MiB and throws BootError when live bytes exceed 512 MiB", async () => {
 	const { BootError } = await import("../src/core/load.ts");
-	// 257 MiB linear memory (4112 pages of 64 KiB)
-	const mem = new WebAssembly.Memory({ initial: 4112 });
+	// 513 MiB linear memory (8208 pages of 64 KiB)
+	const mem = new WebAssembly.Memory({ initial: 8208 });
 	const view = new Uint8Array(mem.buffer);
 	view[64] = 0x42; // live data in page 0 only
 
@@ -315,11 +315,17 @@ test("MUST-FIX #2: snapshot() trims trailing zero pages above 256 MiB and throws
 		assert.equal(snap.memory.byteLength, 65536, "trailing zero pages trimmed to 1 live 64 KiB page");
 		assert.equal(snap.memory[64], 0x42);
 
-		// Touch the final page (> 256 MiB live) -> must throw BootError instead of returning empty memory
-		view[256 * 1024 * 1024 + 16] = 0x99;
+		// Touch 285 MiB (live data above legacy 256 MiB cap, within default 512 MiB cap) -> must succeed
+		view[285 * 1024 * 1024] = 0x77;
+		const snap285 = await vm.snapshot!();
+		assert.equal(snap285.memory.byteLength, 285 * 1024 * 1024 + 65536);
+		assert.equal(snap285.memory[285 * 1024 * 1024], 0x77);
+
+		// Touch the final page (> 512 MiB live) -> must throw BootError instead of returning empty memory
+		view[512 * 1024 * 1024 + 16] = 0x99;
 		await assert.rejects(
 			vm.snapshot!(),
-			(e: Error) => e instanceof BootError && /exceeds 256 MiB/.test(e.message),
+			(e: Error) => e instanceof BootError && /exceeds 512 MiB/.test(e.message),
 		);
 	} finally {
 		await vm.stop();
