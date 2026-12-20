@@ -38,17 +38,22 @@ export function webCpuBlock(opts: { worker?: boolean } = {}): CpuBlocker | undef
 }
 
 export function spawnWebCpu(init: CpuInit, entryUrl: URL | string = new URL("./web-cpu-entry.js", import.meta.url)): CpuEndpoint {
+	// Capture (and clear) any blob URL registered via inlineCpuUrl().
+	const url = blobUrl;
 	blobUrl = undefined;
 	const w = new Worker(entryUrl, { type: "module", name: `wasys-cpu${init.cpu}` });
-	const url = blobUrl as string | undefined;
 	const revoke = () => {
 		if (url) URL.revokeObjectURL(url);
 	};
 	w.addEventListener("message", revoke, { once: true });
 	w.addEventListener("error", revoke, { once: true });
 	w.postMessage(init);
+	let listening = false;
 	return {
 		listen(h) {
+			// Idempotent: a second listen() must not duplicate handlers.
+			if (listening) return;
+			listening = true;
 			w.addEventListener("message", (e: MessageEvent<CpuMessage>) => h.message(e.data));
 			w.addEventListener("messageerror", () =>
 				h.error(new Error(`a message from CPU ${init.cpu}'s worker could not be read (structured clone failed)`)),

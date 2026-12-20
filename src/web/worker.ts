@@ -12,17 +12,23 @@ export function inlineWorkerUrl(code: string): URL {
 }
 
 export function spawnWebWorker(entryUrl: URL | string = new URL("./web-worker-entry.js", import.meta.url)): WorkerEndpoint {
+	// Capture the blob URL the caller registered via inlineWorkerUrl() (if any),
+	// then clear it so a later boot cannot revoke someone else's URL.
+	const url = blobUrl;
 	blobUrl = undefined;
 	const w = new Worker(entryUrl, { type: "module", name: "wasys" });
-	const url = blobUrl as string | undefined;
 	const revoke = () => {
 		if (url) URL.revokeObjectURL(url);
 	};
 	w.addEventListener("message", revoke, { once: true });
 	w.addEventListener("error", revoke, { once: true });
+	let listening = false;
 	return {
 		post: (msg, transfer) => w.postMessage(msg, transfer ?? []),
 		listen(h) {
+			// Idempotent: a second listen() must not duplicate handlers.
+			if (listening) return;
+			listening = true;
 			w.addEventListener("message", (e) => h.message(e.data));
 			w.addEventListener("messageerror", () =>
 				h.error(new Error("a message from the kernel worker could not be read (structured clone failed)")),
