@@ -51,6 +51,7 @@ const WASYS_AGENT_C = String.raw`#define _GNU_SOURCE
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/uio.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <termios.h>
 #include <time.h>
@@ -68,6 +69,177 @@ extern char **environ;
 #define TTY_DATA 2
 #define TTY_RESIZE 3
 #define TTY_EXIT 4
+
+#define WFZG_MAGIC 0x57465A47U /* "WFZG" */
+#define WFZG_VERSION 1U
+#define WFZG_MAX_PAYLOAD_BYTES (256U * 1024U)
+#define WFZG_MAX_FDS 16U
+#define WFZG_MAX_ARGS 4096U
+
+struct wfzg_req_header {
+	uint32_t magic;
+	uint32_t version;
+	uint32_t argc;
+	uint32_t envp_count;
+	uint32_t cwd_len;
+	uint32_t fd_count;
+	uint32_t payload_bytes;
+	uint32_t reserved;
+};
+_Static_assert(sizeof(struct wfzg_req_header) == 32, "wfzg_req_header size");
+
+struct wfzg_resp {
+	int32_t status;
+	int32_t exit_code;
+	int32_t child_pid;
+	uint32_t reserved;
+};
+_Static_assert(sizeof(struct wfzg_resp) == 16, "wfzg_resp size");
+
+static int wfzg_send_all(int fd, const uint8_t *data, size_t size) {
+	size_t written = 0;
+	while (written < size) {
+		ssize_t n = send(fd, data + written, size - written, MSG_NOSIGNAL);
+		if (n < 0 && errno == EINTR) continue;
+		if (n <= 0) return -1;
+		written += (size_t)n;
+	}
+	return 0;
+}
+
+static int wfzg_is_zygote_env(const char *entry) {
+	return strncmp(entry, "WAFEX_ZYGOTE_SOCKET=", 20) == 0 ||
+	       strncmp(entry, "WAFEX_ZYGOTE_ROLE=", 18) == 0;
+}
+
+/*
+ * Direct WFZG v1 client: connects to WAFEX_ZYGOTE_SOCKET, sends (cwd, argv,
+ * filtered envp, [stdin_fd, stdout_fd, stderr_fd]) over AF_UNIX + SCM_RIGHTS,
+ * and returns the connected socket fd (>= 0) on success so the caller can
+ * stream stdio while waiting for struct wfzg_resp. Returns -1 before anything
+ * is committed if the socket is unavailable or payload serialization fails so
+ * the caller can fall back transparently to posix_spawn.
+ */
+static int wfzg_try_send(const char *sock_path, const char *cwd,
+                         int argc, char *const *argv, char *const *envp,
+                         int stdin_fd, int stdout_fd, int stderr_fd) {
+	if (!sock_path || !sock_path[0] || argc <= 0 || (uint32_t)argc > WFZG_MAX_ARGS) {
+		return -1;
+	}
+	struct sockaddr_un addr;
+	memset(&addr, 0, sizeof(addr));
+	size_t path_len = strlen(sock_path);
+	if (path_len == 0 || path_len >= sizeof(addr.sun_path)) {
+		return -1;
+	}
+	addr.sun_family = AF_UNIX;
+	memcpy(addr.sun_path, sock_path, path_len + 1);
+
+	const char *use_cwd = (cwd && cwd[0]) ? cwd : "/";
+	size_t cwd_len = strlen(use_cwd);
+	size_t payload_bytes = cwd_len;
+	for (int i = 0; i < argc; i++) {
+		size_t al = strlen(argv[i]) + 1;
+		if (al > WFZG_MAX_PAYLOAD_BYTES || payload_bytes > WFZG_MAX_PAYLOAD_BYTES - al) {
+			return -1;
+		}
+		payload_bytes += al;
+	}
+	uint32_t envc = 0;
+	if (envp) {
+		for (int i = 0; envp[i] != NULL; i++) {
+			if (wfzg_is_zygote_env(envp[i])) continue;
+			if (envc >= WFZG_MAX_ARGS) return -1;
+			size_t el = strlen(envp[i]) + 1;
+			if (el > WFZG_MAX_PAYLOAD_BYTES || payload_bytes > WFZG_MAX_PAYLOAD_BYTES - el) {
+				return -1;
+			}
+			payload_bytes += el;
+			envc++;
+		}
+	}
+
+	uint8_t *payload = (uint8_t *)malloc(payload_bytes ? payload_bytes : 1);
+	if (!payload) return -1;
+	size_t pos = 0;
+	memcpy(payload + pos, use_cwd, cwd_len);
+	pos += cwd_len;
+	for (int i = 0; i < argc; i++) {
+		size_t al = strlen(argv[i]) + 1;
+		memcpy(payload + pos, argv[i], al);
+		pos += al;
+	}
+	if (envp) {
+		for (int i = 0; envp[i] != NULL; i++) {
+			if (wfzg_is_zygote_env(envp[i])) continue;
+			size_t el = strlen(envp[i]) + 1;
+			memcpy(payload + pos, envp[i], el);
+			pos += el;
+		}
+	}
+
+	int zfd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	if (zfd < 0) {
+		free(payload);
+		return -1;
+	}
+	if (connect(zfd, (const struct sockaddr *)&addr, sizeof(addr)) != 0) {
+		close(zfd);
+		free(payload);
+		return -1;
+	}
+
+	struct wfzg_req_header hdr;
+	hdr.magic = WFZG_MAGIC;
+	hdr.version = WFZG_VERSION;
+	hdr.argc = (uint32_t)argc;
+	hdr.envp_count = envc;
+	hdr.cwd_len = (uint32_t)cwd_len;
+	hdr.fd_count = 3;
+	hdr.payload_bytes = (uint32_t)payload_bytes;
+	hdr.reserved = 0;
+
+	int fds[3] = { stdin_fd, stdout_fd, stderr_fd };
+	struct iovec iov;
+	iov.iov_base = &hdr;
+	iov.iov_len = sizeof(hdr);
+
+	uint8_t cmsg_buf[CMSG_SPACE(sizeof(int) * WFZG_MAX_FDS)];
+	memset(cmsg_buf, 0, sizeof(cmsg_buf));
+	struct msghdr msg;
+	memset(&msg, 0, sizeof(msg));
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	msg.msg_control = cmsg_buf;
+	msg.msg_controllen = CMSG_SPACE(sizeof(fds));
+	struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
+	cmsg->cmsg_level = SOL_SOCKET;
+	cmsg->cmsg_type = SCM_RIGHTS;
+	cmsg->cmsg_len = CMSG_LEN(sizeof(fds));
+	memcpy(CMSG_DATA(cmsg), fds, sizeof(fds));
+
+	ssize_t sn = -1;
+	for (;;) {
+		sn = sendmsg(zfd, &msg, MSG_NOSIGNAL);
+		if (sn < 0 && errno == EINTR) continue;
+		break;
+	}
+	if (sn != (ssize_t)sizeof(hdr) || (payload_bytes > 0 && wfzg_send_all(zfd, payload, payload_bytes) != 0)) {
+		close(zfd);
+		free(payload);
+		return -1;
+	}
+	free(payload);
+	return zfd;
+}
+
+static int wfzg_status_from_resp(const struct wfzg_resp *resp) {
+	if (!resp || resp->status != 0) return (1 << 8);
+	if (resp->exit_code >= 128 && resp->exit_code < 192) {
+		return (resp->exit_code - 128) & 0x7f;
+	}
+	return (resp->exit_code & 0xff) << 8;
+}
 #define TTY_ERROR 5
 #define TTY_SIGNAL 6
 #define TTY_EOF 7
@@ -1329,48 +1501,9 @@ static void handle_client(int cfd) {
 	}
 
 	pid_t pid = -1;
-	posix_spawn_file_actions_t fa;
-	posix_spawnattr_t attr;
-	posix_spawn_file_actions_init(&fa);
-	posix_spawnattr_init(&attr);
-
-	if (cwd[0]) {
-		posix_spawn_file_actions_addchdir_np(&fa, cwd);
-	}
-	if (use_pipes) {
-		posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
-		posix_spawnattr_setpgroup(&attr, 0);
-		posix_spawn_file_actions_adddup2(&fa, in_pipe[0], STDIN_FILENO);
-		posix_spawn_file_actions_adddup2(&fa, out_pipe[1], STDOUT_FILENO);
-		posix_spawn_file_actions_adddup2(&fa, err_pipe[1], STDERR_FILENO);
-		posix_spawn_file_actions_addclose(&fa, in_pipe[0]);
-		posix_spawn_file_actions_addclose(&fa, in_pipe[1]);
-		posix_spawn_file_actions_addclose(&fa, out_pipe[0]);
-		posix_spawn_file_actions_addclose(&fa, out_pipe[1]);
-		posix_spawn_file_actions_addclose(&fa, err_pipe[0]);
-		posix_spawn_file_actions_addclose(&fa, err_pipe[1]);
-	} else {
-		char slave_name[64] = "";
-		int ptn = -1;
-		if (ioctl(pty_master, TIOCGPTN, &ptn) == 0 && ptn >= 0) {
-			snprintf(slave_name, sizeof(slave_name), "/dev/pts/%d", ptn);
-		} else if (ptsname_r(pty_master, slave_name, sizeof(slave_name)) != 0) {
-			slave_name[0] = '\0';
-		}
-		posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID);
-		if (slave_name[0]) {
-			posix_spawn_file_actions_addopen(&fa, STDIN_FILENO, slave_name, O_RDWR, 0);
-			posix_spawn_file_actions_adddup2(&fa, STDIN_FILENO, STDOUT_FILENO);
-			posix_spawn_file_actions_adddup2(&fa, STDIN_FILENO, STDERR_FILENO);
-		} else {
-			posix_spawn_file_actions_adddup2(&fa, pty_slave, STDIN_FILENO);
-			posix_spawn_file_actions_adddup2(&fa, pty_slave, STDOUT_FILENO);
-			posix_spawn_file_actions_adddup2(&fa, pty_slave, STDERR_FILENO);
-		}
-		if (pty_slave > 2) posix_spawn_file_actions_addclose(&fa, pty_slave);
-		posix_spawn_file_actions_addclose(&fa, pty_master);
-	}
-	posix_spawn_file_actions_addclose(&fa, cfd);
+	int zygote_fd = -1;
+	uint8_t zygote_resp_buf[sizeof(struct wfzg_resp)];
+	size_t zygote_resp_off = 0;
 
 	char *child_env[80];
 	int cenvc = 0;
@@ -1405,36 +1538,93 @@ static void handle_client(int cfd) {
 	}
 	child_env[cenvc] = NULL;
 
-	int sp_rc = 0;
-	for (int attempt = 0; attempt < 20; attempt++) {
-		pthread_mutex_lock(&spawn_lock);
-		sp_rc = has_slash
-			? posix_spawn(&pid, argv_buf[0], &fa, &attr, argv_buf, child_env)
-			: posix_spawnp(&pid, argv_buf[0], &fa, &attr, argv_buf, child_env);
-		pthread_mutex_unlock(&spawn_lock);
-		if (sp_rc == 0 && pid > 0) break;
-		if (sp_rc != EAGAIN && sp_rc != EOPNOTSUPP) break;
-		usleep(attempt < 4 ? 5000 : (attempt < 10 ? 10000 : 20000));
-	}
-	posix_spawn_file_actions_destroy(&fa);
-	posix_spawnattr_destroy(&attr);
-	if (sp_rc != 0 || pid <= 0) {
-		char emsg[256];
-		snprintf(emsg, sizeof(emsg), "exec %s: %s", argv_buf[0], strerror(sp_rc ? sp_rc : errno));
-		send_error(cfd, emsg);
-		shutdown(cfd, SHUT_WR);
-		if (use_pipes) {
-			close(in_pipe[0]); close(in_pipe[1]);
-			close(out_pipe[0]); close(out_pipe[1]);
-			close(err_pipe[0]); close(err_pipe[1]);
-		} else {
-			close(pty_master);
-			close(pty_slave);
+	if (use_pipes && detach_id[0] == '\0') {
+		const char *zsock = getenv("WAFEX_ZYGOTE_SOCKET");
+		if (zsock && zsock[0]) {
+			zygote_fd = wfzg_try_send(zsock, cwd, argc, argv_buf, child_env,
+			                          in_pipe[0], out_pipe[1], err_pipe[1]);
+			if (zygote_fd >= 0) {
+				int zfl = fcntl(zygote_fd, F_GETFL, 0);
+				if (zfl >= 0) fcntl(zygote_fd, F_SETFL, zfl | O_NONBLOCK);
+			}
 		}
-		close(cfd);
-		for (int i = 0; i < argc; i++) free(argv_buf[i]);
-		for (int i = 0; i < envc; i++) free(env_buf[i]);
-		return;
+	}
+
+	int sp_rc = 0;
+	if (zygote_fd < 0) {
+		posix_spawn_file_actions_t fa;
+		posix_spawnattr_t attr;
+		posix_spawn_file_actions_init(&fa);
+		posix_spawnattr_init(&attr);
+
+		if (cwd[0]) {
+			posix_spawn_file_actions_addchdir_np(&fa, cwd);
+		}
+		if (use_pipes) {
+			posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
+			posix_spawnattr_setpgroup(&attr, 0);
+			posix_spawn_file_actions_adddup2(&fa, in_pipe[0], STDIN_FILENO);
+			posix_spawn_file_actions_adddup2(&fa, out_pipe[1], STDOUT_FILENO);
+			posix_spawn_file_actions_adddup2(&fa, err_pipe[1], STDERR_FILENO);
+			posix_spawn_file_actions_addclose(&fa, in_pipe[0]);
+			posix_spawn_file_actions_addclose(&fa, in_pipe[1]);
+			posix_spawn_file_actions_addclose(&fa, out_pipe[0]);
+			posix_spawn_file_actions_addclose(&fa, out_pipe[1]);
+			posix_spawn_file_actions_addclose(&fa, err_pipe[0]);
+			posix_spawn_file_actions_addclose(&fa, err_pipe[1]);
+		} else {
+			char slave_name[64] = "";
+			int ptn = -1;
+			if (ioctl(pty_master, TIOCGPTN, &ptn) == 0 && ptn >= 0) {
+				snprintf(slave_name, sizeof(slave_name), "/dev/pts/%d", ptn);
+			} else if (ptsname_r(pty_master, slave_name, sizeof(slave_name)) != 0) {
+				slave_name[0] = '\0';
+			}
+			posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID);
+			if (slave_name[0]) {
+				posix_spawn_file_actions_addopen(&fa, STDIN_FILENO, slave_name, O_RDWR, 0);
+				posix_spawn_file_actions_adddup2(&fa, STDIN_FILENO, STDOUT_FILENO);
+				posix_spawn_file_actions_adddup2(&fa, STDIN_FILENO, STDERR_FILENO);
+			} else {
+				posix_spawn_file_actions_adddup2(&fa, pty_slave, STDIN_FILENO);
+				posix_spawn_file_actions_adddup2(&fa, pty_slave, STDOUT_FILENO);
+				posix_spawn_file_actions_adddup2(&fa, pty_slave, STDERR_FILENO);
+			}
+			if (pty_slave > 2) posix_spawn_file_actions_addclose(&fa, pty_slave);
+			posix_spawn_file_actions_addclose(&fa, pty_master);
+		}
+		posix_spawn_file_actions_addclose(&fa, cfd);
+
+		for (int attempt = 0; attempt < 20; attempt++) {
+			pthread_mutex_lock(&spawn_lock);
+			sp_rc = has_slash
+				? posix_spawn(&pid, argv_buf[0], &fa, &attr, argv_buf, child_env)
+				: posix_spawnp(&pid, argv_buf[0], &fa, &attr, argv_buf, child_env);
+			pthread_mutex_unlock(&spawn_lock);
+			if (sp_rc == 0 && pid > 0) break;
+			if (sp_rc != EAGAIN && sp_rc != EOPNOTSUPP) break;
+			usleep(attempt < 4 ? 5000 : (attempt < 10 ? 10000 : 20000));
+		}
+		posix_spawn_file_actions_destroy(&fa);
+		posix_spawnattr_destroy(&attr);
+		if (sp_rc != 0 || pid <= 0) {
+			char emsg[256];
+			snprintf(emsg, sizeof(emsg), "exec %s: %s", argv_buf[0], strerror(sp_rc ? sp_rc : errno));
+			send_error(cfd, emsg);
+			shutdown(cfd, SHUT_WR);
+			if (use_pipes) {
+				close(in_pipe[0]); close(in_pipe[1]);
+				close(out_pipe[0]); close(out_pipe[1]);
+				close(err_pipe[0]); close(err_pipe[1]);
+			} else {
+				close(pty_master);
+				close(pty_slave);
+			}
+			close(cfd);
+			for (int i = 0; i < argc; i++) free(argv_buf[i]);
+			for (int i = 0; i < envc; i++) free(env_buf[i]);
+			return;
+		}
 	}
 
 	if (use_pipes) {
@@ -1487,7 +1677,7 @@ static void handle_client(int cfd) {
 	memset(opened, 0, sizeof(opened));
 	opened[0] = 1; // version = 1
 	opened[2] = TTY_FEATURES_ALL;
-	uint32_t upid = (uint32_t)pid;
+	uint32_t upid = pid > 0 ? (uint32_t)pid : 0U;
 	opened[6] = (uint8_t)(upid & 0xff);
 	opened[7] = (uint8_t)((upid >> 8) & 0xff);
 	opened[8] = (uint8_t)((upid >> 16) & 0xff);
@@ -1501,6 +1691,7 @@ static void handle_client(int cfd) {
 			dsess->in_use = 0;
 			pthread_mutex_unlock(&detach_lock);
 		}
+		if (zygote_fd >= 0) close(zygote_fd);
 		close(cfd);
 		return;
 	}
@@ -1545,9 +1736,9 @@ static void handle_client(int cfd) {
 	}
 
 	while (fd_out >= 0 || fd_err >= 0) {
-		struct pollfd pfds[5];
+		struct pollfd pfds[6];
 		int nfds = 0;
-		int idx_sock = -1, idx_out = -1, idx_err = -1, idx_wake = -1, idx_in = -1;
+		int idx_sock = -1, idx_out = -1, idx_err = -1, idx_wake = -1, idx_in = -1, idx_zygote = -1;
 		if (cur_cfd >= 0 && !sock_eof && rxoff < RX_CAP && !stdin_blocked) {
 			idx_sock = nfds;
 			pfds[nfds].fd = cur_cfd;
@@ -1576,6 +1767,12 @@ static void handle_client(int cfd) {
 			idx_wake = nfds;
 			pfds[nfds].fd = dsess->wake_pipe[0];
 			pfds[nfds].events = POLLIN;
+			nfds++;
+		}
+		if (zygote_fd >= 0) {
+			idx_zygote = nfds;
+			pfds[nfds].fd = zygote_fd;
+			pfds[nfds].events = POLLIN | POLLHUP | POLLERR;
 			nfds++;
 		}
 		int pr = poll(pfds, nfds, 50);
@@ -1686,8 +1883,8 @@ static void handle_client(int cfd) {
 					}
 					if (!child_done) {
 						pg_killed = 1;
-						if (kill(-pid, SIGHUP) != 0 && errno == ESRCH) {
-							kill(pid, SIGHUP);
+						if (pid > 0 && kill(-pid, SIGHUP) != 0 && errno == ESRCH) {
+							if (pid > 0) kill(pid, SIGHUP);
 						}
 					}
 				}
@@ -1737,7 +1934,7 @@ static void handle_client(int cfd) {
 					ioctl(fd_in, TIOCSWINSZ, &ws);
 				} else if (t == TTY_SIGNAL && l > 0) {
 					int sig = parse_signal_name(pl, l);
-					if (kill(-pid, sig) != 0 && errno == ESRCH) {
+					if (pid > 0 && kill(-pid, sig) != 0 && errno == ESRCH) {
 						kill(pid, sig);
 					}
 				}
@@ -1755,11 +1952,37 @@ static void handle_client(int cfd) {
 		if (dsess && cur_cfd < 0 && detached_at_ms > 0) {
 			uint64_t now = monotonic_ms();
 			if (now >= detached_at_ms && now - detached_at_ms >= dsess->detach_timeout_ms) {
-				kill(pid, SIGHUP);
+				if (pid > 0) kill(pid, SIGHUP);
 				break;
 			}
 		}
-		if (!child_done) {
+		if (idx_zygote >= 0 && (pfds[idx_zygote].revents & (POLLIN | POLLHUP | POLLERR))) {
+			while (zygote_resp_off < sizeof(zygote_resp_buf)) {
+				ssize_t zn = recv(zygote_fd, zygote_resp_buf + zygote_resp_off, sizeof(zygote_resp_buf) - zygote_resp_off, 0);
+				if (zn > 0) {
+					zygote_resp_off += (size_t)zn;
+				} else if (zn < 0 && errno == EINTR) {
+					continue;
+				} else if (zn < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+					break;
+				} else {
+					close(zygote_fd);
+					zygote_fd = -1;
+					status = (1 << 8);
+					child_done = 1;
+					break;
+				}
+			}
+			if (zygote_fd >= 0 && zygote_resp_off == sizeof(zygote_resp_buf)) {
+				struct wfzg_resp zresp;
+				memcpy(&zresp, zygote_resp_buf, sizeof(zresp));
+				status = wfzg_status_from_resp(&zresp);
+				close(zygote_fd);
+				zygote_fd = -1;
+				child_done = 1;
+			}
+		}
+		if (!child_done && pid > 0) {
 			pid_t w = waitpid(pid, &status, WNOHANG);
 			if (w == pid) child_done = 1;
 		}
@@ -1785,17 +2008,45 @@ static void handle_client(int cfd) {
 			close(fd_out);
 			fd_out = -1;
 			fd_in = -1;
-			kill(-pid, SIGHUP);
+			if (pid > 0) kill(-pid, SIGHUP);
 		}
 	}
 
 	if (!child_done) {
-		waitpid(pid, &status, 0);
+		if (zygote_fd >= 0) {
+			while (zygote_resp_off < sizeof(zygote_resp_buf)) {
+				ssize_t zn = recv(zygote_fd, zygote_resp_buf + zygote_resp_off, sizeof(zygote_resp_buf) - zygote_resp_off, 0);
+				if (zn > 0) {
+					zygote_resp_off += (size_t)zn;
+				} else if (zn < 0 && errno == EINTR) {
+					continue;
+				} else if (zn < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+					struct pollfd zpf = { zygote_fd, POLLIN | POLLHUP | POLLERR, 0 };
+					poll(&zpf, 1, 100);
+					continue;
+				} else {
+					status = (1 << 8);
+					break;
+				}
+			}
+			if (zygote_resp_off == sizeof(zygote_resp_buf)) {
+				struct wfzg_resp zresp;
+				memcpy(&zresp, zygote_resp_buf, sizeof(zresp));
+				status = wfzg_status_from_resp(&zresp);
+			}
+			close(zygote_fd);
+			zygote_fd = -1;
+			child_done = 1;
+		} else if (pid > 0) {
+			waitpid(pid, &status, 0);
+		}
 	}
-	if (use_pipes) {
-		while (waitpid(-pid, NULL, pg_killed ? 0 : WNOHANG) > 0 || (pg_killed && errno == EINTR)) {}
-	} else {
-		while (waitpid(-pid, NULL, WNOHANG) > 0) {}
+	if (pid > 0) {
+		if (use_pipes) {
+			while (waitpid(-pid, NULL, pg_killed ? 0 : WNOHANG) > 0 || (pg_killed && errno == EINTR)) {}
+		} else {
+			while (waitpid(-pid, NULL, WNOHANG) > 0) {}
+		}
 	}
 	uint8_t ex[3] = {0, 0, 0};
 	if (WIFEXITED(status)) {
