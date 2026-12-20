@@ -274,15 +274,7 @@ export function nodeFs(rootDir: string, opts: NodeHostFsOptions = {}): HostFs {
 			ensureWritable();
 			const off = Math.max(0, Math.floor(offset));
 			const full = await resolveRealWithinRoot(resolveSafe(p), true);
-			let fh: fsp.FileHandle;
-			try {
-				fh = await fsp.open(full, "r+");
-			} catch (err) {
-				if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
-					throw err;
-				}
-				fh = await fsp.open(full, "w+");
-			}
+			const fh = await fsp.open(full, fs.constants.O_RDWR | fs.constants.O_CREAT, 0o644);
 			try {
 				if (data.byteLength === 0) return 0;
 				const { bytesWritten } = await fh.write(data, 0, data.byteLength, off);

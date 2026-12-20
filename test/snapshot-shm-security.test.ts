@@ -850,6 +850,18 @@ test("Wave 26: HostFs writeRange fast path eliminates O(N^2) virtio-fs writes an
 			() => router.writeRange("/ro/dyn.bin", 0, new Uint8Array([1])),
 			(err: unknown) => (err as { code?: string })?.code === "EROFS",
 		);
+
+		// Turn 37: concurrent create/writeRange at non-overlapping offsets never truncates
+		const [c1, c2] = await Promise.all([
+			rwFs.writeRange!("/concurrent.bin", 0, new Uint8Array([0x11, 0x22, 0x33, 0x44])),
+			rwFs.writeRange!("/concurrent.bin", 64, new Uint8Array([0xaa, 0xbb, 0xcc, 0xdd])),
+		]);
+		assert.equal(c1, 4);
+		assert.equal(c2, 4);
+		const concBuf = await rwFs.readFile("/concurrent.bin");
+		assert.equal(concBuf.byteLength, 68);
+		assert.deepEqual(concBuf.subarray(0, 4), new Uint8Array([0x11, 0x22, 0x33, 0x44]));
+		assert.deepEqual(concBuf.subarray(64, 68), new Uint8Array([0xaa, 0xbb, 0xcc, 0xdd]));
 	} finally {
 		await fsp.rm(dir, { recursive: true, force: true });
 		await fsp.rm(outside, { recursive: true, force: true });
