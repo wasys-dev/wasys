@@ -422,6 +422,27 @@ function adaptVsockForUnkernel(hostVsock: VsockHost): Vsock {
 	} as unknown as Vsock;
 }
 
+function adaptProfilerExports(exports?: WebAssembly.Exports): WebAssembly.Exports | undefined {
+	if (!exports) return undefined;
+	if (exports.kw_prof instanceof WebAssembly.Global) return exports;
+	const data = exports.kw_prof_data;
+	if (data instanceof WebAssembly.Global) {
+		return { ...exports, kw_prof: data };
+	}
+	const addrFn = exports.kw_prof_addr;
+	if (typeof addrFn === "function") {
+		const raw = (addrFn as () => unknown)();
+		const addr = typeof raw === "bigint" ? Number(raw) : typeof raw === "number" ? raw : NaN;
+		if (Number.isInteger(addr) && addr >= 0 && addr <= 0xffffffff) {
+			return {
+				...exports,
+				kw_prof: new WebAssembly.Global({ value: "i32", mutable: false }, addr),
+			};
+		}
+	}
+	return exports;
+}
+
 export class KernelInstance implements KernelHandle {
 	readonly cmdline: string;
 	readonly distro: DistroInfo | undefined;
@@ -784,7 +805,7 @@ export class KernelInstance implements KernelHandle {
 					{
 						memory: mem,
 						sharedMemory: shared,
-						exports: handle.machine.exports,
+						exports: adaptProfilerExports(handle.machine.exports),
 						irqAddr: handle.machine.irqAddr,
 						cpus: this.opts.cpus ?? 1,
 						log: logFn,

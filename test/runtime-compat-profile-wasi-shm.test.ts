@@ -252,6 +252,78 @@ describe("kernel profile() and wasi wiring", () => {
 		assert.equal(report.cpus, 1);
 		assert.equal(report.insnPeriod, 1000);
 		await vm.stop();
+
+		// Fallback 1: exports.kw_prof_data WebAssembly.Global
+		const vmData = await createKernelOn({ name: "node" }, { profile: { insns: 2000 } });
+		vmData.attachRuntime({
+			machine: {
+				memory: mem,
+				bootConsole: new ReadableStream(),
+				closed: Promise.resolve(),
+				exports: { kw_prof_data: kwProfGlobal },
+				close() {
+					vmData.finishWithExit({ kind: "stopped", code: 0 });
+				},
+			},
+			write() {},
+			resize() {},
+			close() {
+				vmData.finishWithExit({ kind: "stopped", code: 0 });
+			},
+		});
+		const reportData = await vmData.profile();
+		assert.ok(reportData);
+		assert.equal(reportData.version, 2);
+		assert.equal(reportData.insnPeriod, 2000);
+		await vmData.stop();
+
+		// Fallback 2: exports.kw_prof_addr() returning number
+		const vmAddrNum = await createKernelOn({ name: "node" }, { profile: { insns: 3000 } });
+		vmAddrNum.attachRuntime({
+			machine: {
+				memory: mem,
+				bootConsole: new ReadableStream(),
+				closed: Promise.resolve(),
+				exports: { kw_prof_addr: () => base },
+				close() {
+					vmAddrNum.finishWithExit({ kind: "stopped", code: 0 });
+				},
+			},
+			write() {},
+			resize() {},
+			close() {
+				vmAddrNum.finishWithExit({ kind: "stopped", code: 0 });
+			},
+		});
+		const reportAddrNum = await vmAddrNum.profile();
+		assert.ok(reportAddrNum);
+		assert.equal(reportAddrNum.version, 2);
+		assert.equal(reportAddrNum.insnPeriod, 3000);
+		await vmAddrNum.stop();
+
+		// Fallback 3: exports.kw_prof_addr() returning bigint (wasm64 pointer)
+		const vmAddrBig = await createKernelOn({ name: "node" }, { profile: { insns: 4000 } });
+		vmAddrBig.attachRuntime({
+			machine: {
+				memory: mem,
+				bootConsole: new ReadableStream(),
+				closed: Promise.resolve(),
+				exports: { kw_prof_addr: () => BigInt(base) },
+				close() {
+					vmAddrBig.finishWithExit({ kind: "stopped", code: 0 });
+				},
+			},
+			write() {},
+			resize() {},
+			close() {
+				vmAddrBig.finishWithExit({ kind: "stopped", code: 0 });
+			},
+		});
+		const reportAddrBig = await vmAddrBig.profile();
+		assert.ok(reportAddrBig);
+		assert.equal(reportAddrBig.version, 2);
+		assert.equal(reportAddrBig.insnPeriod, 4000);
+		await vmAddrBig.stop();
 	});
 
 	it("starts and closes platform.serveWasi when opts.wasi is enabled", async () => {
