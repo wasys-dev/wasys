@@ -1089,16 +1089,31 @@ export async function bootWithRuntime(
 						tunnel?: NetTunnel;
 						tailscale?: TailscaleSpec;
 					});
-				let backend: NetBackend =
-					spec.kind === "wisp" && Array.isArray(spec.servers) && spec.servers.length > 0
-						? wispBackend(spec.servers, { headers: spec.headers })
-						: spec.backend?.kind === "wisp" && Array.isArray(spec.backend.servers) && spec.backend.servers.length > 0
-							? wispBackend(spec.backend.servers, { headers: spec.backend.headers })
-							: devices?.createNetBackend
-								? devices.createNetBackend()
-								: ({} as NetBackend);
+				const wispSpec =
+					spec.kind === "wisp"
+						? spec
+						: spec.backend?.kind === "wisp"
+							? spec.backend
+							: undefined;
+				let backend: NetBackend;
+				if (wispSpec) {
+					const servers = Array.isArray(wispSpec.servers)
+						? wispSpec.servers
+						: typeof wispSpec.servers === "string"
+							? [wispSpec.servers]
+							: [];
+					if (servers.length === 0) {
+						throw new Error("wisp network requires at least one server URL");
+					}
+					backend = wispBackend(servers, {
+						...(wispSpec.headers !== undefined ? { headers: wispSpec.headers } : {}),
+						...(opts.log ? { log: opts.log } : {}),
+					});
+				} else {
+					backend = devices?.createNetBackend ? devices.createNetBackend() : ({} as NetBackend);
+				}
 				if (spec.policy) {
-					backend = policyBackend(backend, spec.policy);
+					backend = policyBackend(backend, spec.policy, opts.log ? { log: opts.log } : undefined);
 				}
 				ownedNetBackend = backend;
 				if (spec.tailscale && !opts.netTunnel && !spec.tunnel) {
