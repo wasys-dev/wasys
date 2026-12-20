@@ -135,6 +135,17 @@ export function serveKernel(port: WorkerPort, platform: ServeKernelPlatform): vo
 	};
 
 	port.listen((msg) => {
-		void handleMessage(msg);
+		void handleMessage(msg).catch((err: unknown) => {
+			// A failing op (e.g. sync throwing) must not become an unhandled
+			// rejection that strands the parent waiting for its reply.
+			if (msg && typeof msg === "object" && (msg as { t?: string }).t === "sync") {
+				try {
+					port.post({ t: "synced", id: (msg as { id: number }).id, ok: false });
+				} catch {
+					// port is gone; nothing more to do
+				}
+			}
+			void err;
+		});
 	});
 }

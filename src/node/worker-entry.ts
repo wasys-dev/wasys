@@ -37,4 +37,7 @@ export function bindNodeWorkerEntry(
 
 if (parentPort) {
 	bindNodeWorkerEntry(parentPort);
+	// The parent is gone: stop serving and let the worker process end instead of
+	// being kept alive by a still-booted kernel's handles.
+	parentPort.on("close", () => process.exit(0));
 }

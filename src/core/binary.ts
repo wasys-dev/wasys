@@ -53,6 +53,7 @@ export function detectBinaryArch(bytes: Uint8Array): BinaryArch {
 	if (bytes.byteLength >= 20 && bytes[0] === 0x7f && bytes[1] === 0x45 && bytes[2] === 0x4c && bytes[3] === 0x46) {
 		const eiClass = bytes[4]; // 1 = ELFCLASS32, 2 = ELFCLASS64
 		const eiData = bytes[5]; // 1 = little-endian, 2 = big-endian
+		if (eiData !== 1 && eiData !== 2) return "unknown";
 		const eMachine =
 			eiData === 2
 				? ((bytes[18] << 8) | bytes[19])
