@@ -500,7 +500,9 @@ export class VsockHost implements Vsock {
 						cancel() {
 							unsubData?.();
 							unsubClose?.();
-							finishClose("closed");
+							// Only stop consuming inbound data — do not tear down the
+							// bidirectional virtio-vsock connection while outbound
+							// frames (e.g. WASI OP_EXIT) may still be draining.
 						},
 					});
 				}
