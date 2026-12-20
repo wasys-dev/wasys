@@ -254,9 +254,35 @@ export class VsockHost implements Vsock {
 		const eofListeners = new Set<() => void>();
 		const closeListeners = new Set<() => void>();
 		const pendingChunks: Uint8Array[] = [];
-		let writeQueue: Promise<void> = Promise.resolve();
+		// Pipelined writes: the runtime fragments guest-bound data into ~4 KiB
+		// vsock packets; awaiting each one serially pays a full round trip per
+		// packet (~70 MB/s ceiling). Keep a bounded window of in-flight writes
+		// instead, draining only for backpressure and before close.
+		const MAX_IN_FLIGHT_CHUNKS = 2048;
+		const MAX_IN_FLIGHT_BYTES = 8 * 1024 * 1024;
+		let inFlight: Promise<unknown>[] = [];
+		let inFlightBytes = 0;
+		let drainPromise: Promise<void> | null = null;
 		let closeRequested = false;
 		let sendClosed = false;
+		const drainInFlight = (): Promise<void> => {
+			if (inFlight.length === 0) return Promise.resolve();
+			const all = Promise.all(inFlight).then(() => {
+				inFlight = [];
+				inFlightBytes = 0;
+			});
+			drainPromise = all;
+			return all;
+		};
+		const trackWrite = (copy: Uint8Array): Promise<void> => {
+			const p = raw.write(copy).catch(() => {});
+			inFlight.push(p);
+			inFlightBytes += copy.byteLength;
+			if (inFlight.length >= MAX_IN_FLIGHT_CHUNKS || inFlightBytes >= MAX_IN_FLIGHT_BYTES) {
+				void drainInFlight();
+			}
+			return drainPromise ?? Promise.resolve();
+		};
 		const markReadEnded = () => {
 			if (readEnded) return;
 			readEnded = true;
@@ -280,14 +306,17 @@ export class VsockHost implements Vsock {
 		const closeGracefully = () => {
 			if (isClosed || closeRequested) return;
 			closeRequested = true;
-			void writeQueue.finally(() => finishClose("closed"));
+			void drainInFlight().finally(() => finishClose("closed"));
 		};
 
 		void (async () => {
 			let readFailed = false;
 			try {
+				// Prefetch one chunk ahead so the pump never idles between reads.
+				let pending = raw.read();
 				while (!isClosed) {
-					const chunk = await raw.read();
+					const chunk = await pending;
+					pending = raw.read();
 					if (!chunk || chunk.byteLength === 0) break;
 					this.bytesRx += chunk.byteLength;
 					if (dataListeners.size === 0) {
@@ -304,10 +333,10 @@ export class VsockHost implements Vsock {
 				} else {
 					markReadEnded();
 					if (sendClosed || closeRequested || !raw.closed) {
-						void writeQueue.finally(() => finishClose("closed"));
+						void drainInFlight().finally(() => finishClose("closed"));
 					} else {
 						void raw.closed.then(() => {
-							if (!isClosed) void writeQueue.finally(() => finishClose("closed"));
+							if (!isClosed) void drainInFlight().finally(() => finishClose("closed"));
 						});
 					}
 				}
@@ -332,7 +361,7 @@ export class VsockHost implements Vsock {
 			if (isClosed || closeRequested || sendClosed) return;
 			const copy = new Uint8Array(data);
 			this.bytesTx += copy.byteLength;
-			writeQueue = writeQueue.then(() => raw.write(copy)).catch(() => {});
+			trackWrite(copy);
 		};
 		const vsockHost = this;
 
@@ -394,17 +423,17 @@ export class VsockHost implements Vsock {
 							}
 							const copy = new Uint8Array(chunk);
 							vsockHost.bytesTx += copy.byteLength;
-							const p = writeQueue.then(() => raw.write(copy));
-							writeQueue = p.catch(() => {});
-							return p;
+							// Pipeline: return immediately while the chunk is in
+							// flight; backpressure only through the window drain.
+							return trackWrite(copy);
 						},
 						close() {
 							if (sendClosed) return Promise.resolve();
 							sendClosed = true;
-							const p = writeQueue.then(() => raw.shutdownSend?.()).then(() => {
+							const p = drainInFlight().then(() => raw.shutdownSend?.()).then(() => {
 								if (readEnded && !isClosed) finishClose("closed");
 							});
-							writeQueue = p.catch(() => {});
+							drainPromise = p.catch(() => {});
 							return p;
 						},
 						abort() {

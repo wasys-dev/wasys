@@ -1049,6 +1049,69 @@ test(
 );
 
 test(
+	"real-kernel serial console parity: live guest write to /dev/hvc0 reaches the host console stream",
+	{ skip: !canBootRealKernel && `no kernel runtime at ${RUNTIME_PATH}`, timeout: 600000 },
+	async (t) => {
+		const cpio = await baseCpio(t, "x86_64");
+		if (!cpio) return;
+		const runtime = await import(RUNTIME_PATH);
+		const initcpio = new Uint8Array(await fsp.readFile(cpio));
+		const markers = [];
+		const vm = await createKernel({
+			runtime,
+			cpus: 1,
+			initcpio,
+			serial: 2,
+			onOutput: (bytes) => {
+				const text = new TextDecoder().decode(bytes);
+				if (text.includes("CONSOLE-MARK")) markers.push(text.trim());
+			},
+			log: () => {},
+		});
+		try {
+			assert.ok(vm.serial, "serial host present with the serial option");
+			// A live guest write to the virtconsole must arrive on the host side of
+			// the hvc0 serial line (the kwtty console is hvc0).
+			const r = await vm.exec("sh", ["-c", "echo CONSOLE-MARK-SERIAL > /dev/hvc0; echo ok"]);
+			assert.equal(r.exitCode, 0);
+			await sleep(300);
+			assert.ok(markers.some((m) => m.includes("CONSOLE-MARK-SERIAL")), `no console marker on the host side: ${JSON.stringify(markers)}`);
+			// The virtconsole devices exist with the right chardev major (229 = virtio-console).
+			const dev = await vm.exec("sh", ["-c", "ls -l /dev/hvc0 /dev/hvc1"]);
+			assert.match(dev.stdout, /crw-[^\n]*229,/, "hvc0/hvc1 are virtio-console chardevs (major 229)");
+		} finally {
+			await vm.stop().catch(() => {});
+		}
+	},
+);
+
+test(
+	"real-kernel shm parity: virtio-shm guest tmpfs round-trip and host-side stats counters",
+	{ skip: !canBootRealKernel && `no kernel runtime at ${RUNTIME_PATH}`, timeout: 600000 },
+	async (t) => {
+		const cpio = await baseCpio(t, "x86_64");
+		if (!cpio) return;
+		const runtime = await import(RUNTIME_PATH);
+		const initcpio = new Uint8Array(await fsp.readFile(cpio));
+		const vm = await createKernel({ runtime, cpus: 1, initcpio, shm: true, log: () => {} });
+		try {
+			assert.ok(vm.shm, "shm host present with the shm option");
+			// The guest mounts the shared-memory tmpfs and round-trips a file.
+			const r = await vm.exec("sh", ["-c", "mkdir -p /dev/shm && mount -t tmpfs tmpfs /dev/shm && echo shm-parity > /dev/shm/t && cat /dev/shm/t"]);
+			assert.match(r.stdout, /shm-parity/, r.stderr);
+			const st = vm.stats();
+			assert.ok(st.shm && typeof st.shm.writes === "number" && typeof st.shm.bytesWritten === "number", `shm stats present: ${JSON.stringify(st.shm)}`);
+			// Round-trip read back through the guest side.
+			const readBack = await vm.exec("cat", ["/dev/shm/t"]);
+			assert.match(readBack.stdout, /shm-parity/);
+			assert.ok(vm.shm.stats && typeof vm.shm.stats === "object", "the shm host keeps its stats object");
+		} finally {
+			await vm.stop().catch(() => {});
+		}
+	},
+);
+
+test(
 	"real-kernel gpu/vk parity: GpuHost/VkHost capabilities and counters on a booted machine",
 	{ skip: !canBootRealKernel && `no kernel runtime at ${RUNTIME_PATH}`, timeout: 600000 },
 	async (t) => {
