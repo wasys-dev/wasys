@@ -277,11 +277,17 @@ export class VsockHost implements Vsock {
 		const trackWrite = (copy: Uint8Array): Promise<void> => {
 			inFlightCount++;
 			inFlightBytes += copy.byteLength;
-			const done = raw.write(copy).catch(() => {}).finally(() => {
+			const settleWrite = () => {
 				inFlightCount--;
 				inFlightBytes -= copy.byteLength;
 				settleDrain();
-			});
+			};
+			try {
+				void raw.write(copy).catch(() => {}).finally(settleWrite);
+			} catch {
+				settleWrite();
+				return Promise.resolve();
+			}
 			if (inFlightCount >= MAX_IN_FLIGHT_CHUNKS || inFlightBytes >= MAX_IN_FLIGHT_BYTES) {
 				return drainInFlight();
 			}
@@ -324,7 +330,14 @@ export class VsockHost implements Vsock {
 				// rejection, nor lose the final buffered bytes).
 				pending = raw.read();
 				while (!isClosed && pending !== null) {
-					const chunk = await pending.catch(() => new Uint8Array(0));
+					let chunk: Uint8Array;
+					try {
+						chunk = await pending;
+					} catch {
+						readFailed = true;
+						pending = null;
+						break;
+					}
 					pending = null;
 					if (!chunk || chunk.byteLength === 0 || isClosed) break;
 					this.bytesRx += chunk.byteLength;

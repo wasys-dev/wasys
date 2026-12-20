@@ -190,5 +190,29 @@ test("vsock pipeline: read prefetch rejection after close is silent and final by
 	assert.equal(unhandled.length, 0, `unhandled rejections leaked: ${unhandled.map(String)}`);
 	// The stream saw EOF (not a hard crash) and closed cleanly.
 	const closeReason = await Promise.race([c.closed, new Promise((r) => setTimeout(() => r("timeout"), 1000))]);
-	assert.ok(closeReason === "closed" || closeReason === "reset", `connection close reason: ${String(closeReason)}`);
+	assert.equal(closeReason, "reset", `mid-loop read rejection must preserve reset reason, got: ${String(closeReason)}`);
+});
+
+test("vsock pipeline: synchronous raw.write throw does not leak in-flight accounting or hang close()", async () => {
+	const base = fakeConn();
+	let calls = 0;
+	const throwingConn: FakeConn = {
+		...base,
+		write: () => {
+			calls++;
+			if (calls === 1) throw new Error("sync write boom");
+			return Promise.resolve();
+		},
+	};
+	const host = new VsockHost();
+	host.attachDevice(fakeDevice(throwingConn));
+	const c = await host.connect(9003);
+	const writer = c.writable.getWriter();
+	await writer.write(new Uint8Array(128).fill(0x42));
+	await writer.write(new Uint8Array(64).fill(0x99));
+	await writer.close();
+	base.endReads();
+	const closeReason = await Promise.race([c.closed, new Promise((r) => setTimeout(() => r("timeout"), 1000))]);
+	assert.equal(calls, 2);
+	assert.equal(closeReason, "closed");
 });
