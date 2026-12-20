@@ -66,6 +66,25 @@ test("MemFs rename onto itself is a no-op, file->dir is EISDIR, dir->non-empty-d
 	assert.equal(errCode(() => mfs.readFile("/full/a.txt")), "ENOENT");
 });
 
+test("MemFs rename(x, x) is a POSIX no-op even for non-empty directories, and rename(x, '/') is EINVAL", () => {
+	const enc = new TextEncoder();
+	const mfs = new MemFs();
+	mfs.mkdir("/dir", { recursive: true });
+	mfs.writeFile("/dir/keep.txt", enc.encode("keep"));
+	mfs.writeFile("/other.txt", enc.encode("o"));
+	// self-rename of a non-empty dir: no-op, subtree intact, no ENOTEMPTY
+	mfs.rename("/dir", "/dir");
+	mfs.rename("/dir/../dir", "/dir");
+	assert.equal(new TextDecoder().decode(mfs.readFile("/dir/keep.txt")), "keep");
+	assert.deepEqual(mfs.readdir("/dir"), ["keep.txt"]);
+	// renaming to the filesystem root itself is refused, never inserted under ""
+	assert.equal(errCode(() => mfs.rename("/other.txt", "/")), "EINVAL");
+	assert.equal(errCode(() => mfs.rename("/dir", "/")), "EINVAL");
+	assert.equal(errCode(() => mfs.rename("/other.txt", "/.")), "EINVAL");
+	assert.equal(new TextDecoder().decode(mfs.readFile("/other.txt")), "o");
+	assert.deepEqual(mfs.readdir("/"), ["dir", "other.txt"]);
+});
+
 test("MemFs rename of a directory into its own descendant fails with EINVAL (no tree corruption)", () => {
 	const mfs = new MemFs();
 	mfs.mkdir("/a", { recursive: true });

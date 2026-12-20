@@ -265,8 +265,14 @@ export class MemFs implements HostFs {
 		const oldNorm = normalizePath(oldPath);
 		const node = this.lookup(oldNorm);
 		if (!node) throw Object.assign(new Error(`ENOENT: ${oldPath}`), { code: "ENOENT" });
+		const newNorm = normalizePath(newPath);
+		// POSIX: rename(x, x) is a no-op, even for non-empty directories.
+		if (newNorm === oldNorm) return;
 		const src = splitParent(oldNorm);
-		const dst = splitParent(normalizePath(newPath));
+		const dst = splitParent(newNorm);
+		if (!dst.name) {
+			throw Object.assign(new Error(`EINVAL: cannot rename to '${newPath}'`), { code: "EINVAL" });
+		}
 		const dstDir = this.lookup(dst.parent);
 		const srcDir = this.lookup(src.parent);
 		if (!dstDir || dstDir.type !== "dir" || !dstDir.children || !srcDir?.children) {
