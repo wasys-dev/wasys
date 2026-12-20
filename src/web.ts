@@ -1,4 +1,5 @@
 import { MemoryOverlayStore, type OverlayStore } from "./core/disk.ts";
+import { serveWasiPrograms } from "@wasys-dev/unkernel/web";
 import { createKernelWithBackend, ensureWasysBackendRegistered } from "./core/backend.ts";
 import { createKernelOn, type KernelInstance } from "./core/kernel.ts";
 import { loadBytes as coreLoadBytes, loadKernelModule as coreLoadKernelModule } from "./core/load.ts";
@@ -202,6 +203,7 @@ const defaultWebPlatform: Platform = {
 	name: "web",
 	defaultMemoryMiB: autoMemoryMiB,
 	tailscale: () => import("@wasys-dev/unkernel/tailscale"),
+	serveWasi: (vsock, opts) => serveWasiPrograms(vsock, opts),
 };
 
 export function loadKernelModule(src: KernelSource, opts: LoadOptions = {}): Promise<WebAssembly.Module> {

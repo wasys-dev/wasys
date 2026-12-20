@@ -23,6 +23,9 @@ import type {
 	HostCommand,
 	InputStats,
 	KernelSnapshot,
+	SamplerHandle,
+	SamplerInit,
+	Vsock,
 	KernelTransport,
 	MountsOption,
 	NetDevice,
@@ -602,4 +605,6 @@ export interface Platform {
 	defaultMemoryMiB?: () => number;
 	createNetBackend?: () => unknown;
 	tailscale?: () => Promise<{ tailscaleFromSpec: typeof tailscaleFromSpec }>;
+	spawnSampler?: (init: SamplerInit) => SamplerHandle;
+	serveWasi?: (vsock: Vsock, opts?: { log?: (msg: string) => void; port?: number }) => { close(): void };
 }

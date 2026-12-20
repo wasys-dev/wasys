@@ -39,6 +39,7 @@ import {
 } from "@wasys-dev/unkernel/core/internals";
 import type { TailscaleClient } from "@wasys-dev/unkernel/tailscale";
 import { ShmError, ShmHost } from "./shm.ts";
+import { ShmProtoUnsupportedError, shmProtoRead, shmProtoStat, shmProtoWrite } from "./shm-proto.ts";
 import { VsockHost } from "./vsock.ts";
 import type {
 	CreateKernelOptions,
@@ -430,6 +431,7 @@ export class KernelInstance implements KernelHandle {
 	readonly codeArena: CodeArenaBridge;
 	readonly jit: KernelJitHandle;
 
+	private readonly platform: Platform;
 	private readonly opts: CreateKernelOptions;
 	private readonly mountMgr = new MountManager();
 	private readonly mountBackends = new Set<HostFs | PosixFs>();
@@ -440,6 +442,8 @@ export class KernelInstance implements KernelHandle {
 	private readonly commandTable: CommandTable;
 	private readonly initialCommands: Array<[string, HostCommand]>;
 	private profiler?: Profiler;
+	private wasiServer?: { close(): void };
+	private shmBinarySupported = true;
 	private runtimeHandle?: AttachedRuntimeHandle;
 	private streamController?: ReadableStreamDefaultController<Uint8Array>;
 	private resolveExited!: (res: ExitResult) => void;
@@ -470,6 +474,7 @@ export class KernelInstance implements KernelHandle {
 	}
 
 	constructor(platform: Platform, opts: CreateKernelOptions, compileMs: number) {
+		this.platform = platform;
 		this.opts = opts;
 		this.compileMs = compileMs;
 		this.memoryMiB = opts.memoryMiB ?? platform.defaultMemoryMiB?.() ?? 256;
@@ -530,6 +535,14 @@ export class KernelInstance implements KernelHandle {
 			this.shm = new ShmHost({
 				isLive: () => !this.stopped && Boolean(this.runtimeHandle?.hasVsock && this.vsock),
 				readFile: async (name: string) => {
+					if (this.shmBinarySupported && this.vsock) {
+						try {
+							return await shmProtoRead(this.vsock, name);
+						} catch (err) {
+							if (!(err instanceof ShmProtoUnsupportedError)) throw err;
+							this.shmBinarySupported = false;
+						}
+					}
 					const guestPath = `/dev/shm/${name}`;
 					const readRes = await this.exec("/bin/cat", [guestPath], { encoding: "buffer" });
 					if (readRes.code !== 0) {
@@ -541,6 +554,15 @@ export class KernelInstance implements KernelHandle {
 					return readRes.stdout instanceof Uint8Array ? readRes.stdout : new Uint8Array(0);
 				},
 				writeFile: async (name: string, data: Uint8Array, mode?: number, exclusive?: boolean) => {
+					if (this.shmBinarySupported && this.vsock) {
+						try {
+							await shmProtoWrite(this.vsock, name, data, mode, exclusive);
+							return;
+						} catch (err) {
+							if (!(err instanceof ShmProtoUnsupportedError)) throw err;
+							this.shmBinarySupported = false;
+						}
+					}
 					const guestPath = `/dev/shm/${name}`;
 					if (exclusive) {
 						const probe = await this.exec("/bin/cat", [guestPath], { encoding: "buffer" });
@@ -566,6 +588,14 @@ export class KernelInstance implements KernelHandle {
 					}
 				},
 				statFile: async (name: string) => {
+					if (this.shmBinarySupported && this.vsock) {
+						try {
+							return await shmProtoStat(this.vsock, name);
+						} catch (err) {
+							if (!(err instanceof ShmProtoUnsupportedError)) throw err;
+							this.shmBinarySupported = false;
+						}
+					}
 					const guestPath = `/dev/shm/${name}`;
 					const res = await this.exec("/bin/cat", [guestPath], { encoding: "buffer" });
 					if (res.code !== 0) {
@@ -699,6 +729,43 @@ export class KernelInstance implements KernelHandle {
 		if (this.initialCommands.length > 0) {
 			this.commandTable.addAll(this.initialCommands);
 		}
+		if (this.opts.profile && !this.profiler) {
+			const profOpts = this.opts.profile === true ? {} : this.opts.profile;
+			const p = new Profiler(profOpts);
+			const mem = handle.machine.memory;
+			const shared =
+				handle.machine.sharedMemory ??
+				(typeof SharedArrayBuffer !== "undefined" && mem.buffer instanceof SharedArrayBuffer);
+			const logFn = this.opts.log ?? ((msg: string) => console.error(msg));
+			if (
+				p.attach(
+					{
+						memory: mem,
+						sharedMemory: shared,
+						exports: handle.machine.exports,
+						irqAddr: handle.machine.irqAddr,
+						cpus: this.opts.cpus ?? 1,
+						log: logFn,
+					},
+					this.platform.spawnSampler,
+				)
+			) {
+				this.profiler = p;
+			}
+		}
+		if (this.opts.wasi && this.vsock && !this.wasiServer && this.platform.serveWasi) {
+			const hostVsock = this.vsock;
+			const wasiVsock = {
+				guestCid: 3,
+				listen: (port: number, onConnection?: (conn: unknown) => void) =>
+					hostVsock.listen(port, onConnection as never),
+				connect: (port: number) => hostVsock.connect(port),
+				get stats() {
+					return hostVsock.stats();
+				},
+			};
+			this.wasiServer = this.platform.serveWasi(wasiVsock as never, { log: this.opts.log });
+		}
 	}
 
 	private closeMountBackendsOnce(): void {
@@ -726,6 +793,8 @@ export class KernelInstance implements KernelHandle {
 			this.bluetooth?.shutdown();
 			this.usb?.shutdown();
 			this.commandTable.shutdown();
+			this.wasiServer?.close();
+			this.wasiServer = undefined;
 			this.profiler?.stop();
 			this.closeMountBackendsOnce();
 			try {
@@ -918,6 +987,9 @@ export class KernelInstance implements KernelHandle {
 		this.shm?.shutdown();
 		this.vsock?.markClosed();
 		this.commandTable.shutdown();
+		this.wasiServer?.close();
+		this.wasiServer = undefined;
+		this.profiler?.stop();
 		this.closeMountBackendsOnce();
 		if (this.runtimeHandle) {
 			this.runtimeHandle.close();

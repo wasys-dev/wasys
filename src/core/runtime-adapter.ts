@@ -649,6 +649,9 @@ export interface RuntimeMachine {
 	readonly memory: WebAssembly.Memory;
 	readonly bootConsole: ReadableStream<Uint8Array>;
 	readonly closed: Promise<void>;
+	readonly sharedMemory?: boolean;
+	readonly exports?: WebAssembly.Exports;
+	readonly irqAddr?: number;
 	close(): void;
 }
 

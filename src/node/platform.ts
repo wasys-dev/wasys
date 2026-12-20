@@ -13,6 +13,7 @@ import type { Platform } from "../core/types.ts";
 import { spawnNodeCpu } from "./cpu.ts";
 import { nodeDevices } from "./devices.ts";
 import { spawnNodeSampler } from "@wasys-dev/unkernel/node/internals";
+import { serveWasiPrograms } from "@wasys-dev/unkernel/node";
 import { spawnNodeWorker } from "./worker.ts";
 
 export interface NodePlatform extends Platform {
@@ -76,5 +77,6 @@ export function nodePlatform(bundledKernel: URL): NodePlatform {
 		devices: nodeDevices,
 		distroSpec: nodeDistroSpec,
 		tailscale: loadTailscale,
+		serveWasi: (vsock, opts) => serveWasiPrograms(vsock, opts),
 	};
 }

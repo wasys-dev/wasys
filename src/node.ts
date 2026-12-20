@@ -12,6 +12,8 @@ import { createInProcessWorkerTransport, createWorkerKernel, type WorkerKernel }
 import { defaultCacheDir, DistroFetchError, fetchDistroFrom } from "./node/distro-fetch.ts";
 import type { FetchDistroOptions } from "./node/distro-fetch.ts";
 import { directBackend } from "./node/net.ts";
+import { serveWasiPrograms } from "@wasys-dev/unkernel/node";
+import { spawnNodeSampler } from "@wasys-dev/unkernel/node/internals";
 import { decodeKwsparse, gunzipIfNeeded } from "@wasys-dev/unkernel/core/internals";
 import { loadBytes as coreLoadBytes, loadKernelModule as coreLoadKernelModule } from "./core/load.ts";
 import type {
@@ -431,6 +433,8 @@ const defaultNodePlatform: Platform = {
 	openDisk: (src: string, o?: { readOnly?: boolean }) => openDisk(src, o),
 	createNetBackend: () => directBackend(),
 	tailscale: () => import("@wasys-dev/unkernel/tailscale"),
+	spawnSampler: spawnNodeSampler,
+	serveWasi: (vsock, opts) => serveWasiPrograms(vsock, opts),
 };
 
 export function loadKernelModule(src: KernelSource, opts: LoadOptions = {}): Promise<WebAssembly.Module> {

@@ -24,6 +24,7 @@ export interface VsockListener {
 	readonly port: number;
 	accept(): Promise<VsockConnection | null>;
 	close(): void;
+	[Symbol.asyncIterator](): AsyncIterator<VsockConnection>;
 }
 
 export interface Vsock {
@@ -731,6 +732,13 @@ export class VsockHost implements Vsock {
 				});
 			},
 			close,
+			async *[Symbol.asyncIterator]() {
+				while (true) {
+					const conn = await this.accept();
+					if (!conn) return;
+					yield conn;
+				}
+			},
 		};
 	}
 }

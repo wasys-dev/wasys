@@ -5,6 +5,7 @@
 import type { DeviceRegistry, DiskSpec } from "@wasys-dev/unkernel/core/internals";
 import type { GlModuleSource } from "@wasys-dev/unkernel/core/internals";
 import { loadTailscale } from "@wasys-dev/unkernel/core/internals";
+import { serveWasiPrograms } from "@wasys-dev/unkernel/web";
 import type { Platform } from "../core/types.ts";
 import type { VkPlatform } from "@wasys-dev/unkernel/core/internals";
 import { spawnWebCpu, webCpuBlock } from "./cpu.ts";
@@ -51,5 +52,6 @@ export function webPlatform(defaultKernel: URL, gl?: GlModuleSource, vk?: VkPlat
 		devices: webDevices,
 		distroSpec: (src) => ({ kind: "http", url: new URL(src, baseHref).href, readOnly: true }),
 		tailscale: loadTailscale,
+		serveWasi: (vsock, opts) => serveWasiPrograms(vsock, opts),
 	};
 }
