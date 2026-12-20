@@ -125,10 +125,52 @@ static int wfzg_is_zygote_env(const char *entry) {
 static pid_t g_zygote_pid = -1;
 static volatile int g_zygote_boot_done = 0;
 
+static const char *wfzg_resolve_exec_path(const char *prog, char *const *envp,
+                                          char *out, size_t out_cap) {
+	if (!prog || !prog[0]) return NULL;
+	if (strchr(prog, '/') != NULL) return prog;
+	const char *path_env = NULL;
+	if (envp) {
+		for (int i = 0; envp[i] != NULL; i++) {
+			if (strncmp(envp[i], "PATH=", 5) == 0) {
+				path_env = envp[i] + 5;
+				break;
+			}
+		}
+	}
+	if (!path_env || !path_env[0]) path_env = getenv("PATH");
+	if (!path_env || !path_env[0]) path_env = "/bin:/usr/bin";
+
+	size_t plen = strlen(prog);
+	const char *p = path_env;
+	for (;;) {
+		const char *sep = strchr(p, ':');
+		size_t dlen = sep ? (size_t)(sep - p) : strlen(p);
+		const char *dir = dlen ? p : ".";
+		size_t eff_dlen = dlen ? dlen : 1;
+		int need_slash = (dir[eff_dlen - 1] != '/');
+		if (eff_dlen + (size_t)need_slash + plen + 1 <= out_cap) {
+			memcpy(out, dir, eff_dlen);
+			size_t pos = eff_dlen;
+			if (need_slash) out[pos++] = '/';
+			memcpy(out + pos, prog, plen + 1);
+			if (access(out, X_OK) == 0) return out;
+		}
+		if (!sep) break;
+		p = sep + 1;
+	}
+	return NULL;
+}
+
 static int wfzg_try_send(const char *sock_path, const char *cwd,
                          int argc, char *const *argv, char *const *envp,
                          int stdin_fd, int stdout_fd, int stderr_fd) {
 	if (!sock_path || !sock_path[0] || argc <= 0 || (uint32_t)argc > WFZG_MAX_ARGS) {
+		return -1;
+	}
+	char resolved_buf[1024];
+	const char *argv0 = wfzg_resolve_exec_path(argv[0], envp, resolved_buf, sizeof(resolved_buf));
+	if (!argv0) {
 		return -1;
 	}
 	struct sockaddr_un addr;
@@ -144,7 +186,8 @@ static int wfzg_try_send(const char *sock_path, const char *cwd,
 	size_t cwd_len = strlen(use_cwd);
 	size_t payload_bytes = cwd_len;
 	for (int i = 0; i < argc; i++) {
-		size_t al = strlen(argv[i]) + 1;
+		const char *arg = (i == 0) ? argv0 : argv[i];
+		size_t al = strlen(arg) + 1;
 		if (al > WFZG_MAX_PAYLOAD_BYTES || payload_bytes > WFZG_MAX_PAYLOAD_BYTES - al) {
 			return -1;
 		}
@@ -170,8 +213,9 @@ static int wfzg_try_send(const char *sock_path, const char *cwd,
 	memcpy(payload + pos, use_cwd, cwd_len);
 	pos += cwd_len;
 	for (int i = 0; i < argc; i++) {
-		size_t al = strlen(argv[i]) + 1;
-		memcpy(payload + pos, argv[i], al);
+		const char *arg = (i == 0) ? argv0 : argv[i];
+		size_t al = strlen(arg) + 1;
+		memcpy(payload + pos, arg, al);
 		pos += al;
 	}
 	if (envp) {
