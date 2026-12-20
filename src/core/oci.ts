@@ -47,7 +47,12 @@ export interface OciBootPlan {
 }
 
 export function parseOciManifest(json: string): OciManifest {
-	const parsed = JSON.parse(json) as Partial<OciManifest>;
+	let parsed: Partial<OciManifest>;
+	try {
+		parsed = JSON.parse(json) as Partial<OciManifest>;
+	} catch (err) {
+		throw new Error(`Invalid OCI manifest: body is not valid JSON (${(err as Error).message})`, { cause: err });
+	}
 	if (!parsed || typeof parsed.schemaVersion !== "number" || !parsed.config || !Array.isArray(parsed.layers)) {
 		throw new Error("Invalid OCI manifest");
 	}
@@ -55,7 +60,12 @@ export function parseOciManifest(json: string): OciManifest {
 }
 
 export function parseOciImageConfig(json: string): OciImageConfig {
-	const parsed = JSON.parse(json) as OciImageConfig;
+	let parsed: OciImageConfig;
+	try {
+		parsed = JSON.parse(json) as OciImageConfig;
+	} catch (err) {
+		throw new Error(`Invalid OCI image config: body is not valid JSON (${(err as Error).message})`, { cause: err });
+	}
 	if (!parsed || typeof parsed !== "object") {
 		throw new Error("Invalid OCI image config");
 	}
@@ -449,7 +459,12 @@ export async function pullOciImage(ref: string, opts: OciPullOptions = {}): Prom
 		() => opts.onProgress?.({ stage: "auth" }),
 	);
 	const manifestJson = await manifestRes.text();
-	const raw = JSON.parse(manifestJson) as Partial<OciManifest & OciImageIndex>;
+	let raw: Partial<OciManifest & OciImageIndex>;
+	try {
+		raw = JSON.parse(manifestJson) as Partial<OciManifest & OciImageIndex>;
+	} catch (err) {
+		throw new Error(`Registry returned non-JSON manifest for ${ref} (${manifestRes.status} ${manifestRes.statusText}): ${(err as Error).message}`, { cause: err });
+	}
 	let manifest: OciManifest;
 	if (Array.isArray(raw.manifests)) {
 		const selected = selectOciPlatformDescriptor(raw as OciImageIndex, opts.arch ?? "x86_64");
