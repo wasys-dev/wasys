@@ -590,6 +590,14 @@ export function adaptHostFsToVirtioFS(
 				await strFs.rename(oldParent.path, oldName, newParent.path, newName);
 				const oldPath = joinChildPath(oldParent.path, oldName);
 				const newPath = joinChildPath(newParent.path, newName);
+				// A rename may overwrite a target: evict the stale interned nodes at
+				// (and under) the target path before remapping the source subtree.
+				if (nodes.has(newPath)) {
+					nodes.delete(newPath);
+					for (const p of [...nodes.keys()]) {
+						if (p.startsWith(newPath + "/")) nodes.delete(p);
+					}
+				}
 				// Keep node identities (WeakMap inode keys) stable across the rename and
 				// repath every interned descendant of a renamed directory.
 				const prev = nodes.get(oldPath);

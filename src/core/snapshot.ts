@@ -153,7 +153,10 @@ export function deserializeSnapshot(bytes: Uint8Array): VmSnapshot {
 
 	let fsFiles: Record<string, Uint8Array> | undefined;
 	if (header.files.length > 0) {
-		fsFiles = {};
+		// Null-prototype object: a snapshot file named "__proto__" (or
+		// "constructor"/"toString") must become a plain own property holding the
+		// file bytes, never a prototype mutation.
+		fsFiles = Object.create(null) as Record<string, Uint8Array>;
 		for (const entry of header.files) {
 			if (
 				!entry || typeof entry !== "object" ||
