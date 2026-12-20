@@ -389,7 +389,8 @@ export function createInProcessWorkerTransport(
 export class WorkerKernel implements KernelHandle {
 	private readonly rpcTransport: WorkerKernelTransport;
 	private readonly outputListeners = new Set<(bytes: Uint8Array) => void>();
-	private readonly pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+	private readonly pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; op?: string }>();
+	private outputClosed = false;
 	private readonly mountsMap = new Map<string, { fs: HostFs; readOnly: boolean }>();
 	private readonly hostCommands = new Map<string, HostCommand>();
 	private nextId = 1;
@@ -624,7 +625,19 @@ export class WorkerKernel implements KernelHandle {
 					this.bootedOpts.onDisplay?.(null);
 				}
 			} else if (msg.type === "exit") {
+				// The worker died (or the kernel exited unexpectedly): every in-flight
+				// call would otherwise hang forever waiting for a reply that never
+				// comes. A pending stop(), kernelSnapshot({ stop: true }) or restart()
+				// legitimately resolves after the exit event, so those are kept
+				// alive; everything else is rejected with a clear error.
+				const resolveAfterExit = new Set(["stop", "kernelSnapshot", "restart"]);
+				for (const [id, entry] of [...this.pending]) {
+					if (entry.op !== undefined && resolveAfterExit.has(entry.op)) continue;
+					this.pending.delete(id);
+					entry.reject(new Error(`WorkerKernel: worker exited before replying to '${entry.op ?? "call"}'`));
+				}
 				this.exitedResolve(msg.result);
+				this.closeOutputStream();
 			} else if (msg.type === "reply") {
 				const entry = this.pending.get(msg.id);
 				if (!entry) return;
@@ -638,9 +651,19 @@ export class WorkerKernel implements KernelHandle {
 	private call<T>(req: Omit<WorkerRpcRequest, "id">): Promise<T> {
 		const id = this.nextId++;
 		return new Promise<T>((resolve, reject) => {
-			this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
+			this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, op: (req as { op?: string }).op });
 			this.rpcTransport.postMessage({ ...req, id } as WorkerRpcRequest);
 		});
+	}
+
+	private closeOutputStream(): void {
+		if (this.outputClosed) return;
+		this.outputClosed = true;
+		try {
+			this.streamController?.close();
+		} catch {
+			// already closed or errored
+		}
 	}
 
 	private async applyInitialMounts(): Promise<void> {
@@ -777,10 +800,14 @@ export class WorkerKernel implements KernelHandle {
 	async stop(res?: { code?: number; reason?: string }): Promise<ExitResult> {
 		if (this.stopPromise) return this.stopPromise;
 		this.stopPromise = (async () => {
-			const exitRes = await this.call<ExitResult>({ op: "stop", res } as Omit<WorkerRpcRequest, "id">);
-			this.exitedResolve(exitRes);
-			await this.rpcTransport.terminate();
-			return exitRes;
+			try {
+				const exitRes = await this.call<ExitResult>({ op: "stop", res } as Omit<WorkerRpcRequest, "id">);
+				this.exitedResolve(exitRes);
+				return exitRes;
+			} finally {
+				await this.rpcTransport.terminate();
+				this.closeOutputStream();
+			}
 		})();
 		return this.stopPromise;
 	}
