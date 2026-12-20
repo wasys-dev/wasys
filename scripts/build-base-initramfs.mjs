@@ -50,6 +50,7 @@ const WASYS_AGENT_C = String.raw`#define _GNU_SOURCE
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/uio.h>
 #include <sys/wait.h>
 #include <termios.h>
 #include <time.h>
@@ -152,8 +153,31 @@ static int send_frame(int fd, uint8_t type, const void *payload, uint16_t len) {
 		memcpy(frame + 4, payload, len);
 		return write_all(fd, frame, 4 + (size_t)len);
 	}
-	if (write_all(fd, hdr, 4) != 0) return -1;
-	return write_all(fd, payload, len);
+	/* Single gather-write syscall for >16 KiB frames (zero extra stack). */
+	struct iovec iov[2];
+	iov[0].iov_base = hdr;
+	iov[0].iov_len = 4;
+	iov[1].iov_base = (void *)payload;
+	iov[1].iov_len = len;
+	int idx = 0;
+	while (idx < 2) {
+		ssize_t n = writev(fd, &iov[idx], 2 - idx);
+		if (n < 0) {
+			if (errno == EINTR) continue;
+			return -1;
+		}
+		if (n == 0) return -1;
+		size_t rem = (size_t)n;
+		while (idx < 2 && rem >= iov[idx].iov_len) {
+			rem -= iov[idx].iov_len;
+			idx++;
+		}
+		if (idx < 2 && rem > 0) {
+			iov[idx].iov_base = (uint8_t *)iov[idx].iov_base + rem;
+			iov[idx].iov_len -= rem;
+		}
+	}
+	return 0;
 }
 
 static void send_error(int fd, const char *msg) {
