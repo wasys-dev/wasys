@@ -3,6 +3,7 @@
 // Lazy-loaded runtime imports for the wasys CLI so `--help` and `--version` stay fast.
 
 export {
+	MemoryFs,
 	createImageFromKwsparse,
 	createInProcessWorkerTransport,
 	createKernel,

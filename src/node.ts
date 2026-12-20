@@ -426,7 +426,9 @@ const defaultNodePlatform: Platform = {
 	name: "node",
 	defaultMemoryMiB: () => 256,
 	readFile: async (src: URL | string) => {
-		const p = src instanceof URL ? (src.protocol === "file:" ? fileURLToPath(src) : null) : src;
+		const p = src instanceof URL
+			? (src.protocol === "file:" ? fileURLToPath(src) : null)
+			: src.startsWith("file:") ? fileURLToPath(src) : src;
 		if (!p || p.startsWith("http://") || p.startsWith("https://")) return undefined;
 		return new Uint8Array(await fsp.readFile(p));
 	},

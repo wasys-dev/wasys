@@ -48,6 +48,7 @@ test("cli parity: --memory / --mem aliases, --cpus, --arch, --mount, --net, --sn
 
 	const built = buildKernelOptionsFromCli(viaMemory);
 	assert.equal(built.memoryMiB, 1024);
+	assert.equal(built.arch, "arm64");
 	assert.equal(built.backend, "unkernel");
 });
 
@@ -79,4 +80,11 @@ test("cli parity: wasys/src/cli.ts covers every real unkernel/js/cli.ts flag", (
 	const unkFlags = extractFlags(unkernelCli);
 	const missing = [...unkFlags].filter((f) => !wasysFlags.has(f)).sort();
 	assert.deepEqual(missing, [], `wasys CLI missing unkernel flags: ${missing.join(", ")}`);
+});
+
+
+test("Node reads installed asset file URLs supplied as strings", async () => {
+	const { loadBytes } = await import("../src/node.ts");
+	const file = new URL("../package.json", import.meta.url);
+	assert.deepEqual(await loadBytes(file.href), new Uint8Array(fs.readFileSync(file)));
 });

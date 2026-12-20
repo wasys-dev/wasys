@@ -9,7 +9,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import type { BackendName } from "@wasys-dev/core";
-import { normalizeDistroArch, type BinaryArch, type GuestArch } from "./core/binary.ts";
+import { normalizeDistroArch, type GuestArch } from "./core/binary.ts";
 import type { BluetoothOption } from "@wasys-dev/unkernel/core/internals";
 import type { CameraOption } from "@wasys-dev/unkernel/core/internals";
 import type { KernelSnapshot } from "@wasys-dev/unkernel/core/internals";
@@ -94,6 +94,8 @@ export const CLI_HELP = `wasys — Linux-Wasm kernel & multi-arch guest runner
 
 Usage:
   wasys [options] [--] [command...]
+  wasys --offline --arch arm64 -- uname -m
+  wasys --exec ./program -- arg1 arg2
 
 Options:
   --backend <wasys|unkernel>    Execution backend (default: wasys)
@@ -101,7 +103,7 @@ Options:
   --offline                     Disable remote asset downloads
   --distro <name>               Distro name (alpine, debian, ubuntu, arch)
   --oci <image>                 Pull & boot OCI image (default arch: x86_64)
-  --arch <arch>                 Guest arch (x86_64, arm64, riscv64, wasm32, wasm64)
+  --arch <arch>                 Guest architecture (base images: x86_64, arm64)
   --kernel <path|url>           Path or URL to vmlinux.wasm
   --runtime <path|url>          Path or URL to @wasys-dev/kernel runtime entry
   --initrd <path|url>           Path or URL to initrd image
@@ -133,7 +135,7 @@ Options:
   --stats                       Print exit stats to stderr
   --snapshot                    Enable snapshot support
   --restore <file>              Restore from a snapshot file
-  --exec <path>                 Inspect/execute a guest ELF or Wasm binary
+  --exec <path>                 Run a local guest ELF or Wasm file with arguments
   --profile[=<path>]            Enable profiler (optional output file)
   --profile-hz <n>              Profiler sampling frequency
   --profile-insns               Enable instruction-level profiling
@@ -542,6 +544,8 @@ export function buildKernelOptionsFromCli(
 
 	return {
 		backend: opts.backend,
+		arch: opts.arch,
+		user: opts.user,
 		assets:
 			opts.assetBaseUrl || opts.offline
 				? {
@@ -594,6 +598,7 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
 	}
 
 	const {
+		MemoryFs,
 		FakeGattCentral,
 		FakeSerialBackend,
 		FakeUsbBackend,
@@ -663,13 +668,19 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
 		tailscaleState = parsed as ControlState;
 	}
 
-	let detectedArch: BinaryArch | undefined;
+	let binary: InstanceType<typeof MemoryFs> | undefined;
+	let guestFile: string | undefined;
 	if (opts.exec) {
-		const binBytes = new Uint8Array(await fsp.readFile(opts.exec));
-		detectedArch = opts.arch ?? detectBinaryArch(binBytes);
-		if (detectedArch === "wasm" && !opts.kernel) {
-			mounts["/host-bin"] ??= nodeFs(path.dirname(path.resolve(opts.exec)), { readOnly: true });
-		}
+		if (mounts["/host-bin"]) throw new Error("--exec reserves /host-bin");
+		const bytes = new Uint8Array(await fsp.readFile(opts.exec));
+		const arch = detectBinaryArch(bytes);
+		if (arch === "unknown") throw new Error("--exec requires an ELF or Wasm binary");
+		if (arch !== "wasm") opts.arch ??= arch;
+		// Expose only the requested program, without sharing its host directory.
+		binary = new MemoryFs();
+		const name = path.basename(opts.exec);
+		binary.writeFile("/" + name, bytes, { mode: 0o755 });
+		guestFile = "/host-bin/" + name;
 	}
 
 	const distro = opts.distro
@@ -707,46 +718,96 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
 		usb,
 		bluetooth,
 	});
+	if (binary) kernelOpts.mounts = { ...mounts, "/host-bin": binary };
 	const vm = opts.worker
 		? await createWorkerKernel(createInProcessWorkerTransport((kOpts) => createKernel(kOpts)), kernelOpts)
 		: await createKernel(kernelOpts);
-	vm.onOutput((bytes) => process.stdout.write(bytes));
+	const hasCommand = guestFile !== undefined || opts.command.length > 0;
+	const script = !hasCommand && !process.stdin.isTTY && opts.input === undefined &&
+		!opts.noVsock && !opts.kernel && !opts.initrd && !opts.restore;
+	const useAgent = !opts.noVsock && (hasCommand || !!process.stdin.isTTY || !!opts.input || script);
+	if (!useAgent) vm.onOutput(bytes => process.stdout.write(bytes));
 
 	let timer: ReturnType<typeof setTimeout> | undefined;
+	let inputTimer: ReturnType<typeof setTimeout> | undefined;
+	let timedOut = false;
+	let commandCode: number | undefined;
 	if (opts.timeoutSec !== undefined) {
 		timer = setTimeout(() => {
+			timedOut = true;
 			void vm.stop();
 		}, opts.timeoutSec * 1000);
 	}
 
-	let inputTimer: ReturnType<typeof setTimeout> | undefined;
-	if (opts.input) {
-		if (opts.inputDelayMs !== undefined && opts.inputDelayMs > 0) {
-			inputTimer = setTimeout(() => {
-				vm.write(opts.input!);
-			}, opts.inputDelayMs);
+	try {
+		if ((hasCommand || script) && useAgent) {
+			// The base image serves commands over vsock. Send argv separately,
+			// including shell metacharacters and empty arguments.
+			const args = script ? ["-s"] : guestFile ? opts.command : opts.command.length === 1
+				? ["-c", opts.command[0]!]
+				: ["-c", '"$@"', "wasys", ...opts.command];
+			const input = script ? await (await import("node:stream/consumers")).buffer(process.stdin) : opts.input;
+			const result = await vm.exec(guestFile ?? "/bin/sh", args, { input, encoding: "buffer" });
+			process.stdout.write(result.stdout);
+			process.stderr.write(result.stderr);
+			commandCode = result.code;
+		} else if (useAgent) {
+			const pty = await vm.spawn("/bin/sh", [], {
+				cols: opts.size?.cols ?? process.stdout.columns ?? 80,
+				rows: opts.size?.rows ?? process.stdout.rows ?? 24,
+			});
+			const forward = (chunk: Buffer) => pty.write(chunk);
+			const resize = () => pty.resize(process.stdout.columns, process.stdout.rows);
+			const unsubscribe = pty.onData(bytes => process.stdout.write(bytes));
+			const wasRaw = process.stdin.isRaw;
+			try {
+				if (process.stdin.isTTY) {
+					process.stdin.setRawMode(true);
+					process.stdin.on("data", forward);
+					process.stdout.on("resize", resize);
+				}
+				if (opts.input) inputTimer = setTimeout(() => pty.write(opts.input!), opts.inputDelayMs ?? 0);
+				commandCode = await pty.exited;
+			} finally {
+				unsubscribe();
+				if (process.stdin.isTTY) {
+					process.stdin.off("data", forward);
+					process.stdin.pause();
+					process.stdin.setRawMode(wasRaw);
+					process.stdout.off("resize", resize);
+				}
+			}
 		} else {
-			vm.write(opts.input);
+			if (guestFile) throw new Error("--exec requires vsock");
+			if (opts.input) inputTimer = setTimeout(() => vm.write(opts.input!), opts.inputDelayMs ?? 0);
+			if (hasCommand) vm.write(`${opts.command.join(" ")}; poweroff\n`);
+			const raw = process.stdin.isTTY && !hasCommand;
+			const wasRaw = process.stdin.isRaw;
+			const forward = (chunk: Buffer) => vm.write(chunk);
+			try {
+				if (raw) {
+					process.stdin.setRawMode(true);
+					process.stdin.on("data", forward);
+				}
+				await vm.exited;
+			} finally {
+				if (raw) {
+					process.stdin.off("data", forward);
+					process.stdin.pause();
+					process.stdin.setRawMode(wasRaw);
+				}
+			}
 		}
+	} catch (error) {
+		if (!timedOut) throw error;
+	} finally {
+		if (timer) clearTimeout(timer);
+		if (inputTimer) clearTimeout(inputTimer);
+		cam?.close();
+		snd?.close();
+		await vm.stop();
 	}
-	if (opts.command.length > 0) {
-		vm.write(`${opts.command.join(" ")}; poweroff\n`);
-	} else if (detectedArch && opts.exec) {
-		const guestCmd = detectedArch !== "wasm" && detectedArch !== "unknown"
-			? `wafex ${opts.exec}`
-			: opts.exec;
-		vm.write(`${guestCmd}; poweroff\n`);
-	} else if (process.stdin.isTTY) {
-		process.stdin.setRawMode?.(true);
-		process.stdin.resume();
-		process.stdin.on("data", (chunk) => vm.write(chunk));
-	}
-
 	const exit = await vm.exited;
-	if (timer) clearTimeout(timer);
-	if (inputTimer) clearTimeout(inputTimer);
-	cam?.close();
-	snd?.close();
 	if (opts.profile) {
 		try {
 			const prof = await vm.profile?.({ hz: opts.profileHz });
@@ -765,7 +826,7 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
 	if (opts.stats) {
 		process.stderr.write(`[wasys] exit=${exit.code} kind=${exit.kind} reason=${exit.reason}\n`);
 	}
-	return exit.code;
+	return timedOut ? 124 : (commandCode ?? exit.code);
 }
 
 function isCliEntrypoint(): boolean {
