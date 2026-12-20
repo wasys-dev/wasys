@@ -65,7 +65,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "build": "npm --prefix packages/core run build && tsc",
+    "build": "npm --prefix packages/core run build && node -e \"import('node:fs').then(fs=>fs.rmSync('dist',{recursive:true,force:true}))\" && tsc",
     "typecheck": "npm --prefix packages/core run typecheck && tsc --noEmit",
     "test": "npm --prefix packages/core test && node --test test/*.test.ts"
   },

@@ -156,6 +156,27 @@ test("Wave 77: every exports, bin, and types target in wasys and @wasys-dev/core
 	}
 });
 
+test("build scripts clean dist/ and dist/core/ contains no stale pre-dedup files", () => {
+	for (const relPkg of ["package.json", "packages/core/package.json"]) {
+		const pkg = JSON.parse(readFileSync(join(REPO_ROOT, relPkg), "utf8")) as {
+			scripts?: { build?: string };
+		};
+		assert.match(pkg.scripts?.build ?? "", /rmSync\(['"]dist['"]/, `${relPkg} build script must wipe dist/ before tsc`);
+	}
+	const staleFiles = [
+		"dist/core/9p.js",
+		"dist/core/bluetooth.js",
+		"dist/core/camera.js",
+		"dist/core/usb.js",
+		"dist/core/va.js",
+		"dist/core/tailscale.js",
+		"dist/core/kpatch.js",
+	];
+	for (const rel of staleFiles) {
+		assert.equal(existsSync(join(REPO_ROOT, rel)), false, `stale pre-dedup build artifact found: ${rel}`);
+	}
+});
+
 // --- helpers ---
 function walk(dir: string): string[] {
 	const out: string[] = [];
