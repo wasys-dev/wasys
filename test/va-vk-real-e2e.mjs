@@ -241,18 +241,28 @@ for (const arch of ["x86_64", "arm64"]) {
 				async load() {
 					rendererLoaded++;
 					return {
-						device: fakeDevice,
-						adapter: fakeAdapter,
-						stats: () => ({}),
-						serve() {
-							servedStreams++;
-							return {
-								handle() {},
-								close() {},
-							};
-						},
-						destroy() {
-							rendererDestroyed++;
+						loadVkShader: async () => ({}),
+						VkRenderer: class {
+							stats() {
+								return {};
+							}
+							connect() {
+								servedStreams++;
+								return {
+									feed() {},
+									close() {},
+								};
+							}
+							serve() {
+								servedStreams++;
+								return {
+									handle() {},
+									close() {},
+								};
+							}
+							destroy() {
+								rendererDestroyed++;
+							}
 						},
 					};
 				},
