@@ -29,4 +29,6 @@ export function bindNodeCpuEntry(
 
 if (parentPort) {
 	bindNodeCpuEntry(parentPort);
+	// The parent is gone: end this SMP worker instead of spinning a dead CPU forever.
+	parentPort.on("close", () => process.exit(0));
 }
