@@ -82,6 +82,7 @@ export type BootStage = "memory" | "instantiate" | "start" | "exit";
 export type BootFailStage =
 	| "download"
 	| "compile"
+	| "memory"
 	| "instantiate"
 	| "initrd"
 	| "disk"
