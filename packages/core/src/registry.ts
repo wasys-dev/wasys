@@ -93,7 +93,10 @@ function readEnv(key: string): string | undefined {
 
 export function resolveBackendName(explicit?: BackendName): BackendName {
 	if (explicit) return explicit;
-	const envBackend = readEnv("WASYS_BACKEND");
+	// Env values are trimmed and case-normalized so `WASYS_BACKEND=WASYS` matches
+	// the registered "wasys" adapter instead of surfacing a confusing
+	// "Backend 'WASYS' is not registered" error.
+	const envBackend = readEnv("WASYS_BACKEND")?.toLowerCase();
 	if (envBackend) return envBackend as BackendName;
 	return getCoreRegistry().defaultBackend || "wasys";
 }
@@ -105,6 +108,11 @@ export function getGlobalAssetConfig(): GlobalAssetConfig {
 export function setGlobalAssetConfig(cfg: GlobalAssetConfig): void {
 	const reg = getCoreRegistry();
 	reg.assetConfig = { ...reg.assetConfig, ...cfg };
+}
+
+/** Restore the process-global asset config to its pristine (unset) state. */
+export function resetGlobalAssetConfig(): void {
+	getCoreRegistry().assetConfig = {};
 }
 
 export async function getCachedWasmModule(
