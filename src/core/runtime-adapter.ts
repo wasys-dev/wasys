@@ -79,6 +79,10 @@ const POSIX_ERRNO_MAP: Record<string, number> = {
 	EROFS: 30,
 	ENOTEMPTY: 39,
 	ENOSYS: 38,
+	EBADF: 9,
+	EXDEV: 18,
+	ENAMETOOLONG: 36,
+	EOPNOTSUPP: 95,
 };
 
 function makeFsError(code: string, message: string): Error & { code: string; errno: number } {
@@ -319,7 +323,19 @@ export function adaptHostFsToKernelFS(hostFs: HostFs, readOnly = false): KernelF
 		};
 		base.rmdir = async (parent: string, name: string): Promise<void> => {
 			if (!hostFs.unlink) throw makeReadOnlyFsError();
-			await hostFs.unlink(joinChildPath(parent, name));
+			const child = joinChildPath(parent, name);
+			// POSIX rmdir semantics: only an *empty* directory may be removed this way.
+			const st = await hostFs.stat(child);
+			if (st.type === "file" || st.type === "symlink") {
+				throw Object.assign(new Error(`ENOTDIR: '${child}' is not a directory`), { code: "ENOTDIR" });
+			}
+			if (hostFs.readdir) {
+				const entries = await hostFs.readdir(child);
+				if (entries.length > 0) {
+					throw Object.assign(new Error(`ENOTEMPTY: '${child}'`), { code: "ENOTEMPTY" });
+				}
+			}
+			await hostFs.unlink(child);
 		};
 		base.rename = async (oldParent: string, oldName: string, newParent: string, newName: string): Promise<void> => {
 			if (!hostFs.rename) throw makeReadOnlyFsError();
@@ -370,7 +386,7 @@ export function adaptHostFsToKernelFS(hostFs: HostFs, readOnly = false): KernelF
 export const adaptFsToKernelFS = adaptHostFsToKernelFS;
 
 export interface VirtioFsNode {
-	readonly path: string;
+	path: string;
 }
 
 export interface VirtioFSStat {
@@ -548,8 +564,13 @@ export function adaptHostFsToVirtioFS(
 		fs.unlink = async (parent, name) => {
 			try {
 				if (!strFs.unlink) throw makeReadOnlyFsError();
+				const removed = joinChildPath(parent.path, name);
 				await strFs.unlink(parent.path, name);
-				nodes.delete(joinChildPath(parent.path, name));
+				nodes.delete(removed);
+				// Descendant nodes of a removed directory are gone too.
+				for (const p of [...nodes.keys()]) {
+					if (p.startsWith(removed + "/")) nodes.delete(p);
+				}
 			} catch (e) {
 				return toVirtioErr(e);
 			}
@@ -569,9 +590,21 @@ export function adaptHostFsToVirtioFS(
 				await strFs.rename(oldParent.path, oldName, newParent.path, newName);
 				const oldPath = joinChildPath(oldParent.path, oldName);
 				const newPath = joinChildPath(newParent.path, newName);
+				// Keep node identities (WeakMap inode keys) stable across the rename and
+				// repath every interned descendant of a renamed directory.
 				const prev = nodes.get(oldPath);
 				nodes.delete(oldPath);
-				if (prev) nodes.set(newPath, { path: newPath });
+				if (prev) {
+					prev.path = newPath;
+					nodes.set(newPath, prev);
+				}
+				for (const [p, n] of [...nodes]) {
+					if (p.startsWith(oldPath + "/")) {
+						nodes.delete(p);
+						n.path = newPath + p.slice(oldPath.length);
+						nodes.set(n.path, n);
+					}
+				}
 			} catch (e) {
 				return toVirtioErr(e);
 			}
