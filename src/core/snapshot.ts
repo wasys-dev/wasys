@@ -134,7 +134,11 @@ export function deserializeSnapshot(bytes: Uint8Array): VmSnapshot {
 
 	const overlayChunks: SnapshotChunkEntry[] = [];
 	for (const entry of header.chunks) {
-		if (!Number.isSafeInteger(entry.byteLength) || entry.byteLength < 0) {
+		if (
+			!entry || typeof entry !== "object" ||
+			!Number.isSafeInteger(entry.index) || entry.index < 0 ||
+			!Number.isSafeInteger(entry.byteLength) || entry.byteLength < 0
+		) {
 			throw new Error("Invalid snapshot: corrupt chunk table entry");
 		}
 		if (offset + entry.byteLength > bytes.byteLength) {
@@ -151,7 +155,11 @@ export function deserializeSnapshot(bytes: Uint8Array): VmSnapshot {
 	if (header.files.length > 0) {
 		fsFiles = {};
 		for (const entry of header.files) {
-			if (!Number.isSafeInteger(entry.byteLength) || entry.byteLength < 0) {
+			if (
+				!entry || typeof entry !== "object" ||
+				typeof entry.path !== "string" ||
+				!Number.isSafeInteger(entry.byteLength) || entry.byteLength < 0
+			) {
 				throw new Error("Invalid snapshot: corrupt file table entry");
 			}
 			if (offset + entry.byteLength > bytes.byteLength) {
