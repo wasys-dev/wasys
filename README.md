@@ -1,72 +1,45 @@
 # wasys
 
-MIT-licensed TypeScript/JavaScript SDK for Linux-on-WebAssembly (`vmlinux.wasm`), with an Unkernel-compatible top-level API plus optional `@wasys-dev/code-arena`, `@wasys-dev/web-devices`, multi-arch ELF (`wafex`), and OCI container helpers.
+Run Linux programs in Node.js and the browser. The default backend boots a Linux kernel compiled to WebAssembly. Native Wasm processes use the Linux port directly. The wafex translator runs Linux ELF programs from other CPU architectures.
 
-## Features
+**v0.1.0 is a local release candidate.** The offline kit includes x86_64 and arm64 BusyBox images. It is intended for evaluation with trusted programs. See the [known failures](docs/V0.1.0-CANDIDATE.md) before relying on a workload.
 
-- **Unkernel-compatible API**: `createKernel`, `fetchDistro`, `nodeFs`, `MemFs`, `openDisk`, `openDataDisk`, `openHttpDisk`, `CowDisk`, `directBackend`, `wispBackend`, `policyBackend`, `vm.exec`, `vm.spawn`, `vm.mount`, `vm.umount`, `vm.onOutput`, `vm.write`, `vm.resize`, `vm.stop`, `vm.stats`.
-- **Live `@wasys-dev/kernel` Runtime Adapter**: Pass `runtime` (e.g. `import * as runtime from "@wasys-dev/kernel"`) and `initcpio` to `createKernel()` to boot a real `vmlinux.wasm` machine with `bootMachine`, `consoleDevice`, `entropyDevice`, `fileSystemDevice`, `framebufferPlugin`, `inputDevice`, `gpuDevice`, `soundDevice`, `vsockDevice`, and `ethernetDevice`.
-- **Zero-config Distro & Rosetta-style Binary Routing**:
-  - `createKernel({ distro: await fetchDistro("alpine") })` requires no architecture flag (`fetchDistro` defaults to `x86_64` and accepts an optional `{ arch }` override such as `"arm64"`, `"riscv64"`, `"arm32"`, `"riscv32"`, or `"wasm"`).
-  - `detectBinaryArch`, `planBinaryExecution`, and `runBinaryOnKernel` route native `.wasm` binaries directly onto `vmlinux.wasm`, and route cross-architecture Linux ELFs (`x86_64`, `x86_32`, `arm64`, `arm32`, `riscv64`, `riscv32`) transparently through `wafex` (`FEXCore::IR` → Wasm64 JIT) or kernel `binfmt_misc`.
-- **OCI / `unoci` Ecosystem Helpers**: `parseOciManifest`, `parseOciImageConfig`, `selectOciPlatformDescriptor`, `extractTarLayerToFs` (including `.wh.<name>` and `.wh..wh..opq` whiteouts), and `planOciContainerBoot`.
-- **Worker & Snapshot Primitives**: `createWorkerKernel`, `WorkerKernel`, `HostFsBridge`, `NinePDispatcher`, `createSnapshot`, `serializeSnapshot`, `deserializeSnapshot`, and `restoreSnapshot`.
-- **100% MIT**: Contains only TypeScript SDK code and runtime interface definitions; no GPL binaries (`*.wasm`, `FEX*`) are bundled.
+## Run a command
 
-## Architecture & Entrypoints (Pure MIT)
+After [installing the seven packages](docs/QUICKSTART.md), save this example as `hello.mjs` in the installation directory.
 
-- **Acyclic 3-package DAG**: `wasys` → `@wasys-dev/unkernel` → `@wasys-dev/core` (and `wasys` → `@wasys-dev/core`). All three packages are pure MIT with zero embedded GPL binaries.
-- **Two entrypoints**:
-  - **Drop-in Unkernel API**: `import { createKernel } from "@wasys-dev/unkernel"` or `import { createKernel } from "wasys/unkernel"` — defaults to the `wasys` backend (standard Linux `vmlinux.wasm` + `wafex`), with explicit `backend: "unkernel"` (`kwemu` + `unkernel.wasm`) switching.
-  - **Full `wasys` SDK**: `import { createKernel } from "wasys"` (`wasys/node`, `wasys/web`, `wasys/core`).
-- **Default architecture**: Both `fetchDistro()` and OCI pulls (`pullOciImage` / `createKernel({ oci })`) default to **`x86_64`**; pass `{ arch: "arm64" }` (or `"riscv64"`, `"arm32"`, `"riscv32"`) to override.
-- **On-demand GPL asset loading**: `vmlinux.wasm`, `unkernel.wasm`, `virgl.mjs`, `virgl.wasm`, and `kwvk-naga.wasm` are resolved on demand via `@wasys-dev/core` `AssetResolver` (CDN default, self-hosted `baseUrl` override, `offline: true` mode, and SHA-256 verification).
+```js
+import { createKernel } from "wasys/node";
 
-```ts
-import { createKernel } from "wasys/unkernel"; // or "@wasys-dev/unkernel"
-
-const vm = await createKernel({
-  backend: "wasys", // default; or "unkernel" for kwemu
-  assets: { baseUrl: "https://assets.example.com/wasys/" }, // or { offline: true }
-});
+const vm = await createKernel({ arch: "arm64" });
+try {
+  const result = await vm.exec("/bin/uname", ["-m"]);
+  console.log(result.stdout.trim(), result.code); // aarch64 0
+} finally {
+  await vm.stop();
+}
 ```
 
-## Quick Start (Node.js)
+Use `arch: "x86_64"` for the other image. For a browser example, the [quick start](docs/QUICKSTART.md) shows how to serve the installed packages over loopback with the required headers and worker imports.
 
-```ts
-import fs from "node:fs";
-import * as runtime from "@wasys-dev/kernel";
-import { createKernel, fetchDistro } from "wasys/node";
+## Packages and backends
 
-const vm = await createKernel({
-  distro: await fetchDistro("alpine"),
-  runtime,
-  initcpio: fs.readFileSync("./initramfs.cpio"),
-  onOutput: (bytes) => process.stdout.write(bytes),
-});
-
-vm.write("uname -a; poweroff\n");
-const { code, kind } = await vm.exited;
-```
-
-With an optional distro architecture override:
-
-```ts
-const vm = await createKernel({
-  distro: await fetchDistro("alpine", { arch: "arm64" }),
-});
-```
+- `wasys/node` and `wasys/web` expose the SDK for each host. `wasys/unkernel` and `@wasys-dev/unkernel` provide compatibility entry points. Check behavior with the specific devices and workload you use.
+- The default backend uses `vmlinux.wasm` and wafex. The optional `backend: "unkernel"` uses a separately supplied unkernel image and kwemu. Both systems run Linux processes.
+- The SDK can mount files, open disks, handle OCI layers and work with worker-based kernels. A distro download needs its own compatible index or image. The packaged BusyBox examples use local assets.
+- To serve assets yourself, pin their hashes using a trusted manifest. See [asset integrity](docs/QUICKSTART.md#self-hosted-assets).
+- The SDK license is MIT. Linux, BusyBox, libraries and other components have separate terms. See the [repository and license map](docs/ECOSYSTEM.md).
 
 ## Unkernel API Compatibility
 
 | Unkernel API | `wasys` Equivalent | Notes |
 |---|---|---|
-| `createKernel(opts)` | `createKernel(opts)` | Drop-in options (`distro`, `mounts`, `display`, `sound`, `gpu`, `vk`, `vsock`, `net`, `onOutput`) + optional `runtime`, `initcpio`, `codeArena` |
+| `createKernel(opts)` | `createKernel(opts)` | Options vary by backend. Supported fields include (`distro`, `mounts`, `display`, `sound`, `gpu`, `vk`, `vsock`, `net`, `onOutput`) + optional `runtime`, `initcpio`, `codeArena` |
 | `fetchDistro(name, opts)` | `fetchDistro(name, opts)` | Defaults to `x86_64`; supports `{ arch: "arm64" \| "riscv64" \| ... }` |
 | `nodeFs(dir)` / `MemFs` | `nodeFs(dir)` / `MemFs` | Same `HostFs` interface + `HostFsBridge` / `NinePDispatcher` |
 | `openDisk` / `openHttpDisk` / `CowDisk` | `openDisk` / `openHttpDisk` / `CowDisk` | Range-backed CoW disks + `IdbStore` / `MemoryOverlayStore` |
 | `WorkerKernel` / snapshots | `createWorkerKernel` / `createSnapshot` | Binary `"WSNP"` snapshot framing & overlay restore |
-| OCI (`unoci`) & cross-arch ELFs | `extractTarLayerToFs` / `planBinaryExecution` | Native `.wasm` + 6 ELF ISAs via `wafex` |
+| OCI (`unoci`) & cross-arch ELFs | `extractTarLayerToFs` / `planBinaryExecution` | Native Wasm and ELF routing. The candidate includes x86_64 and arm64 base images. |
 
 ## Host Mounts, OCI Pull & CodeArena Callbacks
 
