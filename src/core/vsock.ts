@@ -257,31 +257,35 @@ export class VsockHost implements Vsock {
 		// Pipelined writes: the runtime fragments guest-bound data into ~4 KiB
 		// vsock packets; awaiting each one serially pays a full round trip per
 		// packet (~70 MB/s ceiling). Keep a bounded window of in-flight writes
-		// instead, draining only for backpressure and before close.
+		// instead, draining only for backpressure and before close. Accounting
+		// is per-write (finally callbacks) so writes pushed while a drain is
+		// pending are never orphaned and the caps are strictly enforced.
 		const MAX_IN_FLIGHT_CHUNKS = 2048;
 		const MAX_IN_FLIGHT_BYTES = 8 * 1024 * 1024;
-		let inFlight: Promise<unknown>[] = [];
+		let inFlightCount = 0;
 		let inFlightBytes = 0;
-		let drainPromise: Promise<void> | null = null;
+		const drainWaiters: Array<() => void> = [];
 		let closeRequested = false;
 		let sendClosed = false;
+		const settleDrain = () => {
+			while (inFlightCount === 0 && drainWaiters.length > 0) drainWaiters.shift()!();
+		};
 		const drainInFlight = (): Promise<void> => {
-			if (inFlight.length === 0) return Promise.resolve();
-			const all = Promise.all(inFlight).then(() => {
-				inFlight = [];
-				inFlightBytes = 0;
-			});
-			drainPromise = all;
-			return all;
+			if (inFlightCount === 0) return Promise.resolve();
+			return new Promise<void>((resolve) => drainWaiters.push(resolve));
 		};
 		const trackWrite = (copy: Uint8Array): Promise<void> => {
-			const p = raw.write(copy).catch(() => {});
-			inFlight.push(p);
+			inFlightCount++;
 			inFlightBytes += copy.byteLength;
-			if (inFlight.length >= MAX_IN_FLIGHT_CHUNKS || inFlightBytes >= MAX_IN_FLIGHT_BYTES) {
-				void drainInFlight();
+			const done = raw.write(copy).catch(() => {}).finally(() => {
+				inFlightCount--;
+				inFlightBytes -= copy.byteLength;
+				settleDrain();
+			});
+			if (inFlightCount >= MAX_IN_FLIGHT_CHUNKS || inFlightBytes >= MAX_IN_FLIGHT_BYTES) {
+				return drainInFlight();
 			}
-			return drainPromise ?? Promise.resolve();
+			return Promise.resolve();
 		};
 		const markReadEnded = () => {
 			if (readEnded) return;
@@ -311,23 +315,41 @@ export class VsockHost implements Vsock {
 
 		void (async () => {
 			let readFailed = false;
+			let pending: Promise<Uint8Array> | null = null;
 			try {
 				// Prefetch one chunk ahead so the pump never idles between reads.
-				let pending = raw.read();
-				while (!isClosed) {
-					const chunk = await pending;
-					pending = raw.read();
-					if (!chunk || chunk.byteLength === 0) break;
+				// `pending` is always settled: only issued while the loop keeps
+				// running, awaited via catch-to-empty, and drained in `finally`
+				// (a rejected raw.read after close must not become an unhandled
+				// rejection, nor lose the final buffered bytes).
+				pending = raw.read();
+				while (!isClosed && pending !== null) {
+					const chunk = await pending.catch(() => new Uint8Array(0));
+					pending = null;
+					if (!chunk || chunk.byteLength === 0 || isClosed) break;
 					this.bytesRx += chunk.byteLength;
 					if (dataListeners.size === 0) {
 						pendingChunks.push(chunk);
 					} else {
 						for (const cb of dataListeners) cb(chunk);
 					}
+					pending = raw.read();
 				}
 			} catch {
 				readFailed = true;
 			} finally {
+				// Settle any in-flight prefetch (rejection = read failure; a final
+				// buffered chunk must still be delivered, never orphaned).
+				if (pending !== null) {
+					try {
+						const tailChunk = await pending;
+						if (tailChunk && tailChunk.byteLength > 0 && !isClosed) {
+							for (const cb of dataListeners) cb(tailChunk);
+						}
+					} catch {
+						readFailed = true;
+					}
+				}
 				if (readFailed) {
 					finishClose("reset");
 				} else {
@@ -433,7 +455,6 @@ export class VsockHost implements Vsock {
 							const p = drainInFlight().then(() => raw.shutdownSend?.()).then(() => {
 								if (readEnded && !isClosed) finishClose("closed");
 							});
-							drainPromise = p.catch(() => {});
 							return p;
 						},
 						abort() {
