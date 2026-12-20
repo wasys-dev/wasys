@@ -2440,7 +2440,10 @@ export async function buildBaseInitramfs(opts = {}) {
 		}
 	}
 
-	const compress = opts.compress ?? process.env.WASYS_BASE_CPIO_COMPRESS !== "0";
+	const compress =
+		opts.gzip ??
+		opts.compress ??
+		(process.env.WASYS_BASE_CPIO_GZIP !== "0" && process.env.WASYS_BASE_CPIO_COMPRESS !== "0");
 	const packCmd = compress
 		? `cd "${rootfsDir}" && find . -print0 | cpio --null -o --format=newc --quiet | gzip -1 > "${outPath}"`
 		: `cd "${rootfsDir}" && find . -print0 | cpio --null -o --format=newc --quiet > "${outPath}"`;
