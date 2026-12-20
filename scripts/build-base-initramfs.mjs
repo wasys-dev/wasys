@@ -1306,14 +1306,20 @@ static void handle_client(int cfd) {
 	int fd_out = use_pipes ? out_pipe[0] : pty_master;
 	int fd_err = use_pipes ? err_pipe[0] : -1;
 	int fd_in = use_pipes ? in_pipe[1] : pty_master;
+	if (use_pipes && fd_in >= 0) {
+		int fl = fcntl(fd_in, F_GETFL, 0);
+		if (fl >= 0) fcntl(fd_in, F_SETFL, fl | O_NONBLOCK);
+	}
 	int cur_cfd = cfd;
 	uint64_t detached_at_ms = 0;
 
-	const size_t FRAME_MAX = 61440;
+	const size_t FRAME_MAX = 65531;
 	const size_t RX_CAP = 131072;
 	uint8_t *io_frame = (uint8_t *)malloc(4 + FRAME_MAX);
 	uint8_t *rxbuf = (uint8_t *)malloc(RX_CAP);
 	size_t rxoff = 0;
+	size_t stdin_pending_off = 0;
+	int stdin_blocked = 0;
 	int sock_eof = 0;
 	int status = 0;
 	int child_done = 0;
@@ -1337,13 +1343,19 @@ static void handle_client(int cfd) {
 	}
 
 	while (fd_out >= 0 || fd_err >= 0) {
-		struct pollfd pfds[4];
+		struct pollfd pfds[5];
 		int nfds = 0;
-		int idx_sock = -1, idx_out = -1, idx_err = -1, idx_wake = -1;
-		if (cur_cfd >= 0 && !sock_eof) {
+		int idx_sock = -1, idx_out = -1, idx_err = -1, idx_wake = -1, idx_in = -1;
+		if (cur_cfd >= 0 && !sock_eof && rxoff < RX_CAP && !stdin_blocked) {
 			idx_sock = nfds;
 			pfds[nfds].fd = cur_cfd;
 			pfds[nfds].events = POLLIN;
+			nfds++;
+		}
+		if (use_pipes && stdin_blocked && fd_in >= 0) {
+			idx_in = nfds;
+			pfds[nfds].fd = fd_in;
+			pfds[nfds].events = POLLOUT;
 			nfds++;
 		}
 		if (fd_out >= 0) {
@@ -1448,10 +1460,12 @@ static void handle_client(int cfd) {
 						detached_at_ms = monotonic_ms();
 						sock_eof = 0;
 						rxoff = 0;
+						stdin_pending_off = 0;
+						stdin_blocked = 0;
 					}
 				} else {
 					sock_eof = 1;
-					if (use_pipes && fd_in >= 0) {
+					if (use_pipes && fd_in >= 0 && rxoff == 0) {
 						close(fd_in);
 						fd_in = -1;
 					} else if (!use_pipes && fd_out >= 0) {
@@ -1468,36 +1482,64 @@ static void handle_client(int cfd) {
 				}
 			} else {
 				rxoff += (size_t)n;
-				size_t p = 0;
-				while (p + 4 <= rxoff) {
-					uint8_t t = rxbuf[p];
-					uint16_t l = (uint16_t)(rxbuf[p + 2] | (rxbuf[p + 3] << 8));
-					if (p + 4 + l > rxoff) break;
-					const uint8_t *pl = rxbuf + p + 4;
-					if (t == TTY_DATA && l > 0 && fd_in >= 0) {
-						write_all(fd_in, pl, l);
-					} else if (t == TTY_EOF && use_pipes && fd_in >= 0) {
-						close(fd_in);
-						fd_in = -1;
-					} else if (t == TTY_RESIZE && !use_pipes && l >= 4 && fd_in >= 0) {
-						struct winsize ws;
-						ws.ws_row = (uint16_t)(pl[0] | (pl[1] << 8));
-						ws.ws_col = (uint16_t)(pl[2] | (pl[3] << 8));
-						ws.ws_xpixel = 0;
-						ws.ws_ypixel = 0;
-						ioctl(fd_in, TIOCSWINSZ, &ws);
-					} else if (t == TTY_SIGNAL && l > 0) {
-						int sig = parse_signal_name(pl, l);
-						if (kill(-pid, sig) != 0 && errno == ESRCH) {
-							kill(pid, sig);
+			}
+		}
+		if (rxoff > 0 && (!stdin_blocked || (idx_in >= 0 && (pfds[idx_in].revents & (POLLOUT | POLLERR | POLLHUP))))) {
+			stdin_blocked = 0;
+			size_t p = 0;
+			while (p + 4 <= rxoff) {
+				uint8_t t = rxbuf[p];
+				uint16_t l = (uint16_t)(rxbuf[p + 2] | (rxbuf[p + 3] << 8));
+				if (p + 4 + l > rxoff) break;
+				const uint8_t *pl = rxbuf + p + 4;
+				if (t == TTY_DATA && l > 0 && fd_in >= 0) {
+					if (use_pipes) {
+						while (stdin_pending_off < l) {
+							ssize_t wn = write(fd_in, pl + stdin_pending_off, l - stdin_pending_off);
+							if (wn < 0) {
+								if (errno == EINTR) continue;
+								if (errno == EAGAIN || errno == EWOULDBLOCK) {
+									stdin_blocked = 1;
+									break;
+								}
+								close(fd_in);
+								fd_in = -1;
+								stdin_pending_off = 0;
+								break;
+							}
+							if (wn == 0) break;
+							stdin_pending_off += (size_t)wn;
 						}
+						if (stdin_blocked) break;
+						stdin_pending_off = 0;
+					} else {
+						write_all(fd_in, pl, l);
 					}
-					p += 4 + l;
+				} else if (t == TTY_EOF && use_pipes && fd_in >= 0) {
+					close(fd_in);
+					fd_in = -1;
+				} else if (t == TTY_RESIZE && !use_pipes && l >= 4 && fd_in >= 0) {
+					struct winsize ws;
+					ws.ws_row = (uint16_t)(pl[0] | (pl[1] << 8));
+					ws.ws_col = (uint16_t)(pl[2] | (pl[3] << 8));
+					ws.ws_xpixel = 0;
+					ws.ws_ypixel = 0;
+					ioctl(fd_in, TIOCSWINSZ, &ws);
+				} else if (t == TTY_SIGNAL && l > 0) {
+					int sig = parse_signal_name(pl, l);
+					if (kill(-pid, sig) != 0 && errno == ESRCH) {
+						kill(pid, sig);
+					}
 				}
-				if (p > 0) {
-					memmove(rxbuf, rxbuf + p, rxoff - p);
-					rxoff -= p;
-				}
+				p += 4 + l;
+			}
+			if (p > 0) {
+				memmove(rxbuf, rxbuf + p, rxoff - p);
+				rxoff -= p;
+			}
+			if (sock_eof && use_pipes && fd_in >= 0 && rxoff == 0) {
+				close(fd_in);
+				fd_in = -1;
 			}
 		}
 		if (dsess && cur_cfd < 0 && detached_at_ms > 0) {
