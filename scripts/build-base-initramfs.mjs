@@ -2177,6 +2177,85 @@ static void mount_wasys_virtiofs(void) {
 		mount(tag, mpath, "virtiofs", flags, NULL);
 	}
 }
+static int cmdline_has_token(const char *token) {
+	int fd = open("/proc/cmdline", O_RDONLY | O_CLOEXEC);
+	if (fd < 0) return 0;
+	char buf[4096];
+	ssize_t n = read(fd, buf, sizeof(buf) - 1);
+	close(fd);
+	if (n <= 0) return 0;
+	buf[n] = '\0';
+	size_t tlen = strlen(token);
+	const char *p = buf;
+	while (*p) {
+		while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+		const char *start = p;
+		while (*p && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r') p++;
+		if ((size_t)(p - start) == tlen && memcmp(start, token, tlen) == 0) {
+			return 1;
+		}
+	}
+	return 0;
+}
+
+/*
+ * Optional resident FEX zygote server (gated on WASYS_FEX_ZYGOTE=1 or kernel
+ * cmdline wasys.zygote=1). When disabled or when no FEX binary is present, this
+ * is a zero-cost no-op. When enabled, spawns a background server listening on
+ * WAFEX_ZYGOTE_SOCKET (default /run/wafex.sock) and exports that path so
+ * handle_client()'s WFZG v1 client reuses it transparently (falling back to
+ * posix_spawn until the socket is ready).
+ */
+static void maybe_start_fex_zygote(void) {
+	const char *ev = getenv("WASYS_FEX_ZYGOTE");
+	int enabled = (ev && ev[0] == '1' && ev[1] == '\0') || cmdline_has_token("wasys.zygote=1");
+	if (!enabled) return;
+
+	const char *fex_bin = NULL;
+	if (access("/usr/bin/FEX", X_OK) == 0) {
+		fex_bin = "/usr/bin/FEX";
+	} else if (access("/FEX", X_OK) == 0) {
+		fex_bin = "/FEX";
+	} else {
+		return;
+	}
+
+	const char *sock = getenv("WAFEX_ZYGOTE_SOCKET");
+	if (!sock || !sock[0]) sock = "/run/wafex.sock";
+	mkdir("/run", 0755);
+
+	char sock_env[256];
+	int sn = snprintf(sock_env, sizeof(sock_env), "WAFEX_ZYGOTE_SOCKET=%s", sock);
+	if (sn <= 0 || (size_t)sn >= sizeof(sock_env)) return;
+
+	char *zenv[96];
+	int zenvc = 0;
+	if (environ) {
+		for (int i = 0; environ[i] != NULL && zenvc < 93; i++) {
+			if (wfzg_is_zygote_env(environ[i])) continue;
+			zenv[zenvc++] = environ[i];
+		}
+	}
+	zenv[zenvc++] = sock_env;
+	zenv[zenvc++] = "WAFEX_ZYGOTE_ROLE=server";
+	zenv[zenvc] = NULL;
+
+	const char *seed_elf = "/bin/true";
+	if (access(seed_elf, R_OK) != 0) {
+		if (access("/bin/echo", R_OK) == 0) seed_elf = "/bin/echo";
+		else if (access("/bin/sh", R_OK) == 0) seed_elf = "/bin/sh";
+	}
+	char *zargv[3] = { (char *)fex_bin, (char *)seed_elf, NULL };
+
+	pid_t zpid = -1;
+	pthread_mutex_lock(&spawn_lock);
+	int rc = posix_spawn(&zpid, fex_bin, NULL, NULL, zargv, zenv);
+	pthread_mutex_unlock(&spawn_lock);
+	if (rc == 0 && zpid > 0) {
+		setenv("WAFEX_ZYGOTE_SOCKET", sock, 1);
+	}
+}
+
 static void sigusr2_poweroff_handler(int sig) {
 	(void)sig;
 	sync();
@@ -2221,6 +2300,7 @@ static int run_init(void) {
 	 * (/usr/bin/wasys-agent, /usr/bin/wasys-wasi, /FEX) stay handled by binfmt_wasm. */
 	register_binfmt_rule(":wasi:E::wasm::/usr/bin/wasys-wasi:OPF");
 	bring_up_loopback();
+	maybe_start_fex_zygote();
 
 	int lfd = socket(AF_VSOCK_VAL, SOCK_STREAM, 0);
 	if (lfd < 0) {
