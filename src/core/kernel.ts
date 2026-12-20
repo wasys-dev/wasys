@@ -656,7 +656,12 @@ export class KernelInstance implements KernelHandle {
 			}
 		}
 		if (opts.bluetooth) {
-			this.bluetooth = new BluetoothHost({ send: () => {}, log: logFn });
+			this.bluetooth = new BluetoothHost({
+				send: (msg) => {
+					this.runtimeHandle?.sendBluetooth?.(msg);
+				},
+				log: logFn,
+			});
 			if (typeof opts.bluetooth === "object" && opts.bluetooth.attach) {
 				void this.bluetooth.attach(opts.bluetooth.attach).catch((e) => logFn(`[bluetooth] ${(e as Error)?.message ?? e}`));
 			}

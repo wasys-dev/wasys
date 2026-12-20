@@ -698,6 +698,7 @@ export interface AttachedRuntimeHandle {
 	resize(cols: number, rows: number): void;
 	registerDynamicMount?(slot: string, fs: HostFs | PosixFs, readOnly: boolean): void;
 	unregisterDynamicMount?(slot: string): void;
+	sendBluetooth?(msg: unknown): void;
 	close(): void;
 }
 
