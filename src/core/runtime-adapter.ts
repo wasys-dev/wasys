@@ -1147,7 +1147,7 @@ export async function bootWithRuntime(
 
 	const machine = await bootFn({
 		cpus: opts.cpus ?? 1,
-		...(opts.memoryMiB !== undefined ? { memoryMiB: opts.memoryMiB } : {}),
+		memoryMiB: opts.memoryMiB ?? 512,
 		args: cmdArgs.length > 0 ? cmdArgs : undefined,
 		plugins: plugins.length > 0 ? plugins : undefined,
 		workerImportProviders: opts.workerImportProviders,

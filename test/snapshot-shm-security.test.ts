@@ -625,12 +625,12 @@ test("Wave 11: bootWithRuntime appends cpus===1 fast-boot cmdline defaults witho
 	assert.ok(!capturedArgs[1]?.includes("dhash_entries=4096"));
 	assert.ok(capturedArgs[1]?.includes("rcupdate.rcu_expedited=1"));
 
-	const vmSmp = await createKernel({ runtime: recordingRuntime, cpus: 2, memoryMiB: 512 });
+	const vmSmp = await createKernel({ runtime: recordingRuntime, cpus: 2, memoryMiB: 256 });
 	await vmSmp.stop();
 	assert.ok(!capturedArgs[2]?.includes("rcupdate.rcu_expedited=1"));
 	assert.ok(!capturedArgs[2]?.includes("dhash_entries=4096"));
-	assert.equal(capturedMemoryMiB[0], undefined);
-	assert.equal(capturedMemoryMiB[2], 512);
+	assert.equal(capturedMemoryMiB[0], 512);
+	assert.equal(capturedMemoryMiB[2], 256);
 });
 
 test("Wave 24b: HostFs openRead/readRange fast path eliminates O(N^2) virtio-fs reads and enforces C1 symlink jail", async () => {
