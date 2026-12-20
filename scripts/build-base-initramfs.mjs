@@ -2905,11 +2905,16 @@ const WASYS_WASI_C = String.raw`// SPDX-License-Identifier: MIT
  * by the host over AF_VSOCK CID 2 port 1021 (vm.wasi / wasi-exec.ts).
  *
  * Supports: OP_START (1), OP_MODULE (4), OP_DATA (5), OP_END (6),
- *           OP_EXIT (3), OP_REPLY (2), and core stdio/fd ops:
- *           R_READ (16), R_WRITE (18), R_CLOSE (21), R_FSTAT (22), R_FDSTAT (23).
+ *           OP_EXIT (3), OP_REPLY (2), and core stdio/filesystem ops:
+ *           R_READ (16), R_PREAD (17), R_WRITE (18), R_PWRITE (19),
+ *           R_SEEK (20), R_CLOSE (21), R_FSTAT (22), R_FDSTAT (23),
+ *           R_SETFL (24), R_OPENAT (25), R_STATAT (26), R_READDIR (27),
+ *           R_MKDIRAT (28), R_UNLINKAT (29), R_RENAMEAT (30),
+ *           R_READLINKAT (31), R_FTRUNCATE (33), R_FSYNC (34), R_RENUMBER (38).
  * Unsupported ops reply cleanly with Linux ENOSYS.
  */
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -2941,11 +2946,25 @@ extern char **environ;
 #define OP_DATA   5U
 #define OP_END    6U
 
-#define R_READ   16U
-#define R_WRITE  18U
-#define R_CLOSE  21U
-#define R_FSTAT  22U
-#define R_FDSTAT 23U
+#define R_READ       16U
+#define R_PREAD      17U
+#define R_WRITE      18U
+#define R_PWRITE     19U
+#define R_SEEK       20U
+#define R_CLOSE      21U
+#define R_FSTAT      22U
+#define R_FDSTAT     23U
+#define R_SETFL      24U
+#define R_OPENAT     25U
+#define R_STATAT     26U
+#define R_READDIR    27U
+#define R_MKDIRAT    28U
+#define R_UNLINKAT   29U
+#define R_RENAMEAT   30U
+#define R_READLINKAT 31U
+#define R_FTRUNCATE  33U
+#define R_FSYNC      34U
+#define R_RENUMBER   38U
 
 struct sockaddr_vm_raw {
 	unsigned short svm_family;
@@ -2973,6 +2992,34 @@ static uint32_t get_u32_le(const uint8_t *src) {
 	     | ((uint32_t)src[1] << 8)
 	     | ((uint32_t)src[2] << 16)
 	     | ((uint32_t)src[3] << 24);
+}
+
+static uint64_t get_u64_le(const uint8_t *src) {
+	uint64_t v = 0;
+	for (int i = 0; i < 8; i++) {
+		v |= (uint64_t)src[i] << (i * 8);
+	}
+	return v;
+}
+
+static char *dup_path_bytes(const uint8_t *src, uint32_t len) {
+	char *p = (char *)malloc((size_t)len + 1U);
+	if (!p) return NULL;
+	if (len > 0) memcpy(p, src, len);
+	p[len] = '\0';
+	return p;
+}
+
+static uint8_t wasi_dirent_type(unsigned char d_type) {
+	switch (d_type) {
+	case DT_BLK:  return 1;
+	case DT_CHR:  return 2;
+	case DT_DIR:  return 3;
+	case DT_REG:  return 4;
+	case DT_SOCK: return 6;
+	case DT_LNK:  return 7;
+	default:      return 0;
+	}
 }
 
 static uint64_t now_ns(clockid_t clk) {
@@ -3269,6 +3316,18 @@ int main(int argc, char **argv) {
 				if (n < 0) send_reply(sfd, (uint32_t)errno, NULL, 0);
 				else send_reply(sfd, 0, io_buf, (uint32_t)n);
 			}
+		} else if (op == R_PREAD && len >= 16) {
+			int fd = (int)get_u32_le(pl);
+			uint32_t want_n = get_u32_le(pl + 4);
+			off_t off = (off_t)get_u64_le(pl + 8);
+			if (want_n > CHUNK_MAX) want_n = CHUNK_MAX;
+			if (fd == sfd) {
+				send_reply(sfd, EBADF, NULL, 0);
+			} else {
+				ssize_t n = pread(fd, io_buf, want_n, off);
+				if (n < 0) send_reply(sfd, (uint32_t)errno, NULL, 0);
+				else send_reply(sfd, 0, io_buf, (uint32_t)n);
+			}
 		} else if (op == R_WRITE && len >= 4) {
 			int fd = (int)get_u32_le(pl);
 			uint32_t nbytes = len - 4U;
@@ -3284,6 +3343,41 @@ int main(int argc, char **argv) {
 					send_reply(sfd, (uint32_t)errno, NULL, 0);
 				} else {
 					put_u32_le(res, (uint32_t)wn);
+					send_reply(sfd, 0, res, sizeof(res));
+				}
+			}
+		} else if (op == R_PWRITE && len >= 12) {
+			int fd = (int)get_u32_le(pl);
+			off_t off = (off_t)get_u64_le(pl + 4);
+			uint32_t nbytes = len - 12U;
+			uint8_t res[4];
+			if (fd == sfd) {
+				send_reply(sfd, EBADF, NULL, 0);
+			} else if (nbytes == 0) {
+				put_u32_le(res, 0);
+				send_reply(sfd, 0, res, sizeof(res));
+			} else {
+				ssize_t wn = pwrite(fd, pl + 12, nbytes, off);
+				if (wn < 0) {
+					send_reply(sfd, (uint32_t)errno, NULL, 0);
+				} else {
+					put_u32_le(res, (uint32_t)wn);
+					send_reply(sfd, 0, res, sizeof(res));
+				}
+			}
+		} else if (op == R_SEEK && len >= 16) {
+			int fd = (int)get_u32_le(pl);
+			int whence = (int)get_u32_le(pl + 4);
+			off_t off = (off_t)(int64_t)get_u64_le(pl + 8);
+			if (fd == sfd) {
+				send_reply(sfd, EBADF, NULL, 0);
+			} else {
+				off_t pos = lseek(fd, off, whence);
+				if (pos < 0) {
+					send_reply(sfd, (uint32_t)errno, NULL, 0);
+				} else {
+					uint8_t res[8];
+					put_u64_le(res, (uint64_t)pos);
 					send_reply(sfd, 0, res, sizeof(res));
 				}
 			}
@@ -3330,6 +3424,207 @@ int main(int argc, char **argv) {
 				put_u32_le(out + 8, tty);
 				put_u32_le(out + 12, (uint32_t)sotype);
 				send_reply(sfd, 0, out, sizeof(out));
+			}
+		} else if (op == R_SETFL && len >= 8) {
+			int fd = (int)get_u32_le(pl);
+			int fl = (int)get_u32_le(pl + 4);
+			if (fd == sfd) {
+				send_reply(sfd, EBADF, NULL, 0);
+			} else if (fcntl(fd, F_SETFL, fl) != 0) {
+				send_reply(sfd, (uint32_t)errno, NULL, 0);
+			} else {
+				send_reply(sfd, 0, NULL, 0);
+			}
+		} else if (op == R_OPENAT && len >= 8) {
+			int dirfd = (int)get_u32_le(pl);
+			int flags = (int)get_u32_le(pl + 4);
+			char *rel = dup_path_bytes(pl + 8, len - 8U);
+			if (!rel) {
+				send_reply(sfd, ENOMEM, NULL, 0);
+			} else if (dirfd == sfd) {
+				free(rel);
+				send_reply(sfd, EBADF, NULL, 0);
+			} else {
+				int newfd = openat(dirfd, rel[0] ? rel : ".", flags | O_CLOEXEC, 0666);
+				int err = (newfd < 0) ? errno : 0;
+				free(rel);
+				if (newfd < 0) {
+					send_reply(sfd, (uint32_t)err, NULL, 0);
+				} else {
+					uint8_t res[4];
+					put_u32_le(res, (uint32_t)newfd);
+					send_reply(sfd, 0, res, sizeof(res));
+				}
+			}
+		} else if (op == R_STATAT && len >= 8) {
+			int dirfd = (int)get_u32_le(pl);
+			int flags = (int)get_u32_le(pl + 4);
+			char *rel = dup_path_bytes(pl + 8, len - 8U);
+			struct stat st;
+			if (!rel) {
+				send_reply(sfd, ENOMEM, NULL, 0);
+			} else if (dirfd == sfd) {
+				free(rel);
+				send_reply(sfd, EBADF, NULL, 0);
+			} else if (fstatat(dirfd, rel[0] ? rel : ".", &st, flags) != 0) {
+				int err = errno;
+				free(rel);
+				send_reply(sfd, (uint32_t)err, NULL, 0);
+			} else {
+				free(rel);
+				uint8_t out[60];
+				pack_linux_stat(&st, out);
+				send_reply(sfd, 0, out, sizeof(out));
+			}
+		} else if (op == R_READDIR && len >= 16) {
+			int fd = (int)get_u32_le(pl);
+			uint32_t max_len = get_u32_le(pl + 4);
+			uint64_t cookie = get_u64_le(pl + 8);
+			if (max_len > CHUNK_MAX) max_len = CHUNK_MAX;
+			if (fd == sfd) {
+				send_reply(sfd, EBADF, NULL, 0);
+			} else {
+				int dupfd = fcntl(fd, F_DUPFD_CLOEXEC, 65);
+				DIR *dir = (dupfd >= 0) ? fdopendir(dupfd) : NULL;
+				if (!dir) {
+					int err = errno;
+					if (dupfd >= 0) close(dupfd);
+					send_reply(sfd, (uint32_t)err, NULL, 0);
+				} else {
+					if (cookie == 0) rewinddir(dir);
+					else seekdir(dir, (long)cookie);
+					uint32_t used = 0;
+					struct dirent *de;
+					while (used < max_len && (de = readdir(dir)) != NULL) {
+						size_t nlen = strlen(de->d_name);
+						long next_pos = telldir(dir);
+						uint8_t hdr24[24];
+						put_u64_le(hdr24 + 0, (uint64_t)(next_pos >= 0 ? next_pos : 0));
+						put_u64_le(hdr24 + 8, (uint64_t)de->d_ino);
+						put_u32_le(hdr24 + 16, (uint32_t)nlen);
+						hdr24[20] = wasi_dirent_type(de->d_type);
+						hdr24[21] = 0; hdr24[22] = 0; hdr24[23] = 0;
+						uint32_t take_h = (uint32_t)(max_len - used < 24U ? max_len - used : 24U);
+						memcpy(io_buf + used, hdr24, take_h);
+						used += take_h;
+						if (used < max_len && nlen > 0) {
+							uint32_t take_n = (uint32_t)(max_len - used < nlen ? max_len - used : nlen);
+							memcpy(io_buf + used, de->d_name, take_n);
+							used += take_n;
+						}
+					}
+					closedir(dir);
+					send_reply(sfd, 0, io_buf, used);
+				}
+			}
+		} else if (op == R_MKDIRAT && len >= 4) {
+			int dirfd = (int)get_u32_le(pl);
+			char *rel = dup_path_bytes(pl + 4, len - 4U);
+			if (!rel) {
+				send_reply(sfd, ENOMEM, NULL, 0);
+			} else if (dirfd == sfd) {
+				free(rel);
+				send_reply(sfd, EBADF, NULL, 0);
+			} else if (mkdirat(dirfd, rel, 0777) != 0) {
+				int err = errno;
+				free(rel);
+				send_reply(sfd, (uint32_t)err, NULL, 0);
+			} else {
+				free(rel);
+				send_reply(sfd, 0, NULL, 0);
+			}
+		} else if (op == R_UNLINKAT && len >= 8) {
+			int dirfd = (int)get_u32_le(pl);
+			int flags = (int)get_u32_le(pl + 4);
+			char *rel = dup_path_bytes(pl + 8, len - 8U);
+			if (!rel) {
+				send_reply(sfd, ENOMEM, NULL, 0);
+			} else if (dirfd == sfd) {
+				free(rel);
+				send_reply(sfd, EBADF, NULL, 0);
+			} else if (unlinkat(dirfd, rel, flags) != 0) {
+				int err = errno;
+				free(rel);
+				send_reply(sfd, (uint32_t)err, NULL, 0);
+			} else {
+				free(rel);
+				send_reply(sfd, 0, NULL, 0);
+			}
+		} else if (op == R_RENAMEAT && len >= 16) {
+			int oldfd = (int)get_u32_le(pl);
+			int newfd = (int)get_u32_le(pl + 4);
+			uint32_t olen = get_u32_le(pl + 8);
+			if (12U + olen + 4U > len) {
+				send_reply(sfd, EINVAL, NULL, 0);
+			} else {
+				uint32_t nlen = get_u32_le(pl + 12U + olen);
+				if (16U + olen + nlen > len) {
+					send_reply(sfd, EINVAL, NULL, 0);
+				} else if (oldfd == sfd || newfd == sfd) {
+					send_reply(sfd, EBADF, NULL, 0);
+				} else {
+					char *oldp = dup_path_bytes(pl + 12U, olen);
+					char *newp = dup_path_bytes(pl + 16U + olen, nlen);
+					if (!oldp || !newp) {
+						free(oldp); free(newp);
+						send_reply(sfd, ENOMEM, NULL, 0);
+					} else if (renameat(oldfd, oldp, newfd, newp) != 0) {
+						int err = errno;
+						free(oldp); free(newp);
+						send_reply(sfd, (uint32_t)err, NULL, 0);
+					} else {
+						free(oldp); free(newp);
+						send_reply(sfd, 0, NULL, 0);
+					}
+				}
+			}
+		} else if (op == R_READLINKAT && len >= 4) {
+			int dirfd = (int)get_u32_le(pl);
+			char *rel = dup_path_bytes(pl + 4, len - 4U);
+			if (!rel) {
+				send_reply(sfd, ENOMEM, NULL, 0);
+			} else if (dirfd == sfd) {
+				free(rel);
+				send_reply(sfd, EBADF, NULL, 0);
+			} else {
+				ssize_t n = readlinkat(dirfd, rel, (char *)io_buf, CHUNK_MAX);
+				int err = (n < 0) ? errno : 0;
+				free(rel);
+				if (n < 0) send_reply(sfd, (uint32_t)err, NULL, 0);
+				else send_reply(sfd, 0, io_buf, (uint32_t)n);
+			}
+		} else if (op == R_FTRUNCATE && len >= 12) {
+			int fd = (int)get_u32_le(pl);
+			off_t sz = (off_t)get_u64_le(pl + 4);
+			if (fd == sfd) {
+				send_reply(sfd, EBADF, NULL, 0);
+			} else if (ftruncate(fd, sz) != 0) {
+				send_reply(sfd, (uint32_t)errno, NULL, 0);
+			} else {
+				send_reply(sfd, 0, NULL, 0);
+			}
+		} else if (op == R_FSYNC && len >= 8) {
+			int fd = (int)get_u32_le(pl);
+			uint32_t datasync = get_u32_le(pl + 4);
+			if (fd == sfd) {
+				send_reply(sfd, EBADF, NULL, 0);
+			} else if ((datasync ? fdatasync(fd) : fsync(fd)) != 0) {
+				send_reply(sfd, (uint32_t)errno, NULL, 0);
+			} else {
+				send_reply(sfd, 0, NULL, 0);
+			}
+		} else if (op == R_RENUMBER && len >= 8) {
+			int from = (int)get_u32_le(pl);
+			int to = (int)get_u32_le(pl + 4);
+			if (from == sfd || to == sfd) {
+				send_reply(sfd, EBADF, NULL, 0);
+			} else if (from == to) {
+				send_reply(sfd, 0, NULL, 0);
+			} else if (dup2(from, to) < 0) {
+				send_reply(sfd, (uint32_t)errno, NULL, 0);
+			} else {
+				close(from);
+				send_reply(sfd, 0, NULL, 0);
 			}
 		} else {
 			send_reply(sfd, ENOSYS, NULL, 0);
