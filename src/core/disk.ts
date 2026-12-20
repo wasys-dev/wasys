@@ -253,6 +253,9 @@ export class HttpRangeBlockDevice implements BlockDevice {
 
 	async read(offset: number, length: number): Promise<Uint8Array> {
 		if (length <= 0) return new Uint8Array(0);
+		if (!Number.isSafeInteger(offset) || offset < 0 || offset >= this.sizeBytes) {
+			throw new RangeError(`HttpRangeBlockDevice read out of bounds: offset=${offset} size=${this.sizeBytes}`);
+		}
 		const end = Math.min(this.sizeBytes, offset + length) - 1;
 		try {
 			const res = await this.fetchImpl(this.url, {
@@ -262,7 +265,15 @@ export class HttpRangeBlockDevice implements BlockDevice {
 				throw new Error(`HTTP ${res.status} reading range ${offset}-${end} from ${this.url}`);
 			}
 			const buf = new Uint8Array(await res.arrayBuffer());
-			if (res.status === 200 && buf.byteLength > end - offset + 1) {
+			if (res.status === 200) {
+				// The server ignored the Range header and sent the whole body from
+				// byte 0: slice the requested window. A truncated body from a server
+				// that ignored Range is an error, not a silently wrong read.
+				if (buf.byteLength < end + 1) {
+					throw new Error(
+						`Server ignored Range and returned a truncated body (${buf.byteLength} bytes < ${end + 1}) for ${this.url}`,
+					);
+				}
 				return buf.subarray(offset, end + 1);
 			}
 			return buf;
