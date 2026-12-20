@@ -2324,6 +2324,11 @@ int main(int argc, char **argv) {
 }
 `;
 
+export function shouldIncludeRootfsEntry(entryPath) {
+	const base = path.basename(entryPath);
+	return !/(\.bak($|[._-])|\.tmp$|\.orig$)/i.test(base);
+}
+
 export async function buildBaseInitramfs(opts = {}) {
 	const arch = opts.arch === "arm64" || opts.arch === "aarch64" ? "arm64" : "x86_64";
 	const cc = arch === "arm64" ? "aarch64-linux-gnu-gcc" : "gcc";
@@ -2350,7 +2355,10 @@ export async function buildBaseInitramfs(opts = {}) {
 	const rootfsDir = path.join(workDir, "rootfs");
 	await fsp.rm(workDir, { recursive: true, force: true });
 	await fsp.mkdir(outDir, { recursive: true });
-	await fsp.cp(rootfsTemplate, rootfsDir, { recursive: true });
+	await fsp.cp(rootfsTemplate, rootfsDir, {
+		recursive: true,
+		filter: shouldIncludeRootfsEntry,
+	});
 
 	const binDir = path.join(rootfsDir, "bin");
 	const usrBinDir = path.join(rootfsDir, "usr", "bin");
@@ -2453,9 +2461,10 @@ export async function buildBaseInitramfs(opts = {}) {
 		opts.gzip ??
 		opts.compress ??
 		(process.env.WASYS_BASE_CPIO_GZIP !== "0" && process.env.WASYS_BASE_CPIO_COMPRESS !== "0");
+	const findExcludes = `! -name '*.bak' ! -name '*.bak-*' ! -name '*.bak.*' ! -name '*.bak_*' ! -name '*.tmp' ! -name '*.orig'`;
 	const packCmd = compress
-		? `cd "${rootfsDir}" && find . -print0 | cpio --null -o --format=newc --quiet | gzip -1 > "${outPath}"`
-		: `cd "${rootfsDir}" && find . -print0 | cpio --null -o --format=newc --quiet > "${outPath}"`;
+		? `cd "${rootfsDir}" && find . ${findExcludes} -print0 | cpio --null -o --format=newc --quiet | gzip -1 > "${outPath}"`
+		: `cd "${rootfsDir}" && find . ${findExcludes} -print0 | cpio --null -o --format=newc --quiet > "${outPath}"`;
 	execFileSync("sh", ["-c", packCmd], { stdio: "pipe" });
 	return outPath;
 }

@@ -877,3 +877,17 @@ test("Wave 26: HostFs writeRange fast path eliminates O(N^2) virtio-fs writes an
 		await fsp.rm(outside, { recursive: true, force: true });
 	}
 });
+
+test("Wave 67: buildBaseInitramfs excludes *.bak*, *.tmp, and *.orig backup files from rootfs", async () => {
+	const { shouldIncludeRootfsEntry } = await import("../scripts/build-base-initramfs.mjs");
+	assert.equal(shouldIncludeRootfsEntry("/tmp/rootfs/FEX"), true);
+	assert.equal(shouldIncludeRootfsEntry("/tmp/rootfs/FEXServer"), true);
+	assert.equal(shouldIncludeRootfsEntry("/tmp/rootfs/bin/busybox"), true);
+	assert.equal(shouldIncludeRootfsEntry("/tmp/rootfs/FEX.bak"), false);
+	assert.equal(shouldIncludeRootfsEntry("/tmp/rootfs/FEX.bak-cd5be252"), false);
+	assert.equal(shouldIncludeRootfsEntry("/tmp/rootfs/FEXServer.bak.1"), false);
+	assert.equal(shouldIncludeRootfsEntry("/tmp/rootfs/FEX.bak_old"), false);
+	assert.equal(shouldIncludeRootfsEntry("/tmp/rootfs/foo.tmp"), false);
+	assert.equal(shouldIncludeRootfsEntry("/tmp/rootfs/foo.orig"), false);
+	assert.equal(shouldIncludeRootfsEntry("/tmp/rootfs/libbackup.so"), true);
+});
