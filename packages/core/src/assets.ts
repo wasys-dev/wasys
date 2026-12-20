@@ -190,6 +190,15 @@ export class AssetResolver {
 			for (const kind of Object.keys(opts.manifest) as AssetKind[]) {
 				const patch = opts.manifest[kind];
 				if (patch) {
+					if (patch.sha256 !== undefined && !/^[0-9a-fA-F]{64}$/.test(patch.sha256)) {
+						throw new TypeError(`Invalid manifest patch for '${kind}': sha256 must be 64 hex characters, got ${JSON.stringify(patch.sha256)}`);
+					}
+					for (const strField of ["filename", "cdnUrl", "packageName", "packageVersion", "packageSubpath", "sourceRepo", "license"] as const) {
+						const v = patch[strField];
+						if (v !== undefined && (typeof v !== "string" || v.length === 0)) {
+							throw new TypeError(`Invalid manifest patch for '${kind}': ${strField} must be a non-empty string, got ${JSON.stringify(v)}`);
+						}
+					}
 					this.manifest[kind] = { ...this.manifest[kind], ...patch, kind };
 				}
 			}
@@ -402,6 +411,11 @@ export class AssetResolver {
 				`Offline mode blocks dynamic ESM import for '${kind}' (${url})`,
 			);
 		}
-		return (await import(/* @vite-ignore */ url)) as T;
+		try {
+			return (await import(/* @vite-ignore */ url)) as T;
+		} catch (err) {
+			if (err instanceof AssetError) throw err;
+			throw new AssetError("download", kind, `Dynamic ESM import of '${kind}' from ${url} failed: ${(err as Error)?.message ?? String(err)}`, err);
+		}
 	}
 }

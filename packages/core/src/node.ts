@@ -103,7 +103,16 @@ export function createNodeAssetResolver(opts: NodeAssetResolverOptions = {}): As
 				? async (cacheKey: string, bytes: Uint8Array) => {
 						await fsp.mkdir(cacheDir, { recursive: true });
 						const file = path.join(cacheDir, cacheFilenameForKey(cacheKey));
-						await fsp.writeFile(file, bytes);
+						// Atomic write: a unique temp file renamed into place, so
+						// concurrent readers and writers never observe a partial
+						// .wasm/.js in the cache.
+						const tmp = `${file}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
+						try {
+							await fsp.writeFile(tmp, bytes);
+							await fsp.rename(tmp, file);
+						} finally {
+							await fsp.rm(tmp, { force: true }).catch(() => {});
+						}
 					}
 				: undefined),
 	});
