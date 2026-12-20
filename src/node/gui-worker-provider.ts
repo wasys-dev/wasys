@@ -145,6 +145,11 @@ const E_INVAL = -22;
 const E_BADF = -9;
 const E_NOSYS = -38;
 
+/** Hard cap on a single surface dimension: one bogus guest call must not make
+ * the present copy (or the host frame compose) allocate gigabytes. 16384²
+ * XRGB8888 is already 1 GiB, far beyond any real display. */
+const GUI_MAX_SURFACE_DIM = 16384;
+
 /**
  * The worker-side provider factory. Self-contained: it implements the
  * `wasm_display` / `wasm_gpu` import functions against the guest's linear
@@ -213,7 +218,7 @@ export function createGuiWorkerImportProvider(options: GuiWorkerImportProviderOp
 				if (retired) return E_BADF;
 				const w = toNum(width);
 				const h = toNum(height);
-				if (w <= 0 || h <= 0) return E_INVAL;
+				if (w <= 0 || h <= 0 || w > GUI_MAX_SURFACE_DIM || h > GUI_MAX_SURFACE_DIM) return E_INVAL;
 				const stride = toNum(strideBytes) || w * 4;
 				// Rows must hold a whole pixel line, or the present copy would
 				// overrun into the next rows inside the Wasm import.
@@ -596,23 +601,28 @@ export function createGuiEventBridge(options: GuiEventBridgeOptions = {}) {
 		switch (message.type) {
 			case "gui_surface_create": {
 				const m = message as Extract<GuiBridgeMessage, { type: "gui_surface_create" }>;
+				if (!Number.isFinite(m.width) || !Number.isFinite(m.height) || m.width <= 0 || m.height <= 0) return true;
 				surfaces.set(m.handle, { width: m.width, height: m.height, format: m.format, latest: null });
 				stats.surfaces++;
 				return true;
 			}
 			case "gui_surface_destroy": {
 				const m = message as Extract<GuiBridgeMessage, { type: "gui_surface_destroy" }>;
-				surfaces.delete(m.handle);
-				stats.destroyed++;
-				// Only the last surface going away detaches the display; a
-				// secondary surface closing must not tear down the picture.
-				if (surfaces.size === 0) hosts.display?.detach();
+				// Idempotent: a repeated destroy of the last surface must not
+				// detach (or re-detach) the display a second time.
+				const existed = surfaces.delete(m.handle);
+				if (existed) {
+					stats.destroyed++;
+					// Only the last surface going away detaches the display; a
+					// secondary surface closing must not tear down the picture.
+					if (surfaces.size === 0) hosts.display?.detach();
+				}
 				return true;
 			}
 			case "gui_present": {
 				const m = message as Extract<GuiBridgeMessage, { type: "gui_present" }>;
 				const surface = surfaces.get(m.handle);
-				if (!surface) return true;
+				if (!surface || !m.pixels) return true;
 				surface.latest = composeSurfaceFrame(surface, m, surface.latest);
 				stats.presents++;
 				if (hosts.display) {
