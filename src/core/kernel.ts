@@ -7,6 +7,7 @@ import type { KernelJitHandle } from "./jit-host.ts";
 import { BootError, bundledBoot, loadKernelModule, moduleIsMemory64 } from "./load.ts";
 import { pullOciImage } from "./oci.ts";
 import type { Fs as PosixFs } from "./posix-fs.ts";
+import { processSignal } from "./process-signal.ts";
 import { Profiler, type ProfileOptions, type ProfileReport } from "@wasys-dev/unkernel/core/internals";
 import { bootWithRuntime, type AttachedRuntimeHandle } from "./runtime-adapter.ts";
 import {
@@ -1241,7 +1242,7 @@ export class KernelInstance implements KernelHandle {
 						}).catch(() => {});
 					},
 					kill: (sig?: string | number) => {
-						void subHandle.kill(typeof sig === "string" ? sig : undefined);
+						void subHandle.kill(processSignal(sig));
 					},
 					onStdout: (cb: (d: Uint8Array) => void) => pump(subHandle.stdout, cb),
 					onStderr: (cb: (d: Uint8Array) => void) => pump(subHandle.stderr, cb),
@@ -1285,7 +1286,7 @@ export class KernelInstance implements KernelHandle {
 					return ptyHandle.resize(cols, rows);
 				},
 				kill: (sig?: string | number) => {
-					void ptyHandle.kill(typeof sig === "string" ? sig : undefined);
+					void ptyHandle.kill(processSignal(sig));
 				},
 				onData: (cb: (d: Uint8Array) => void) => {
 					let cancelled = false;
