@@ -1864,6 +1864,11 @@ static int run_kwcmd(const char *name, int argc, char **argv) {
 
 	uint8_t rxbuf[32768];
 	size_t rxoff = 0;
+	const size_t ibuf_cap = 65532;
+	uint8_t *ibuf = (uint8_t *)malloc(ibuf_cap);
+	uint8_t ibuf_fallback[16384];
+	uint8_t *stdin_chunk = ibuf ? ibuf : ibuf_fallback;
+	size_t stdin_chunk_cap = ibuf ? ibuf_cap : sizeof(ibuf_fallback);
 	int exit_code = 0;
 	for (;;) {
 		ssize_t n = read(fd, rxbuf + rxoff, sizeof(rxbuf) - rxoff);
@@ -1877,32 +1882,35 @@ static int run_kwcmd(const char *name, int argc, char **argv) {
 			const uint8_t *pl = rxbuf + p + 4;
 			if (t == CMD_DATA && l > 0) {
 				if (write_all(STDOUT_FILENO, pl, l) != 0) {
+					free(ibuf);
 					close(fd);
 					return 0;
 				}
 			} else if (t == CMD_STDERR && l > 0) {
 				write_all(STDERR_FILENO, pl, l);
 			} else if (t == CMD_STDIN) {
-				uint8_t ibuf[16384];
-				ssize_t ir = read(STDIN_FILENO, ibuf, sizeof(ibuf));
-				if (ir > 0) send_frame(fd, CMD_DATA, ibuf, (uint16_t)ir);
+				ssize_t ir = read(STDIN_FILENO, stdin_chunk, stdin_chunk_cap);
+				if (ir > 0) send_frame(fd, CMD_DATA, stdin_chunk, (uint16_t)ir);
 				else send_frame(fd, CMD_EOF, NULL, 0);
 			} else if (t == CMD_ERROR) {
 				write_all(STDERR_FILENO, name, strlen(name));
 				write_all(STDERR_FILENO, ": ", 2);
 				write_all(STDERR_FILENO, pl, l);
 				write_all(STDERR_FILENO, "\n", 1);
+				free(ibuf);
 				close(fd);
 				return 127;
 			} else if (t == CMD_EXIT && l >= 2) {
 				if (pl[0] == 1) {
 					int sig = (l > 2) ? parse_signal_name(pl + 2, l - 2) : (int)pl[1];
+					free(ibuf);
 					close(fd);
 					signal(sig, SIG_DFL);
 					raise(sig);
 					_exit(128 + sig);
 				}
 				exit_code = pl[1];
+				free(ibuf);
 				close(fd);
 				return exit_code;
 			}
@@ -1913,6 +1921,7 @@ static int run_kwcmd(const char *name, int argc, char **argv) {
 			rxoff -= p;
 		}
 	}
+	free(ibuf);
 	close(fd);
 	return exit_code;
 }
