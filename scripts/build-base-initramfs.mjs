@@ -110,7 +110,8 @@ static int wfzg_send_all(int fd, const uint8_t *data, size_t size) {
 static int wfzg_is_zygote_env(const char *entry) {
 	return strncmp(entry, "WAFEX_ZYGOTE_SOCKET=", 20) == 0 ||
 	       strncmp(entry, "WAFEX_ZYGOTE_ROLE=", 18) == 0 ||
-	       strncmp(entry, "WAFEX_ZYGOTE_INPROC=", 20) == 0;
+	       strncmp(entry, "WAFEX_ZYGOTE_INPROC=", 20) == 0 ||
+	       strncmp(entry, "WAFEX_ZYGOTE_PROF=", 18) == 0;
 }
 
 /*
@@ -2016,8 +2017,8 @@ static void handle_client(int cfd) {
 					ssize_t dn = read(fd_err, io_frame + 4, FRAME_MAX);
 					if (dn > 0) {
 						if (cur_cfd >= 0) {
-							io_frame[0] = TTY_DATA;
-							io_frame[1] = 1;
+							io_frame[0] = TTY_STDERR;
+							io_frame[1] = 0;
 							io_frame[2] = (uint8_t)(dn & 0xff);
 							io_frame[3] = (uint8_t)((dn >> 8) & 0xff);
 							write_all(cur_cfd, io_frame, 4 + (size_t)dn);
@@ -2276,9 +2277,12 @@ static void maybe_start_fex_zygote(void) {
 	int sn = snprintf(sock_env, sizeof(sock_env), "WAFEX_ZYGOTE_SOCKET=%s", sock);
 	if (sn <= 0 || (size_t)sn >= sizeof(sock_env)) return;
 
+	const char *prof_ev = getenv("WAFEX_ZYGOTE_PROF");
+	int prof_enabled = (prof_ev && prof_ev[0] == '1' && prof_ev[1] == '\0') || cmdline_has_token("wasys.zygote_prof=1");
+
 	char *zenv[100];
 	int zenvc = 0;
-	const int zenv_max = (int)(sizeof(zenv) / sizeof(zenv[0])) - 4;
+	const int zenv_max = (int)(sizeof(zenv) / sizeof(zenv[0])) - 5;
 	if (environ) {
 		for (int i = 0; environ[i] != NULL && zenvc < zenv_max; i++) {
 			if (wfzg_is_zygote_env(environ[i])) continue;
@@ -2288,6 +2292,7 @@ static void maybe_start_fex_zygote(void) {
 	zenv[zenvc++] = sock_env;
 	zenv[zenvc++] = "WAFEX_ZYGOTE_ROLE=server";
 	zenv[zenvc++] = fork_mode ? "WAFEX_ZYGOTE_INPROC=0" : "WAFEX_ZYGOTE_INPROC=1";
+	if (prof_enabled) zenv[zenvc++] = "WAFEX_ZYGOTE_PROF=1";
 	zenv[zenvc] = NULL;
 
 	const char *seed_elf = "/bin/true";
