@@ -127,7 +127,7 @@ export function deserializeSnapshot(bytes: Uint8Array): VmSnapshot {
 	} catch (err) {
 		throw new Error("Invalid snapshot: corrupt header JSON", { cause: err });
 	}
-	if (!Array.isArray(header.chunks) || !Array.isArray(header.files)) {
+	if (!header || typeof header !== "object" || Array.isArray(header) || !Array.isArray(header.chunks) || !Array.isArray(header.files)) {
 		throw new Error("Invalid snapshot: header missing chunk/file tables");
 	}
 	let offset = 12 + headerLen;

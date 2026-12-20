@@ -94,7 +94,16 @@ function makeEstaleError(path: string): Error & { code: string; errno: number } 
 }
 
 function normalizeMountPath(p: string): string {
-	return p === "/" ? "/" : `/${p.replace(/^\/+|\/+$/g, "")}`;
+	const out: string[] = [];
+	for (const part of p.split("/")) {
+		if (!part || part === ".") continue;
+		if (part === "..") {
+			out.pop();
+		} else {
+			out.push(part);
+		}
+	}
+	return "/" + out.join("/");
 }
 
 async function captureMountSnapshots(mounts: ReadonlyMap<string, { fs: HostFs | PosixFs; readOnly: boolean }>): Promise<WasysMountSnapshotEntry[]> {
@@ -1213,7 +1222,10 @@ export class KernelInstance implements KernelHandle {
 		if (!this.vsock && this.runtimeHandle) {
 			throw new MountError("ENODEV", "mount() requires vsock");
 		}
-		const normPath = path === "/" ? "/" : `/${path.replace(/^\/+|\/+$/g, "")}`;
+		if (!path || path.trim().length === 0) {
+			throw new MountError("EINVAL", "mount() path must not be empty");
+		}
+		const normPath = normalizeMountPath(path);
 		if (this.mountMgr.mounts.has(normPath)) {
 			throw new MountError("EBUSY", `${normPath} is already mounted`);
 		}
@@ -1222,7 +1234,13 @@ export class KernelInstance implements KernelHandle {
 		if (this.runtimeHandle?.registerDynamicMount && this.vsock) {
 			const slot = `m${this.nextDynMountId++}`;
 			this.runtimeHandle.registerDynamicMount(slot, normFs, readOnly);
-			const res = await this.exec("kwbox", ["mount", slot, normPath, readOnly ? "ro" : "rw"]);
+			let res;
+			try {
+				res = await this.exec("kwbox", ["mount", slot, normPath, readOnly ? "ro" : "rw"]);
+			} catch (err) {
+				this.runtimeHandle.unregisterDynamicMount?.(slot);
+				throw err;
+			}
 			if (res.code !== 0) {
 				this.runtimeHandle.unregisterDynamicMount?.(slot);
 				const msg = (res.stderr || `mount ${normPath} failed`).trim();
