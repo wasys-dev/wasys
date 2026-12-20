@@ -189,6 +189,7 @@ int main(int argc, char **argv) {
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 ${C_TIMING}
@@ -214,8 +215,51 @@ int main(void) {
 	while ((r = read(fds[0], buf, 64 * 1024)) > 0) got += (size_t)r;
 	close(fds[0]);
 	unsigned long long t1 = bench_now_ns();
+	waitpid(pid, NULL, 0);
 	if (got != N) { printf("PIPE4M_ERR short %zu\n", got); return 1; }
 	printf("PIPE4M_NS %llu\n", t1 - t0);
+
+	/* Second phase: pre-forked pure pipe throughput (fork + malloc excluded). */
+	int nf_data[2], nf_rdy[2], nf_go[2];
+	if (pipe(nf_data) != 0 || pipe(nf_rdy) != 0 || pipe(nf_go) != 0) {
+		printf("PIPE4M_ERR nofork pipe\n");
+		free(buf);
+		return 1;
+	}
+	pid_t nf_pid = fork();
+	if (nf_pid == 0) {
+		close(nf_data[0]);
+		close(nf_rdy[0]);
+		close(nf_go[1]);
+		char *cbuf = malloc(64 * 1024);
+		memset(cbuf, 0x42, 64 * 1024);
+		char sig = 1;
+		(void)write(nf_rdy[1], &sig, 1);
+		close(nf_rdy[1]);
+		(void)read(nf_go[0], &sig, 1);
+		close(nf_go[0]);
+		size_t put = 0;
+		while (put < N) { ssize_t w = write(nf_data[1], cbuf, 64 * 1024); if (w <= 0) break; put += (size_t)w; }
+		close(nf_data[1]);
+		_exit(0);
+	}
+	close(nf_data[1]);
+	close(nf_rdy[1]);
+	close(nf_go[0]);
+	char sig = 0;
+	(void)read(nf_rdy[0], &sig, 1);
+	close(nf_rdy[0]);
+	unsigned long long t2 = bench_now_ns();
+	sig = 1;
+	(void)write(nf_go[1], &sig, 1);
+	close(nf_go[1]);
+	size_t nf_got = 0;
+	while ((r = read(nf_data[0], buf, 64 * 1024)) > 0) nf_got += (size_t)r;
+	close(nf_data[0]);
+	unsigned long long t3 = bench_now_ns();
+	waitpid(nf_pid, NULL, 0);
+	if (nf_got != N) { printf("PIPE4M_ERR nofork short %zu\n", nf_got); free(buf); return 1; }
+	printf("PIPE4M_NOFORK_NS %llu\n", t3 - t2);
 	free(buf);
 	return 0;
 }
@@ -310,10 +354,10 @@ async function makeBenchMount(arch, binDir) {
 	return { mfs, fsSum: sum.toString() };
 }
 
-const NS_BENCH = { CPU50M_NS: null, CRC4M_NS: null, MEMCPY64M_NS: 64, FSREAD4M_NS: 4, FSWRITE4M_NS: 4, PIPE4M_NS: 4 };
+const NS_BENCH = { CPU50M_NS: null, CRC4M_NS: null, MEMCPY64M_NS: 64, FSREAD4M_NS: 4, FSWRITE4M_NS: 4, PIPE4M_NS: 4, PIPE4M_NOFORK_NS: 4 };
 
 function parseGuestTags(stdout, out) {
-	for (const m of stdout.matchAll(/(CPU50M_NS|CRC4M_NS|MEMCPY64M_NS|FSREAD4M_NS|FSWRITE4M_NS|PIPE4M_NS)\s+(\d+)/g)) {
+	for (const m of stdout.matchAll(/(CPU50M_NS|CRC4M_NS|MEMCPY64M_NS|FSREAD4M_NS|FSWRITE4M_NS|PIPE4M_NS|PIPE4M_NOFORK_NS)\s+(\d+)/g)) {
 		const ns = Number(m[2]);
 		const tag = m[1].replace("_NS", "_MS");
 		out[tag] = round2(ns / 1e6);
@@ -423,7 +467,7 @@ async function benchCandidate(name, boot, progs = {}, gzBoot = null, guestTrials
 		pipe4MiBMBs: null, spawnPipe4MiBMBs: null, vsockPipe4MiBMBs: null, fsRead256KMBs: null, fsWrite256KMBs: null, cpuLoopMs: null,
 		// pure in-guest metrics (timed inside the guest, 0 ms spawn noise)
 		CPU50M_MS: null, CRC4M_MS: null, MEMCPY64M_MS: null, MEMCPY64M_MBPS: null,
-		FSREAD4M_MBPS: null, FSWRITE4M_MBPS: null, PIPE4M_MBPS: null,
+		FSREAD4M_MBPS: null, FSWRITE4M_MBPS: null, PIPE4M_MBPS: null, PIPE4M_NOFORK_MBPS: null,
 		error: null, notes: null, guestBenchError: null,
 	};
 	let vm;
@@ -732,7 +776,7 @@ async function main() {
 	await fsp.writeFile(JSON_OUT, `${JSON.stringify(scorecard, null, 2)}\n`);
 	if (!jsonOnly) {
 		const e2e = ["name", "bootToInitReadyMs", "bootToReadyMs", "warmEchoAvgMs", "warmEchoCacheAvgMs", "wfxbcFileCount", "pipe4MiBMBs", "spawnPipe4MiBMBs", "vsockPipe4MiBMBs", "fsRead256KMBs", "fsWrite256KMBs", "cpuLoopMs"];
-		const pure = ["name", "CPU50M_MS", "CRC4M_MS", "MEMCPY64M_MS", "MEMCPY64M_MBPS", "FSREAD4M_MBPS", "FSWRITE4M_MBPS", "PIPE4M_MBPS"];
+		const pure = ["name", "CPU50M_MS", "CRC4M_MS", "MEMCPY64M_MS", "MEMCPY64M_MBPS", "FSREAD4M_MBPS", "FSWRITE4M_MBPS", "PIPE4M_MBPS", "PIPE4M_NOFORK_MBPS"];
 		console.log(`\nEnd-to-end scorecard (spawn/exec overhead included; see also ${JSON_OUT}):`);
 		console.log(e2e.join("\t"));
 		for (const s of scorecard.candidates) console.log(e2e.map((c) => s[c] ?? "-").join("\t"));
