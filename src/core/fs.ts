@@ -68,9 +68,18 @@ export function adaptPosixFsToHostFs(pfs: PosixFs): HostFs {
 			let cur = "";
 			for (const part of parts) {
 				cur += "/" + part;
+				let exists = false;
 				try {
-					await pfs.getattr(cur);
-				} catch {
+					const st = await pfs.getattr(cur);
+					if (st.type !== "dir") {
+						throw Object.assign(new Error(`ENOTDIR: ${cur}`), { code: "ENOTDIR" });
+					}
+					exists = true;
+				} catch (err) {
+					const code = (err as { code?: string })?.code;
+					if (code !== "ENOENT") throw err;
+				}
+				if (!exists) {
 					await pfs.mkdir(cur, 0o755);
 				}
 			}
@@ -282,8 +291,8 @@ export class MemFs implements HostFs {
 		if (node.type === "dir" && (dst.parent === oldNorm || dst.parent.startsWith(oldNorm + "/"))) {
 			throw Object.assign(new Error(`EINVAL: cannot rename '${oldPath}' into its own descendant '${newPath}'`), { code: "EINVAL" });
 		}
-		// POSIX: renaming onto a directory only replaces an *empty* directory, and a
-		// file can never replace a directory.
+		// POSIX: renaming onto a directory only replaces an *empty* directory, a
+		// file can never replace a directory, and a directory can never replace a file.
 		const dstExisting = dstDir.children.get(dst.name);
 		if (dstExisting?.type === "dir") {
 			if (node.type !== "dir") {
@@ -292,6 +301,8 @@ export class MemFs implements HostFs {
 			if (dstExisting.children && dstExisting.children.size > 0) {
 				throw Object.assign(new Error(`ENOTEMPTY: '${newPath}'`), { code: "ENOTEMPTY" });
 			}
+		} else if (dstExisting?.type === "file" && node.type === "dir") {
+			throw Object.assign(new Error(`ENOTDIR: cannot rename directory '${oldPath}' onto file '${newPath}'`), { code: "ENOTDIR" });
 		}
 		srcDir.children.delete(src.name);
 		dstDir.children.set(dst.name, node);
