@@ -217,6 +217,7 @@ export class VsockHost implements Vsock {
 	readonly guestCid = 3;
 	private readonly listeners = new Map<number, Set<(conn: VsockConnection) => void>>();
 	private readonly activeListenerPorts = new Set<number>();
+	private readonly listenerCloses = new Map<number, Set<() => void>>();
 	private runtimeDevice?: RuntimeVsockDevice;
 	private activeConnections = 0;
 	private totalConnections = 0;
@@ -230,7 +231,14 @@ export class VsockHost implements Vsock {
 	private closed = false;
 
 	markClosed(): void {
+		if (this.closed) return;
 		this.closed = true;
+		// Tear down every listener so accept() waiters resolve (null) and queued
+		// connections are closed instead of hanging forever after the device died.
+		for (const [, closes] of [...this.listenerCloses]) {
+			for (const close of [...closes]) close();
+		}
+		this.listenerCloses.clear();
 	}
 
 	attachDevice(dev: RuntimeVsockDevice): void {
@@ -623,6 +631,9 @@ export class VsockHost implements Vsock {
 	}
 
 	listen(port: number, handler?: (conn: VsockConnection) => void): VsockListener {
+		if (this.closed) {
+			throw new VsockError("ECONNABORTED", "vsock device is closed");
+		}
 		if (this.activeListenerPorts.has(port)) {
 			throw new VsockError("EADDRINUSE", `vsock port ${port} is already in use`);
 		}
@@ -683,6 +694,11 @@ export class VsockHost implements Vsock {
 			if (set && set.size === 0) {
 				this.listeners.delete(port);
 			}
+			const closes = this.listenerCloses.get(port);
+			if (closes) {
+				closes.delete(close);
+				if (closes.size === 0) this.listenerCloses.delete(port);
+			}
 			if (waiter) {
 				const w = waiter;
 				waiter = undefined;
@@ -697,6 +713,12 @@ export class VsockHost implements Vsock {
 				// ignore
 			}
 		};
+		let closes = this.listenerCloses.get(port);
+		if (!closes) {
+			closes = new Set();
+			this.listenerCloses.set(port, closes);
+		}
+		closes.add(close);
 		return {
 			port,
 			accept(): Promise<VsockConnection | null> {
