@@ -604,7 +604,7 @@ export class VsockHost implements Vsock {
 		const handlers = this.listeners.get(port);
 		if (!handlers || handlers.size === 0) {
 			this.refusedCount++;
-			throw new Error(`ECONNREFUSED: no vsock listener on port ${port}`);
+			throw new VsockError("ECONNREFUSED", `ECONNREFUSED: no vsock listener on port ${port}`);
 		}
 		this.connectedCount++;
 		const [hostEnd, guestEnd] = this.createPair(port);
@@ -616,6 +616,9 @@ export class VsockHost implements Vsock {
 
 	/** Open a guest-initiated connection to a host-side listener on `port`. */
 	async acceptFromGuest(port: number): Promise<VsockConnection> {
+		if (this.closed) {
+			throw new VsockError("ECONNABORTED", "vsock device is closed");
+		}
 		const handlers = this.listeners.get(port);
 		if (!handlers || handlers.size === 0) {
 			this.refusedCount++;
