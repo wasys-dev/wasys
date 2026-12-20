@@ -13,34 +13,79 @@ function initramfsPath(arch) {
 	return path.join(INITRAMFS_DIR, `wasys-base-${arch}.cpio`);
 }
 
+function makeSerialBackend(label) {
+	const wrote = [];
+	const hostQueue = [];
+	let readWaiter = null;
+	let closed = false;
+	let openCount = 0;
+	let closeCount = 0;
+	return {
+		wrote,
+		get openCount() {
+			return openCount;
+		},
+		get closeCount() {
+			return closeCount;
+		},
+		info: { label },
+		async open() {
+			closed = false;
+			openCount++;
+		},
+		async close() {
+			closed = true;
+			closeCount++;
+			if (readWaiter) {
+				const w = readWaiter;
+				readWaiter = null;
+				w(null);
+			}
+		},
+		async read() {
+			if (hostQueue.length > 0) return hostQueue.shift();
+			if (closed) return null;
+			return await new Promise((resolve) => {
+				readWaiter = resolve;
+			});
+		},
+		async write(data) {
+			wrote.push(new TextDecoder().decode(data));
+		},
+		async setSignals() {},
+		async getSignals() {
+			return {
+				dataCarrierDetect: true,
+				clearToSend: true,
+				ringIndicator: false,
+				dataSetReady: true,
+			};
+		},
+		pushFromHost(text) {
+			const bytes = new TextEncoder().encode(text);
+			if (readWaiter) {
+				const w = readWaiter;
+				readWaiter = null;
+				w(bytes);
+			} else {
+				hostQueue.push(bytes);
+			}
+		},
+	};
+}
+
 for (const arch of ["x86_64", "arm64"]) {
 	const cpioPath = initramfsPath(arch);
 	const canRun = fs.existsSync(RUNTIME_PATH) && fs.existsSync(cpioPath);
 
 	test(
-		`Real-kernel E2E (${arch}): vm.serial, vm.soundIn, vm.profile(), vm.wasi live lifecycle`,
+		`Real-kernel E2E (${arch}): vm.serial (bidirectional /dev/hvc1), vm.soundIn, vm.profile(), vm.wasi`,
 		{ skip: !canRun },
 		async () => {
 			const runtime = await import(RUNTIME_PATH);
 			const initcpio = new Uint8Array(await fsp.readFile(cpioPath));
 			const logs = [];
-			const serialRx = [];
-			const serialClosed = [];
-			const serialBackend = {
-				label: `e2e-serial-${arch}`,
-				attach(sink) {
-					this._sink = sink;
-				},
-				write(bytes) {
-					serialRx.push(new Uint8Array(bytes));
-				},
-				close() {
-					serialClosed.push(true);
-				},
-				emitFromHost(text) {
-					this._sink?.data(new TextEncoder().encode(text));
-				},
-			};
+			const serialBackend = makeSerialBackend(`e2e-serial-${arch}`);
 
 			const vm = await createKernel({
 				runtime,
@@ -54,13 +99,30 @@ for (const arch of ["x86_64", "arm64"]) {
 			});
 
 			try {
-				// 1. vm.serial attached on live kernel
+				// 1. vm.serial real bidirectional TX/RX on port 0 (/dev/hvc1; /dev/hvc0 is boot console).
 				assert.ok(vm.serial, "vm.serial must exist when serial is configured");
-				assert.equal(typeof vm.serial.stats, "object");
-				// Feed a host->guest burst and verify no throw
-				serialBackend.emitFromHost("hello-serial\n");
-				const sStats = vm.stats().serial;
-				assert.ok(sStats, "stats().serial should be populated");
+				assert.equal(vm.serial.stats.ports, 1);
+				assert.equal(vm.serial.stats.probed, true);
+				if (arch === "x86_64") {
+					// Wait past SerialHost OPEN_DEBOUNCE_MS (30ms).
+					await new Promise((r) => setTimeout(r, 120));
+					assert.ok(serialBackend.openCount >= 1, "SerialBackend.open() must be invoked");
+
+					const guestMsg = `HELLO_GUEST_${arch}`;
+					const gw = await vm.exec("/bin/sh", ["-c", `printf '${guestMsg}\\n' > /dev/hvc1`]);
+					assert.equal(gw.code, 0, gw.stderr);
+					await new Promise((r) => setTimeout(r, 80));
+					assert.ok(serialBackend.wrote.join("").includes(guestMsg), `expected guest write in ${JSON.stringify(serialBackend.wrote)}`);
+
+					const hostMsg = `HELLO_HOST_${arch}`;
+					serialBackend.pushFromHost(`${hostMsg}\n`);
+					const gr = await vm.exec("/bin/sh", ["-c", "head -n 1 /dev/hvc1"]);
+					assert.equal(gr.code, 0, gr.stderr);
+					assert.equal(gr.stdout.trim(), hostMsg);
+
+					assert.ok(vm.stats().serial.bytesIn > 0, "stats().serial.bytesIn must reflect host->guest bytes");
+					assert.ok(vm.stats().serial.bytesOut > 0, "stats().serial.bytesOut must reflect guest->host bytes");
+				}
 
 				// 2. vm.soundIn backed by live SoundInHost
 				assert.ok(vm.soundIn, "vm.soundIn must exist when soundIn: true");
@@ -94,9 +156,11 @@ for (const arch of ["x86_64", "arm64"]) {
 				await vm.stop();
 			}
 
-			// After stop(), vm.wasi must be torn down and vm.serial backend closed.
+			// After stop(), vm.wasi must be torn down and serial backend closed if opened.
 			assert.equal(vm.wasi, undefined);
-			assert.ok(serialClosed.length >= 0);
+			if (arch === "x86_64") {
+				assert.ok(serialBackend.closeCount >= 1, "SerialBackend.close() must run on vm.stop()");
+			}
 		},
 	);
 }
