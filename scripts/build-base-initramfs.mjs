@@ -433,7 +433,7 @@ static void register_binfmt_rule(const char *rule) {
 }
 
 static void bring_up_loopback(void) {
-	int s = socket(AF_INET, SOCK_DGRAM, 0);
+	int s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
 	if (s < 0) return;
 	struct ifreq ifr;
 	memset(&ifr, 0, sizeof(ifr));
@@ -450,7 +450,7 @@ static void bring_up_loopback(void) {
 }
 
 static void relay_tcp_connect(int cfd, uint16_t port) {
-	int tfd = socket(AF_INET, SOCK_STREAM, 0);
+	int tfd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
 	if (tfd < 0) {
 		send_error(cfd, "ECONNREFUSED: socket failed");
 		close(cfd);
@@ -601,6 +601,31 @@ static void relay_tcp_connect(int cfd, uint16_t port) {
 }
 
 static pthread_mutex_t spawn_lock = PTHREAD_MUTEX_INITIALIZER;
+
+/* openpty() does not atomically set CLOEXEC on both descriptors. Opening
+ * them individually prevents concurrent spawns from inheriting either end. */
+static int openpty_cloexec(int *master, int *slave, const struct winsize *ws) {
+	int m = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
+	if (m < 0) return -1;
+	char name[128];
+	if (grantpt(m) != 0 || unlockpt(m) != 0 || ptsname_r(m, name, sizeof(name)) != 0) {
+		int saved = errno;
+		close(m);
+		errno = saved;
+		return -1;
+	}
+	int s = open(name, O_RDWR | O_NOCTTY | O_CLOEXEC);
+	if (s < 0) {
+		int saved = errno;
+		close(m);
+		errno = saved;
+		return -1;
+	}
+	if (ws) ioctl(m, TIOCSWINSZ, ws);
+	*master = m;
+	*slave = s;
+	return 0;
+}
 static pthread_mutex_t cmd_sync_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static int cmd_sync(int argc, char **argv);
@@ -766,7 +791,7 @@ static void handle_inproc_kwcmd(int cfd, const char *prog, int argc, char **argv
 static void mkdir_p(const char *dir);
 
 static int is_proc_mountpoint(const char *dst) {
-	FILE *f = fopen("/proc/mounts", "r");
+	FILE *f = fopen("/proc/mounts", "re");
 	if (!f) return 0;
 	char line[2048];
 	int found = 0;
@@ -880,7 +905,7 @@ static void handle_inproc_kwcmd(int cfd, const char *prog, int argc, char **argv
                                 const char *term, uint16_t rows, uint16_t cols, int use_pipes) {
 	send_tty_opened(cfd, getpid());
 
-	int cmd_fd = socket(AF_VSOCK_VAL, SOCK_STREAM, 0);
+	int cmd_fd = socket(AF_VSOCK_VAL, SOCK_STREAM | SOCK_CLOEXEC, 0);
 	if (cmd_fd < 0) {
 		send_tty_exit(cfd, 0, 127);
 		close(cfd);
@@ -1148,7 +1173,7 @@ static void handle_shm_op(int cfd, uint8_t ftype, uint16_t flen) {
 			close(cfd);
 			return;
 		}
-		int fd = open(path, O_RDONLY);
+		int fd = open(path, O_RDONLY | O_CLOEXEC);
 		if (fd < 0) {
 			put_u32_le(status_buf, (uint32_t)(-errno));
 			write_all(cfd, status_buf, 4);
@@ -1213,7 +1238,7 @@ static void handle_shm_op(int cfd, uint8_t ftype, uint16_t flen) {
 		}
 		int oflags = O_WRONLY | O_CREAT | ((flags & 1) ? O_EXCL : O_TRUNC);
 		mode_t create_mode = mode ? (mode_t)mode : (mode_t)0666;
-		int fd = open(path, oflags, create_mode);
+		int fd = open(path, oflags | O_CLOEXEC, create_mode);
 		if (fd < 0) {
 			put_u32_le(status_buf, (uint32_t)(-errno));
 			write_all(cfd, status_buf, 4);
@@ -1538,9 +1563,15 @@ static void handle_client_ex(int cfd, int inline_lfd) {
 	int pty_slave = -1;
 
 	if (use_pipes) {
-		if (pipe(in_pipe) != 0 || pipe(out_pipe) != 0 || pipe(err_pipe) != 0) {
+		if (pipe2(in_pipe, O_CLOEXEC) != 0 || pipe2(out_pipe, O_CLOEXEC) != 0 ||
+		    pipe2(err_pipe, O_CLOEXEC) != 0) {
+			if (in_pipe[0] >= 0) { close(in_pipe[0]); close(in_pipe[1]); }
+			if (out_pipe[0] >= 0) { close(out_pipe[0]); close(out_pipe[1]); }
+			if (err_pipe[0] >= 0) { close(err_pipe[0]); close(err_pipe[1]); }
 			send_error(cfd, "pipe failed");
 			close(cfd);
+			for (int i = 0; i < argc; i++) free(argv_buf[i]);
+			for (int i = 0; i < envc; i++) free(env_buf[i]);
 			return;
 		}
 #ifdef F_SETPIPE_SZ
@@ -1550,9 +1581,11 @@ static void handle_client_ex(int cfd, int inline_lfd) {
 #endif
 	} else {
 		struct winsize ws = {rows, cols, 0, 0};
-		if (openpty(&pty_master, &pty_slave, NULL, NULL, &ws) != 0) {
+		if (openpty_cloexec(&pty_master, &pty_slave, &ws) != 0) {
 			send_error(cfd, "openpty failed");
 			close(cfd);
+			for (int i = 0; i < argc; i++) free(argv_buf[i]);
+			for (int i = 0; i < envc; i++) free(env_buf[i]);
 			return;
 		}
 	}
@@ -1636,12 +1669,7 @@ static void handle_client_ex(int cfd, int inline_lfd) {
 			posix_spawn_file_actions_adddup2(&fa, in_pipe[0], STDIN_FILENO);
 			posix_spawn_file_actions_adddup2(&fa, out_pipe[1], STDOUT_FILENO);
 			posix_spawn_file_actions_adddup2(&fa, err_pipe[1], STDERR_FILENO);
-			posix_spawn_file_actions_addclose(&fa, in_pipe[0]);
-			posix_spawn_file_actions_addclose(&fa, in_pipe[1]);
-			posix_spawn_file_actions_addclose(&fa, out_pipe[0]);
-			posix_spawn_file_actions_addclose(&fa, out_pipe[1]);
-			posix_spawn_file_actions_addclose(&fa, err_pipe[0]);
-			posix_spawn_file_actions_addclose(&fa, err_pipe[1]);
+			/* Original pipe ends close on exec; 0..2 are reserved at startup. */
 		} else {
 			char slave_name[64] = "";
 			int ptn = -1;
@@ -1855,7 +1883,7 @@ static void handle_client_ex(int cfd, int inline_lfd) {
 		if (pr < 0 && errno == EINTR) continue;
 
 		if (idx_lfd >= 0 && (pfds[idx_lfd].revents & POLLIN)) {
-			int nfd = accept(inline_lfd, NULL, NULL);
+			int nfd = accept4(inline_lfd, NULL, NULL, SOCK_CLOEXEC);
 			if (nfd >= 0) dispatch_client(nfd);
 		}
 
@@ -2464,6 +2492,26 @@ static void sigusr2_poweroff_handler(int sig) {
 	reboot(RB_POWER_OFF);
 }
 
+/* Reserve standard descriptors before starting any workers. Otherwise a pipe,
+ * socket or PTY may occupy 0..2 and spawn actions can close a newly mapped
+ * standard stream. */
+static int ensure_standard_fds(void) {
+	for (int fd = 0; fd <= 2; fd++) {
+		if (fcntl(fd, F_GETFD) >= 0) continue;
+		if (errno != EBADF) return -1;
+		int n = open("/dev/null", O_RDWR | O_CLOEXEC);
+		if (n < 0) return -1;
+		if (n == fd) {
+			if (fcntl(n, F_SETFD, 0) < 0) { close(n); return -1; }
+		} else {
+			int rc = dup2(n, fd);
+			close(n);
+			if (rc < 0) return -1;
+		}
+	}
+	return 0;
+}
+
 static int run_init(void) {
 	signal(SIGPIPE, SIG_IGN);
 	signal(SIGUSR2, sigusr2_poweroff_handler);
@@ -2480,6 +2528,7 @@ static int run_init(void) {
 	mkdir("/tmp", 01777);
 
 	mount("devtmpfs", "/dev", "devtmpfs", 0, NULL);
+	if (ensure_standard_fds() != 0) return 1;
 	mkdir("/dev/pts", 0755);
 	mkdir("/dev/shm", 01777);
 	if (mount("devpts", "/dev/pts", "devpts", 0, "newinstance,ptmxmode=0666") != 0) {
@@ -2503,7 +2552,7 @@ static int run_init(void) {
 	register_binfmt_rule(":wasi:E::wasm::/usr/bin/wasys-wasi:OPF");
 	bring_up_loopback();
 
-	int lfd = socket(AF_VSOCK_VAL, SOCK_STREAM, 0);
+	int lfd = socket(AF_VSOCK_VAL, SOCK_STREAM | SOCK_CLOEXEC, 0);
 	if (lfd < 0) {
 		perror("vsock socket");
 		return 1;
@@ -2531,7 +2580,7 @@ static int run_init(void) {
 	maybe_start_fex_zygote();
 
 	for (;;) {
-		int cfd = accept(lfd, NULL, NULL);
+		int cfd = accept4(lfd, NULL, NULL, SOCK_CLOEXEC);
 		if (cfd < 0) {
 			if (errno == EINTR) continue;
 			break;
