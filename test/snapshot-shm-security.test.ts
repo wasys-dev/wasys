@@ -954,3 +954,31 @@ test("Wave 74: stats() emits additive soundIn, camera, and vk counters when enab
 		await vm.stop();
 	}
 });
+
+test("Wave 75: isCachedCpioFresh invalidates stale cached cpios by mtime", async () => {
+	const { isCachedCpioFresh } = await import("../scripts/build-base-initramfs.mjs");
+	const fsp = await import("node:fs/promises");
+	const os = await import("node:os");
+	const path = await import("node:path");
+	const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "wasys-cpio-fresh-"));
+	try {
+		const cpio = path.join(dir, "base.cpio");
+		const fex = path.join(dir, "FEX");
+		const missing = path.join(dir, "nonexistent");
+		assert.equal(isCachedCpioFresh(cpio, [fex]), false, "missing cpio is stale");
+
+		await fsp.writeFile(fex, "old");
+		await fsp.writeFile(cpio, "cpio");
+		const tOld = new Date("2026-01-01T00:00:00Z");
+		const tMid = new Date("2026-01-01T00:01:00Z");
+		const tNew = new Date("2026-01-01T00:02:00Z");
+		await fsp.utimes(fex, tOld, tOld);
+		await fsp.utimes(cpio, tMid, tMid);
+		assert.equal(isCachedCpioFresh(cpio, [fex, missing]), true, "newer cpio is fresh and missing optional input ignored");
+
+		await fsp.utimes(fex, tNew, tNew);
+		assert.equal(isCachedCpioFresh(cpio, [fex]), false, "older cpio is invalidated when input is newer");
+	} finally {
+		await fsp.rm(dir, { recursive: true, force: true });
+	}
+});

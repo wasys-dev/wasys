@@ -2353,6 +2353,29 @@ export function shouldIncludeRootfsEntry(entryPath) {
 	return !/(\.bak($|[._-])|\.tmp$|\.orig$)/i.test(base);
 }
 
+/**
+ * Returns true iff `cpioPath` exists and is at least as new as every existing
+ * file in `inputPaths` (pure statSync check, < 1 ms). Missing optional inputs
+ * are ignored so callers can pass both x86_64/arm64 template binaries.
+ */
+export function isCachedCpioFresh(cpioPath, inputPaths = []) {
+	let cpioMtimeMs;
+	try {
+		cpioMtimeMs = fs.statSync(cpioPath).mtimeMs;
+	} catch {
+		return false;
+	}
+	for (const p of inputPaths) {
+		if (!p) continue;
+		try {
+			if (fs.statSync(p).mtimeMs > cpioMtimeMs) return false;
+		} catch {
+			// Optional input absent: ignore.
+		}
+	}
+	return true;
+}
+
 export async function buildBaseInitramfs(opts = {}) {
 	const arch = opts.arch === "arm64" || opts.arch === "aarch64" ? "arm64" : "x86_64";
 	const cc = arch === "arm64" ? "aarch64-linux-gnu-gcc" : "gcc";

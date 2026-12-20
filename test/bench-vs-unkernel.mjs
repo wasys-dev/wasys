@@ -37,7 +37,7 @@ import { performance } from "node:perf_hooks";
 import zlib from "node:zlib";
 
 import { MemoryFs, createKernel } from "../dist/node.js";
-import { buildBaseInitramfs } from "../scripts/build-base-initramfs.mjs";
+import { buildBaseInitramfs, isCachedCpioFresh } from "../scripts/build-base-initramfs.mjs";
 
 const RUNTIME_PATH = process.env.WASYS_KERNEL_RUNTIME ?? "/tmp/wafex-arm64-new-kernel-pkg/dist/node-code-arena.js";
 const BASE_CPIO_OUT = process.env.WASYS_BASE_CPIO_OUT ?? "/tmp/wasys-swarm-zcode-bench/base.cpio";
@@ -368,9 +368,15 @@ async function discoverUnkernelWasm() {
 }
 
 async function resolveCpio(arch) {
+	const rootfsTemplate = process.env.WASYS_ARM64_ROOTFS ?? "/tmp/wafex-arm64-new-run-work/rootfs";
+	const freshInputs = [
+		path.join(rootfsTemplate, "FEX"),
+		path.join(rootfsTemplate, "FEXServer"),
+		new URL("../scripts/build-base-initramfs.mjs", import.meta.url),
+	];
 	const candidates = [BASE_CPIO_OUT, `/tmp/wasys-base-initramfs/wasys-base-${arch}.cpio`];
 	for (const p of candidates) {
-		if (fs.existsSync(p)) return { cpioPath: p, built: false };
+		if (isCachedCpioFresh(p, freshInputs)) return { cpioPath: p, built: false };
 	}
 	// compress: false — appendBenchToCpio splices a raw newc TRAILER, which only
 	// works on an uncompressed cpio (buildBaseInitramfs ignores unknown opts on
