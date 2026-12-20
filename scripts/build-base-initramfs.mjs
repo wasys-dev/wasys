@@ -1987,6 +1987,52 @@ static void handle_client(int cfd) {
 			pid_t w = waitpid(pid, &status, WNOHANG);
 			if (w == pid) child_done = 1;
 		}
+		if (use_pipes && pid <= 0 && child_done && zygote_fd < 0) {
+			/* Zygote RPC completed (or server closed the socket). Drain any
+			 * buffered stdout/stderr non-blockingly and break so a lingering
+			 * writer fd in the server process can never hang handle_client(). */
+			if (fd_out >= 0) {
+				for (;;) {
+					ssize_t dn = read(fd_out, io_frame + 4, FRAME_MAX);
+					if (dn > 0) {
+						if (cur_cfd >= 0) {
+							io_frame[0] = TTY_DATA;
+							io_frame[1] = 0;
+							io_frame[2] = (uint8_t)(dn & 0xff);
+							io_frame[3] = (uint8_t)((dn >> 8) & 0xff);
+							write_all(cur_cfd, io_frame, 4 + (size_t)dn);
+						}
+					} else if (dn < 0 && errno == EINTR) {
+						continue;
+					} else {
+						break;
+					}
+				}
+				close(fd_out);
+				fd_out = -1;
+			}
+			if (fd_err >= 0) {
+				for (;;) {
+					ssize_t dn = read(fd_err, io_frame + 4, FRAME_MAX);
+					if (dn > 0) {
+						if (cur_cfd >= 0) {
+							io_frame[0] = TTY_DATA;
+							io_frame[1] = 1;
+							io_frame[2] = (uint8_t)(dn & 0xff);
+							io_frame[3] = (uint8_t)((dn >> 8) & 0xff);
+							write_all(cur_cfd, io_frame, 4 + (size_t)dn);
+						}
+					} else if (dn < 0 && errno == EINTR) {
+						continue;
+					} else {
+						break;
+					}
+				}
+				close(fd_err);
+				fd_err = -1;
+			}
+			break;
+		}
 		if (!use_pipes && child_done && fd_out >= 0) {
 			size_t drained = 0;
 			while (drained < 65536) {
