@@ -59,6 +59,7 @@ export class CowDisk implements BlockDevice {
 	private readonly overlay: OverlayStore;
 	private readonly maxCacheChunks: number;
 	private readonly cache = new Map<number, Uint8Array>();
+	private closed = false;
 	private baseReads = 0;
 	private cacheHits = 0;
 	private overlayReads = 0;
@@ -129,7 +130,14 @@ export class CowDisk implements BlockDevice {
 		return normalized;
 	}
 
+	private ensureOpen(): void {
+		if (this.closed) {
+			throw new Error("EBADF: CowDisk is closed");
+		}
+	}
+
 	async read(offset: number, length: number): Promise<Uint8Array> {
+		this.ensureOpen();
 		if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(length) || offset < 0 || length < 0 || offset + length > this.sizeBytes) {
 			throw new RangeError(`CowDisk read out of bounds: offset=${offset} length=${length} size=${this.sizeBytes}`);
 		}
@@ -149,6 +157,7 @@ export class CowDisk implements BlockDevice {
 	}
 
 	async write(offset: number, data: Uint8Array): Promise<void> {
+		this.ensureOpen();
 		if (this.readOnly) {
 			throw new Error("EROFS: read-only CowDisk");
 		}
@@ -184,10 +193,14 @@ export class CowDisk implements BlockDevice {
 	}
 
 	async flush(): Promise<void> {
+		this.ensureOpen();
 		await this.base.flush?.();
 	}
 
 	async close(): Promise<void> {
+		// Idempotent: closing twice must not close the overlay or base twice.
+		if (this.closed) return;
+		this.closed = true;
 		this.cache.clear();
 		await this.overlay.close?.();
 		await this.base.close?.();
@@ -322,14 +335,17 @@ export function openDataDisk(opts: DataDiskOptions | Uint8Array = {}): CowDisk {
 	if (normalized.initial) {
 		baseBuf.set(normalized.initial.subarray(0, sizeBytes));
 	}
-	const base: BlockDevice = {
-		sectorSize: 512,
-		sizeBytes,
-		readOnly: false,
-		read(offset: number, length: number): Uint8Array {
-			return baseBuf.subarray(offset, offset + length);
-		},
-	};
+		const base: BlockDevice = {
+			sectorSize: 512,
+			sizeBytes,
+			readOnly: false,
+			read(offset: number, length: number): Uint8Array {
+				if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(length) || offset < 0 || length < 0 || offset + length > sizeBytes) {
+					throw new RangeError(`data disk read out of bounds: offset=${offset} length=${length} size=${sizeBytes}`);
+				}
+				return baseBuf.subarray(offset, offset + length);
+			},
+		};
 	return new CowDisk(base, {
 		chunkSize: normalized.chunkSize ?? 65536,
 		readOnly: false,

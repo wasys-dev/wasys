@@ -191,8 +191,8 @@ test("CowDisk close() is idempotent-safe when overlay/base lack close() and doub
 	);
 	await cow.write(0, new Uint8Array([1]));
 	await cow.close();
-	await cow.close(); // second close: overlay has no close(), base closes again (count 2 is acceptable; must not throw)
-	assert.equal(baseCloses, 2);
+	await cow.close(); // second close: idempotent, the base must close exactly once
+	assert.equal(baseCloses, 1);
 	const stats = cow.stats();
 	assert.equal(stats.cachedChunks, 0, "close() must clear the chunk cache");
 });
