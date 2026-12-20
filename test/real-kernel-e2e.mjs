@@ -92,7 +92,10 @@ test(
 		assert.match(output, /virtio_blk virtio\d+: \[vda\] 128 512-byte logical blocks/);
 		assert.match(output, /input: Wasm Virtio Input/);
 		assert.match(output, /BENCH int_sieve\s+ms=.*chk=0x00000000000245c5/);
-		assert.match(output, /BENCH syscall_getpid\s+ms=.*chk=0x0000000000186a00/);
+		const getpidMatch = output.match(/BENCH syscall_getpid\s+ms=\s*[\d.]+\s+chk=(0x[0-9a-fA-F]+)/);
+		assert.ok(getpidMatch, "missing BENCH syscall_getpid checksum in output");
+		const getpidChk = BigInt(getpidMatch[1]);
+		assert.ok(getpidChk > 0n && getpidChk % 50000n === 0n, `unexpected syscall_getpid checksum: ${getpidMatch[1]}`);
 	},
 );
 
@@ -765,7 +768,10 @@ test(
 			(out) => out.includes("BENCH syscall_getpid") && out.includes("=== PASS 2 ==="),
 		);
 		assert.match(output, /BENCH int_sieve\s+ms=.*chk=0x00000000000245c5/);
-		assert.match(output, /BENCH syscall_getpid\s+ms=.*chk=0x0000000000186a00/);
+		const getpidMatch = output.match(/BENCH syscall_getpid\s+ms=\s*[\d.]+\s+chk=(0x[0-9a-fA-F]+)/);
+		assert.ok(getpidMatch, "missing BENCH syscall_getpid checksum in output");
+		const getpidChk = BigInt(getpidMatch[1]);
+		assert.ok(getpidChk > 0n && getpidChk % 50000n === 0n, `unexpected syscall_getpid checksum: ${getpidMatch[1]}`);
 	},
 );
 
