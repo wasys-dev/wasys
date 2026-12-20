@@ -385,7 +385,35 @@ async function resolveCpio(arch) {
 	return { cpioPath, built: true };
 }
 
-async function benchCandidate(name, boot, progs = {}, gzBoot = null) {
+function parseGuestTrials(argv) {
+	for (let i = 0; i < argv.length; i++) {
+		const a = argv[i];
+		if (a === "--guest-trials") {
+			const n = Number(argv[i + 1]);
+			if (!Number.isInteger(n) || n < 1) throw new Error(`invalid --guest-trials value: ${argv[i + 1]}`);
+			return n;
+		}
+		if (a.startsWith("--guest-trials=")) {
+			const v = a.slice("--guest-trials=".length);
+			const n = Number(v);
+			if (!Number.isInteger(n) || n < 1) throw new Error(`invalid --guest-trials value: ${v}`);
+			return n;
+		}
+	}
+	return 1;
+}
+
+function summarizeTrials(values) {
+	const sorted = [...values].sort((a, b) => a - b);
+	return {
+		median: sorted[Math.floor((sorted.length - 1) / 2)],
+		min: sorted[0],
+		max: sorted[sorted.length - 1],
+		trials: sorted.length,
+	};
+}
+
+async function benchCandidate(name, boot, progs = {}, gzBoot = null, guestTrials = 1) {
 	const score = {
 		name,
 		// end-to-end runtime metrics (spawn/exec overhead included)
@@ -541,12 +569,37 @@ async function benchCandidate(name, boot, progs = {}, gzBoot = null) {
 		}
 
 		// 6-10. pure in-guest C micro-benchmarks (timed inside the guest)
+		const trialBuckets = guestTrials > 1 ? new Map() : null;
 		for (const prog of ["cpu50m", "crc4m", "memcpy64m", "fsrw", "pipe4m"]) {
 			const where = progs[prog];
 			if (!where) throw new Error(`no ${prog} binary for this candidate`);
-			const r = await vm.exec(where.bin, where.args ?? []);
-			if ((r.exitCode ?? r.code) !== 0) throw new Error(`${prog} failed: ${JSON.stringify(r)} ${r.stderr ?? ""}`);
-			parseGuestTags(r.stdout, score);
+			for (let t = 0; t < guestTrials; t++) {
+				const r = await vm.exec(where.bin, where.args ?? []);
+				if ((r.exitCode ?? r.code) !== 0) throw new Error(`${prog} failed: ${JSON.stringify(r)} ${r.stderr ?? ""}`);
+				if (guestTrials === 1) {
+					parseGuestTags(r.stdout, score);
+				} else {
+					const single = {};
+					parseGuestTags(r.stdout, single);
+					for (const [k, v] of Object.entries(single)) {
+						if (typeof v === "number" && Number.isFinite(v)) {
+							let arr = trialBuckets.get(k);
+							if (!arr) { arr = []; trialBuckets.set(k, arr); }
+							arr.push(v);
+						} else {
+							score[k] = v;
+						}
+					}
+				}
+			}
+		}
+		if (trialBuckets && trialBuckets.size > 0) {
+			score.guestTrialStats = {};
+			for (const [k, values] of trialBuckets) {
+				const st = summarizeTrials(values);
+				score[k] = st.median;
+				score.guestTrialStats[k] = st;
+			}
 		}
 	} catch (e) {
 		score.error = `${e.name ?? "Error"}: ${e.message}`;
@@ -564,6 +617,7 @@ function makeBlob() {
 
 async function main() {
 	const jsonOnly = process.argv.includes("--json-only");
+	const guestTrials = parseGuestTrials(process.argv.slice(2));
 	const candidates = [];
 	const binDirs = {};
 	for (const arch of ["x86_64", "arm64"]) {
@@ -654,7 +708,7 @@ async function main() {
 	const scorecard = { date: new Date().toISOString(), node: process.version, cpus: os.cpus().length, wafexPersistentBlockCacheDir: BLOCK_CACHE_DIR ?? null, candidates: [] };
 	for (const c of candidates) {
 		if (!jsonOnly) console.log(`bench: running ${c.name} ...`);
-		const score = await benchCandidate(c.name, c.boot, c.progs, c.gzBoot);
+		const score = await benchCandidate(c.name, c.boot, c.progs, c.gzBoot, guestTrials);
 		scorecard.candidates.push(score);
 		if (!jsonOnly) {
 			for (const [k, v] of Object.entries(score)) if (k !== "name" && v !== null) console.log(`  ${k}: ${v}`);
