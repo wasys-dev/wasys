@@ -202,6 +202,9 @@ export function extractTarLayerToFs(
 		const size = readOctal(tarBytes, offset + 124, 12);
 		const typeFlag = String.fromCharCode(tarBytes[offset + 156] || 0);
 		const linkName = typeFlag === "2" ? readAscii(tarBytes, offset + 157, 100) : "";
+		// A corrupt header (negative or non-numeric size field) would move the
+		// cursor backwards or by garbage amounts: stop instead of looping forever.
+		if (!Number.isSafeInteger(size) || size < 0) break;
 		offset += 512;
 
 		const dataEnd = offset + size;
