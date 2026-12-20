@@ -85,6 +85,10 @@ export class HostFsBridge {
 				await oldRes.fs.rename(oldRes.relPath, newRes.relPath);
 				return { ok: true };
 			}
+			default:
+				// Requests come over worker RPC: an unknown op must be rejected,
+				// never fall through to an `undefined` response.
+				return { ok: false, code: "EINVAL", message: `Unknown HostFs op: ${(req as { op?: unknown }).op === undefined ? "(missing)" : String((req as { op: unknown }).op)}` };
 			}
 		} catch (err) {
 			const e = err as Error & { code?: string };
