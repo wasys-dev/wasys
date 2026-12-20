@@ -100,6 +100,11 @@ extern char **environ;
 #define CMD_ARG 10
 #define CMD_ENV 11
 
+#define CMD_SHM_READ 0x40
+#define CMD_SHM_WRITE 0x41
+#define CMD_SHM_STAT 0x42
+#define CMD_SHM_UNLINK 0x43
+
 struct sockaddr_vm_raw {
 	uint16_t svm_family;
 	uint16_t svm_reserved1;
@@ -872,6 +877,183 @@ static void handle_inproc_kwcmd(int cfd, const char *prog, int argc, char **argv
 	close(cfd);
 }
 
+static int shm_build_path(const uint8_t *name, size_t nlen, char *out, size_t cap) {
+	if (nlen == 0 || nlen > 200 || nlen + 10 > cap) return -EINVAL;
+	if (nlen == 1 && name[0] == '.') return -EINVAL;
+	if (nlen == 2 && name[0] == '.' && name[1] == '.') return -EINVAL;
+	for (size_t i = 0; i < nlen; i++) {
+		if (name[i] == '/' || name[i] == '\0') return -EINVAL;
+	}
+	memcpy(out, "/dev/shm/", 9);
+	memcpy(out + 9, name, nlen);
+	out[9 + nlen] = '\0';
+	return 0;
+}
+
+static void put_u32_le(uint8_t *b, uint32_t v) {
+	b[0] = (uint8_t)(v & 0xff);
+	b[1] = (uint8_t)((v >> 8) & 0xff);
+	b[2] = (uint8_t)((v >> 16) & 0xff);
+	b[3] = (uint8_t)((v >> 24) & 0xff);
+}
+
+static void put_u64_le(uint8_t *b, uint64_t v) {
+	put_u32_le(b, (uint32_t)(v & 0xffffffffu));
+	put_u32_le(b + 4, (uint32_t)(v >> 32));
+}
+
+static void handle_shm_op(int cfd, uint8_t ftype, uint16_t flen) {
+	uint8_t *payload = flen > 0 ? (uint8_t *)malloc(flen + 1) : NULL;
+	if (flen > 0 && (!payload || read_all(cfd, payload, flen) != 0)) {
+		free(payload);
+		close(cfd);
+		return;
+	}
+	char path[256];
+	uint8_t status_buf[13];
+	if (ftype == CMD_SHM_READ) {
+		int prc = shm_build_path(payload, flen, path, sizeof(path));
+		free(payload);
+		if (prc != 0) {
+			put_u32_le(status_buf, (uint32_t)prc);
+			write_all(cfd, status_buf, 4);
+			shutdown(cfd, SHUT_WR);
+			close(cfd);
+			return;
+		}
+		int fd = open(path, O_RDONLY);
+		if (fd < 0) {
+			put_u32_le(status_buf, (uint32_t)(-errno));
+			write_all(cfd, status_buf, 4);
+			shutdown(cfd, SHUT_WR);
+			close(cfd);
+			return;
+		}
+		struct stat st;
+		if (fstat(fd, &st) != 0) {
+			int err = errno;
+			close(fd);
+			put_u32_le(status_buf, (uint32_t)(-err));
+			write_all(cfd, status_buf, 4);
+			shutdown(cfd, SHUT_WR);
+			close(cfd);
+			return;
+		}
+		if (S_ISDIR(st.st_mode)) {
+			close(fd);
+			put_u32_le(status_buf, (uint32_t)(-EISDIR));
+			write_all(cfd, status_buf, 4);
+			shutdown(cfd, SHUT_WR);
+			close(cfd);
+			return;
+		}
+		uint64_t fsize = st.st_size > 0 ? (uint64_t)st.st_size : 0;
+		put_u32_le(status_buf, 0);
+		put_u64_le(status_buf + 4, fsize);
+		write_all(cfd, status_buf, 12);
+		uint8_t *buf = (uint8_t *)malloc(65536);
+		if (buf) {
+			for (;;) {
+				ssize_t n = read(fd, buf, 65536);
+				if (n < 0 && errno == EINTR) continue;
+				if (n <= 0) break;
+				if (write_all(cfd, buf, (size_t)n) != 0) break;
+			}
+			free(buf);
+		}
+		close(fd);
+	} else if (ftype == CMD_SHM_WRITE) {
+		if (flen < 9) {
+			free(payload);
+			put_u32_le(status_buf, (uint32_t)(-EINVAL));
+			write_all(cfd, status_buf, 4);
+			shutdown(cfd, SHUT_WR);
+			close(cfd);
+			return;
+		}
+		uint16_t mode = (uint16_t)(payload[0] | (payload[1] << 8));
+		uint16_t flags = (uint16_t)(payload[2] | (payload[3] << 8));
+		uint32_t data_len = (uint32_t)payload[4] | ((uint32_t)payload[5] << 8) |
+			((uint32_t)payload[6] << 16) | ((uint32_t)payload[7] << 24);
+		int prc = shm_build_path(payload + 8, (size_t)flen - 8, path, sizeof(path));
+		free(payload);
+		if (prc != 0) {
+			put_u32_le(status_buf, (uint32_t)prc);
+			write_all(cfd, status_buf, 4);
+			shutdown(cfd, SHUT_WR);
+			close(cfd);
+			return;
+		}
+		int oflags = O_WRONLY | O_CREAT | ((flags & 1) ? O_EXCL : O_TRUNC);
+		mode_t create_mode = mode ? (mode_t)mode : (mode_t)0666;
+		int fd = open(path, oflags, create_mode);
+		if (fd < 0) {
+			put_u32_le(status_buf, (uint32_t)(-errno));
+			write_all(cfd, status_buf, 4);
+			shutdown(cfd, SHUT_WR);
+			close(cfd);
+			return;
+		}
+		if (mode != 0) fchmod(fd, (mode_t)mode);
+		uint32_t remaining = data_len;
+		int werr = 0;
+		uint8_t *buf = remaining > 0 ? (uint8_t *)malloc(65536) : NULL;
+		if (remaining > 0 && !buf) {
+			werr = ENOMEM;
+		} else {
+			while (remaining > 0) {
+				size_t chunk = remaining > 65536 ? 65536 : remaining;
+				if (read_all(cfd, buf, chunk) != 0) {
+					werr = EIO;
+					break;
+				}
+				if (write_all(fd, buf, chunk) != 0) {
+					werr = errno ? errno : EIO;
+					break;
+				}
+				remaining -= (uint32_t)chunk;
+			}
+		}
+		free(buf);
+		close(fd);
+		put_u32_le(status_buf, werr ? (uint32_t)(-werr) : 0);
+		write_all(cfd, status_buf, 4);
+	} else if (ftype == CMD_SHM_STAT) {
+		int prc = shm_build_path(payload, flen, path, sizeof(path));
+		free(payload);
+		memset(status_buf, 0, 13);
+		if (prc != 0) {
+			put_u32_le(status_buf, (uint32_t)prc);
+		} else {
+			struct stat st;
+			if (stat(path, &st) != 0) {
+				put_u32_le(status_buf, (uint32_t)(-errno));
+			} else {
+				put_u32_le(status_buf, 0);
+				int is_dir = S_ISDIR(st.st_mode) ? 1 : 0;
+				put_u64_le(status_buf + 4, is_dir ? 0 : (st.st_size > 0 ? (uint64_t)st.st_size : 0));
+				status_buf[12] = (uint8_t)is_dir;
+			}
+		}
+		write_all(cfd, status_buf, 13);
+	} else if (ftype == CMD_SHM_UNLINK) {
+		int prc = shm_build_path(payload, flen, path, sizeof(path));
+		free(payload);
+		if (prc != 0) {
+			put_u32_le(status_buf, (uint32_t)prc);
+		} else if (unlink(path) != 0) {
+			put_u32_le(status_buf, (uint32_t)(-errno));
+		} else {
+			put_u32_le(status_buf, 0);
+		}
+		write_all(cfd, status_buf, 4);
+	} else {
+		free(payload);
+	}
+	shutdown(cfd, SHUT_WR);
+	close(cfd);
+}
+
 static void handle_client(int cfd) {
 	uint8_t hdr[4];
 	if (read_all(cfd, hdr, 4) != 0) {
@@ -881,6 +1063,11 @@ static void handle_client(int cfd) {
 	}
 	uint8_t ftype = hdr[0];
 	uint16_t flen = (uint16_t)(hdr[2] | (hdr[3] << 8));
+	if (ftype == CMD_SHM_READ || ftype == CMD_SHM_WRITE ||
+	    ftype == CMD_SHM_STAT || ftype == CMD_SHM_UNLINK) {
+		handle_shm_op(cfd, ftype, flen);
+		return;
+	}
 	if (ftype != TTY_OPEN || flen < 10) {
 		send_error(cfd, "expected OPEN frame");
 		close(cfd);
@@ -1329,7 +1516,7 @@ static void handle_client(int cfd) {
 	uint64_t detached_at_ms = 0;
 
 	const size_t FRAME_MAX = 65531;
-	const size_t RX_CAP = 131072;
+	const size_t RX_CAP = 524288;
 	uint8_t *io_frame = (uint8_t *)malloc(4 + FRAME_MAX);
 	uint8_t *rxbuf = (uint8_t *)malloc(RX_CAP);
 	size_t rxoff = 0;
@@ -1461,8 +1648,17 @@ static void handle_client(int cfd) {
 			}
 		}
 		if (idx_sock >= 0 && (pfds[idx_sock].revents & (POLLIN | POLLHUP | POLLERR))) {
-			ssize_t n = read(cur_cfd, rxbuf + rxoff, RX_CAP - rxoff);
-			if (n <= 0) {
+			int max_sreads = use_pipes ? 16 : 1;
+			for (int ri = 0; ri < max_sreads && rxoff < RX_CAP; ri++) {
+				ssize_t n = (ri == 0)
+					? read(cur_cfd, rxbuf + rxoff, RX_CAP - rxoff)
+					: recv(cur_cfd, rxbuf + rxoff, RX_CAP - rxoff, MSG_DONTWAIT);
+				if (n > 0) {
+					rxoff += (size_t)n;
+					continue;
+				}
+				if (n < 0 && errno == EINTR) continue;
+				if (ri > 0 && n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
 				if (dsess) {
 					pthread_mutex_lock(&detach_lock);
 					if (dsess->cfd == cur_cfd) {
@@ -1495,8 +1691,7 @@ static void handle_client(int cfd) {
 						}
 					}
 				}
-			} else {
-				rxoff += (size_t)n;
+				break;
 			}
 		}
 		if (rxoff > 0 && (!stdin_blocked || (idx_in >= 0 && (pfds[idx_in].revents & (POLLOUT | POLLERR | POLLHUP))))) {
