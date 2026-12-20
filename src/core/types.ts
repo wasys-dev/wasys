@@ -557,6 +557,7 @@ export interface KernelHandle {
 	readonly usb: Usb | undefined;
 	readonly gl: GlHost | undefined;
 	readonly va: VaHost | undefined;
+	readonly wasi?: { readonly port?: number; readonly shared?: boolean; readonly stats?: object; close(): void };
 	readonly tailscale: TailscaleClient | undefined;
 	readonly jit: KernelJitHandle;
 
@@ -606,5 +607,8 @@ export interface Platform {
 	createNetBackend?: () => unknown;
 	tailscale?: () => Promise<{ tailscaleFromSpec: typeof tailscaleFromSpec }>;
 	spawnSampler?: (init: SamplerInit) => SamplerHandle;
-	serveWasi?: (vsock: Vsock, opts?: { log?: (msg: string) => void; port?: number }) => { close(): void };
+	serveWasi?: (
+		vsock: Vsock,
+		opts?: { log?: (msg: string) => void; port?: number },
+	) => { readonly port?: number; readonly shared?: boolean; readonly stats?: object; close(): void };
 }

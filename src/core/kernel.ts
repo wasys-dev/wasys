@@ -14,6 +14,7 @@ import {
 	attachUsbBackends,
 	awakeTimeout,
 	BluetoothHost,
+	CameraHost,
 	connectOn,
 	execOn,
 	MountError,
@@ -430,7 +431,7 @@ export class KernelInstance implements KernelHandle {
 	readonly evdev: InputHost | undefined;
 	readonly sound: { readonly state: { rate: number; channels: number; format: "s16le" | "u8" }; readonly playing: boolean } | undefined;
 	readonly soundIn: { readonly state: { rate: number; channels: number; format: "s16le" | "u8" }; readonly capturing: boolean } | undefined;
-	readonly camera: { readonly format: CameraFormat | null } | undefined;
+	readonly camera: CameraHost | undefined;
 	readonly gpu: { stats(): GpuStats } | undefined;
 	readonly vk: { stats(): VkStats } | undefined;
 	readonly vsock: VsockHost | undefined;
@@ -454,7 +455,7 @@ export class KernelInstance implements KernelHandle {
 	private readonly commandTable: CommandTable;
 	private readonly initialCommands: Array<[string, HostCommand]>;
 	private profiler?: Profiler;
-	private wasiServer?: { close(): void };
+	private wasiServer?: { readonly port?: number; readonly shared?: boolean; readonly stats?: object; close(): void };
 	private shmBinarySupported = true;
 	private runtimeHandle?: AttachedRuntimeHandle;
 	private streamController?: ReadableStreamDefaultController<Uint8Array>;
@@ -483,6 +484,10 @@ export class KernelInstance implements KernelHandle {
 
 	get tailscale(): TailscaleClient | undefined {
 		return this.runtimeHandle?.tailscale;
+	}
+
+	get wasi(): { readonly port?: number; readonly shared?: boolean; readonly stats?: object; close(): void } | undefined {
+		return this.wasiServer;
 	}
 
 	constructor(platform: Platform, opts: CreateKernelOptions, compileMs: number) {
@@ -531,8 +536,13 @@ export class KernelInstance implements KernelHandle {
 		if (opts.soundIn) {
 			this.soundIn = { state: { rate: 48000, channels: 2, format: "s16le" }, capturing: false };
 		}
+		const logFn = opts.log ?? ((msg: string) => console.error(msg));
 		if (opts.camera) {
-			this.camera = { format: null };
+			this.camera = new CameraHost({
+				enabled: opts.camera,
+				memory: () => this.runtimeHandle?.machine.memory ?? new WebAssembly.Memory({ initial: 1 }),
+				log: logFn,
+			});
 		}
 		if (opts.gpu) {
 			this.gpu = new GpuHost(opts.gpu);
@@ -624,7 +634,6 @@ export class KernelInstance implements KernelHandle {
 				this.shm.restore(savedShm);
 			}
 		}
-		const logFn = opts.log ?? ((msg: string) => console.error(msg));
 		if (opts.serial) {
 			const ports = serialPorts(opts.serial);
 			if (ports > 0) {
