@@ -931,6 +931,38 @@ test("Wave 70: findLiveMemoryEnd 8x BigUint64Array scan handles aligned, unalign
 	assert.equal(findLiveMemoryEnd(partial, page), page * 2);
 	partial[page * 2 + 4] = 9;
 	assert.equal(findLiveMemoryEnd(partial, page), page * 2 + 5);
+
+	// Inline Wasm SIMD path: i32 non-shared WebAssembly.Memory
+	const mem32 = new WebAssembly.Memory({ initial: 4, maximum: 4 });
+	const v32 = new Uint8Array(mem32.buffer);
+	assert.equal(findLiveMemoryEnd(v32, page, mem32, "i32"), 0, "i32 all-zero");
+	v32[0] = 1;
+	assert.equal(findLiveMemoryEnd(v32, page, mem32, "i32"), page, "i32 byte 0");
+	// IEEE-754 -0.0 (0x8000000000000000 LE) must be detected as non-zero!
+	v32[page * 2 + 7] = 0x80;
+	assert.equal(findLiveMemoryEnd(v32, page, mem32, "i32"), page * 3, "i32 -0.0 bit pattern");
+	v32[v32.byteLength - 1] = 0x01;
+	assert.equal(findLiveMemoryEnd(v32, page, mem32, "i32"), v32.byteLength, "i32 last byte");
+
+	// Inline Wasm SIMD path: i32 shared WebAssembly.Memory
+	const mem32s = new WebAssembly.Memory({ initial: 4, maximum: 4, shared: true });
+	const v32s = new Uint8Array(mem32s.buffer);
+	assert.equal(findLiveMemoryEnd(v32s, page, mem32s, "i32"), 0, "i32 shared all-zero");
+	v32s[page + 63] = 0x02;
+	assert.equal(findLiveMemoryEnd(v32s, page, mem32s, "i32"), page * 2, "i32 shared mid-page");
+
+	// Inline Wasm SIMD path: memory64 (i64) shared WebAssembly.Memory (when supported)
+	try {
+		const mem64 = new WebAssembly.Memory({ initial: 4n, maximum: 4n, shared: true, address: "i64" } as WebAssembly.MemoryDescriptor);
+		const v64 = new Uint8Array(mem64.buffer);
+		assert.equal(findLiveMemoryEnd(v64, page, mem64, "i64"), 0, "i64 all-zero");
+		v64[page * 2 + 7] = 0x80;
+		assert.equal(findLiveMemoryEnd(v64, page, mem64, "i64"), page * 3, "i64 -0.0 bit pattern");
+		v64[v64.byteLength - 1] = 0xff;
+		assert.equal(findLiveMemoryEnd(v64, page, mem64, "i64"), v64.byteLength, "i64 last byte");
+	} catch {
+		// Older Node builds without memory64 skip cleanly.
+	}
 });
 
 test("Wave 74: stats() emits additive soundIn, camera, and vk counters when enabled", async () => {

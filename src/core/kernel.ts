@@ -200,16 +200,155 @@ function normalizeMountFs(entry: HostFs | PosixFs | FsTree): HostFs | PosixFs {
 	return new MemoryFs(entry as FsTree) as unknown as PosixFs;
 }
 
+function encodeUleb128(value: number): number[] {
+	const out: number[] = [];
+	let n = value >>> 0;
+	do {
+		let b = n & 0x7f;
+		n >>>= 7;
+		if (n !== 0) b |= 0x80;
+		out.push(b);
+	} while (n !== 0);
+	return out;
+}
+
+function encodeWasmSection(id: number, bytes: number[]): number[] {
+	return [id, ...encodeUleb128(bytes.length), ...bytes];
+}
+
+function encodeWasmName(name: string): number[] {
+	const out = [name.length];
+	for (let i = 0; i < name.length; i++) out.push(name.charCodeAt(i));
+	return out;
+}
+
+/**
+ * Tiny (~115 B) inline Wasm SIMD module exporting `last_nz(end)` which
+ * backward-scans `[0, end)` in 64-byte `4 x v128.load` + `v128.or` +
+ * `v128.any_true` strides and returns the byte offset right after the highest
+ * non-zero 64-byte line (or 0 if all zero). Crosses JS->Wasm exactly once.
+ */
+function buildLastNz64ModuleBytes(is64: boolean, isShared: boolean): Uint8Array<ArrayBuffer> {
+	const addrType = is64 ? 0x7e : 0x7f;
+	const eqz = is64 ? 0x50 : 0x45;
+	const sub = is64 ? 0x7d : 0x6b;
+	const add = is64 ? 0x7c : 0x6a;
+	const const64 = is64 ? [0x42, 0xc0, 0x00] : [0x41, 0xc0, 0x00];
+	const memFlags = (isShared ? 0x03 : 0x00) | (is64 ? 0x04 : 0x00);
+	const memLimits = isShared ? [0x00, ...encodeUleb128(is64 ? 262144 : 65536)] : [0x00];
+	const body = [
+		0x00, // 0 extra locals (param 0 is off)
+		0x02, 0x40, // block
+		0x03, 0x40, // loop
+		0x20, 0x00, eqz, 0x0d, 0x01, // if off == 0: break
+		0x20, 0x00, ...const64, sub, 0x22, 0x00, // off -= 64 (tee)
+		0xfd, 0x00, 0x04, 0x00, // v128.load offset=0
+		0x20, 0x00, 0xfd, 0x00, 0x04, 0x10, // v128.load offset=16
+		0xfd, 0x50, // v128.or
+		0x20, 0x00, 0xfd, 0x00, 0x04, 0x20, // v128.load offset=32
+		0x20, 0x00, 0xfd, 0x00, 0x04, 0x30, // v128.load offset=48
+		0xfd, 0x50, // v128.or
+		0xfd, 0x50, // v128.or
+		0xfd, 0x53, // v128.any_true
+		0x04, 0x40, // if
+		0x20, 0x00, ...const64, add, 0x0f, // return off + 64
+		0x0b, // end if
+		0x0c, 0x00, // br loop
+		0x0b, // end loop
+		0x0b, // end block
+		is64 ? 0x42 : 0x41, 0x00, // return 0
+		0x0b,
+	];
+	return new Uint8Array([
+		0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+		...encodeWasmSection(1, [0x01, 0x60, 0x01, addrType, 0x01, addrType]),
+		...encodeWasmSection(2, [
+			0x01,
+			...encodeWasmName("env"),
+			...encodeWasmName("memory"),
+			0x02,
+			memFlags,
+			...memLimits,
+		]),
+		...encodeWasmSection(3, [0x01, 0x00]),
+		...encodeWasmSection(7, [0x01, ...encodeWasmName("last_nz"), 0x00, 0x00]),
+		...encodeWasmSection(10, [0x01, ...encodeUleb128(body.length), ...body]),
+	]);
+}
+
+const lastNzModuleCache = new Map<string, WebAssembly.Module | null>();
+
+function getLastNzModule(is64: boolean, isShared: boolean): WebAssembly.Module | null {
+	const key = `${is64 ? 64 : 32}:${isShared ? "s" : "u"}`;
+	const cached = lastNzModuleCache.get(key);
+	if (cached !== undefined) return cached;
+	if (typeof WebAssembly?.Module !== "function") {
+		lastNzModuleCache.set(key, null);
+		return null;
+	}
+	try {
+		const mod = new WebAssembly.Module(buildLastNz64ModuleBytes(is64, isShared));
+		lastNzModuleCache.set(key, mod);
+		return mod;
+	} catch {
+		lastNzModuleCache.set(key, null);
+		return null;
+	}
+}
+
+function findLiveMemoryEndSimd(
+	view: Uint8Array,
+	pageBytes: number,
+	wasmMemory: WebAssembly.Memory,
+	is64: boolean,
+): number | null {
+	const byteLength = view.byteLength;
+	if (view.buffer !== wasmMemory.buffer || view.byteOffset !== 0) return null;
+	if (!is64 && byteLength > 0xffffffff) return null;
+	const isShared = typeof SharedArrayBuffer === "function" && wasmMemory.buffer instanceof SharedArrayBuffer;
+	const mod = getLastNzModule(is64, isShared);
+	if (!mod) return null;
+	try {
+		const inst = new WebAssembly.Instance(mod, { env: { memory: wasmMemory } });
+		const lastNz = inst.exports.last_nz;
+		if (typeof lastNz !== "function") return null;
+		// Check unaligned trailing bytes (< 64) before invoking the 64-byte SIMD scan.
+		const alignedLen = byteLength & ~63;
+		for (let i = byteLength - 1; i >= alignedLen; i--) {
+			if (view[i] !== 0) return byteLength;
+		}
+		if (alignedLen === 0) return 0;
+		const hit = is64 ? Number(lastNz(BigInt(alignedLen))) : (lastNz(alignedLen >>> 0) as number) >>> 0;
+		if (hit === 0) return 0;
+		return Math.min(byteLength, Math.ceil(hit / pageBytes) * pageBytes);
+	} catch {
+		return null;
+	}
+}
+
 /**
  * Backward-scans `view` in `pageBytes` pages to find the byte offset right
  * after the last non-zero page (used to trim trailing zero pages before
- * enforcing snapshot size caps). Uses 8x-unrolled Uint32Array when 4-byte
- * aligned (avoiding V8 BigInt boxing / GC cliffs seen with BigUint64Array),
- * falling back to a byte scan for unaligned views or partial last pages.
+ * enforcing snapshot size caps). Uses inline Wasm SIMD (`v128.load` +
+ * `v128.any_true`) when backed by a matching `WebAssembly.Memory`, falling
+ * back to 8x-unrolled `Uint32Array` (avoiding V8 BigInt boxing / GC cliffs
+ * seen with `BigUint64Array`) or a byte scan for unaligned views.
  */
-export function findLiveMemoryEnd(view: Uint8Array, pageBytes = 65536): number {
+export function findLiveMemoryEnd(
+	view: Uint8Array,
+	pageBytes = 65536,
+	wasmMemory?: WebAssembly.Memory,
+	address?: "i32" | "i64",
+): number {
 	const byteLength = view.byteLength;
 	if (byteLength === 0) return 0;
+	if (wasmMemory) {
+		const tryOrder: boolean[] = address === "i64" ? [true] : address === "i32" ? [false] : [false, true];
+		for (const is64 of tryOrder) {
+			const simdRes = findLiveMemoryEndSimd(view, pageBytes, wasmMemory, is64);
+			if (simdRes !== null) return simdRes;
+		}
+	}
 	const u32Aligned = (view.byteOffset & 3) === 0 && (pageBytes & 3) === 0;
 	const u32 = u32Aligned ? new Uint32Array(view.buffer, view.byteOffset, byteLength >>> 2) : undefined;
 	const totalPages = Math.ceil(byteLength / pageBytes);
@@ -666,7 +805,12 @@ export class KernelInstance implements KernelHandle {
 		} else {
 			// Trim trailing zero 64 KiB pages before enforcing the snapshot limit.
 			const view = new Uint8Array(memBuf);
-			const liveEnd = findLiveMemoryEnd(view, 65536);
+			const liveEnd = findLiveMemoryEnd(
+				view,
+				65536,
+				this.runtimeHandle?.machine.memory,
+				this.memory64 ? "i64" : "i32",
+			);
 			if (liveEnd > maxCopyBytes) {
 				throw new BootError(
 					"boot",
