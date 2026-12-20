@@ -27,6 +27,10 @@ const BUSYBOX_APPLETS = [
 	"awk", "ip", "ifconfig", "chmod", "chown", "touch", "ln", "which",
 	"id", "whoami", "printf", "test", "[", "readlink", "realpath", "tr", "stty",
 	"seq", "nc", "usleep", "uniq", "stat", "dd", "sha256sum", "yes", "wget", "udhcpc",
+	"basename", "cut", "dirname", "find", "mktemp", "sort", "tee",
+	"xargs", "tar", "gzip", "gunzip", "xz", "unzip", "chroot",
+	"hostname", "mknod", "nsenter", "setsid", "unshare", "date", "df",
+	"du", "free", "kill", "timeout", "tty",
 ];
 
 const WASYS_AGENT_C = String.raw`#define _GNU_SOURCE
