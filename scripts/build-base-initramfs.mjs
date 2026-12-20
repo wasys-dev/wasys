@@ -109,7 +109,8 @@ static int wfzg_send_all(int fd, const uint8_t *data, size_t size) {
 
 static int wfzg_is_zygote_env(const char *entry) {
 	return strncmp(entry, "WAFEX_ZYGOTE_SOCKET=", 20) == 0 ||
-	       strncmp(entry, "WAFEX_ZYGOTE_ROLE=", 18) == 0;
+	       strncmp(entry, "WAFEX_ZYGOTE_ROLE=", 18) == 0 ||
+	       strncmp(entry, "WAFEX_ZYGOTE_INPROC=", 20) == 0;
 }
 
 /*
@@ -2208,7 +2209,8 @@ static int cmdline_has_token(const char *token) {
  */
 static void maybe_start_fex_zygote(void) {
 	const char *ev = getenv("WASYS_FEX_ZYGOTE");
-	int enabled = (ev && ev[0] == '1' && ev[1] == '\0') || cmdline_has_token("wasys.zygote=1");
+	int fork_mode = (ev && strcmp(ev, "fork") == 0) || cmdline_has_token("wasys.zygote=fork");
+	int enabled = fork_mode || (ev && ev[0] == '1' && ev[1] == '\0') || cmdline_has_token("wasys.zygote=1");
 	if (!enabled) return;
 
 	const char *fex_bin = NULL;
@@ -2231,13 +2233,14 @@ static void maybe_start_fex_zygote(void) {
 	char *zenv[96];
 	int zenvc = 0;
 	if (environ) {
-		for (int i = 0; environ[i] != NULL && zenvc < 93; i++) {
+		for (int i = 0; environ[i] != NULL && zenvc < 92; i++) {
 			if (wfzg_is_zygote_env(environ[i])) continue;
 			zenv[zenvc++] = environ[i];
 		}
 	}
 	zenv[zenvc++] = sock_env;
 	zenv[zenvc++] = "WAFEX_ZYGOTE_ROLE=server";
+	zenv[zenvc++] = fork_mode ? "WAFEX_ZYGOTE_INPROC=0" : "WAFEX_ZYGOTE_INPROC=1";
 	zenv[zenvc] = NULL;
 
 	const char *seed_elf = "/bin/true";
