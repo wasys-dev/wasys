@@ -184,11 +184,16 @@ export class MemFs implements HostFs {
 	}
 
 	writeFile(path: string, data: Uint8Array): void {
-		const { parent, name } = splitParent(path);
+		const norm = normalizePath(path);
+		const { parent, name } = splitParent(norm);
 		if (!name) throw Object.assign(new Error(`EISDIR: ${path}`), { code: "EISDIR" });
 		const dir = this.lookup(parent);
 		if (!dir || dir.type !== "dir" || !dir.children) {
 			throw Object.assign(new Error(`ENOENT: ${parent}`), { code: "ENOENT" });
+		}
+		const existing = dir.children.get(name);
+		if (existing?.type === "dir") {
+			throw Object.assign(new Error(`EISDIR: ${path}`), { code: "EISDIR" });
 		}
 		dir.children.set(name, {
 			type: "file",
@@ -257,14 +262,30 @@ export class MemFs implements HostFs {
 	}
 
 	rename(oldPath: string, newPath: string): void {
-		const node = this.lookup(oldPath);
+		const oldNorm = normalizePath(oldPath);
+		const node = this.lookup(oldNorm);
 		if (!node) throw Object.assign(new Error(`ENOENT: ${oldPath}`), { code: "ENOENT" });
-		const src = splitParent(oldPath);
-		const dst = splitParent(newPath);
+		const src = splitParent(oldNorm);
+		const dst = splitParent(normalizePath(newPath));
 		const dstDir = this.lookup(dst.parent);
 		const srcDir = this.lookup(src.parent);
 		if (!dstDir || dstDir.type !== "dir" || !dstDir.children || !srcDir?.children) {
 			throw Object.assign(new Error(`ENOENT: ${newPath}`), { code: "ENOENT" });
+		}
+		// Renaming a directory into its own descendant would corrupt the tree (self-reference).
+		if (node.type === "dir" && (dst.parent === oldNorm || dst.parent.startsWith(oldNorm + "/"))) {
+			throw Object.assign(new Error(`EINVAL: cannot rename '${oldPath}' into its own descendant '${newPath}'`), { code: "EINVAL" });
+		}
+		// POSIX: renaming onto a directory only replaces an *empty* directory, and a
+		// file can never replace a directory.
+		const dstExisting = dstDir.children.get(dst.name);
+		if (dstExisting?.type === "dir") {
+			if (node.type !== "dir") {
+				throw Object.assign(new Error(`EISDIR: cannot rename file '${oldPath}' onto directory '${newPath}'`), { code: "EISDIR" });
+			}
+			if (dstExisting.children && dstExisting.children.size > 0) {
+				throw Object.assign(new Error(`ENOTEMPTY: '${newPath}'`), { code: "ENOTEMPTY" });
+			}
 		}
 		srcDir.children.delete(src.name);
 		dstDir.children.set(dst.name, node);
