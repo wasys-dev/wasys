@@ -2287,19 +2287,33 @@ int main(int argc, char **argv) {
 		return 0;
 	}
 	if (strcmp(prog, "cat") == 0) {
+		static char buf[65536];
 		if (argc < 2) {
-			char buf[4096];
 			ssize_t n;
-			while ((n = read(STDIN_FILENO, buf, sizeof(buf))) > 0) write(STDOUT_FILENO, buf, (size_t)n);
-			return 0;
+			while ((n = read(STDIN_FILENO, buf, sizeof(buf))) > 0) {
+				ssize_t off = 0;
+				while (off < n) {
+					ssize_t w = write(STDOUT_FILENO, buf + off, (size_t)(n - off));
+					if (w <= 0) return 1;
+					off += w;
+				}
+			}
+			return n < 0 ? 1 : 0;
 		}
 		for (int i = 1; i < argc; i++) {
 			int fd = open(argv[i], O_RDONLY);
 			if (fd < 0) return 1;
-			char buf[4096];
 			ssize_t n;
-			while ((n = read(fd, buf, sizeof(buf))) > 0) write(STDOUT_FILENO, buf, (size_t)n);
+			while ((n = read(fd, buf, sizeof(buf))) > 0) {
+				ssize_t off = 0;
+				while (off < n) {
+					ssize_t w = write(STDOUT_FILENO, buf + off, (size_t)(n - off));
+					if (w <= 0) { close(fd); return 1; }
+					off += w;
+				}
+			}
 			close(fd);
+			if (n < 0) return 1;
 		}
 		return 0;
 	}
