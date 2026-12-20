@@ -1,6 +1,5 @@
 import fs from "node:fs";
 import fsp from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -10,7 +9,8 @@ import { createKernelWithBackend, ensureWasysBackendRegistered } from "./core/ba
 import { normalizeDistroArch } from "./core/binary.ts";
 import { createKernelOn, type KernelInstance } from "./core/kernel.ts";
 import { createInProcessWorkerTransport, createWorkerKernel, type WorkerKernel } from "./core/worker-kernel.ts";
-import { fetchDistroFrom } from "./node/distro-fetch.ts";
+import { defaultCacheDir, DistroFetchError, fetchDistroFrom } from "./node/distro-fetch.ts";
+import type { FetchDistroOptions } from "./node/distro-fetch.ts";
 import { directBackend } from "./node/net.ts";
 import { decodeKwsparse, gunzipIfNeeded } from "@wasys-dev/unkernel/core/internals";
 import { loadBytes as coreLoadBytes, loadKernelModule as coreLoadKernelModule } from "./core/load.ts";
@@ -345,8 +345,20 @@ export { hostMode as posixHostMode, nodeFs as nodePosixFs } from "@wasys-dev/unk
 export { WavSink, cliSound, cliSoundIn, readWavMono, samplesSource, toneSource } from "@wasys-dev/unkernel/node/internals";
 export { readFd } from "@wasys-dev/unkernel/node/internals";
 export { spawnNodeSampler } from "@wasys-dev/unkernel/node/internals";
-export { distroFetcher, fetchDistroFrom, isCheckout } from "./node/distro-fetch.ts";
-export type { DistroIndex, DistroIndexEntry } from "./node/distro-fetch.ts";
+export {
+	defaultCacheDir,
+	distroFetcher,
+	fetchDistroFrom,
+	isCheckout,
+	RELEASE_REPO,
+} from "./node/distro-fetch.ts";
+export { DistroFetchError } from "./node/distro-fetch.ts";
+export type {
+	DistroIndex,
+	DistroIndexEntry,
+	FetchDistroOptions,
+	FetchDistroProgress,
+} from "./node/distro-fetch.ts";
 export { tailscaleArgs } from "@wasys-dev/unkernel/node/internals";
 export { serveWasiPrograms } from "@wasys-dev/unkernel/node/internals";
 export {
@@ -356,35 +368,6 @@ export {
 	openDistroDisk as openNodeDistroDisk,
 	readAt,
 } from "./node/disk.ts";
-
-export const RELEASE_REPO = "wasys-dev/distro";
-
-export interface FetchDistroProgress {
-	stage: "index" | "download" | "verify" | "done";
-	name: string;
-	file?: string;
-	url?: string;
-	path?: string;
-	loaded?: number;
-	total?: number;
-	cached?: boolean;
-}
-
-export class DistroFetchError extends Error {
-	readonly offline: boolean;
-	constructor(message: string, opts?: { offline?: boolean; cause?: unknown }) {
-		super(message, opts?.cause === undefined ? undefined : { cause: opts.cause });
-		this.name = "DistroFetchError";
-		this.offline = !!opts?.offline;
-	}
-}
-
-export function defaultCacheDir(): string {
-	if (process.env.WASYS_CACHE_DIR) return process.env.WASYS_CACHE_DIR;
-	const xdg = process.env.XDG_CACHE_HOME;
-	if (xdg) return path.join(xdg, "wasys");
-	return path.join(os.homedir(), ".cache", "wasys");
-}
 
 export async function createImageFromKwsparse(
 	filePath: string,
@@ -404,19 +387,6 @@ export async function createImageFromKwsparse(
 	} finally {
 		await fh.close();
 	}
-}
-
-export interface FetchDistroOptions {
-	/** Target rootfs architecture (default: `"x86_64"`). */
-	arch?: DistroArch | string;
-	cacheDir?: string;
-	/** Optional OCI/EROFS registry base URL (e.g. unoci-compatible endpoint). */
-	baseUrl?: string;
-	/** Release directory URL holding `distros.json` and distro images. */
-	releaseUrl?: string;
-	local?: boolean;
-	onProgress?: (p: FetchDistroProgress) => void;
-	signal?: AbortSignal;
 }
 
 export async function fetchDistro(name: string, opts: FetchDistroOptions = {}): Promise<DistroImage> {
