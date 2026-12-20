@@ -121,11 +121,22 @@ export function deserializeSnapshot(bytes: Uint8Array): VmSnapshot {
 	if (12 + headerLen > bytes.byteLength) {
 		throw new Error("Invalid snapshot: header exceeds buffer");
 	}
-	const header = JSON.parse(new TextDecoder().decode(bytes.subarray(12, 12 + headerLen))) as SerializedHeader;
+	let header: SerializedHeader;
+	try {
+		header = JSON.parse(new TextDecoder().decode(bytes.subarray(12, 12 + headerLen))) as SerializedHeader;
+	} catch (err) {
+		throw new Error("Invalid snapshot: corrupt header JSON", { cause: err });
+	}
+	if (!Array.isArray(header.chunks) || !Array.isArray(header.files)) {
+		throw new Error("Invalid snapshot: header missing chunk/file tables");
+	}
 	let offset = 12 + headerLen;
 
 	const overlayChunks: SnapshotChunkEntry[] = [];
 	for (const entry of header.chunks) {
+		if (!Number.isSafeInteger(entry.byteLength) || entry.byteLength < 0) {
+			throw new Error("Invalid snapshot: corrupt chunk table entry");
+		}
 		if (offset + entry.byteLength > bytes.byteLength) {
 			throw new Error("Invalid snapshot: chunk payload truncated");
 		}
@@ -140,6 +151,9 @@ export function deserializeSnapshot(bytes: Uint8Array): VmSnapshot {
 	if (header.files.length > 0) {
 		fsFiles = {};
 		for (const entry of header.files) {
+			if (!Number.isSafeInteger(entry.byteLength) || entry.byteLength < 0) {
+				throw new Error("Invalid snapshot: corrupt file table entry");
+			}
 			if (offset + entry.byteLength > bytes.byteLength) {
 				throw new Error("Invalid snapshot: file payload truncated");
 			}
