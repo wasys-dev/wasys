@@ -79,6 +79,16 @@ for (const [arch, archive] of archives) {
 			assert.equal(result.code, 0, JSON.stringify(result));
 			assert.match(result.stdout, /32 exec\/pipe and signal\/reap cycles passed/);
 			console.log(`${arch}: process PASS ${result.stdout.trim()}`);
+			// BusyBox uses vfork before exec in a new PID namespace. AArch64
+			// glibc supplies the current stack pointer explicitly to clone.
+			const isolated = await bounded(vm.exec("/bin/unshare", [
+				"--pid", "--mount", "--uts", "--ipc", "--fork",
+				"/bin/chroot", "/", "/bin/sh", "-c", "echo pid=$$",
+			]), `${arch} namespace`);
+			assert.equal(isolated.code, 0, JSON.stringify(isolated));
+			assert.equal(isolated.stderr, "");
+			assert.equal(isolated.stdout, "pid=1\n");
+			console.log(`${arch}: unshare, vfork and chroot PASS`);
 		}
 		if (mode === "sigsuspend" || mode === "all") {
 			const result = await bounded(vm.exec("/bin/sigsuspend-repro"), `${arch} sigsuspend`);
