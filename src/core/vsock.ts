@@ -613,13 +613,17 @@ export class VsockHost implements Vsock {
 		return [hostEnd, guestEnd];
 	}
 
-	async connect(port: number): Promise<VsockConnection> {
+	async connect(port: number, opts?: { timeout?: number }): Promise<VsockConnection> {
 		if (this.closed) {
 			throw new VsockError("ECONNABORTED", "vsock device is closed");
 		}
 		if (this.runtimeDevice) {
+			// The tty layer bounds the whole retry loop. Keep the runtime's
+			// five-second attempt limit so a lost handshake can be retried.
+			const budget = opts?.timeout;
+			const timeoutMs = budget === undefined ? undefined : Math.min(5000, Math.max(1, Math.ceil(budget)));
 			try {
-				const raw = await this.runtimeDevice.connect(port);
+				const raw = await this.runtimeDevice.connect(port, timeoutMs === undefined ? undefined : { timeoutMs });
 				return this.wrapRuntimeConnection(port, raw, false);
 			} catch (err) {
 				const msg = err instanceof Error ? err.message : String(err);
@@ -629,7 +633,9 @@ export class VsockHost implements Vsock {
 				const retryablePattern = this.closed
 					? /reset|refused|ECONNREFUSED/i
 					: /reset|refused|ECONNREFUSED|closed while connecting/i;
-				if (retryablePattern.test(msg)) {
+				const transientTimeout = !this.closed && budget !== undefined &&
+					msg === `timed out connecting to guest vsock port ${port}`;
+				if (transientTimeout || retryablePattern.test(msg)) {
 					this.refusedCount++;
 					throw Object.assign(new VsockError("ECONNREFUSED", `ECONNREFUSED: ${msg}`), { cause: err });
 				}
