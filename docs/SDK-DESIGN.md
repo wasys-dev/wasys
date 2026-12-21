@@ -4,6 +4,8 @@
 The proposed primary entry point is `createSystem()` from `wasys`.
 Neither that function nor the `wasys/linux` subpath ships in this candidate.
 For a runnable example, see [Run a command](../README.md#run-a-command).
+The [migration plan](SDK-MIGRATION.md) describes the order of changes,
+compatibility checks and conditions for publishing new packages.
 
 ## Available today
 
@@ -96,6 +98,7 @@ package when a component needs independent distribution or reuse.
 | `src/systems/unkernel` | Start the optional unkernel system with kwemu |
 | `src/compat/unkernel` | Adapt existing unkernel callers to the selected system |
 | `src/execution` | Route binaries to native Wasm or an appropriate translator |
+| `src/images` | Resolve distributions, OCI images and filesystem inputs |
 | `src/host`, `src/devices`, `src/storage` | Connect host resources to the selected system |
 
 ## Implementation and compatibility plan
