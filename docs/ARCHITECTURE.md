@@ -26,6 +26,38 @@ user programs and the instructions wafex translates. The kernel and host
 can stay the same. By contrast, selecting the unkernel system changes both
 the kernel build and the translator.
 
+## How Wasys shares code with unkernel
+
+Wasys maintains a [small set of changes](https://github.com/wasys-dev/unkernel)
+on top of [pithings/unkernel](https://github.com/pithings/unkernel). The
+fork serves two roles. It supplies reusable MIT-licensed SDK modules to
+Wasys and provides a way to boot the upstream Linux and kwemu system.
+Only the second role requires the unkernel image.
+
+The three SDK packages have the following required npm dependencies
+among themselves. Each arrow points from a package to its dependency.
+
+```text
+wasys ──► @wasys-dev/unkernel ──► @wasys-dev/core
+  └────────────────────────────► @wasys-dev/core
+```
+
+- `wasys` owns the system API, host integration and Linux/wafex startup.
+  It reuses the fork's SDK exports for tasks such as disk access,
+  networking and browser devices.
+- `@wasys-dev/unkernel` keeps the upstream SDK and adds a small set of
+  exports and backend selection hooks. It declares `wasys` as an optional
+  peer and can load it on demand to find its registered adapter.
+- `@wasys-dev/core` supplies the shared registry and asset resolver.
+  It has no dependency on either SDK.
+
+For example, a browser application can use the fork's audio helpers
+while running an x86_64 program through wafex. Reusing the helpers
+does not boot kwemu. Keep the SDK packages separate from GPL kernel
+and renderer assets. The resolver supports packaged assets, configured
+mirrors and offline operation. See the [source and license map](ECOSYSTEM.md)
+and the [upstream update procedure](SDK-MIGRATION.md#following-upstream).
+
 ## What runs where
 
 ```text
@@ -99,16 +131,18 @@ system. Existing callers would keep their imports and backend options.
 | Choice | What it controls |
 | --- | --- |
 | `wasys/node` or `wasys/web` | Host integration for Node.js or the browser |
-| `wasys/unkernel` | A compatibility entry point for applications using the unkernel API |
+| `wasys/unkernel` | Wasys compatibility entry point, currently re-exporting its host SDK |
+| `@wasys-dev/unkernel` | The fork's SDK entry point with its own backend selection logic |
 | `backend: "wasys"` | The default Linux port with wafex for foreign ELF binaries |
 | `backend: "unkernel"` | The optional unkernel adapter, its own Linux image and kwemu |
 | `arch: "x86_64"` or `arch: "arm64"` | The bundled user-space image for the default backend |
 
-An application can use the compatibility entry point and still run the
-Wasys Linux port. Importing it alone does not switch to kwemu. Both
-backends support Linux processes. Their device support, image requirements
-and program compatibility can differ. When reporting results, include the
-backend, image, host and workload.
+With both SDKs installed and no overrides, both compatibility entry
+points use the Wasys Linux port. The [SDK design](SDK-DESIGN.md#available-today)
+describes exceptions for explicit modules and automatic selection.
+Both backends support Linux processes. Their device support, image
+requirements and program compatibility can differ. When reporting
+results, include the backend, image, host and workload.
 
 ## Adding another kernel
 

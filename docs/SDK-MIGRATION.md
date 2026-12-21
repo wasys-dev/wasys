@@ -18,9 +18,10 @@ It need not wait for a package rename or a second kernel port.
 | P2 | Add the typed entry point and separately prepare package migration | Old and new clients run against one implementation |
 | P3 | Exercise the optional unkernel system and plan a non-Linux port | Each claimed combination has independent execution evidence |
 
-The Linux boot path is the dependency for the first new API. Removing
-the last unkernel dependency, renaming packages and experimenting with a
-new kernel each have their own acceptance criteria.
+The Linux boot path is the dependency for the first new API. Preserve
+the [required SDK dependencies](ARCHITECTURE.md#how-wasys-shares-code-with-unkernel)
+throughout the migration. A package rename or a new kernel can ship
+independently.
 
 ## Starting point
 
@@ -37,10 +38,11 @@ The separate unkernel image and kwemu are optional.
 | Top level of `src` | 3 | CLI, Node and browser entry points |
 
 The corresponding installed SDK contained references in 27 JavaScript
-files and 31 TypeScript declaration files. These sets overlap. Seven
-modules had a reference only in their declaration output, including
-`core/types` and `core/worker-protocol`. A successful JavaScript boot alone
-would miss those dependencies.
+files and 31 TypeScript declaration files. These sets overlap. The seven
+modules with references only in their declaration output were `cli`,
+`core/devices`, `core/types`, `core/worker-protocol`, `core/worker-serve`,
+`node/cpu` and `web/cpu`. A successful JavaScript boot alone would miss
+those dependencies.
 
 Reproduce the inventory from the SDK checkout and an unpacked installation.
 Set `INSTALL` to the directory containing the consumer's `node_modules`.
@@ -52,10 +54,11 @@ rg -l --no-ignore -g '*.js' "$pattern" "$INSTALL/node_modules/wasys/dist"
 rg -l --no-ignore -g '*.d.ts' "$pattern" "$INSTALL/node_modules/wasys/dist"
 ```
 
-These searches locate direct references. Also inspect imports reachable
-from each public entry point, including dynamic imports, worker URLs and
-re-exported types. Moving every reference into a single barrel would
-reduce the count without removing the dependency.
+The fork deliberately exposes `core/internals`, `node/internals` and
+`web/internals` as package subpaths. The inventory measures exposure to
+upstream interface changes. Use it to find duplicate implementations and
+fragile contracts. A lower file count alone says little about either.
+Check dynamic imports, worker URLs and re-exported types as well.
 
 ## P0. Define the system contract and preserve clients
 
@@ -67,7 +70,10 @@ without requiring every system to implement Linux processes and mounts.
    installed package. Include the worker overloads and CLI. Preserve
    [backend selection](../src/core/backend.ts) for `createKernel()`. Resolve
    the explicit option, then `WASYS_BACKEND` where available, then the registry
-   default. Today `auto` selects `wasys`. Unknown names must fail clearly.
+   default. Today `auto` selects `wasys` on the Wasys entry points. Test
+   the [fork's selection rules](SDK-DESIGN.md#available-today) separately
+   with a consumer importing `@wasys-dev/unkernel`. Unknown names must fail
+   clearly.
 2. Add a minimal, typed system contract alongside the existing
    [backend registry](../packages/core/src/registry.ts). Keep identity,
    capabilities, `exited`, `stop()` and `stats()` in the common contract.
@@ -88,7 +94,7 @@ can start and stop without dummy POSIX methods. Type checks reject
 `exec()` on a generic handle until the caller establishes process support.
 This fixture checks the contract only. Linux remains the real boot test.
 
-## P1. Isolate Linux boot and unkernel dependencies
+## P1. Isolate Linux boot and reuse the fork's SDK
 
 Start with one complete path through the current API. Move Linux startup
 out of the generic routing code behind an internal adapter, then run
@@ -102,32 +108,73 @@ Keep the existing Node and browser exports throughout the move.
 | Compatibility | Place option and handle translation in `src/compat/unkernel`. Limit `src/systems/unkernel` to starting the separate unkernel system. | The same compatibility client runs on Wasys. An explicit unkernel selection exercises kwemu with its own image. |
 | Host and devices | Separate Node and web bindings. Keep CPU worker startup, device setup and transferable resources in the appropriate host modules. | Browser imports load without Node built-ins. Worker startup errors, terminal I/O, mounted files and shutdown work from installed artifacts. |
 
-### Removing private imports
+### Remove duplicate implementations
 
-Work in small groups. For each group, change the implementation, its
-public types and one real consumer together.
+1. Compare each Wasys implementation with the MIT-licensed module in the
+   fork. Start with host I/O, disks, network and devices. Reuse an existing
+   export when behavior matches. If a symbol is missing, prefer a small
+   additive export in the fork. Retain attribution and check the license
+   of the actual source and dependencies before reuse.
+2. Keep Wasys-specific behavior in a narrow adapter. For example, reuse
+   disk helpers while keeping Linux boot image selection in Wasys. Avoid
+   direct imports from a sibling checkout. Keep compiler and build paths
+   configurable so a standalone clone can use installed packages.
+3. Switch one consumer at a time. Compare the old and new behavior, then
+   remove the duplicate implementation. Preserve public names, object
+   identity, conditional exports and worker message formats. Compile an
+   installed TypeScript consumer as well as running its JavaScript.
 
-1. Start with the declaration-only references in `cli`, `core/devices`,
-   `core/types`, `core/worker-protocol`, `core/worker-serve`, `node/cpu`
-   and `web/cpu`. Use narrow public types, preserve existing assignability
-   and check worker message formats against both ends.
-2. Move shared runtime dependencies behind explicit filesystem, network,
-   worker and device interfaces. Prefer supported public exports. For code
-   shared by both systems, extract a small reusable module where the
-   license permits, preserving notices. Keep any remaining fork-specific
-   imports in a named adapter with an owner and a removal condition.
-3. Migrate the broad re-exports in `src/core/index.ts`, `src/node.ts`
-   and `src/web.ts` last. Preserve public names, object identity where
-   callers rely on it and Node/browser conditional exports. Verify the
-   compatibility entry separately before narrowing its current wildcard
-   exports.
+**Exit check.** The default installation still includes the fork SDK and
+boots without fetching the unkernel image. The compatibility clients
+still work. Shared features have one maintained implementation and any
+remaining divergence has a documented Wasys-specific reason.
 
-**Exit check.** No new private imports outside the adapter. The native
-surface's declarations resolve without private unkernel types. Track
-remaining runtime dependencies explicitly. Only make the unkernel package
-optional after an isolated install without it boots the default system
-on Node and in a browser, including worker mode. Keep it required while
-any supported default path needs it.
+### Following upstream
+
+Maintain `wasys-dev/unkernel` as a fork of `pithings/unkernel`. Keep changes
+to existing upstream files small. Prefer separate export modules, backend
+selection hooks, asset resolution and packaging changes. Keep Wasys system
+orchestration, Linux port changes and wafex development in their own
+repositories.
+
+Run this preflight in a clean **fork checkout** on the intended integration
+commit, with `origin` pointing to the fork and `upstream` to pithings.
+Repeat it when upstream advances and before integrating fork changes.
+
+```sh
+git fetch upstream main:refs/remotes/upstream/main
+git rev-parse HEAD upstream/main
+git rev-list --left-right --count upstream/main...HEAD
+git diff --stat upstream/main...HEAD
+git merge-tree --write-tree HEAD upstream/main
+```
+
+The first count is upstream-only commits and the second is fork-only
+commits. The diff shows changes on the fork since the common ancestor.
+The last command checks a merge without moving the branch or updating
+the checkout. A clean merge can still change behavior.
+
+When there are upstream commits to absorb, integrate the recorded upstream
+revision on a separate branch. Review overlapping SDK and packaging
+changes, remove patches superseded upstream and preserve the upstream
+history. Test before updating the fork version consumed by Wasys.
+
+- Build the fork's TypeScript package and run its backend-switch tests.
+  Build and test Core and Wasys. Inspect the installed dependency graph,
+  the shared registry and both Node and browser exports.
+- Exercise both compatibility imports against Wasys with explicit arm64
+  and the default x86_64 image. Check that Wasys keeps x86_64 as the
+  default for distro and OCI image selection. Use arm64 for comparison
+  with upstream. Test a real unkernel image with `backend: "unkernel"` in a
+  separate run. Report missing images or skipped boots as unverified.
+- Confirm that the three MIT SDK archives exclude GPL binaries. Verify
+  offline and self-hosted asset loading. Keep matching asset hashes and
+  source records with the candidate.
+
+Record both input revisions, the tested merge, the package version and
+the results. Keep the previous verified dependency set if a check fails.
+These steps describe the maintainer workflow. They do not enable automatic
+merges into the release branch.
 
 ## P2. Introduce the primary API and migrate distribution
 
@@ -161,7 +208,7 @@ before committing consumers to a rename.
 | --- | --- | --- |
 | `wasys` | Keep the unscoped SDK and CLI, add `wasys/linux` | Split a Linux package only if other consumers need it independently. |
 | `core` | Keep registry, lifecycle and generic asset resolution | Move backend-specific defaults and release pins to the relevant adapters while retaining legacy exports. |
-| `unkernel` | Keep the fork and optional system adapter integration | Decouple the default runtime before changing the dependency declaration. |
+| `unkernel` | Keep the fork as a required SDK dependency | Track upstream updates and reuse its MIT exports. Load the separate Linux/kwemu image only when selected. |
 | `kernel` | `linux-runtime` | Preserve the old package as a forwarding entry during migration. |
 | `kernel-assets` | Consider `linux-assets` | Rename only when the resolver, mirrors and offline installer support both names. Keep one verified copy of each kernel. |
 | `bytes`, `base-assets` | Keep existing names | Keep byte utilities separate from architecture-specific filesystem images. |

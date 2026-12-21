@@ -5,7 +5,7 @@ Wasys combines a kernel, user space and a host runtime. The v0.1.0 candidate pai
 | Repository | Role |
 | --- | --- |
 | [wasys](https://github.com/wasys-dev/wasys) | Host SDK, CLI, compatibility entry points, image builder and packaging scripts |
-| [unkernel](https://github.com/wasys-dev/unkernel) | Compatibility reference and optional kwemu backend with Linux process support |
+| [unkernel](https://github.com/wasys-dev/unkernel) | Maintained fork of [pithings/unkernel](https://github.com/pithings/unkernel). Supplies shared MIT SDK modules, a compatibility entry point and the optional Linux/kwemu backend. |
 | [wafex](https://github.com/wasys-dev/wafex) | Wasm translation backend, runtime and FEX revision pin |
 | [FEX](https://github.com/wasys-dev/FEX) | Frontends, intermediate representation and Linux syscall handling used by wafex |
 | [linux-wasm-builder](https://github.com/wasys-dev/linux-wasm-builder) | Integrates kernel, distro and toolchain revisions and records kernel build inputs |
@@ -18,6 +18,6 @@ Wasys combines a kernel, user space and a host runtime. The v0.1.0 candidate pai
 | [busybox](https://github.com/wasys-dev/busybox) | BusyBox port and development tree |
 | [jemalloc](https://github.com/wasys-dev/jemalloc) | Allocator fork referenced by the FEX tree |
 
-The SDK and its MIT-licensed unkernel-derived portions retain their respective notices. The kernel and BusyBox carry GPL terms. Other linked libraries have their own terms. Consult the individual package manifests, source trees and notices before redistribution.
+The [three SDK packages](ARCHITECTURE.md#how-wasys-shares-code-with-unkernel) share code through package exports. Keep the MIT notices for reused or adapted SDK modules. The kernel and BusyBox carry GPL terms. Other linked libraries have their own terms. Consult the individual package manifests, source trees and notices before redistribution.
 
 The two candidate initramfs images use Ubuntu static BusyBox 1:1.36.1-6ubuntu3.1 binaries and the associated glibc 2.39-0ubuntu8.2 source package. The BusyBox development repository above is separate from these inputs. The kit contains a source archive for the Linux revision and the kernel configuration. Its inventory of third-party licenses is broader than the confirmed link inputs. Matching all SDK runtime components to build records remains an open release check.

@@ -25,10 +25,24 @@ try {
 }
 ```
 
-This example uses the unkernel-compatible API to boot the Wasys Linux
-port with wafex. Selecting `backend: "unkernel"` instead requires the
-separate unkernel image and uses kwemu. The import controls the interface.
-The backend option controls which system boots.
+The example boots the Wasys Linux port with wafex. To use the fork's
+own entry point, change the import to
+`import { createKernel } from "@wasys-dev/unkernel"`. Keep both packages
+installed for the Wasys backend. Both entry points accept an explicit
+`backend: "unkernel"` to run kwemu with a separate unkernel image.
+
+The two entry points have different selection rules in a few cases.
+
+| Request | `wasys/unkernel` | `@wasys-dev/unkernel` |
+| --- | --- | --- |
+| Default installation, no overrides | Wasys | Wasys |
+| Explicit `backend: "wasys"` | Wasys | Requires the Wasys adapter. Fails if unavailable. |
+| `backend: "auto"` | Wasys | Prefers Wasys. Can use unkernel if the Wasys adapter is unavailable. |
+| Recognized precompiled unkernel module, no backend option or environment override | Uses normal Wasys backend selection | Detects the module's unkernel ABI and selects unkernel |
+
+Choose the backend explicitly when comparing results. See the
+[Wasys router](../src/core/backend.ts) and the
+[fork's router](https://github.com/wasys-dev/unkernel/blob/d5f9fcab82fe7eb6398e10beebe676a97e5ebdc0/js/core/wasys-backend.ts).
 
 ## Proposed Wasys API
 
@@ -95,11 +109,11 @@ package when a component needs independent distribution or reuse.
 | `packages/core` | Shared lifecycle, capabilities, registry and asset resolution |
 | `src/system` | Select a system, validate options and coordinate startup and shutdown |
 | `src/systems/linux` | Linux boot, initramfs, processes and kernel-specific devices |
-| `src/systems/unkernel` | Start the optional unkernel system with kwemu |
+| `src/systems/unkernel` | Delegate startup to the fork's Linux/kwemu adapter |
 | `src/compat/unkernel` | Adapt existing unkernel callers to the selected system |
 | `src/execution` | Route binaries to native Wasm or an appropriate translator |
 | `src/images` | Resolve distributions, OCI images and filesystem inputs |
-| `src/host`, `src/devices`, `src/storage` | Connect host resources to the selected system |
+| `src/host`, `src/devices`, `src/storage` | Bind the fork's reusable SDK modules and Wasys-specific resources to the selected system |
 
 ## Implementation and compatibility plan
 
@@ -109,7 +123,10 @@ package when a component needs independent distribution or reuse.
 2. **Separate the adapters.** The Linux adapter would own Linux boot and
    process setup. The unkernel system adapter would boot its Linux image
    with kwemu. A separate compatibility module would translate unkernel
-   API options and handles for callers using either system.
+   API options and handles for callers using either system. Keep the
+   [three-package dependency graph](ARCHITECTURE.md#how-wasys-shares-code-with-unkernel)
+   intact. Prefer extending the fork's exports over maintaining parallel
+   copies of upstream device or storage code in Wasys.
 3. **Add the primary entry point.** Keep the existing `createKernel()`
    imports, option names and handle behavior. Preserve the meaning of
    `backend: "wasys"` for existing applications even if more systems become
