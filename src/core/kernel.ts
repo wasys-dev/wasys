@@ -1,4 +1,4 @@
-import { CommandTable, MemoryFs, parseCommands, type FsTree, type HostCommand, type KernelSnapshot, type KernelTransport } from "@wasys-dev/unkernel/core/internals";
+import { CommandError, CommandTable, MemoryFs, parseCommands, type FsTree, type HostCommand, type KernelSnapshot, type KernelTransport } from "@wasys-dev/unkernel/core/internals";
 import { DisplayHost, GpuHost, InputHost, SoundHost, SoundInHost, VkHost, createCodeArenaBridge, type CodeArenaBridge } from "./devices.ts";
 import { openHttpDisk } from "./disk.ts";
 import { MemFs, MountManager } from "./fs.ts";
@@ -931,6 +931,11 @@ export class KernelInstance implements KernelHandle {
 	}
 
 	async addCommand(name: string, fn: HostCommand, opts?: { timeout?: number }): Promise<void> {
+		if (!this.runtimeHandle && this.vsock && !this.stopped) {
+			// Validate before reporting the missing guest, just as CommandTable.add does.
+			parseCommands({ [name]: fn }, true);
+			throw new CommandError("ENODEV", "addCommand() requires a running kernel");
+		}
 		return this.commandTable.add(name, fn, opts);
 	}
 
@@ -1050,6 +1055,9 @@ export class KernelInstance implements KernelHandle {
 	async attach(session: string | TtySessionSnapshot, opts?: AttachOptions): Promise<TtyPty> {
 		if (this.stopped) {
 			throw new PtyError("ECONNABORTED", "attach() on a stopped kernel");
+		}
+		if (!this.runtimeHandle && this.vsock) {
+			throw new BootError("boot", "attach() requires a running kernel");
 		}
 		return attachOn(this.vsock as unknown as Vsock | undefined, session, opts);
 	}

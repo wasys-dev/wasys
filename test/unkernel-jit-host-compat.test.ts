@@ -18,6 +18,7 @@ import {
 	sumJitStats,
 } from "../src/core/jit-host.ts";
 import { BootError, createKernel, type JitStats } from "../src/node.ts";
+import { createKernelOn } from "../src/core/kernel.ts";
 import type { KernelRuntimeModule } from "../src/core/runtime-adapter.ts";
 
 // Minimal valid Wasm module importing env.memory and exporting f(i32) -> i32 returning arg0 + 41.
@@ -286,6 +287,20 @@ test("createKernel aligns zram/zswap cmdline flags with Unkernel and rejects ena
 		() => createKernel({ zram: true, zswap: true }),
 		(err: unknown) => err instanceof BootError && err.stage === "boot",
 	);
+});
+
+test("a vsock device without a running guest rejects command and PTY requests immediately", { timeout: 3000 }, async () => {
+	const vm = await createKernelOn({ name: "node" }, { vsock: true });
+	try {
+		await assert.rejects(vm.addCommand("bad/name", () => 0), { code: "EINVAL" });
+		await assert.rejects(vm.addCommand("ping", () => 0), { code: "ENODEV" });
+		assert.equal(vm.commands.has("ping"), false);
+		await vm.removeCommand("ping");
+		await assert.rejects(vm.attach("session-1"), BootError);
+	} finally {
+		await vm.stop();
+	}
+	await assert.rejects(vm.attach("session-1"), { code: "ECONNABORTED" });
 });
 
 test("KernelHandle exposes MIT-aligned input, readFrame, sync, addCommand/removeCommand, profile, and attach", async () => {
