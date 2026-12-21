@@ -1,12 +1,14 @@
 # wasys
 
-Run Linux programs in Node.js and the browser. The default backend boots a Linux kernel compiled to WebAssembly. Native Wasm processes use the Linux port directly. The wafex translator runs Linux ELF programs from other CPU architectures.
+**Wasys is a WebAssembly-based operating system platform for Node.js and browsers.** Its first kernel is a Linux port compiled to WebAssembly. You can run programs built for Linux on Wasm directly, or run x86_64 and arm64 Linux executables through the wafex binary translator.
 
-**v0.1.0 is a local release candidate.** The offline kit includes x86_64 and arm64 BusyBox images. It is intended for evaluation with trusted programs. See the [known failures](docs/V0.1.0-CANDIDATE.md) before relying on a workload.
+The `wasys` npm package gives host applications a JavaScript SDK and CLI to boot the system, run programs and manage resources. The [architecture guide](https://github.com/wasys-dev/wasys/blob/main/docs/ARCHITECTURE.md) explains how the kernel, user space and host fit together, and where future kernels could plug in.
+
+**v0.1.0 is a local release candidate.** The offline kit includes x86_64 and arm64 BusyBox images. It is intended for evaluation with trusted programs. See the [known failures](https://github.com/wasys-dev/wasys/blob/main/docs/V0.1.0-CANDIDATE.md) before relying on a workload.
 
 ## Run a command
 
-After [installing the seven packages](docs/QUICKSTART.md), save this example as `hello.mjs` in the installation directory.
+After [installing the seven packages](https://github.com/wasys-dev/wasys/blob/main/docs/QUICKSTART.md), save this example as `uname.mjs` in the installation directory.
 
 ```js
 import { createKernel } from "wasys/node";
@@ -20,15 +22,15 @@ try {
 }
 ```
 
-Use `arch: "x86_64"` for the other image. For a browser example, the [quick start](docs/QUICKSTART.md) shows how to serve the installed packages over loopback with the required headers and worker imports.
+Use `arch: "x86_64"` for the other image. For a browser example, the [quick start](https://github.com/wasys-dev/wasys/blob/main/docs/QUICKSTART.md) shows how to serve the installed packages over loopback with the required headers and worker imports.
 
 ## Packages and backends
 
-- `wasys/node` and `wasys/web` expose the SDK for each host. `wasys/unkernel` and `@wasys-dev/unkernel` provide compatibility entry points. Check behavior with the specific devices and workload you use.
-- The default backend uses `vmlinux.wasm` and wafex. The optional `backend: "unkernel"` uses a separately supplied unkernel image and kwemu. Both systems run Linux processes.
+- `wasys/node` and `wasys/web` expose the SDK for each host. The `wasys/unkernel` compatibility entry point keeps the same default backend.
+- The default `wasys` backend uses `vmlinux.wasm` and wafex. Selecting `backend: "unkernel"` uses the adapter from `@wasys-dev/unkernel`, a separately supplied unkernel image and kwemu. Both backends run Linux processes. Check device and workload support on the backend you intend to deploy.
 - The SDK can mount files, open disks, handle OCI layers and work with worker-based kernels. A distro download needs its own compatible index or image. The packaged BusyBox examples use local assets.
-- To serve assets yourself, pin their hashes using a trusted manifest. See [asset integrity](docs/QUICKSTART.md#self-hosted-assets).
-- The SDK license is MIT. Linux, BusyBox, libraries and other components have separate terms. See the [repository and license map](docs/ECOSYSTEM.md).
+- To serve assets yourself, pin their hashes using a trusted manifest. See [asset integrity](https://github.com/wasys-dev/wasys/blob/main/docs/QUICKSTART.md#self-hosted-assets).
+- The SDK license is MIT. Linux, BusyBox, libraries and other components have separate terms. See the [repository and license map](https://github.com/wasys-dev/wasys/blob/main/docs/ECOSYSTEM.md).
 
 ## Unkernel API Compatibility
 
@@ -73,7 +75,7 @@ const vm2 = await createKernel({ oci: "alpine:3.21" });
 - `DisplayHost`: `onFrame(cb)` / `pushFrame(frame)` / `frame()` for browser `<canvas>` rendering.
 - `InputHost`: `onEvent(cb)` / `drainEvents()` for keyboard, mouse, and wheel evdev events.
 - `createWebWorkerTransport(worker)` + `createWorkerKernel(transport, opts)` (sanitizes non-cloneable callbacks automatically).
-- See [examples/browser-display-input.mjs](examples/browser-display-input.mjs) and [examples/node-oci.mjs](examples/node-oci.mjs).
+- See [examples/browser-display-input.mjs](https://github.com/wasys-dev/wasys/blob/main/examples/browser-display-input.mjs) and [examples/node-oci.mjs](https://github.com/wasys-dev/wasys/blob/main/examples/node-oci.mjs).
 
 ### `onWorkerMessage` & `vm.codeArena.stats`
 ```ts

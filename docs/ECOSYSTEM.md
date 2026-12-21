@@ -1,6 +1,6 @@
 # Source and license map
 
-The SDK runs a Linux port built for WebAssembly. A Wasm process can use the port directly. For an x86_64 or arm64 ELF program, the base image also provides a translator. The compatibility layer exposes common operations from unkernel, which has its own kernel and user-mode emulator.
+Wasys combines a kernel, user space and a host runtime. The v0.1.0 candidate pairs Linux on WebAssembly with wafex for x86_64 and arm64 programs. The [architecture guide](ARCHITECTURE.md) traces both execution paths and explains how the unkernel compatibility API relates to backend selection.
 
 | Repository | Role |
 | --- | --- |
