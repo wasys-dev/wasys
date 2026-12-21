@@ -9,6 +9,23 @@ Linux is the first kernel port. The v0.1.0 candidate includes two Linux
 user-space images, one for x86_64 and one for arm64 (AArch64). Both boot
 the same Wasm kernel. Supporting other kernels is a longer-term design goal.
 
+## System, kernel, execution and host
+
+The [SDK design](SDK-DESIGN.md) separates four decisions. Each system
+supports specific combinations of the other three.
+
+| Layer | Question | Example |
+| --- | --- | --- |
+| System | Which components boot and operate together? | The default Wasys Linux installation or the optional unkernel system |
+| Kernel | Which implementation provides OS services? | The Wasys port of Linux compiled to `vmlinux.wasm` |
+| Execution | How does a program run? | Direct Linux/Wasm execution or ELF translation through wafex |
+| Host | Where do the runtime and devices run? | Node.js or a browser |
+
+For example, changing the bundled image from arm64 to x86_64 changes the
+user programs and the instructions wafex translates. The kernel and host
+can stay the same. By contrast, selecting the unkernel system changes both
+the kernel build and the translator.
+
 ## What runs where
 
 ```text
@@ -74,6 +91,10 @@ fork. The SDK's `CowDisk` works at the storage layer and tracks changes to
 a disk image independently of process memory.
 
 ## Choosing an API and a backend
+
+The v0.1.0 SDK exposes `createKernel()`. The proposed Wasys entry point,
+[`createSystem()`](SDK-DESIGN.md#proposed-wasys-api), would select a complete
+system. Existing callers would keep their imports and backend options.
 
 | Choice | What it controls |
 | --- | --- |

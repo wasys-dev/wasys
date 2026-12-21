@@ -6,6 +6,12 @@ The `wasys` npm package gives host applications a JavaScript SDK and CLI to boot
 
 **v0.1.0 is a local release candidate.** The offline kit includes x86_64 and arm64 BusyBox images. It is intended for evaluation with trusted programs. See the [known failures](https://github.com/wasys-dev/wasys/blob/main/docs/V0.1.0-CANDIDATE.md) before relying on a workload.
 
+## Which API should I use?
+
+Use `createKernel()` in the v0.1.0 candidate. Existing unkernel applications can import it from `wasys/unkernel` while running the default Wasys system.
+
+The [SDK design](https://github.com/wasys-dev/wasys/blob/main/docs/SDK-DESIGN.md) proposes `createSystem()` as the main entry point for new Wasys applications. It would let an application select a whole system while keeping `createKernel()` available to existing callers. The candidate does not export `createSystem()`.
+
 ## Run a command
 
 After [installing the seven packages](https://github.com/wasys-dev/wasys/blob/main/docs/QUICKSTART.md), save this example as `uname.mjs` in the installation directory.
