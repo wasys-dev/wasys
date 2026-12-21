@@ -9,9 +9,11 @@ export function isPosixFs(fs: HostFs | PosixFs): fs is PosixFs {
  * Adapt an Unkernel-compatible POSIX `Fs` (e.g. `MemoryFs`) into `wasys`'s `HostFs`.
  */
 export function adaptPosixFsToHostFs(pfs: PosixFs): HostFs {
+	const openReader = (path: string) => pfs.open(path, { read: true, write: false, truncate: false, append: false });
+
 	return {
 		async readFile(p: string): Promise<Uint8Array> {
-			const file = await pfs.open(p, { read: true, write: false, truncate: false, append: false });
+			const file = await openReader(p);
 			try {
 				const chunks: Uint8Array[] = [];
 				let total = 0;
@@ -34,6 +36,32 @@ export function adaptPosixFsToHostFs(pfs: PosixFs): HostFs {
 			} finally {
 				await file.close?.();
 			}
+		},
+		async readRange(p, offset, length) {
+			if (length <= 0) return new Uint8Array(0);
+			const file = await openReader(p);
+			try {
+				return await file.read(offset, length);
+			} finally {
+				await file.close?.();
+			}
+		},
+		async openRead(p) {
+			// Keep the underlying handle across virtio-fs reads, even if the path is renamed.
+			const file = await openReader(p);
+			let closed = false;
+			return {
+				async read(offset, length) {
+					if (closed) throw Object.assign(new Error(`EBADF: ${p}`), { code: "EBADF" });
+					if (length <= 0) return new Uint8Array(0);
+					return file.read(offset, length);
+				},
+				async close() {
+					if (closed) return;
+					closed = true;
+					await file.close?.();
+				},
+			};
 		},
 		async writeFile(p: string, data: Uint8Array): Promise<void> {
 			let file;
