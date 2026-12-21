@@ -26,6 +26,21 @@ user programs and the instructions wafex translates. The kernel and host
 can stay the same. By contrast, selecting the unkernel system changes both
 the kernel build and the translator.
 
+## SDK repository boundary
+
+The [SDK monorepo plan](SDK-DESIGN.md#proposed-source-layout) puts the
+unscoped `wasys` package, core, Linux adapter, images, storage, devices
+and CLI in one npm workspace tree. Today the root still ships the SDK.
+The move to a private workspace root preserves application imports.
+Linux is one system adapter. Another kernel can supply its own adapter
+without implementing Linux process or filesystem APIs.
+
+The [source repositories](ECOSYSTEM.md) for the kernel, runtime,
+translator and toolchains keep independent release histories. The
+unkernel fork also stays separate so maintainers can [merge upstream
+changes](SDK-MIGRATION.md#following-upstream) and verify a pinned SDK
+before updating Wasys.
+
 ## How Wasys shares code with unkernel
 
 Wasys maintains a [small set of changes](https://github.com/wasys-dev/unkernel)

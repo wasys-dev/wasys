@@ -15,7 +15,7 @@ It need not wait for a package rename or a second kernel port.
 | --- | --- | --- |
 | P0 | Capture existing clients and define the shared lifecycle | A Linux handle retains its services and a minimal system can omit them |
 | P1 | Extract the Linux boot path, isolate compatibility code and move host bindings | The Linux path works through the old API on both hosts |
-| P2 | Add the typed entry point and separately prepare package migration | Old and new clients run against one implementation |
+| P2 | Add the typed entry point and migrate the SDK to workspaces in separate changes | Old and new clients run against one implementation from installed tarballs |
 | P3 | Exercise the optional unkernel system and plan a non-Linux port | Each claimed combination has independent execution evidence |
 
 The Linux boot path is the dependency for the first new API. Preserve
@@ -103,7 +103,7 @@ Keep the existing Node and browser exports throughout the move.
 
 | Workstream | First change | Evidence before switching callers |
 | --- | --- | --- |
-| Linux | Move kernel and initramfs selection from `src/core/backend.ts` into `src/systems/linux`. Keep Linux command lines, binary formats and process setup there. | Both bundled images boot with the expected architecture. A missing image fails without starting an unrelated backend. |
+| Linux | Isolate kernel and initramfs selection from `src/core/backend.ts`. Stage the adapter in `src/systems/linux` for the move to `packages/linux`. | Both bundled images boot with the expected architecture. A missing image fails without starting an unrelated backend. |
 | Execution and images | Split binary routing from distribution, OCI and base image resolution. Keep the translator's software address space in wafex. | A native Linux/Wasm program and a translated ELF run in one boot. Image selection leaves the kernel unchanged. |
 | Compatibility | Place option and handle translation in `src/compat/unkernel`. Limit `src/systems/unkernel` to starting the separate unkernel system. | The same compatibility client runs on Wasys. An explicit unkernel selection exercises kwemu with its own image. |
 | Host and devices | Separate Node and web bindings. Keep CPU worker startup, device setup and transferable resources in the appropriate host modules. | Browser imports load without Node built-ins. Worker startup errors, terminal I/O, mounted files and shutdown work from installed artifacts. |
@@ -198,6 +198,38 @@ without network access and the explicit Linux example with its configured
 distribution. Keep the existing compatibility example in the same suite.
 Only then make the new API the first runnable example in the README.
 
+### Move the SDK into workspaces
+
+Use the [target layout](SDK-DESIGN.md#proposed-source-layout). The P1
+paths are intermediate locations. Keep the API change, source moves
+and any npm publication changes independently reversible.
+
+1. **Make builds portable.** Resolve external inputs from explicit
+   options, environment or a pinned manifest. A clean clone must build
+   with its declared inputs outside the maintainers' directory layout.
+   Record revisions and digests. Keep fork updates in the
+   [upstream workflow](#following-upstream).
+2. **Move the facade.** In one change make the root private, move the
+   public manifest, source and output to `packages/wasys`, and update
+   the lockfile, build scripts, tests, examples and release staging.
+   Keep `packages/core` in place. Pack the SDK from its workspace with
+   its README, license and notices. Preserve the `wasys` executable,
+   conditional exports, types and worker URLs. Verify the existing
+   public surface before splitting the implementation.
+3. **Extract one dependency at a time.** Move images, storage, devices,
+   Linux and CLI into their own workspaces. The facade composes them.
+   Test Node and browser paths affected by each move. The exported
+   Linux factory and default startup must share one implementation.
+   Leave the upstream fork, kernel, toolchains, wafex and runtime
+   assets outside the SDK tree.
+4. **Check the installation.** Compare tarball inventories and install
+   offline outside the workspace. Check JavaScript, declarations, worker
+   entry points and the CLI for checkout paths, workspace links,
+   unresolved private imports and undeclared dependencies. Verify that
+   old and new clients see one registry. Run the [acceptance checks](#acceptance-and-rollback)
+   before switching the release build. On failure, retain the previous
+   packaging path and matching artifacts.
+
 ### Package changes are separate releases
 
 Names below omit the `@wasys-dev/` prefix except for the unscoped root.
@@ -206,7 +238,8 @@ before committing consumers to a rename.
 
 | Current package or component | Proposed destination | Condition |
 | --- | --- | --- |
-| `wasys` | Keep the unscoped SDK and CLI, add `wasys/linux` | Split a Linux package only if other consumers need it independently. |
+| `wasys` | Publish the unscoped SDK and CLI from `packages/wasys`, add `wasys/linux` | Preserve current imports and the executable. |
+| Linux adapter, images, storage, devices and CLI | Private SDK workspaces initially | Publish individually when consumers need independent installation. Verify the standalone package before making it a runtime dependency. |
 | `core` | Keep registry, lifecycle and generic asset resolution | Move backend-specific defaults and release pins to the relevant adapters while retaining legacy exports. |
 | `unkernel` | Keep the fork as a required SDK dependency | Track upstream updates and reuse its MIT exports. Load the separate Linux/kwemu image only when selected. |
 | `kernel` | `linux-runtime` | Preserve the old package as a forwarding entry during migration. |

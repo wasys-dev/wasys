@@ -100,20 +100,46 @@ using optional services.
 
 ## Proposed source layout
 
-Keep the SDK in one workspace while the interfaces evolve. The following
-paths describe the intended organization. Only split out another npm
-package when a component needs independent distribution or reuse.
+The SDK will use a monorepo with a private npm workspace root. Today the
+root still publishes `wasys` and [packages/core](../packages/core) is its
+only workspace. The target moves the public SDK to `packages/wasys`.
+Applications continue to install the unscoped `wasys` package.
 
-| Location | Responsibility |
+| Target workspace | Responsibilities and boundaries |
 | --- | --- |
-| `packages/core` | Shared lifecycle, capabilities, registry and asset resolution |
-| `src/system` | Select a system, validate options and coordinate startup and shutdown |
-| `src/systems/linux` | Linux boot, initramfs, processes and kernel-specific devices |
-| `src/systems/unkernel` | Delegate startup to the fork's Linux/kwemu adapter |
-| `src/compat/unkernel` | Adapt existing unkernel callers to the selected system |
-| `src/execution` | Route binaries to native Wasm or an appropriate translator |
-| `src/images` | Resolve distributions, OCI images and filesystem inputs |
-| `src/host`, `src/devices`, `src/storage` | Bind the fork's reusable SDK modules and Wasys-specific resources to the selected system |
+| `packages/wasys` | Public Node and web entry points, `createSystem()`, legacy `createKernel()`, `wasys/linux`, CLI launcher and host bindings. Keep `compat/unkernel` for client translation separate from `systems/unkernel` for optional kwemu startup. |
+| `packages/core` | System contract, capabilities, shared registry and generic asset resolution. No SDK, Linux or host implementation dependencies. |
+| `packages/linux` | Linux system factory, image and initramfs selection, process services and native Wasm or translated ELF execution. The kernel source and translator stay in their own repositories. |
+| `packages/images` | Image descriptors, distribution and OCI resolution, architecture checks and provenance. Obtain bytes through an injected storage interface. |
+| `packages/storage` | Host files, disks and persistence. Share the fork's existing implementations and isolate host-specific imports. |
+| `packages/devices` | Device bindings and resource ownership for Node and web hosts. Reuse the fork's device modules. |
+| `packages/cli` | Node-only command parsing, output and exit status. The launcher in `wasys` injects the SDK functions. The CLI never imports the facade back. |
+
+The root owns the lockfile, build graph, release scripts, documentation,
+examples and cross-package tests. Each workspace owns its source, public
+exports, declarations and unit tests. Resolve dependencies by declared
+package exports, including in tests of installed applications. Avoid
+imports into another workspace's source tree or a sibling Git checkout.
+
+### Dependency direction
+
+The facade composes the Linux factory with the selected host, storage
+and devices at startup. Linux can consume image descriptors and core
+contracts without importing the facade. A future system can implement
+the same core contract without depending on Linux. The CLI belongs only
+in the executable entry point. Browser imports must stay free of Node
+built-ins.
+
+Keep the [existing required dependencies](ARCHITECTURE.md#how-wasys-shares-code-with-unkernel).
+Any workspace that imports the fork SDK must declare it directly. Its
+optional peer lookup of Wasys belongs to compatibility selection, never
+to core initialization. Reuse one registry across entry points.
+
+Workspace boundaries do not force new public npm names. Start new
+internal workspaces as private packages. Compile their code and types
+into the consuming distribution until they have a verified standalone
+release. Keep shared core and fork modules external so the distribution
+cannot embed a second registry. See the [packaging checks](SDK-MIGRATION.md#move-the-sdk-into-workspaces).
 
 ## Implementation and compatibility plan
 

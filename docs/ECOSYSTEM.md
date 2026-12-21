@@ -4,7 +4,7 @@ Wasys combines a kernel, user space and a host runtime. The v0.1.0 candidate pai
 
 | Repository | Role |
 | --- | --- |
-| [wasys](https://github.com/wasys-dev/wasys) | Host SDK, CLI, compatibility entry points, image builder and packaging scripts |
+| [wasys](https://github.com/wasys-dev/wasys) | SDK monorepo. The root currently ships `wasys` alongside `packages/core`. The [workspace plan](SDK-DESIGN.md#proposed-source-layout) covers the facade, Linux adapter, images, storage, devices and CLI. |
 | [unkernel](https://github.com/wasys-dev/unkernel) | Maintained fork of [pithings/unkernel](https://github.com/pithings/unkernel). Supplies shared MIT SDK modules, a compatibility entry point and the optional Linux/kwemu backend. |
 | [wafex](https://github.com/wasys-dev/wafex) | Wasm translation backend, runtime and FEX revision pin |
 | [FEX](https://github.com/wasys-dev/FEX) | Frontends, intermediate representation and Linux syscall handling used by wafex |
