@@ -6,7 +6,7 @@ import { adaptPosixFsToHostFs, type MountManager } from "./fs.ts";
 import { NetStack, type NetBackend } from "./net.ts";
 import { wispBackend } from "./net-wisp.ts";
 import type { Fs as PosixFs } from "./posix-fs.ts";
-import type { BlockDevice, CreateKernelOptions, ExitResult, FileStat, HostFs, HostFsReadHandle } from "./types.ts";
+import type { BlockDevice, CreateKernelOptions, DiskSpec, ExitResult, FileStat, HostFs, HostFsReadHandle } from "./types.ts";
 import type { RuntimeVsockDevice, VsockHost } from "./vsock.ts";
 
 export interface KernelFSAdapterHandle {
@@ -124,6 +124,47 @@ function looksLikeUnkernelBlockDevice(rec: Record<string | symbol, unknown>): bo
 	);
 }
 
+// Memory specs can cross the worker boundary as plain data. Make a private
+// copy here so both direct and worker boots own the same writable snapshot.
+function memoryStorage(
+	spec: Extract<DiskSpec, { kind: "memory" }>,
+	onStats?: (delta: BlockIoStatsUpdate) => void,
+): RuntimeBlockDeviceStorage {
+	const { data, sizeBytes: capacity = data?.byteLength ?? 1024 * 1024 } = spec;
+	if (data !== undefined && !(data instanceof Uint8Array)) throw new TypeError("Expected Uint8Array memory disk data");
+	if (!Number.isSafeInteger(capacity) || capacity < 0 || capacity % 512 !== 0) {
+		throw new RangeError("Memory disk capacity must be a nonnegative safe integer multiple of 512");
+	}
+	if (data && data.byteLength > capacity) throw new RangeError("Memory disk image exceeds capacity");
+	let bytes: Uint8Array | undefined = new Uint8Array(capacity);
+	if (data) bytes.set(data);
+	function range(offset: number, length: number) {
+		if (!bytes) throw new Error("Memory disk is closed");
+		if (!Number.isSafeInteger(offset) || offset < 0) throw new RangeError("Invalid memory disk offset");
+		return bytes.subarray(offset, offset + length);
+	}
+	const storage: RuntimeBlockDeviceStorage & { [BLOCK_STORAGE_SYMBOL]: true } = {
+		[BLOCK_STORAGE_SYMBOL]: true,
+		capacity,
+		read(offset, target) {
+			const slice = range(offset, target.byteLength);
+			target.set(slice);
+			if (slice.length) onStats?.({ reads: 1, bytesRead: slice.length });
+			return slice.length;
+		},
+		close() { bytes = undefined; },
+	};
+	if (!spec.readOnly) {
+		storage.write = (offset, source) => {
+			const slice = range(offset, source.byteLength);
+			slice.set(source.subarray(0, slice.length));
+			if (slice.length) onStats?.({ writes: 1, bytesWritten: slice.length });
+			return slice.length;
+		};
+	}
+	return storage;
+}
+
 /**
  * Adapts a `wasys` `BlockDevice`, an unkernel-shaped `BlockDevice` or
  * `DiskBase` (`read(offset, [buf])` / `read(off, len)`), or an
@@ -140,6 +181,9 @@ export function adaptDiskToBlockDeviceStorage(
 	const rec = disk as Record<string | symbol, unknown>;
 	if (rec[BLOCK_STORAGE_SYMBOL] === true) {
 		return disk as RuntimeBlockDeviceStorage;
+	}
+	if (rec.kind === "memory" && typeof rec.read !== "function") {
+		return memoryStorage(disk as Extract<DiskSpec, { kind: "memory" }>, onStats);
 	}
 	// unkernel `BlockDevice`: { size, read(off, views), write?(off, views), flags, readOnly }
 	if (typeof rec.sizeBytes !== "number" && typeof rec.size === "number" && looksLikeUnkernelBlockDevice(rec)) {
@@ -1101,7 +1145,7 @@ export async function bootWithRuntime(
 		// wasys BlockDevice (sizeBytes/capacity) or an unkernel-shaped BlockDevice /
 		// DiskBase (size + read): the distro image itself attached as a disk.
 		const rec = opts.distro as Record<string, unknown>;
-		if ("sizeBytes" in rec || "capacity" in rec || (typeof rec.size === "number" && typeof rec.read === "function")) {
+		if (rec.kind === "memory" || "sizeBytes" in rec || "capacity" in rec || (typeof rec.size === "number" && typeof rec.read === "function")) {
 			if (!diskEntries.includes(opts.distro)) diskEntries.unshift(opts.distro);
 		}
 	}
