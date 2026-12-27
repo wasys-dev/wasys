@@ -9,6 +9,9 @@ import {createKernel} from 'wasys/unkernel';
 
 const [runtime, directory, name] = process.argv.slice(2);
 const sha = file => createHash('sha256').update(readFileSync(file)).digest('hex');
+assert(['base', 'candidate'].includes(name));
+const asset = file => file === 'compiler.wasm' && process.env.WASYS_COMPILER_PAIR === '1'
+  ? resolve(name + '.wasm') : resolve(runtime, file);
 const programs = ['copy', 'search'];
 const baseline = programs.flatMap(p => readFileSync(resolve(directory, p + '.log'), 'utf8').trim().split('\n'));
 const normalize = line => line.replace(/ ns=\d+ /, ' ');
@@ -17,7 +20,7 @@ globalThis.fetch = async input => {
   assert(String(input).startsWith(base));
   const file = String(input).slice(base.length);
   assert(['compiler.wasm', 'kernel32.wasm', 'initramfs-alpine-rc.cpio'].includes(file));
-  return new Response(readFileSync(resolve(runtime, file)));
+  return new Response(readFileSync(asset(file)));
 };
 const observer = process.env.WASYS_OBSERVE_COMPILE === '1' ? observeCompiler() : null;
 let counters;
@@ -63,7 +66,7 @@ try {
   const {active, installed, released} = vm.slotStats;
   assert(active === 0 && installed > 0 && installed === released && vm.compilerClosedClean);
   console.log(JSON.stringify({name, node:process.version,
-    kernel:sha(resolve(runtime, 'kernel32.wasm')), compiler:sha(resolve(runtime, 'compiler.wasm')),
+    kernel:sha(resolve(runtime, 'kernel32.wasm')), compiler:sha(asset('compiler.wasm')),
     executables:programs.map(p=>sha(resolve(directory,p))), promptMs:firstPrompt-start,
     counters, measurements, active, installed, released, exit:result.code, closed:true}));
 } catch (err) {

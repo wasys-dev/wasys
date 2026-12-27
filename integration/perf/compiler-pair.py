@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: MIT
+"""Pin two CI-built compilers inside disposable benchmark installs only."""
+import hashlib
+import io
+import json
+from pathlib import Path
+import subprocess
+import sys
+import zipfile
+
+FEX = "45d877cb8df69df18ad72e17b7a23f3de78dd9ac"
+# wafex main before and after the direct-call preflight change.
+builds = {
+    "base": (52126017584, 17982703931, "ee02eddb775e7171087d6c03644b57d6cab7d2e7",
+             "c903f184d8d3338194048ff2ffb190f4d04e852783ce045027943e5aed0d6d61"),
+    "candidate": (52128190474, 17982968763, "138bc39b8630de2f45b1b1d79f22149d834f47c3",
+                  "61207cab273c6b07bfc3c8bbd2e361e8eb14ba926f34a8fd940ce1a4da3bf8d7"),
+}
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def api(path):
+    return subprocess.check_output(["gh", "api", "repos/wasys-dev/wafex/actions/" + path])
+
+
+def download():
+    for name, (run, artifact, rev, digest) in builds.items():
+        metadata = json.loads(api(f"runs/{run}"))
+        if not (metadata["event"] == "push" and metadata["head_branch"] == "main"
+                and metadata["head_sha"] == rev and metadata["conclusion"] == "success"
+                and metadata["path"] == ".github/workflows/ci.yml"):
+            raise ValueError("unexpected compiler build")
+        archive = api(f"artifacts/{artifact}/zip")
+        if sha(archive) != digest:
+            raise ValueError("unexpected compiler archive")
+        with zipfile.ZipFile(io.BytesIO(archive)) as z:
+            if z.read("revisions.txt").decode().splitlines() != [rev, FEX]:
+                raise ValueError("compiler revisions do not match")
+            data = z.read("compiler.wasm")
+            if f"{sha(data)}  ./compiler.wasm" not in z.read("SHA256SUMS").decode().splitlines():
+                raise ValueError("compiler digest missing from verified archive")
+        Path(f"{name}.wasm").write_bytes(data)
+        print(name, rev, sha(data))
+
+
+def stage():
+    original = sha(Path("runtime/compiler.wasm").read_bytes())
+    results = {}
+    for name, (_, _, rev, _) in builds.items():
+        root = Path(name)
+        backend = root / "node_modules/@wasys-dev/unkernel/dist/core/wasys-backend.js"
+        if not backend.resolve().is_relative_to(root.resolve()):
+            raise ValueError("expected a standalone benchmark install")
+        content = backend.read_text()
+        if content.count(original) != 1:
+            raise ValueError("unexpected SDK compiler pin")
+        compiler = Path(f"{name}.wasm")
+        pin = sha(compiler.read_bytes())
+        # Keep the SDK's normal integrity check and change only its expected digest.
+        backend.write_text(content.replace(original, pin))
+        results[name] = {"sha256": pin, "source": rev}
+    if results["base"]["sha256"] == results["candidate"]["sha256"]:
+        raise ValueError("expected two different compilers")
+    Path("compiler-pair.json").write_text(json.dumps(results, indent=2) + "\n")
+
+
+if __name__ == "__main__":
+    {"download": download, "stage": stage}[sys.argv[1]]()

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Compare the same two x86 ELF programs under two SDK snapshots."""
 import json
+from pathlib import Path
 import statistics as stats
 import sys
 
@@ -24,8 +25,15 @@ for kind in ("FIXED_COPY", "FIXED_SEARCH"):
         raise ValueError("missing reverse pass or digest mismatch")
 if len(set(keys)) != 24:
     raise ValueError("expected twenty-four distinct stimulus/result combinations")
+pins = Path(sys.argv[1]).with_name("compiler-pair.json")
+compilers = json.loads(pins.read_text()) if pins.exists() else None
+if compilers and compilers["base"]["sha256"] == compilers["candidate"]["sha256"]:
+    raise ValueError("expected different compilers")
 for row in rows:
-    if any(row[k] != reference[k] for k in ("kernel", "compiler", "executables", "node")):
+    expected = compilers[row["name"]]["sha256"] if compilers else reference["compiler"]
+    if row["compiler"] != expected:
+        raise ValueError("unexpected compiler")
+    if any(row[k] != reference[k] for k in ("kernel", "executables", "node")):
         raise ValueError("runtime or ELF changed within this comparison")
     if [key(m) for m in row["measurements"]] != keys:
         raise ValueError("different result or workload")

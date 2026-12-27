@@ -3,6 +3,10 @@ name: Paired Linux SDK benchmarks
 on:
   workflow_dispatch:
     inputs:
+      compilers:
+        description: Compare two fixed wafex builds using the same disposable SDK
+        type: boolean
+        default: false
       observe:
         description: Instrument compiler and JIT calls until the first prompt
         type: boolean
@@ -42,7 +46,9 @@ jobs:
             test "$(find "$dest-sdk" -name '*.tgz' | wc -l)" = 3
             test "$(cat "$dest-sdk/wasys.sha")" = "$sha"
           }
-          fetch_sdk base 52114477800 8b2f27a384af8e447786132835bff090a6908e25 fec8e3313b065917247c81af2d234c717e45143acb07811878457b98fe945b87
+          if [[ "${{ inputs.compilers }}" != true ]]; then
+            fetch_sdk base 52114477800 8b2f27a384af8e447786132835bff090a6908e25 fec8e3313b065917247c81af2d234c717e45143acb07811878457b98fe945b87
+          fi
           fetch_sdk candidate 52117773505 e1fef0ea13a3ee05728a5b04537d95a94baf99aa 465509a1d053ed14ebeb311ede17664c220aaccea733f284356bc02552a79ae0
           mkdir runtime
           gh api "repos/$GITHUB_REPOSITORY/releases/499582721" | jq -e '
@@ -54,6 +60,13 @@ jobs:
             gh api "repos/$GITHUB_REPOSITORY/releases/assets/$id" -H 'Accept: application/octet-stream' >"runtime/$file"
           done < integration/runtime.sha256
           (cd runtime && sha256sum -c ../integration/runtime.sha256)
+      - name: Stage pinned compiler pair
+        if: inputs.compilers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp -r candidate-sdk base-sdk
+          python3 integration/perf/compiler-pair.py download
       - name: Build once, check native outputs and boot alternating pairs
         env:
           WASYS_OBSERVE_COMPILE: ${{ inputs.observe && '1' || '0' }}
@@ -69,6 +82,10 @@ jobs:
             npm install --offline --ignore-scripts --no-fund --no-audit ../"$name"-sdk/*.tgz
             npm ls --all)
           done
+          if [[ "${{ inputs.compilers }}" == true ]]; then
+            python3 integration/perf/compiler-pair.py stage
+            export WASYS_COMPILER_PAIR=1
+          fi
           counter=0
           for i in {1..3}; do
             for name in base candidate candidate base; do
@@ -82,6 +99,7 @@ jobs:
         with:
           name: paired-${{ github.run_id }}
           path: |
+            compiler-pair.json
             results.jsonl
             report.txt
             fixed/copy
