@@ -40,3 +40,10 @@ installs. Only the expected compiler hash changes in each installed SDK.
 Neither the source packages nor the release assets change. Keep the output
 `compiler-pair.json` with `results.jsonl` for verification by `report.py`.
 This is a development benchmark. It does not qualify either binary for release.
+
+With `fp` enabled the same Linux boot also runs a static x86-64 ELF with
+333,333 dependent ADDPS/MULPS/SUBPS triplets per sample. The first pass
+includes initial loop translation. The steady measurement is the median
+of the next five passes. Each starts at MXCSR 0x1f80. All four result
+lanes and the final MXCSR must match the native run for every sample.
+The workload tests finite normal inputs. It does not cover exceptional lanes.

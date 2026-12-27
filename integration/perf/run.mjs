@@ -13,8 +13,10 @@ assert(['base', 'candidate'].includes(name));
 const asset = file => file === 'compiler.wasm' && process.env.WASYS_COMPILER_PAIR === '1'
   ? resolve(name + '.wasm') : resolve(runtime, file);
 const programs = ['copy', 'search'];
+const fp = process.env.WASYS_FP === '1';
+if (fp) programs.push('fp');
 const baseline = programs.flatMap(p => readFileSync(resolve(directory, p + '.log'), 'utf8').trim().split('\n'));
-const normalize = line => line.replace(/ ns=\d+ /, ' ');
+const normalize = line => line.replace(/ ns=(?:\d+|0x[\da-f]+) /, ' ');
 const base = 'https://github.com/wasys-dev/wasys/releases/download/v0.1.0/';
 globalThis.fetch = async input => {
   assert(String(input).startsWith(base));
@@ -48,13 +50,13 @@ try {
   for (let i = 0; !firstPrompt && i < 100; ++i) await pause(50);
   if (observer) assert(counters?.singlePage.calls > 0, "compiler hook did not run");
   assert(firstPrompt, 'shell did not reach interactive prompt');
-  vm.write('/fixed-copy && /fixed-search && echo PROBES_OK; sync; poweroff -f\n');
+  vm.write(programs.map(p => '/fixed-' + p).join(' && ') + ' && echo PROBES_OK; sync; poweroff -f\n');
   const result = await vm.exited;
   assert.equal(result.code, 0);
   await vm.close();
   const lines = serial.replaceAll('\r','').split('\n');
   assert(lines.includes('PROBES_OK') && serial.includes('reboot: Power down'));
-  const actual = lines.filter(line => line.startsWith('FIXED_'));
+  const actual = lines.filter(line => line.startsWith('FIXED_') || line.startsWith('FP_ONLY'));
   assert.deepEqual(actual.map(normalize), baseline.map(normalize));
   const measurements = actual.filter(line => / ns=/.test(line)).map(line => {
     const [kind, ...fields] = line.split(' ');
@@ -62,13 +64,16 @@ try {
     assert(BigInt(entry.ns) > 0n);
     return {kind, ...entry};
   });
-  assert.equal(measurements.length, 24);
+  const floats = measurements.filter(m => m.kind === 'FP_ONLY');
+  assert.equal(measurements.length, fp ? 30 : 24);
+  assert.equal(floats.length, fp ? 6 : 0);
   const {active, installed, released} = vm.slotStats;
   assert(active === 0 && installed > 0 && installed === released && vm.compilerClosedClean);
   console.log(JSON.stringify({name, node:process.version,
     kernel:sha(resolve(runtime, 'kernel32.wasm')), compiler:sha(asset('compiler.wasm')),
     executables:programs.map(p=>sha(resolve(directory,p))), promptMs:firstPrompt-start,
-    counters, measurements, active, installed, released, exit:result.code, closed:true}));
+    counters, measurements:measurements.filter(m => m.kind !== 'FP_ONLY'), floats,
+    active, installed, released, exit:result.code, closed:true}));
 } catch (err) {
   console.error(serial.slice(-1700));
   throw err;
