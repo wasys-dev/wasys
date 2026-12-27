@@ -14,8 +14,11 @@ const asset = file => file === 'compiler.wasm' && process.env.WASYS_COMPILER_PAI
   ? resolve(name + '.wasm') : resolve(runtime, file);
 const programs = ['copy', 'search'];
 const fp = process.env.WASYS_FP === '1';
+const div64 = process.env.WASYS_DIV64 === '1';
+assert(!div64 || !fp, 'div64 cannot be combined with fp or fp64');
 const fpLabel = process.env.WASYS_FP64 === '1' ? 'FP_F64' : 'FP_ONLY';
 if (fp) programs.push('fp');
+if (div64) programs.push('div64');
 const baseline = programs.flatMap(p => readFileSync(resolve(directory, p + '.log'), 'utf8').trim().split('\n'));
 const normalize = line => line.replace(/ ns=(?:\d+|0x[\da-f]+) /, ' ');
 const base = 'https://github.com/wasys-dev/wasys/releases/download/v0.1.0/';
@@ -57,7 +60,8 @@ try {
   await vm.close();
   const lines = serial.replaceAll('\r','').split('\n');
   assert(lines.includes('PROBES_OK') && serial.includes('reboot: Power down'));
-  const actual = lines.filter(line => line.startsWith('FIXED_') || line.startsWith(fpLabel));
+  const actual = lines.filter(line => line.startsWith('FIXED_') || line.startsWith(fpLabel)
+    || line.startsWith('DIV64 ') || line === 'DIV64_OK');
   assert.deepEqual(actual.map(normalize), baseline.map(normalize));
   const measurements = actual.filter(line => / ns=/.test(line)).map(line => {
     const [kind, ...fields] = line.split(' ');
@@ -66,8 +70,23 @@ try {
     return {kind, ...entry};
   });
   const floats = measurements.filter(m => m.kind === fpLabel);
-  assert.equal(measurements.length, fp ? 30 : 24);
+  const divisions = measurements.filter(m => m.kind === 'DIV64');
+  assert.equal(measurements.length, div64 ? 45 : fp ? 30 : 24);
   assert.equal(floats.length, fp ? 6 : 0);
+  assert.equal(divisions.length, div64 ? 21 : 0);
+  if (div64) {
+    const expected = [
+      ['0', '0x445c184cbca2ffa0', '0x0000000051455be0'],
+      ['1', '0x156819ce261f34e0', '0xfffffffffff46740'],
+      ['2', '0xbd85684bda12cb00', '0x0000000000004e20'],
+    ];
+    assert.deepEqual(divisions.map(m => [m.case, m.qsum, m.rsum]),
+      expected.flatMap(([which, qsum, rsum]) =>
+        ['warmup', '1', '2', '3', '4', '5', '6'].map(() => [which, qsum, rsum])));
+    assert.deepEqual(divisions.map(m => [m.case, m.sample]),
+      expected.flatMap(([which]) => ['warmup', '1', '2', '3', '4', '5', '6']
+        .map(sample => [which, sample])));
+  }
   const {active, installed, released} = vm.slotStats;
   assert(active === 0 && installed > 0 && installed === released && vm.compilerClosedClean);
   console.log(JSON.stringify({name, node:process.version,

@@ -10,6 +10,13 @@ cp --reflink=auto "$runtime/alpine.ext4" test.ext4
 chmod u+w test.ext4
 programs=(copy search)
 if [[ ${WASYS_FP:-0} == 1 ]]; then programs+=(fp); fi
+if [[ ${WASYS_DIV64:-0} == 1 ]]; then
+  if [[ ${WASYS_FP:-0} == 1 || ${WASYS_FP64:-0} == 1 ]]; then
+    echo "div64 cannot be combined with fp or fp64" >&2
+    exit 2
+  fi
+  programs+=(div64)
+fi
 for program in "${programs[@]}"; do
   if [[ $program == fp ]]; then
     fp_flags=()
@@ -19,6 +26,8 @@ for program in "${programs[@]}"; do
       label=FP_F64
     fi
     clang "${fp_flags[@]}" -nostdlib -static -Wl,--build-id=none -s "$here/fp.S" -o fp
+  elif [[ $program == div64 ]]; then
+    clang -nostdlib -static -Wl,--build-id=none -s "$here/div.S" -o div64
   else
     clang -O2 -fno-builtin -fno-stack-protector -nostdlib -static -msse2 -mno-avx \
       -Wl,--build-id=none -s "$here/$program.c" -o "$program"
@@ -28,6 +37,10 @@ for program in "${programs[@]}"; do
   if [[ $program == fp ]]; then
     grep -Fx "${label}_OK" fp.log
     test "$(grep -c "^${label} sample=" fp.log)" = 6
+  elif [[ $program == div64 ]]; then
+    grep -Fx "DIV64_OK" div64.log
+    test "$(grep -c '^DIV64 case=[0-2] sample=warmup ns=' div64.log)" = 3
+    test "$(grep -c '^DIV64 case=[0-2] sample=[1-6] ns=' div64.log)" = 18
   else
     grep -Fx "FIXED_${program^^}_OK" "$program.log"
     test "$(grep -c "^FIXED_${program^^} .*bytes=" "$program.log")" = 12
