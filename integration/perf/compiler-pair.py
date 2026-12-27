@@ -34,6 +34,14 @@ elif os.environ.get("WASYS_FP") == "1":
         "candidate": (52135089451, 17986169252, "e91592b8e120a73627124c69431e84c86791ac77",
                       "4d3e3bc1cf14393d6bf7c625bdb74da49670c75927a430ea7c7dd9a0f3996dd0"),
     }
+elif os.environ.get("WASYS_DIV64") == "1":
+    # Consecutive main snapshots before and after the redundant-high-half DIV fast path.
+    builds = {
+        "base": (52144137052, 17989609667, "436fc7b46eb417bbd44e2d7edff35ceb1e3b9297",
+                 "e3a305b75c25b7fbfcfbf4388d88aecc17a2a99e1496f06dd72a4036fa232d53"),
+        "candidate": (52145580464, 17990083547, "6d280435eb6b195107d7dbbf7ebe5703c20a38af",
+                      "1bfa29934db5bb9442f1be5e9fc0c04a0ebb9880112fdd3c8f1f67ebc0220f13"),
+    }
 
 
 def sha(data):

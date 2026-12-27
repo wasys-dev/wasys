@@ -15,6 +15,10 @@ on:
         description: Run packed SSE2 doubles instead of single precision
         type: boolean
         default: false
+      div64:
+        description: Compare DIV/IDIV redundant-high-half code generation
+        type: boolean
+        default: false
       observe:
         description: Instrument compiler and JIT calls until the first prompt
         type: boolean
@@ -34,6 +38,17 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Validate div64 selection
+        if: inputs.div64
+        run: |
+          if [[ "${{ inputs.compilers }}" != "true" ]]; then
+            echo "div64 requires compilers=true" >&2
+            exit 2
+          fi
+          if [[ "${{ inputs.fp }}" == "true" || "${{ inputs.fp64 }}" == "true" ]]; then
+            echo "div64 cannot be combined with fp or fp64" >&2
+            exit 2
+          fi
       - uses: actions/setup-node@v4
         with:
           token: ''
@@ -74,6 +89,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           WASYS_FP: ${{ (inputs.fp || inputs.fp64) && '1' || '0' }}
           WASYS_FP64: ${{ inputs.fp64 && '1' || '0' }}
+          WASYS_DIV64: ${{ inputs.div64 && '1' || '0' }}
         run: |
           cp -r candidate-sdk base-sdk
           python3 integration/perf/compiler-pair.py download
@@ -82,6 +98,7 @@ jobs:
           WASYS_OBSERVE_COMPILE: ${{ inputs.observe && '1' || '0' }}
           WASYS_FP: ${{ (inputs.fp || inputs.fp64) && '1' || '0' }}
           WASYS_FP64: ${{ inputs.fp64 && '1' || '0' }}
+          WASYS_DIV64: ${{ inputs.div64 && '1' || '0' }}
         run: |
           set -euo pipefail
           ulimit -c 0
@@ -117,6 +134,7 @@ jobs:
             fixed/copy
             fixed/search
             fixed/fp
+            fixed/div64
             fixed/*.asm
             fixed/*.log
             fixed/hashes.txt

@@ -17,7 +17,8 @@ def key(m):
     return (m["phase"], m["kind"], m["bytes"], m["offset"], m["loops"], m["digest"])
 
 
-keys = [key(m) for m in reference["measurements"]]
+fixed_measurements = [m for m in reference["measurements"] if m["kind"].startswith("FIXED_")]
+keys = [key(m) for m in fixed_measurements]
 for kind in ("FIXED_COPY", "FIXED_SEARCH"):
     first = [k[1:] for k in keys if k[:2] == ("first", kind)]
     repeat = [k[1:] for k in keys if k[:2] == ("repeat", kind)]
@@ -25,6 +26,20 @@ for kind in ("FIXED_COPY", "FIXED_SEARCH"):
         raise ValueError("missing reverse pass or digest mismatch")
 if len(set(keys)) != 24:
     raise ValueError("expected twenty-four distinct stimulus/result combinations")
+div_reference = [m for m in reference["measurements"] if m["kind"] == "DIV64"]
+div_signature = [(m["case"], m["sample"], m["qsum"], m["rsum"]) for m in div_reference]
+expected_div_sums = {
+    "0": ("0x445c184cbca2ffa0", "0x0000000051455be0"),
+    "1": ("0x156819ce261f34e0", "0xfffffffffff46740"),
+    "2": ("0xbd85684bda12cb00", "0x0000000000004e20"),
+}
+expected_div_signature = [
+    (case, sample, *expected_div_sums[case])
+    for case in ("0", "1", "2")
+    for sample in ("warmup", "1", "2", "3", "4", "5", "6")
+]
+if div_reference and div_signature != expected_div_signature:
+    raise ValueError("unexpected DIV64 results or incomplete samples")
 pins = Path(sys.argv[1]).with_name("compiler-pair.json")
 compilers = json.loads(pins.read_text()) if pins.exists() else None
 if compilers and compilers["base"]["sha256"] == compilers["candidate"]["sha256"]:
@@ -35,8 +50,13 @@ for row in rows:
         raise ValueError("unexpected compiler")
     if any(row[k] != reference[k] for k in ("kernel", "executables", "node")):
         raise ValueError("runtime or ELF changed within this comparison")
-    if [key(m) for m in row["measurements"]] != keys:
+    if [key(m) for m in row["measurements"] if m["kind"].startswith("FIXED_")] != keys:
         raise ValueError("different result or workload")
+    divs = [m for m in row["measurements"] if m["kind"] == "DIV64"]
+    if [(m["case"], m["sample"], m["qsum"], m["rsum"]) for m in divs] != div_signature:
+        raise ValueError("different DIV64 result or workload")
+    if any(int(m["ns"], 0) <= 0 for m in divs):
+        raise ValueError("invalid DIV64 elapsed time")
     if row.get("floats") or reference.get("floats"):
         samples = row["floats"]
         if [m["sample"] for m in samples] != ["warmup", "1", "2", "3", "4", "5"]:
@@ -69,7 +89,14 @@ if reference.get("floats"):
     describe(f"Packed {label} steady (ns)", lambda r: stats.median(int(m["ns"], 0) for m in r["floats"][1:]))
 for index, (phase, kind, size, offset, _, _) in enumerate(keys):
     describe(f"{phase} {kind[6:]} {size} +{offset} (ns)",
-             lambda row: int(row["measurements"][index]["ns"]))
+             lambda row: int([m for m in row["measurements"] if m["kind"].startswith("FIXED_")][index]["ns"]))
+
+if div_reference:
+    for case, label in (("0", "zero-high udiv"), ("1", "sign-high idiv"),
+                        ("2", "true-wide udiv control")):
+        describe(f"DIV64 {label} steady (ns)", lambda row, case=case: stats.median(
+            int(m["ns"], 0) for m in row["measurements"]
+            if m["kind"] == "DIV64" and m["case"] == case and m["sample"] != "warmup"))
 
 
 if any("counters" in r for r in rows):
