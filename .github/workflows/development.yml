@@ -1,0 +1,92 @@
+# SPDX-License-Identifier: MIT
+name: Development hybrid Linux boots
+on:
+  workflow_dispatch:
+    inputs:
+      build_run:
+        description: Successful wasys-dev/kwfex hybrid.yml main dispatch
+        required: true
+        type: string
+permissions:
+  actions: read
+  contents: write # read the runtime before publication
+concurrency:
+  group: dev-linux-${{ inputs.build_run }}
+  cancel-in-progress: false
+jobs:
+  linux:
+    if: github.repository == 'wasys-dev/wasys' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      MODE: draft # use the test HTTP mirror, never substitute public release bytes
+      BUILD_RUN: ${{ inputs.build_run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          token: ''
+          node-version: '25.9.0'
+      - name: Download fixed push builds and the common release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          fetch_sdk() {
+            local dest=$1 run=$2 sha=$3 manifest=$4
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" | jq -e --arg sha "$sha" '
+              .path==".github/workflows/packages.yml" and .head_branch=="main" and
+              .event=="push" and .conclusion=="success" and .head_sha==$sha'
+            gh run download "$run" -n "sdk-validation-$sha" -D "$dest-sdk"
+            echo "$manifest  $dest-sdk/SHA256SUMS" | sha256sum -c -
+            (cd "$dest-sdk" && sha256sum -c SHA256SUMS)
+            test "$(find "$dest-sdk" -name '*.tgz' | wc -l)" = 3
+            test "$(cat "$dest-sdk/wasys.sha")" = "$sha"
+          }
+          fetch_sdk candidate 52117773505 e1fef0ea13a3ee05728a5b04537d95a94baf99aa 465509a1d053ed14ebeb311ede17664c220aaccea733f284356bc02552a79ae0
+          mkdir runtime
+          gh api "repos/$GITHUB_REPOSITORY/releases/499582721" | jq -e '
+            select(.tag_name=="v0.1.0") | .assets' > assets.json
+          while read -r hash file; do
+            [[ "$hash" =~ ^[a-f0-9]{64}$ && "$file" =~ ^[a-z0-9][a-zA-Z0-9._-]*$ ]]
+            id=$(jq -er --arg file "$file" '.[]|select(.name==$file and .state=="uploaded")|.id' assets.json)
+            [[ "$id" =~ ^[0-9]+$ ]]
+            gh api "repos/$GITHUB_REPOSITORY/releases/assets/$id" -H 'Accept: application/octet-stream' >"runtime/$file"
+          done < integration/runtime.sha256
+          python3 integration/perf/hybrid.py fetch
+      - name: Validate SDK inputs and stage two development assets
+        run: |
+          set -euo pipefail
+          (cd runtime && sha256sum -c ../integration/runtime.sha256)
+          npm ci --ignore-scripts --no-audit --no-fund --prefix integration/acceptance
+          mkdir consumer
+          cp integration/acceptance/{node,boot}.mjs consumer/
+          (
+            cd consumer
+            echo '{"private":true,"type":"module"}' > package.json
+            npm install --offline --ignore-scripts --no-audit --no-fund ../candidate-sdk/*.tgz
+            npm ls --all
+          )
+          python3 integration/perf/hybrid.py stage
+      - name: Boot Alpine twice per entry in Node and Chrome
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          for spec in wasys/unkernel @wasys-dev/unkernel; do
+            for round in cold warm; do
+              UNKERNEL_CACHE_DIR="$RUNNER_TEMP/cache-$spec" timeout 220 node consumer/node.mjs "$MODE" "$spec" "$round" "$PWD/runtime" | tee -a boots.jsonl
+            done
+          done
+          timeout 380 node integration/acceptance/chrome.mjs "$PWD/consumer" "$PWD/runtime" | tee -a boots.jsonl
+          jq -es 'length == 8 and all(.[]; .compilerClosed and .active == 0 and .installed > 0 and .installed == .released and .code == 0)' boots.jsonl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: development-linux-${{ github.run_id }}
+          path: |
+            boots.jsonl
+            development/build.json
+            candidate-sdk/SHA256SUMS
+          if-no-files-found: warn
