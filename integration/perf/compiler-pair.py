@@ -46,12 +46,13 @@ elif os.environ.get("WASYS_DIV64") == "1":
                       "1bfa29934db5bb9442f1be5e9fc0c04a0ebb9880112fdd3c8f1f67ebc0220f13"),
     }
 elif os.environ.get("WASYS_BMI2") == "1":
-    # Adjacent main revisions before and after the contiguous BMI2 lowering.
+    # Compare the original loop against both the contiguous lowering and
+    # its sparse-loop follow-up using the same control inputs.
     builds = {
         "base": (52149083117, 17992440397, "0bba95b9d7db91bb350e94b42ef7613659bb4be7",
                  "c3540fa2538f47dc0335c5762787cefeccbcfaf3c3adf91c046db11774d10456"),
-        "candidate": (52150285184, 17992620728, "e1848ac8022068332a754f83c888e988ef37416d",
-                      "6933e4eb5affa294ae6ae008616613fcfc7553f3e3a0b953eded231e089103f4"),
+        "candidate": (52152525094, 17993004672, "e609358e2d46839ac90c4ed4875cf380f18ef900",
+                      "f9629a1fb269041a548cb63772e96d4a4651ae1e4ce621eb22cdeb4ab05543f9"),
     }
 
 
