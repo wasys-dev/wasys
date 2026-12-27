@@ -17,11 +17,14 @@ const fp = process.env.WASYS_FP === '1';
 const cirUserland = process.env.CIR_USERLAND === '1';
 const cirUserlandPipeline = process.env.CIR_USERLAND_PIPELINE === '1';
 const cirRemap = process.env.CIR_REMAP === '1';
+const cirSimd = process.env.CIR_SIMD === '1';
 const fpLabel = process.env.WASYS_FP64 === '1' ? 'FP_F64' : 'FP_ONLY';
 if (fp) programs.push('fp');
 if (cirRemap) programs.push('remap');
+if (cirSimd) programs.push('cir-simd');
 const baseline = programs.flatMap(p => readFileSync(resolve(directory, p + '.log'), 'utf8').trim().split('\n'));
-const normalize = line => line.replace(/ ns=(?:\d+|0x[\da-f]+) /, ' ');
+const normalize = line => line.replace(/ ns=(?:\d+|0x[\da-f]+) /, ' ')
+  .replace(/ cycles=0x[0-9a-f]+ /, ' cycles=RDTSC_DIAGNOSTIC ');
 const base = 'https://github.com/wasys-dev/wasys/releases/download/v0.1.0/';
 globalThis.fetch = async input => {
   assert(String(input).startsWith(base));
@@ -272,8 +275,16 @@ try {
   const lines = serial.replaceAll('\r','').split('\n');
   assert(lines.includes('PROBES_OK') && serial.includes('reboot: Power down'));
   const actual = lines.filter(line => line.startsWith('FIXED_') || line.startsWith(fpLabel) ||
-    (cirRemap && line.startsWith('CIR_REMAP_')));
+    (cirRemap && line.startsWith('CIR_REMAP_')) ||
+    (cirSimd && line.startsWith('SSE2_LINUX ')));
   assert.deepEqual(actual.map(normalize), baseline.map(normalize));
+  const simdProbe = cirSimd ? actual.filter(line => line.startsWith('SSE2_LINUX ')) : [];
+  if (cirSimd) {
+    assert.equal(simdProbe.length, 2);
+    assert.match(simdProbe[0], /^SSE2_LINUX phase=low iters=8 cycles=0x[0-9a-f]{16} checksum=0x0000000000001000 PASS$/);
+    assert.match(simdProbe[1], /^SSE2_LINUX phase=steady iters=200001 cycles=0x[0-9a-f]{16} checksum=0x0000000000000ff8 PASS$/);
+    // RDTSC is diagnostic. A virtual clock may not tick during the short run.
+  }
   const measurements = actual.filter(line => / ns=/.test(line)).map(line => {
     const [kind, ...fields] = line.split(' ');
     const entry = Object.fromEntries(fields.map(field => field.split('=')));
@@ -288,6 +299,7 @@ try {
   console.log(JSON.stringify({name, node:process.version, cir:globalThis.cirFinal,
     ...(userland ? {userland} : {}),
     ...(userlandPipeline ? {userlandPipeline} : {}),
+    ...(cirSimd ? {simdProbe} : {}),
     ...(cirRemap ? {remap:actual.find(line => line.startsWith('CIR_REMAP_OK '))} : {}),
     kernel:sha(resolve(runtime, 'kernel32.wasm')), compiler:sha(asset('compiler.wasm')),
     executables:programs.map(p=>sha(resolve(directory,p))), promptMs:firstPrompt-start,
