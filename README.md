@@ -1,3 +1,5 @@
+> **0.1.0 packaging update** · The public candidate exposes only [wasys/unkernel](release/wasys/README.md). The repository root is a private development workspace. The broader SDK examples below describe the development tree. See the [package checks](integration/README.md) for the release scope.
+
 # wasys
 
 **Wasys is a WebAssembly-based operating system platform for Node.js and browsers.** Its first kernel is a Linux port compiled to WebAssembly. You can run programs built for Linux on Wasm directly, or run x86_64 and arm64 Linux executables through the wafex binary translator.

@@ -1,0 +1,13 @@
+{
+  "repositories": {
+    "FEX": "45d877cb8df69df18ad72e17b7a23f3de78dd9ac",
+    "wafex": "50ac7dde9feba586919676b0817eadb25099b87f",
+    "kwfex": "26347e27231d822d7c0a7d783201d0960d171e47",
+    "unkernel": "0c2bc6d02efe3b03a5a8454fdbc6e480c165871f"
+  },
+  "versions": {
+    "wasys": "0.1.0",
+    "@wasys-dev/unkernel": "0.3.0-alpha.1",
+    "@wasys-dev/core": "0.1.0"
+  }
+}
