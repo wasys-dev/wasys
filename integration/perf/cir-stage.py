@@ -7,6 +7,18 @@ root = Path("consumer/node_modules/@wasys-dev/unkernel/dist")
 assert root.resolve().is_relative_to(Path("consumer").resolve())
 backend = root / "core/wasys-backend.js"
 shutil.copyfile("integration/perf/cir-bridge.mjs", root / "trackb/cir-bridge.mjs")
+for mod in ("linked-memo", "cir-memo", "module-reuse"):
+    shutil.copyfile(f"integration/perf/{mod}.mjs", root / f"trackb/{mod}.mjs")
+slot_path = root / "trackb/slot_host.mjs"
+slot = slot_path.read_text()
+assert slot.count("const instOpts = general ?") == slot.count("new WebAssembly.Module(bytes)") == 1
+slot = slot.replace("new WebAssembly.Module(bytes)",
+                    "moduleReuse ? moduleReuse.compile(bytes) : new WebAssembly.Module(bytes)")
+slot = slot.replace("const instOpts = general ?", """
+  const moduleReuse = ['module', 'both', 'all'].includes(process.env.CIR_MODE) ? createModuleReuse() : null;
+  globalThis.moduleReuseStats = () => moduleReuse?.snapshot();
+  const instOpts = general ?""")
+slot_path.write_text("import {createModuleReuse} from './module-reuse.mjs';\n" + slot)
 snapshot = root / "trackb/snapshot-compiler.mjs"
 original = snapshot.read_text()
 imports = original[original.index("export function createSnapshotImports("):]
@@ -24,10 +36,12 @@ def patch(old, new):
 
 
 source = """import {createCirTrialCompileBridge, readCirExecStats} from '../trackb/cir-bridge.mjs';
+import {createLinkedMemo} from '../trackb/linked-memo.mjs';
+import {createCirMemo} from '../trackb/cir-memo.mjs';
 const variant = process.env.CIR_MODE;
-if (!['linked', 'single', 'cold', 'hybrid', 'once', 'probe'].includes(variant)) throw Error('Select a CIR variant');
+if (!['linked', 'single', 'cold', 'hybrid', 'once', 'probe', 'module', 'compile', 'both', 'memo', 'all'].includes(variant)) throw Error('Select a CIR variant');
 const linked = !['single','cold'].includes(variant);
-const interpret = !['linked','single'].includes(variant);
+const interpret = ['cold','hybrid','once','probe','memo','all'].includes(variant);
 """ + source
 # Both single-block variants use identical compiler, JIT settings and dispatcher.
 for name in ("multiblock", "hoistFastMem", "tailChaining"):
@@ -55,23 +69,28 @@ patch("    const prevExtra = optsRec.extraImports;", """
             return result;
         }},
     });
-    const originalImports = snapshotCompilerMod.createSnapshotImports(sdkCompiler, () => memory);
+    const sdkImports = snapshotCompilerMod.createSnapshotImports(sdkCompiler, () => memory);
+    const linkedMemo = ['compile', 'both', 'all'].includes(variant) ? createLinkedMemo(sdkImports, () => memory) : null;
+    const originalImports = linkedMemo?.imports ?? sdkImports;
+    const memo = ['memo', 'all'].includes(variant) ? createCirMemo() : null;
     const bridge = createCirTrialCompileBridge({
         compiler, memory: () => memory, kernelExports: () => kernelRef?.exports,
         trialEnabled: interpret,
-        probe: variant === 'probe',
+        probe: variant === 'probe' || !!memo, memo,
         linkedFallback: linked ? originalImports.compile_snapshot : undefined,
     });
     globalThis.cirMetrics = () => {
         const observed = bridge.snapshot();
         observed.variant = variant;
         delete observed.compileTiming.samplesMs;
-        return {sdk:{...backendStats}, bridge:observed, bypass};
+        return {sdk:{...backendStats}, bridge:observed, bypass, memo:memo?.snapshot(),
+            linkedMemo:linkedMemo ? {...linkedMemo.snapshot} : undefined,
+            modules:globalThis.moduleReuseStats?.()};
     };
     const prevExtra = optsRec.extraImports;""")
 patch("            ...snapshotCompilerMod.createSnapshotImports(compiler, () => memory),", """
             ...originalImports,
-            ...(variant === 'linked' ? {} : {
+            ...(!interpret && linked ? {} : {
                 compile_snapshot: (pc, ptr, length, countPtr, output, capacity, maxInstructions) => {
                     if (!memory) return 0;
                     if (!initialized) {

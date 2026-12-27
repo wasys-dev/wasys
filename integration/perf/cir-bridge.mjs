@@ -66,7 +66,7 @@ function compileJit(compile, memory, pc, bytes, limit, pages,
 }
 
 export function createCirTrialCompileBridge({compiler, memory, kernelExports,
-    trialEnabled = false, linkedFallback, probe = false, timingEnabled =
+    trialEnabled = false, linkedFallback, probe = false, memo, timingEnabled =
       (typeof process !== 'undefined' && process.env?.CIR_BRIDGE_TIMING === '1')}) {
   if (!compiler || typeof compiler.compile !== 'function' ||
       typeof memory !== 'function' || typeof kernelExports !== 'function') {
@@ -221,7 +221,8 @@ export function createCirTrialCompileBridge({compiler, memory, kernelExports,
       }
 
       metrics.attempts++;
-      const compiled = compile('cold', pc, bytes, limit, pages, {
+      const cached = memo?.lookup(pc, bytes, limit, pages);
+      const compiled = cached ? {coldIR:cached.cir} : compile('cold', pc, bytes, limit, pages, {
         tailChaining:false,
         multiblock:false,
         hoistFastMem:false,
@@ -244,9 +245,9 @@ export function createCirTrialCompileBridge({compiler, memory, kernelExports,
         return fallback('no_cold_ir', compiled);
       }
 
-      const consumedBytes = Number(compiler.getLastDecodedBytes?.() ?? 0);
+      const consumedBytes = cached?.consumedBytes ?? Number(compiler.getLastDecodedBytes?.() ?? 0);
       const cir = compiled.coldIR;
-      const decoded = Number(compiled.telemetry?.decoded ?? 0);
+      const decoded = cached?.decoded ?? Number(compiled.telemetry?.decoded ?? 0);
       const cirCapacity = u32(capacity);
       let invalidReason;
       if (!isValidCir3(cir, pc)) invalidReason = 'invalid_cir3';
@@ -272,6 +273,7 @@ export function createCirTrialCompileBridge({compiler, memory, kernelExports,
         throw error;
       }
       if (staged === 1) {
+        if (memo && !cached) memo.remember(pc, bytes, limit, pages, {cir, consumedBytes, decoded});
         metrics.hits++;
         metrics.stagedBytes += cir.byteLength;
         return -5;

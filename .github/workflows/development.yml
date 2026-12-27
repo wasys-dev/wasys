@@ -7,6 +7,11 @@ on:
         description: Pinned experimental CI build
         required: true
         type: string
+      suite:
+        type: choice
+        description: Linux execution profiles
+        options: [probe, reuse, combined]
+        default: probe
 permissions:
   actions: read
   contents: write # read the runtime before publication
@@ -20,6 +25,7 @@ jobs:
     timeout-minutes: 18
     env:
       BUILD_RUN: ${{ inputs.build_run }}
+      SUITE: ${{ inputs.suite }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -77,7 +83,16 @@ jobs:
           ulimit -c 0
           export CIR_BRIDGE_TIMING=1
           export CIR_USERLAND=1
-          for variant in linked hybrid probe probe hybrid linked; do
+          case "$SUITE" in
+            probe) profiles=(linked hybrid probe) ;;
+            reuse) profiles=(linked module compile both) ;;
+            combined) profiles=(linked both probe memo all) ;;
+            *) exit 1 ;;
+          esac
+          export CIR_SERIES="${profiles[*]}"
+          forward=${#profiles[@]}
+          for ((i=forward-1; i>=0; --i)); do profiles+=("${profiles[i]}"); done
+          for variant in "${profiles[@]}"; do
             cp --reflink=auto clean.ext4 fixed/test.ext4
             echo "Starting $variant"
             CIR_MODE="$variant" timeout 140 node consumer/run.mjs runtime fixed candidate | tee -a results.jsonl
