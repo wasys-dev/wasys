@@ -66,7 +66,7 @@ function compileJit(compile, memory, pc, bytes, limit, pages,
 }
 
 export function createCirTrialCompileBridge({compiler, memory, kernelExports,
-    trialEnabled = false, linkedFallback, probe = false, readOnly = false, memo, timingEnabled =
+    trialEnabled = false, linkedFallback, probe = false, readOnly = false, memo, declineMemo, timingEnabled =
       (typeof process !== 'undefined' && process.env?.CIR_BRIDGE_TIMING === '1')}) {
   if (!compiler || typeof compiler.compile !== 'function' ||
       typeof memory !== 'function' || typeof kernelExports !== 'function') {
@@ -224,6 +224,10 @@ export function createCirTrialCompileBridge({compiler, memory, kernelExports,
 
       metrics.attempts++;
       const cached = memo?.lookup(pc, bytes, limit, pages);
+      // A remembered decline is only a JIT policy hint. The linked compiler
+      // still receives the live page and performs its normal validation.
+      if (!cached && probe && linkedFallback && declineMemo?.lookup(pc, bytes, limit, pages))
+        return fallback('remembered_decline');
       const compiled = cached ? {coldIR:cached.cir} : compile('cold', pc, bytes, limit, pages, {
         tailChaining:false,
         multiblock:false,
@@ -243,6 +247,7 @@ export function createCirTrialCompileBridge({compiler, memory, kernelExports,
           throw Error('invalid trial exporter identifier');
         }
         addCount(metrics.declineKinds, rejectReason + (rejectOpName ? '/' + rejectOpName : ''));
+        declineMemo?.remember(pc, bytes, limit, pages);
         return fallback('declined');
       }
       if (compiled.needPage !== undefined) {
