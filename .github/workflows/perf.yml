@@ -7,6 +7,10 @@ on:
         description: Compare two fixed wafex builds using the same disposable SDK
         type: boolean
         default: false
+      fp:
+        description: Also check packed SSE results and MXCSR against native x86-64
+        type: boolean
+        default: false
       observe:
         description: Instrument compiler and JIT calls until the first prompt
         type: boolean
@@ -70,6 +74,7 @@ jobs:
       - name: Build once, check native outputs and boot alternating pairs
         env:
           WASYS_OBSERVE_COMPILE: ${{ inputs.observe && '1' || '0' }}
+          WASYS_FP: ${{ inputs.fp && '1' || '0' }}
         run: |
           set -euo pipefail
           ulimit -c 0
@@ -104,6 +109,7 @@ jobs:
             report.txt
             fixed/copy
             fixed/search
+            fixed/fp
             fixed/*.asm
             fixed/*.log
             fixed/hashes.txt

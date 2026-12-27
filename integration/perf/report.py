@@ -37,6 +37,14 @@ for row in rows:
         raise ValueError("runtime or ELF changed within this comparison")
     if [key(m) for m in row["measurements"]] != keys:
         raise ValueError("different result or workload")
+    if row.get("floats") or reference.get("floats"):
+        samples = row["floats"]
+        if [m["sample"] for m in samples] != ["warmup", "1", "2", "3", "4", "5"]:
+            raise ValueError("incomplete floating point run")
+        for m in samples:
+            if (m["bits"] != reference["floats"][0]["bits"] or int(m["mxcsr"], 0) != 0x1fa0
+                    or int(m["ns"], 0) <= 0):
+                raise ValueError("unexpected vector bits, MXCSR or elapsed time")
     if not (row["installed"] == row["released"] > 0 and row["active"] == row["exit"] == 0 and row["closed"]):
         raise ValueError("incomplete shutdown")
 
@@ -55,6 +63,9 @@ def describe(label, value):
 print("Metric                                   Base    Candidate   Ratio [min, max]")
 describe("Prompt (ms)", lambda row: row["promptMs"])
 describe("Installed slots", lambda row: row["installed"])
+if reference.get("floats"):
+    describe("Packed SSE first (ns)", lambda r: int(r["floats"][0]["ns"], 0))
+    describe("Packed SSE steady (ns)", lambda r: stats.median(int(m["ns"], 0) for m in r["floats"][1:]))
 for index, (phase, kind, size, offset, _, _) in enumerate(keys):
     describe(f"{phase} {kind[6:]} {size} +{offset} (ns)",
              lambda row: int(row["measurements"][index]["ns"]))
