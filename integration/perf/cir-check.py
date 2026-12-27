@@ -39,18 +39,22 @@ for row in rows:
         raise ValueError("CIR3 entry counter outside the fixed guest interval")
     if measured["monotonicNsReads"] < 4:
         raise ValueError("missing host monotonic clock for RDTSC")
-    if mode in ("linked","compile") and measured["blocks"]:
+    if mode in ("linked","compile","page-jit") and measured["blocks"]:
         raise ValueError("pure JIT executed a CIR3 block")
     if os.getenv("CIR_DIV") == "1" and row["division"] != "CIR_DIV_OK":
         raise ValueError("unexpected DIV result or SIGFPE delivery")
     if os.getenv("CIR_ALIGN") == "1":
         if row["alignment"] != "CIR_ALIGN_OK":
             raise ValueError("unexpected vector alignment fault behavior")
-        if mode not in ("linked","compile") and (measured["blocks"], measured["vectorBlocks"], measured["insns"]) != (1,1,10):
+        if mode not in ("linked","compile","page-jit") and (measured["blocks"], measured["vectorBlocks"], measured["insns"]) != (1,1,10):
             raise ValueError("SSE2 entry block did not execute in the interpreter")
     hints = mode in ("reader-hints", "hints")
     expanded = mode in ("expanded", "reader-expanded")
-    stacked = expanded or mode in ("stacked", "reader-stacked")
+    two_page = mode in ("page-jit", "page-stacked")
+    linked_memo = row["cir"].get("linkedMemo", {})
+    if two_page != bool(linked_memo.get("twoPageEnabled")) or two_page != (linked_memo.get("twoPageHits", 0) > 0):
+        raise ValueError("two-page linked reuse not exercised as requested")
+    stacked = expanded or mode in ("stacked", "reader-stacked", "page-stacked")
     reader = mode in ("reader", "reader-deferred", "reader-hints", "reader-stacked", "reader-expanded")
     if stacked:
         memo = row["cir"]["memo"]
@@ -82,6 +86,6 @@ for row in rows:
     for name, enabled in (("modules", ("module","both","all")),
                           ("linkedMemo", ("compile","both","all","stacked","reader-stacked")),
                           ("memo", ("memo","all","refresh-memo","heat","deferred","heat-deferred","reader","reader-deferred","reader-hints","hints","stacked","reader-stacked"))):
-        expected = mode in enabled or (expanded and name in ("memo", "linkedMemo"))
+        expected = mode in enabled or (stacked and name == "memo") or ((stacked or two_page) and name == "linkedMemo")
         if expected != (row["cir"].get(name, {}).get("hits", 0) > 0):
             raise ValueError(f"{mode}: unexpected {name} activity")
