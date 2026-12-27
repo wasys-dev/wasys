@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: MIT
 """Collect the Alpine 3.21.3 sources without running third-party package recipes."""
 import hashlib
+import io
 import json
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 from tempfile import TemporaryDirectory
 
 HERE = Path(__file__).resolve().parent
@@ -35,7 +37,7 @@ def check_sources(directory, version):
         if Path(name).name != name or name in (".", ".."):
             raise ValueError("unexpected source filename")
         path = directory / name
-        if not path.exists() and name in FALLBACK:
+        if not path.exists() and not path.is_symlink() and name in FALLBACK:
             for url in (MIRROR + name, FALLBACK[name]):
                 attempt = subprocess.run(["curl", "-fsSL", "--proto", "=https", "--max-time",
                                           "120", "--retry", "2", "-o", str(path), url], check=False)
@@ -72,9 +74,10 @@ def collect(temp, out):
         target.mkdir()
         tree = f"{commit}:main/{name}"
         archive = subprocess.check_output([*git, "archive", tree])
-        subprocess.run(["tar", "-xf", "-", "-C", str(target)], input=archive, check=True)
-        if any(p.is_symlink() for p in target.rglob("*")):
-            raise ValueError(f"unexpected symlink in {name}")
+        # aports uses links within recipes (e.g. post-upgrade -> post-install).
+        # The data filter rejects absolute links and links escaping the recipe.
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+            tar.extractall(target, filter="data")
         total += check_sources(target, version)
     if total != 124:
         raise ValueError(f"unexpected number of source hashes: {total}")
