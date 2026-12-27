@@ -10,6 +10,9 @@ import sys
 import zipfile
 
 FEX = "45d877cb8df69df18ad72e17b7a23f3de78dd9ac"
+if (os.environ.get("WASYS_BMI2") == "1" and
+        any(os.environ.get(name) == "1" for name in ("WASYS_FP", "WASYS_FP64", "WASYS_DIV64"))):
+    raise ValueError("bmi2 cannot be combined with fp, fp64 or div64")
 # wafex main before and after the direct-call preflight change.
 builds = {
     "base": (52126017584, 17982703931, "ee02eddb775e7171087d6c03644b57d6cab7d2e7",
@@ -41,6 +44,14 @@ elif os.environ.get("WASYS_DIV64") == "1":
                  "e3a305b75c25b7fbfcfbf4388d88aecc17a2a99e1496f06dd72a4036fa232d53"),
         "candidate": (52145580464, 17990083547, "6d280435eb6b195107d7dbbf7ebe5703c20a38af",
                       "1bfa29934db5bb9442f1be5e9fc0c04a0ebb9880112fdd3c8f1f67ebc0220f13"),
+    }
+elif os.environ.get("WASYS_BMI2") == "1":
+    # Adjacent main revisions before and after the contiguous BMI2 lowering.
+    builds = {
+        "base": (52149083117, 17992440397, "0bba95b9d7db91bb350e94b42ef7613659bb4be7",
+                 "c3540fa2538f47dc0335c5762787cefeccbcfaf3c3adf91c046db11774d10456"),
+        "candidate": (52150285184, 17992620728, "e1848ac8022068332a754f83c888e988ef37416d",
+                      "6933e4eb5affa294ae6ae008616613fcfc7553f3e3a0b953eded231e089103f4"),
     }
 
 
