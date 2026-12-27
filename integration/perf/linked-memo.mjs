@@ -16,29 +16,10 @@ function unsignedInteger(value) {
 }
 
 function guestPc(value) {
-  let pc;
-  try {
-    if (typeof value === 'bigint') pc = value;
-    else if (Number.isSafeInteger(value)) pc = BigInt(value);
-    else return null;
-  } catch {
-    return null;
-  }
-  return pc >= 0n && pc < MAX_GUEST_PC ? pc : null;
-}
-
-function hashBytes(bytes) {
-  let hash = 0x811c9dc5;
-  for (const byte of bytes) hash = Math.imul(hash ^ byte, 0x01000193) >>> 0;
-  return hash.toString(16);
-}
-
-function sameBytes(left, right) {
-  if (left.length !== right.length) return false;
-  for (let i = 0; i < left.length; ++i) {
-    if (left[i] !== right[i]) return false;
-  }
-  return true;
+  if (typeof value === 'bigint') return value >= 0n && value < MAX_GUEST_PC ? value : null;
+  if (!Number.isSafeInteger(value) || value < 0) return null;
+  const pc = BigInt(value);
+  return pc < MAX_GUEST_PC ? pc : null;
 }
 
 function returnedLength(status) {
@@ -54,9 +35,17 @@ function consumedLength(value) {
   return number !== null && number >= 0 && number <= 0xffffffff ? number : 0;
 }
 
-// Memoizes only successful single-page compiler outputs. Each wrapper owns its
-// own bounded LRU; no memory, page, module instance, authorization, or link
-// state is retained.
+function equalViewToCopy(view, copy) {
+  if (view.byteLength !== copy.byteLength) return false;
+  for (let i = 0; i < copy.byteLength; ++i) {
+    if (view[i] !== copy[i]) return false;
+  }
+  return true;
+}
+
+// One last successful artifact per PC. Hits compare against a view of current
+// guest memory; input bytes are copied only on a miss, before output can alias
+// and overwrite the source.
 export function createLinkedMemo(imports, getMemory) {
   if (!imports || typeof imports.compile_snapshot !== 'function') {
     throw new TypeError('createLinkedMemo requires compile_snapshot');
@@ -67,9 +56,8 @@ export function createLinkedMemo(imports, getMemory) {
   const compileTwoPageOriginal = imports.compile_snapshot_2page;
   const takeConsumedBytes = imports.take_consumed_bytes;
   const getRequestedBranchPage = imports.get_requested_branch_page;
-  const buckets = new Map();
+  const entries = new Map();
   const lru = new Set();
-  let entryCount = 0;
   let payloadBytes = 0;
   let hits = 0;
   let misses = 0;
@@ -87,9 +75,8 @@ export function createLinkedMemo(imports, getMemory) {
       ? Reflect.apply(getRequestedBranchPage, imports, [])
       : 0n;
     const length = returnedLength(status);
-    // The import's positive result is a Wasm module byte length. Status 5 is
-    // the branch-page request code; negative statuses include NeedPage and CIR
-    // draft. None of those carries a reusable module or consumed length.
+    // 5 requests a branch page. Negative/zero statuses and all control results
+    // carry no reusable module or consumed-byte telemetry.
     if (length !== null && length >= 8 && length !== 5 && typeof takeConsumedBytes === 'function') {
       pendingConsumedBytes = consumedLength(Reflect.apply(takeConsumedBytes, imports, []));
     }
@@ -106,8 +93,8 @@ export function createLinkedMemo(imports, getMemory) {
     const limit = unsignedInteger(limitArg);
     if (pc === null || inputPtr === null || inputLength === null || countPtr === null ||
         outputPtr === null || capacity === null || limit === null || limit <= 1 ||
-        inputLength === 0 || inputLength > MAX_SINGLE_PAGE_INPUT) return null;
-    if (inputLength > PAGE_SIZE - Number(pc & 4095n)) return null;
+        inputLength === 0 || inputLength > MAX_SINGLE_PAGE_INPUT ||
+        inputLength > PAGE_SIZE - Number(pc & 4095n)) return null;
 
     const memory = getMemory();
     if (!memory || !memory.buffer) return null;
@@ -116,16 +103,16 @@ export function createLinkedMemo(imports, getMemory) {
     if (memoryBytes <= 0 || memoryBytes % MEMORY_PAGE_SIZE !== 0) return null;
     let input;
     try {
-      input = new Uint8Array(buffer, inputPtr, inputLength).slice();
+      input = new Uint8Array(buffer, inputPtr, inputLength);
     } catch {
       return null;
     }
     return {
+      memory,
       buffer,
       pc,
-      inputPtr,
-      inputLength,
       input,
+      inputLength,
       countPtr,
       outputPtr,
       capacity,
@@ -134,67 +121,32 @@ export function createLinkedMemo(imports, getMemory) {
     };
   }
 
-  function bucketKey(context) {
-    return `${context.pc.toString(16)}:${context.limit}:${context.pages}:` +
-      `${context.inputLength}:${hashBytes(context.input)}`;
+  function touch(pc) {
+    lru.delete(pc);
+    lru.add(pc);
   }
 
-  function findEntry(context) {
-    const key = bucketKey(context);
-    const bucket = buckets.get(key);
-    if (!bucket) return null;
-    for (const entry of bucket) {
-      if (sameBytes(entry.input, context.input)) {
-        lru.delete(entry);
-        lru.add(entry);
-        return entry;
-      }
-    }
-    return null;
-  }
-
-  function removeEntry(entry) {
-    const bucket = buckets.get(entry.bucketKey);
-    const index = bucket?.indexOf(entry) ?? -1;
-    if (index >= 0) {
-      bucket.splice(index, 1);
-      if (bucket.length === 0) buckets.delete(entry.bucketKey);
-    }
-    lru.delete(entry);
-    --entryCount;
+  function removeEntry(pc) {
+    const entry = entries.get(pc);
+    if (!entry) return;
+    entries.delete(pc);
+    lru.delete(pc);
     payloadBytes -= entry.payloadBytes;
   }
 
-  function insertEntry(context, wasmBytes, decoded, consumed) {
-    const inputCopy = context.input.slice();
-    const wasmCopy = wasmBytes.slice();
-    const bytes = inputCopy.byteLength + wasmCopy.byteLength;
-    if (bytes > MAX_PAYLOAD_BYTES) return;
-    while (entryCount >= MAX_ENTRIES || payloadBytes + bytes > MAX_PAYLOAD_BYTES) {
-      const oldest = lru.values().next().value;
-      if (!oldest) return;
-      removeEntry(oldest);
-    }
-    const key = bucketKey(context);
-    const entry = {
-      bucketKey: key,
-      input: inputCopy,
-      wasm: wasmCopy,
-      decoded,
-      consumed,
-      payloadBytes: bytes,
-    };
-    let bucket = buckets.get(key);
-    if (!bucket) buckets.set(key, bucket = []);
-    bucket.push(entry);
-    lru.add(entry);
-    ++entryCount;
-    payloadBytes += bytes;
+  function evictOldest() {
+    const oldest = lru.values().next().value;
+    if (oldest === undefined) return false;
+    removeEntry(oldest);
+    return true;
   }
 
   function tryHit(context) {
-    const entry = findEntry(context);
-    if (!entry || entry.wasm.byteLength > context.capacity) return false;
+    const entry = entries.get(context.pc);
+    if (!entry || entry.limit !== context.limit || entry.pages !== context.pages ||
+        entry.input.byteLength !== context.inputLength || !equalViewToCopy(context.input, entry.input) ||
+        entry.wasm.byteLength > context.capacity) return false;
+
     let output;
     let countView;
     try {
@@ -208,16 +160,41 @@ export function createLinkedMemo(imports, getMemory) {
     countView.setUint32(context.countPtr, entry.decoded, true);
     pendingConsumedBytes = entry.consumed;
     pendingBranchPage = 0n;
+    touch(context.pc);
     ++hits;
     return entry.wasm.byteLength;
+  }
+
+  function insertEntry(context, inputCopy, wasmBytes, decoded, consumed) {
+    const payload = inputCopy.byteLength + wasmBytes.byteLength;
+    if (payload > MAX_PAYLOAD_BYTES) return;
+
+    removeEntry(context.pc);
+    while (entries.size >= MAX_ENTRIES || payloadBytes + payload > MAX_PAYLOAD_BYTES) {
+      if (!evictOldest()) return;
+    }
+    entries.set(context.pc, {
+      input: inputCopy,
+      wasm: wasmBytes,
+      decoded,
+      consumed,
+      limit: context.limit,
+      pages: context.pages,
+      payloadBytes: payload,
+    });
+    lru.add(context.pc);
+    payloadBytes += payload;
   }
 
   function compileSnapshot(...args) {
     clearPending();
     const context = requestContext(args);
+    let inputCopy;
     if (context) {
       const hit = tryHit(context);
       if (hit !== false) return hit;
+      // Do this before the original import: its output region may alias input.
+      inputCopy = context.input.slice();
       ++misses;
     } else {
       ++bypasses;
@@ -225,8 +202,8 @@ export function createLinkedMemo(imports, getMemory) {
 
     const status = Reflect.apply(compileSinglePage, imports, args);
     captureAfterCall(status);
-
     if (!context) return status;
+
     const length = returnedLength(status);
     if (length === null || length < 8 || length === 5 || length > MAX_PAYLOAD_BYTES ||
         length > context.capacity || pendingBranchPage !== 0n) return status;
@@ -234,17 +211,19 @@ export function createLinkedMemo(imports, getMemory) {
     let decoded;
     let output;
     try {
-      const data = new DataView(context.buffer);
-      if (context.countPtr > context.buffer.byteLength - 4) return status;
+      const buffer = context.memory.buffer;
+      if (buffer.byteLength !== context.pages * MEMORY_PAGE_SIZE) return status;
+      const data = new DataView(buffer);
+      if (context.countPtr > buffer.byteLength - 4) return status;
       decoded = data.getUint32(context.countPtr, true);
       if (decoded <= 1 || decoded > context.limit || pendingConsumedBytes <= 0 ||
           pendingConsumedBytes > context.inputLength) return status;
-      output = new Uint8Array(context.buffer, context.outputPtr, length).slice();
+      output = new Uint8Array(buffer, context.outputPtr, length).slice();
     } catch {
       return status;
     }
-    if (context.inputLength + output.byteLength > MAX_PAYLOAD_BYTES) return status;
-    insertEntry(context, output, decoded, pendingConsumedBytes);
+    if (inputCopy.byteLength + output.byteLength > MAX_PAYLOAD_BYTES) return status;
+    insertEntry(context, inputCopy, output, decoded, pendingConsumedBytes);
     return status;
   }
 
@@ -273,15 +252,14 @@ export function createLinkedMemo(imports, getMemory) {
   }
 
   const snapshot = Object.freeze({
-    get entries() { return entryCount; },
+    get entries() { return entries.size; },
     get bytes() { return payloadBytes; },
     get hits() { return hits; },
     get misses() { return misses; },
     get bypasses() { return bypasses; },
     clear() {
-      buckets.clear();
+      entries.clear();
       lru.clear();
-      entryCount = 0;
       payloadBytes = 0;
     },
   });
