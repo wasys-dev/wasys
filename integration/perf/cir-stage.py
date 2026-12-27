@@ -40,11 +40,12 @@ import {createLinkedMemo} from '../trackb/linked-memo.mjs';
 import {createCirMemo} from '../trackb/cir-memo.mjs';
 const variant = process.env.CIR_MODE;
 const heat = ['heat','heat-deferred'].includes(variant);
-const promoteAfter = ['deferred','heat-deferred'].includes(variant) ? 128 : 32;
-const refresh = heat || ['refresh','refresh-memo','deferred'].includes(variant);
-if (!refresh && !['linked', 'single', 'cold', 'hybrid', 'once', 'probe', 'module', 'compile', 'both', 'memo', 'all'].includes(variant)) throw Error('Select a CIR variant');
+const readOnly = ['reader','reader-deferred'].includes(variant);
+const promoteAfter = ['deferred','heat-deferred','reader-deferred'].includes(variant) ? 128 : 32;
+const refresh = heat || ['refresh','refresh-memo','deferred','reader-deferred'].includes(variant);
+if (!refresh && !readOnly && !['linked', 'single', 'cold', 'hybrid', 'once', 'probe', 'module', 'compile', 'both', 'memo', 'all'].includes(variant)) throw Error('Select a CIR variant');
 const linked = !['single','cold'].includes(variant);
-const interpret = refresh || ['cold','hybrid','once','probe','memo','all'].includes(variant);
+const interpret = readOnly || refresh || ['cold','hybrid','once','probe','memo','all'].includes(variant);
 """ + source
 # Both single-block variants use identical compiler, JIT settings and dispatcher.
 for name in ("multiblock", "hoistFastMem", "tailChaining"):
@@ -82,11 +83,11 @@ patch("    const prevExtra = optsRec.extraImports;", """
     const sdkImports = snapshotCompilerMod.createSnapshotImports(sdkCompiler, () => memory);
     const linkedMemo = ['compile', 'both', 'all'].includes(variant) ? createLinkedMemo(sdkImports, () => memory) : null;
     const originalImports = linkedMemo?.imports ?? sdkImports;
-    const memo = (['memo', 'all'].includes(variant) || (refresh && variant !== 'refresh')) ? createCirMemo() : null;
+    const memo = (readOnly || ['memo', 'all'].includes(variant) || (refresh && variant !== 'refresh')) ? createCirMemo() : null;
     const bridge = createCirTrialCompileBridge({
         compiler, memory: () => memory, kernelExports: () => kernelRef?.exports,
         trialEnabled: interpret,
-        probe: variant === 'probe' || refresh || !!memo, memo,
+        probe: variant === 'probe' || refresh || !!memo, memo, readOnly,
         linkedFallback: linked ? originalImports.compile_snapshot : undefined,
     });
     globalThis.cirMetrics = () => {

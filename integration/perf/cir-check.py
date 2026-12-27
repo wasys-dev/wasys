@@ -34,7 +34,10 @@ for row in rows:
     if len(row["simdProbe"]) != 2 or not all(v.endswith(" PASS") for v in row["simdProbe"]):
         raise ValueError("missing fixed SSE2 phase")
     heat = mode in ("heat", "heat-deferred")
-    deferred = mode in ("deferred", "heat-deferred")
+    reader = mode in ("reader", "reader-deferred")
+    if (bridge["declineKinds"].get("memory_write_unavailable", 0) > 0) != reader:
+        raise ValueError(f"{mode}: unexpected store fallback behavior")
+    deferred = mode in ("deferred", "heat-deferred", "reader-deferred")
     refresh = heat or deferred or mode in ("refresh", "refresh-memo")
     h = stats["heat"]
     if h["promoteAfter"] != (128 if deferred else 32) or h["active"] != int(heat):
@@ -44,14 +47,14 @@ for row in rows:
         raise ValueError(f"{mode}: invalid eviction heat accounting")
     if stats["refresh"]["active"] != int(refresh) or (stats["refresh"]["recovered"] > 0) != refresh:
         raise ValueError(f"{mode}: missing or unexpected strict reauthorization")
-    if (refresh or mode in ("probe","memo","all")) and (bridge["emittedBytesByKind"]["jit"] or
+    if (reader or refresh or mode in ("probe","memo","all")) and (bridge["emittedBytesByKind"]["jit"] or
                             not bridge["fallbackReasons"].get("declined")):
         raise ValueError("probe emitted unused Wasm or never declined")
     for k in ["realFexCirExports", "blocksExecuted", "insnsExecuted", "draftPublished"]:
-        if (refresh or mode in ("hybrid","probe","memo","all")) != (stats[k] > 0):
+        if (reader or refresh or mode in ("hybrid","probe","memo","all")) != (stats[k] > 0):
             raise ValueError(f"{mode}: unexpected {k}")
     for name, enabled in (("modules", ("module","both","all")),
                           ("linkedMemo", ("compile","both","all")),
-                          ("memo", ("memo","all","refresh-memo","heat","deferred","heat-deferred"))):
+                          ("memo", ("memo","all","refresh-memo","heat","deferred","heat-deferred","reader","reader-deferred"))):
         if (mode in enabled) != (row["cir"].get(name, {}).get("hits", 0) > 0):
             raise ValueError(f"{mode}: unexpected {name} activity")

@@ -66,7 +66,7 @@ function compileJit(compile, memory, pc, bytes, limit, pages,
 }
 
 export function createCirTrialCompileBridge({compiler, memory, kernelExports,
-    trialEnabled = false, linkedFallback, probe = false, memo, timingEnabled =
+    trialEnabled = false, linkedFallback, probe = false, readOnly = false, memo, timingEnabled =
       (typeof process !== 'undefined' && process.env?.CIR_BRIDGE_TIMING === '1')}) {
   if (!compiler || typeof compiler.compile !== 'function' ||
       typeof memory !== 'function' || typeof kernelExports !== 'function') {
@@ -233,6 +233,7 @@ export function createCirTrialCompileBridge({compiler, memory, kernelExports,
         collectMarkers:true,
         coldTrial:true,
         coldProbe:probe,
+        coldReadOnly:readOnly,
       });
       if (compiled.coldDeclined) {
         if (!probe || !linkedFallback) throw Error('unexpected cold probe decline');
