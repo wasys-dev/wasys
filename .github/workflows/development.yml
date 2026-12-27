@@ -75,7 +75,7 @@ jobs:
         run: |
           set -euo pipefail
           ulimit -c 0
-          for variant in linked hybrid hybrid linked; do
+          for variant in linked hybrid once once hybrid linked; do
             cp --reflink=auto clean.ext4 fixed/test.ext4
             echo "Starting $variant"
             CIR_MODE="$variant" timeout 140 node consumer/run.mjs runtime fixed candidate | tee -a results.jsonl
