@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: MIT
+name: Alpine source archive
+on:
+  pull_request:
+    branches: [main]
+    paths: ['integration/alpine-*', '.github/workflows/alpine-sources.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  alpine-sources:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Collect and verify sources for the installed packages
+        run: python3 integration/alpine-sources.py "$RUNNER_TEMP/alpine-sources"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: alpine-sources-${{ github.sha }}
+          path: ${{ runner.temp }}/alpine-sources/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
