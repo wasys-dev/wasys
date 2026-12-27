@@ -40,6 +40,12 @@ expected_div_signature = [
 ]
 if div_reference and div_signature != expected_div_signature:
     raise ValueError("unexpected DIV64 results or incomplete samples")
+bmi_reference = [m for m in reference["measurements"] if m["kind"] == "BMI2"]
+bmi_signature = [(m["case"], m["sample"], m["pdep"], m["pext"]) for m in bmi_reference]
+expected_bmi_order = [(case, sample) for case in ("32-contig", "32-sparse", "64-contig", "64-sparse")
+                      for sample in ("warmup", "1", "2", "3", "4", "5", "6")]
+if bmi_reference and [(m["case"], m["sample"]) for m in bmi_reference] != expected_bmi_order:
+    raise ValueError("incomplete BMI2 samples")
 pins = Path(sys.argv[1]).with_name("compiler-pair.json")
 compilers = json.loads(pins.read_text()) if pins.exists() else None
 if compilers and compilers["base"]["sha256"] == compilers["candidate"]["sha256"]:
@@ -57,6 +63,11 @@ for row in rows:
         raise ValueError("different DIV64 result or workload")
     if any(int(m["ns"], 0) <= 0 for m in divs):
         raise ValueError("invalid DIV64 elapsed time")
+    bmis = [m for m in row["measurements"] if m["kind"] == "BMI2"]
+    if [(m["case"], m["sample"], m["pdep"], m["pext"]) for m in bmis] != bmi_signature:
+        raise ValueError("different BMI2 result or workload")
+    if any(int(m["ns"], 0) <= 0 for m in bmis):
+        raise ValueError("invalid BMI2 elapsed time")
     if row.get("floats") or reference.get("floats"):
         samples = row["floats"]
         if [m["sample"] for m in samples] != ["warmup", "1", "2", "3", "4", "5"]:
@@ -97,6 +108,12 @@ if div_reference:
         describe(f"DIV64 {label} steady (ns)", lambda row, case=case: stats.median(
             int(m["ns"], 0) for m in row["measurements"]
             if m["kind"] == "DIV64" and m["case"] == case and m["sample"] != "warmup"))
+
+if bmi_reference:
+    for case in ("32-contig", "32-sparse", "64-contig", "64-sparse"):
+        describe(f"BMI2 {case} steady (ns)", lambda row, case=case: stats.median(
+            int(m["ns"], 0) for m in row["measurements"]
+            if m["kind"] == "BMI2" and m["case"] == case and m["sample"] != "warmup"))
 
 
 if any("counters" in r for r in rows):
