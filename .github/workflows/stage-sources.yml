@@ -1,0 +1,66 @@
+# SPDX-License-Identifier: MIT
+name: Stage verified sources on the 0.1.0 draft
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Existing draft release ID for v0.1.0
+        required: true
+        type: string
+permissions: {}
+concurrency:
+  group: stage-sources-0.1.0
+  cancel-in-progress: false
+jobs:
+  upload:
+    if: github.repository == 'wasys-dev/wasys' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE: ${{ inputs.release }}
+    steps:
+      - name: Verify archived source identities and checksums
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE" =~ ^[1-9][0-9]*$ ]]
+          verify_archive() {
+            local id=$1 digest=$2
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$id.zip"
+            echo "$digest  $id.zip" | sha256sum -c -
+            unzip -q "$id.zip"
+          }
+          verify_archive 17977336402 dafb3ea4f51b792baf98de504d9becc617696099af3b54161020ff6a745b953b
+          verify_archive 17977389270 36331a9c841044438935fe807c5cf171a3dd4770b131cb66eed734203c60e1ba
+          sha256sum -c SOURCE-SHA256SUMS
+          sha256sum -c ALPINE-SHA256SUMS
+          grep -Fx 'linux patches=57 tree=19a12168f5c88b36da245afee0ef1bc86281b587' REVISIONS
+          tar -tzf wasys-runtime-sources.tar.gz > runtime.files
+          for f in linux/COPYING kwfex/backends/wafex/wasm/helper_shims.c unkernel/kernel/build.sh wafex/Source/Interface/Core/Dispatcher/SnapshotDispatch.h; do
+            grep -Fx "wasys-runtime/$f" runtime.files
+          done
+          tar -tzf alpine-3.21.3-sources.tar.gz > alpine.files
+          grep -Fx alpine-3.21.3-sources/busybox/busybox-1.37.0.tar.bz2 alpine.files
+      - name: Append missing assets only to the reviewed draft and verify server digests
+        run: |
+          set -euo pipefail
+          path="repos/$GITHUB_REPOSITORY/releases/$RELEASE"
+          check_draft() {
+            gh api "$path" > release.json
+            jq -e '.draft == true and .tag_name == "v0.1.0" and .target_commitish == "8b2f27a384af8e447786132835bff090a6908e25"' release.json >/dev/null
+          }
+          for f in wasys-runtime-sources.tar.gz REVISIONS SOURCE-SHA256SUMS alpine-3.21.3-sources.tar.gz ALPINE-SHA256SUMS; do
+            check_draft
+            digest="sha256:$(sha256sum "$f" | cut -d' ' -f1)"
+            if ! jq -e --arg f "$f" 'any(.assets[]; .name == $f)' release.json >/dev/null; then
+              gh api -X POST -H 'Content-Type: application/octet-stream' --input "$f" \
+                "https://uploads.github.com/$path/assets?name=$f" --silent
+              check_draft
+            fi
+            jq -e --arg f "$f" --arg digest "$digest" \
+              'any(.assets[]; .name == $f and .state == "uploaded" and .digest == $digest)' release.json >/dev/null
+            echo "$f $digest"
+          done
