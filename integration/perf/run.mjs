@@ -51,7 +51,7 @@ try {
     assert(BigInt(entry.ns) > 0n);
     return {kind, ...entry};
   });
-  assert.equal(measurements.length, 12);
+  assert.equal(measurements.length, 24);
   const {active, installed, released} = vm.slotStats;
   assert(active === 0 && installed > 0 && installed === released && vm.compilerClosedClean);
   console.log(JSON.stringify({name, node:process.version,

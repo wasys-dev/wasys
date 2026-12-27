@@ -146,7 +146,7 @@ static void fail(void) {
   exit_now(1);
 }
 
-static void emit_case(const SearchCase *test, u64 loops, u64 elapsed, u64 digest) {
+static void emit_case(const SearchCase *test, u64 loops, u64 elapsed, u64 digest, const char *phase) {
   char *cursor = output;
   cursor = append_text(cursor, "FIXED_SEARCH bytes=");
   cursor = append_number(cursor, test->bytes);
@@ -158,6 +158,8 @@ static void emit_case(const SearchCase *test, u64 loops, u64 elapsed, u64 digest
   cursor = append_number(cursor, elapsed);
   cursor = append_text(cursor, " digest=");
   cursor = append_number(cursor, digest);
+  cursor = append_text(cursor, " phase=");
+  cursor = append_text(cursor, phase);
   *cursor++ = '\n';
   write_all(1, output, (u64)(cursor - output));
 }
@@ -174,49 +176,54 @@ __attribute__((force_align_arg_pointer, noreturn)) void _start(void) {
   const u64 warmups = 16;
   const u64 loops = 80;
   const u32 sample_count = 7;
+  const u32 case_count = sizeof(cases) / sizeof(cases[0]);
 
-  for (u32 test_index = 0; test_index < sizeof(cases) / sizeof(cases[0]); ++test_index) {
-    const SearchCase *test = &cases[test_index];
-    u8 *start = data + test->offset;
-    for (u32 i = 0; i < test->bytes; ++i) {
-      start[i] = (u8)(0x80 + (i % 127));
-    }
-    if (test->expected >= 0) {
-      start[test->expected] = test->needle;
-    }
-    for (u32 i = 0; i < 16; ++i) {
-      needle_vector[i] = test->needle;
-    }
+  for (u32 phase_index = 0; phase_index < 2; ++phase_index) {
+    const char *phase = phase_index == 0 ? "first" : "repeat";
+    for (u32 sequence_index = 0; sequence_index < case_count; ++sequence_index) {
+      const u32 test_index = phase_index == 0 ? sequence_index : case_count - 1 - sequence_index;
+      const SearchCase *test = &cases[test_index];
+      u8 *start = data + test->offset;
+      for (u32 i = 0; i < test->bytes; ++i) {
+        start[i] = (u8)(0x80 + (i % 127));
+      }
+      if (test->expected >= 0) {
+        start[test->expected] = test->needle;
+      }
+      for (u32 i = 0; i < 16; ++i) {
+        needle_vector[i] = test->needle;
+      }
 
-    u64 ignored_digest;
-    const u64 seed = ((u64)test->bytes << 32) | test->offset;
-    if (!run_rounds(start, test->bytes, test->expected, warmups, seed, &ignored_digest)) {
-      fail();
-    }
-
-    u64 sample_ns[7];
-    u64 sample_digest[7];
-    for (u32 sample = 0; sample < sample_count; ++sample) {
-      if (!timed_sample(start, test->bytes, test->expected, loops, seed,
-                        &sample_ns[sample], &sample_digest[sample])) {
+      u64 ignored_digest;
+      const u64 seed = ((u64)test->bytes << 32) | test->offset;
+      if (!run_rounds(start, test->bytes, test->expected, warmups, seed, &ignored_digest)) {
         fail();
       }
-    }
 
-    for (u32 index = 1; index < sample_count; ++index) {
-      const u64 elapsed = sample_ns[index];
-      const u64 digest = sample_digest[index];
-      u32 insertion = index;
-      while (insertion != 0 && sample_ns[insertion - 1] > elapsed) {
-        sample_ns[insertion] = sample_ns[insertion - 1];
-        sample_digest[insertion] = sample_digest[insertion - 1];
-        --insertion;
+      u64 sample_ns[7];
+      u64 sample_digest[7];
+      for (u32 sample = 0; sample < sample_count; ++sample) {
+        if (!timed_sample(start, test->bytes, test->expected, loops, seed,
+                          &sample_ns[sample], &sample_digest[sample])) {
+          fail();
+        }
       }
-      sample_ns[insertion] = elapsed;
-      sample_digest[insertion] = digest;
+
+      for (u32 index = 1; index < sample_count; ++index) {
+        const u64 elapsed = sample_ns[index];
+        const u64 digest = sample_digest[index];
+        u32 insertion = index;
+        while (insertion != 0 && sample_ns[insertion - 1] > elapsed) {
+          sample_ns[insertion] = sample_ns[insertion - 1];
+          sample_digest[insertion] = sample_digest[insertion - 1];
+          --insertion;
+        }
+        sample_ns[insertion] = elapsed;
+        sample_digest[insertion] = digest;
+      }
+      const u32 median = sample_count / 2;
+      emit_case(test, loops, sample_ns[median], sample_digest[median], phase);
     }
-    const u32 median = sample_count / 2;
-    emit_case(test, loops, sample_ns[median], sample_digest[median]);
   }
 
   static const char success[] = "FIXED_SEARCH_OK\n";

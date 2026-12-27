@@ -21,3 +21,8 @@ Each SDK runs first in three of the six pairs. The summary reports medians
 of absolute times and paired candidate/base ratios with their full range.
 Lower elapsed time is better. Shared runners are noisy. Treat this as
 diagnostic evidence, not a timing threshold or a comparison with other VMs.
+
+Each ELF repeats the six cases in reverse inside the same process. Every
+repeat must have the same digest. Compare identical cases across the two
+passes to distinguish early tiering effects from persistent throughput
+changes. Both passes use the same clock and the same inner loop.
