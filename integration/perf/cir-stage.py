@@ -39,9 +39,10 @@ source = """import {createCirTrialCompileBridge, readCirExecStats} from '../trac
 import {createLinkedMemo} from '../trackb/linked-memo.mjs';
 import {createCirMemo} from '../trackb/cir-memo.mjs';
 const variant = process.env.CIR_MODE;
-if (!['linked', 'single', 'cold', 'hybrid', 'once', 'probe', 'module', 'compile', 'both', 'memo', 'all'].includes(variant)) throw Error('Select a CIR variant');
+const refresh = ['refresh','refresh-memo'].includes(variant);
+if (!refresh && !['linked', 'single', 'cold', 'hybrid', 'once', 'probe', 'module', 'compile', 'both', 'memo', 'all'].includes(variant)) throw Error('Select a CIR variant');
 const linked = !['single','cold'].includes(variant);
-const interpret = ['cold','hybrid','once','probe','memo','all'].includes(variant);
+const interpret = refresh || ['cold','hybrid','once','probe','memo','all'].includes(variant);
 """ + source
 # Both single-block variants use identical compiler, JIT settings and dispatcher.
 for name in ("multiblock", "hoistFastMem", "tailChaining"):
@@ -50,6 +51,11 @@ for name in ("multiblock", "hoistFastMem", "tailChaining"):
     source = source.replace(name + ": true,", name + ": linked,")
 for name in ("multiblock_enabled", "direct_chaining_mode"):
     patch(name + ": () => 3,", name + ": () => linked ? 3 : 0,")
+patch("mode0_enabled: () => 1,", """mode0_enabled: () => {
+                if (refresh && kernelRef.exports.kwfex_abi10_cir_rebind_set_enabled(1) !== 1)
+                    throw Error('CIR rebind must be selected before CPU initialization');
+                return 1;
+            },""")
 patch("    const prevExtra = optsRec.extraImports;", """
     let initialized = false;
     // A second compilation request for the same PC means the dispatcher
@@ -72,11 +78,11 @@ patch("    const prevExtra = optsRec.extraImports;", """
     const sdkImports = snapshotCompilerMod.createSnapshotImports(sdkCompiler, () => memory);
     const linkedMemo = ['compile', 'both', 'all'].includes(variant) ? createLinkedMemo(sdkImports, () => memory) : null;
     const originalImports = linkedMemo?.imports ?? sdkImports;
-    const memo = ['memo', 'all'].includes(variant) ? createCirMemo() : null;
+    const memo = ['memo', 'all', 'refresh-memo'].includes(variant) ? createCirMemo() : null;
     const bridge = createCirTrialCompileBridge({
         compiler, memory: () => memory, kernelExports: () => kernelRef?.exports,
         trialEnabled: interpret,
-        probe: variant === 'probe' || !!memo, memo,
+        probe: variant === 'probe' || refresh || !!memo, memo,
         linkedFallback: linked ? originalImports.compile_snapshot : undefined,
     });
     globalThis.cirMetrics = () => {
@@ -120,5 +126,9 @@ patch("        const exps = kernelRef?.exports;", """
         if (!ptr) throw Error('Missing CIR authorization diagnostics');
         const counts = new BigUint64Array(memory.buffer, ptr, names.length);
         stats.reasons = Object.fromEntries(names.map((name,i)=>[name, Number(counts[i])]));
+        const refreshPtr = Number(exps.kwfex_abi10_cir_rebind_stats());
+        if (!refreshPtr) throw Error('Missing CIR rebind diagnostics');
+        const fresh = new BigUint64Array(memory.buffer, refreshPtr, 2);
+        stats.refresh = {active: Number(fresh[0]), recovered: Number(fresh[1])};
         globalThis.cirFinal = {variant, stats, ...globalThis.cirMetrics()};""")
 backend.write_text(source)
