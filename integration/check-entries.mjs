@@ -26,3 +26,28 @@ await assert.rejects(compat.createKernel({
   arch: "x86_64", assets: {offline: true, baseUrl: "https://invalid.example/"},
 }), /Offline mode/);
 console.log("Installed Node and web exports, host modules and offline rejection verified");
+
+// Run through the installed consumer without contacting a staged release.
+const requested = [];
+await assert.rejects(compat.createKernel({
+  assets: {fetch: async url => {
+    requested.push(String(url));
+    return new Response(null, {status: 404});
+  }},
+}), {code: "download"});
+const systemBase = "https://github.com/wasys-dev/wasys/releases/download/v0.1.0/";
+assert.deepEqual(requested.sort(),
+  ["compiler.wasm", "initramfs-alpine-rc.cpio", "kernel32.wasm"].map(file => systemBase + file));
+const realFetch = globalThis.fetch;
+try {
+  const urls = [];
+  globalThis.fetch = async url => {
+    urls.push(String(url));
+    return Response.json({distros: []});
+  };
+  await assert.rejects(compat.fetchDistro("alpine", {cacheDir: "./empty-index"}), /no distro/);
+  assert.deepEqual(urls, [systemBase + "distros.json"]);
+} finally {
+  globalThis.fetch = realFetch;
+}
+console.log("Verified matching system and distro release URLs");
