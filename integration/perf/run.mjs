@@ -15,6 +15,7 @@ const asset = file => file === 'compiler.wasm' && process.env.WASYS_COMPILER_PAI
 const programs = ['copy', 'search'];
 const fp = process.env.WASYS_FP === '1';
 const cirUserland = process.env.CIR_USERLAND === '1';
+const cirUserlandPipeline = process.env.CIR_USERLAND_PIPELINE === '1';
 const cirRemap = process.env.CIR_REMAP === '1';
 const fpLabel = process.env.WASYS_FP64 === '1' ? 'FP_F64' : 'FP_ONLY';
 if (fp) programs.push('fp');
@@ -39,6 +40,8 @@ let userlandLineBuffer = '';
 let userlandWaiter;
 const USERLAND_CHECKSUM = '3186295498 19';
 const USERLAND_TIMEOUT_MS = 15000;
+const USERLAND_PIPELINE_RESULT = '8:58:birch,oak,pine,maple,acacia,cedar,acacia,acacia';
+const USERLAND_PIPELINE_TIMEOUT_MS = 30000;
 
 function armUserlandLine(marker, failurePrefix, timeoutMs = USERLAND_TIMEOUT_MS) {
   assert(!userlandWaiter, 'another userland completion is already pending');
@@ -167,6 +170,67 @@ printf 'CIR_USERLAND_%s\n' READY`;
   return results;
 }
 
+async function runCirUserlandPipeline(vm) {
+  const setup = String.raw`__codex_cir_userland_pipeline_round() {
+  __cir_result=$(
+    (
+      printf '%s\n' 'cedar 009 west' 'cedar 009 west' 'birch 004 east' \
+        'acacia 002 north' 'birch 001 west' 'maple 007 south' 'acacia 003 east' \
+        'pine 005 north' 'cedar 001 south' 'acacia 010 west' 'cedar 002 east' \
+        'acacia 008 south' 'acacia 011 north' 'oak 004 west'
+    ) |
+    LC_ALL=C awk '$2 + 0 >= 4 { printf "%02d %s\n", $2, $1 }' |
+    LC_ALL=C sort -k1,1n -k2,2 |
+    LC_ALL=C uniq |
+    LC_ALL=C awk '{ total += $1; names = names (NR == 1 ? "" : ",") $2 } END { printf "%d:%d:%s\n", NR, total, names }'
+  )
+  __cir_status=$?
+  if [ "$__cir_status" -eq 0 ] && [ "$__cir_result" = '${USERLAND_PIPELINE_RESULT}' ]; then
+    printf 'CIR_USERLAND_PIPE_%s_OK %s\n' "$1" "$__cir_result"
+  else
+    printf 'CIR_USERLAND_PIPE_%s_FAIL status=%s result=%s\n' "$1" "$__cir_status" "$__cir_result"
+  fi
+}
+printf 'CIR_USERLAND_PIPE_%s\n' READY`;
+  const readyMarker = 'CIR_USERLAND_PIPE_READY';
+  const readyWaiter = armUserlandLine(readyMarker, 'CIR_USERLAND_PIPE_SETUP_FAIL', 10000);
+  try {
+    vm.write(`${setup}\n`);
+  } catch (error) {
+    readyWaiter.cancel();
+    throw error;
+  }
+  await readyWaiter.promise;
+
+  const results = [];
+  for (const round of ['A', 'B']) {
+    const marker = `CIR_USERLAND_PIPE_${round}_OK ${USERLAND_PIPELINE_RESULT}`;
+    const failurePrefix = `CIR_USERLAND_PIPE_${round}_FAIL `;
+    const command = `__codex_cir_userland_pipeline_round ${round}\n`;
+    assert(!command.includes(marker), 'command echo must not contain completion line');
+    const before = compileCallCounts();
+    const waiter = armUserlandLine(marker, failurePrefix, USERLAND_PIPELINE_TIMEOUT_MS);
+    const started = performance.now();
+    try {
+      vm.write(command);
+    } catch (error) {
+      waiter.cancel();
+      throw error;
+    }
+    const completion = await waiter.promise;
+    const after = compileCallCounts();
+    results.push({
+      round,
+      elapsedMs:Number((completion.receivedAt - started).toFixed(3)),
+      output:USERLAND_PIPELINE_RESULT,
+      exitStatus:0,
+      correct:true,
+      compileCalls:compileCallDelta(before, after),
+    });
+  }
+  return results;
+}
+
 const vm = await createKernel({
   distro: resolve(directory, 'test.ext4'), memoryMiB: 512, net: false, vsock: false,
   extraImports: observer?.extraImports,
@@ -174,7 +238,7 @@ const vm = await createKernel({
   onOutput(data) {
     const text = typeof data === 'string' ? data : decoder.decode(data, {stream: true});
     serial += text;
-    if (cirUserland) noteUserlandOutput(text);
+    if (cirUserland || cirUserlandPipeline) noteUserlandOutput(text);
     if (!firstPrompt && /^\/ # /m.test(serial)) {
       firstPrompt = performance.now();
       counters = globalThis.cirMetrics?.() ?? observer?.snapshot();
@@ -194,6 +258,12 @@ try {
     assert.deepEqual(userland.map(result => result.round), ['A', 'B']);
     assert(userland.every(result => result.exitStatus === 0 && result.correct &&
       result.checksum === USERLAND_CHECKSUM));
+  }
+  const userlandPipeline = cirUserlandPipeline ? await runCirUserlandPipeline(vm) : null;
+  if (userlandPipeline) {
+    assert.deepEqual(userlandPipeline.map(result => result.round), ['A', 'B']);
+    assert(userlandPipeline.every(result => result.exitStatus === 0 && result.correct &&
+      result.output === USERLAND_PIPELINE_RESULT));
   }
   vm.write(programs.map(p => '/fixed-' + p).join(' && ') + ' && echo PROBES_OK; sync; poweroff -f\n');
   const result = await vm.exited;
@@ -217,6 +287,7 @@ try {
   assert(active === 0 && installed > 0 && installed === released && vm.compilerClosedClean);
   console.log(JSON.stringify({name, node:process.version, cir:globalThis.cirFinal,
     ...(userland ? {userland} : {}),
+    ...(userlandPipeline ? {userlandPipeline} : {}),
     ...(cirRemap ? {remap:actual.find(line => line.startsWith('CIR_REMAP_OK '))} : {}),
     kernel:sha(resolve(runtime, 'kernel32.wasm')), compiler:sha(asset('compiler.wasm')),
     executables:programs.map(p=>sha(resolve(directory,p))), promptMs:firstPrompt-start,
