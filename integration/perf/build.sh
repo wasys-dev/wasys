@@ -12,6 +12,7 @@ programs=(copy search)
 if [[ ${WASYS_FP:-0} == 1 ]]; then programs+=(fp); fi
 if [[ ${CIR_REMAP:-0} == 1 ]]; then programs+=(remap); fi
 if [[ ${CIR_SIMD:-0} == 1 ]]; then programs+=(cir-simd); fi
+if [[ ${CIR_ALIGN:-0} == 1 ]]; then programs+=(align); fi
 for program in "${programs[@]}"; do
   if [[ $program == fp ]]; then
     fp_flags=()
@@ -25,6 +26,8 @@ for program in "${programs[@]}"; do
     clang -O2 -fno-builtin -fno-stack-protector -fno-pic -fno-pie \
       -nostdlib -static -Wl,-e,_start -Wl,--build-id=none -s \
       "$here/remap.c" -o remap
+  elif [[ $program == align ]]; then
+    clang -nostdlib -static -fno-pie -Wl,-e,_start -Wl,--build-id=none -s "$here/align.S" -o align
   elif [[ $program == cir-simd ]]; then
     unstripped="$program.unstripped"
     clang -nostdlib -static -fno-pic -fno-pie -msse2 -mno-avx \
@@ -83,6 +86,8 @@ for program in "${programs[@]}"; do
   elif [[ $program == remap ]]; then
     grep -Fx 'CIR_REMAP_OK first=11111111 second=22222222 child=33333333 parent=22222222 remap=44444444' remap.log
     test "$(grep -c '^CIR_REMAP_' remap.log)" = 1
+  elif [[ $program == align ]]; then
+    test "$(cat align.log)" = CIR_ALIGN_OK
   elif [[ $program == cir-simd ]]; then
     grep -Eq '^SSE2_LINUX phase=low iters=8 cycles=0x[0-9a-f]{16} checksum=0x0000000000001000 PASS$' cir-simd.log
     grep -Eq '^SSE2_LINUX phase=steady iters=200001 cycles=0x[0-9a-f]{16} checksum=0x0000000000000ff8 PASS$' cir-simd.log

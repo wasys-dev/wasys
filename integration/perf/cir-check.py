@@ -41,6 +41,11 @@ for row in rows:
         raise ValueError("missing host monotonic clock for RDTSC")
     if mode == "linked" and measured["blocks"]:
         raise ValueError("pure JIT executed a CIR3 block")
+    if os.getenv("CIR_ALIGN") == "1":
+        if row["alignment"] != "CIR_ALIGN_OK":
+            raise ValueError("unexpected vector alignment fault behavior")
+        if mode != "linked" and (measured["blocks"], measured["vectorBlocks"], measured["insns"]) != (1,1,10):
+            raise ValueError("SSE2 entry block did not execute in the interpreter")
     hints = mode in ("reader-hints", "hints")
     reader = mode in ("reader", "reader-deferred", "reader-hints")
     avoided = bridge["fallbackReasons"].get("remembered_decline", 0)
