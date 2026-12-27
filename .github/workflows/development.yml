@@ -10,7 +10,7 @@ on:
       suite:
         type: choice
         description: Linux execution profiles
-        options: [probe, reuse, combined, rebind, promotion]
+        options: [probe, reuse, combined, rebind, promotion, coverage]
         default: probe
 permissions:
   actions: read
@@ -27,6 +27,7 @@ jobs:
       BUILD_RUN: ${{ inputs.build_run }}
       SUITE: ${{ inputs.suite }}
       CIR_REMAP: '1'
+      CIR_SIMD: '1'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -91,6 +92,7 @@ jobs:
             combined) profiles=(linked both probe memo all) ;;
             rebind) profiles=(linked probe refresh memo refresh-memo) ;;
             promotion) profiles=(linked memo refresh-memo heat deferred heat-deferred) ;;
+            coverage) profiles=(linked probe memo deferred) ;;
             *) exit 1 ;;
           esac
           export CIR_SERIES="${profiles[*]}"

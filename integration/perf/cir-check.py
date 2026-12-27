@@ -29,6 +29,10 @@ for row in rows:
     if not 0 <= sum(stats["reasons"].values()) <= stats["authRejects"]:
         raise ValueError("invalid authorization accounting")
     bridge = row["cir"]["bridge"]
+    if sum(bridge["declineKinds"].values()) != bridge["fallbackReasons"].get("declined", 0):
+        raise ValueError("missing cold decline diagnostics")
+    if len(row["simdProbe"]) != 2 or not all(v.endswith(" PASS") for v in row["simdProbe"]):
+        raise ValueError("missing fixed SSE2 phase")
     heat = mode in ("heat", "heat-deferred")
     deferred = mode in ("deferred", "heat-deferred")
     refresh = heat or deferred or mode in ("refresh", "refresh-memo")

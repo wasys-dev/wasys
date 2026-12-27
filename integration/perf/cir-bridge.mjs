@@ -80,6 +80,7 @@ export function createCirTrialCompileBridge({compiler, memory, kernelExports,
     hits: 0,
     fallbacks: 0,
     fallbackReasons: Object.create(null),
+    declineKinds: Object.create(null),
     failureReasons: Object.create(null),
     compileCalls: 0,
     compileThrows: 0,
@@ -140,6 +141,7 @@ export function createCirTrialCompileBridge({compiler, memory, kernelExports,
       hits: metrics.hits,
       fallbacks: metrics.fallbacks,
       fallbackReasons: Object.fromEntries(Object.entries(metrics.fallbackReasons).sort()),
+      declineKinds: Object.fromEntries(Object.entries(metrics.declineKinds).sort()),
       failureReasons: Object.fromEntries(Object.entries(metrics.failureReasons).sort()),
       compileCalls: metrics.compileCalls,
       compileThrows: metrics.compileThrows,
@@ -234,6 +236,12 @@ export function createCirTrialCompileBridge({compiler, memory, kernelExports,
       });
       if (compiled.coldDeclined) {
         if (!probe || !linkedFallback) throw Error('unexpected cold probe decline');
+        const {rejectReason, rejectOpName} = compiled;
+        if (!/^[A-Za-z0-9_]{1,47}$/.test(rejectReason ?? '') ||
+            typeof rejectOpName !== 'string' || !/^[A-Za-z0-9_]{0,47}$/.test(rejectOpName)) {
+          throw Error('invalid trial exporter identifier');
+        }
+        addCount(metrics.declineKinds, rejectReason + (rejectOpName ? '/' + rejectOpName : ''));
         return fallback('declined');
       }
       if (compiled.needPage !== undefined) {
