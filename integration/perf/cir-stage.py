@@ -43,12 +43,30 @@ patch("    const prevExtra = optsRec.extraImports;", """
     // address space changed. Never use this hint to authorize any code.
     const seen = variant === 'once' ? new Float64Array(16384) : null;
     let bypass = 0;
-    const originalImports = snapshotCompilerMod.createSnapshotImports(compiler, () => memory);
+    const backendStats = {calls:0, ms:0, bytes:0};
+    const timed = process.env.CIR_BRIDGE_TIMING === "1";
+    const sdkCompiler = Object.create(compiler, {
+        compile: {value: (...args) => {
+            const started = timed ? performance.now() : 0;
+            const result = compiler.compile(...args);
+            if (timed) backendStats.ms += performance.now() - started;
+            ++backendStats.calls;
+            backendStats.bytes += result.block?.byteLength ?? 0;
+            return result;
+        }},
+    });
+    const originalImports = snapshotCompilerMod.createSnapshotImports(sdkCompiler, () => memory);
     const bridge = createCirTrialCompileBridge({
         compiler, memory: () => memory, kernelExports: () => kernelRef?.exports,
         trialEnabled: interpret,
         linkedFallback: linked ? originalImports.compile_snapshot : undefined,
     });
+    globalThis.cirMetrics = () => {
+        const observed = bridge.snapshot();
+        observed.variant = variant;
+        delete observed.compileTiming.samplesMs;
+        return {sdk:{...backendStats}, bridge:observed, bypass};
+    };
     const prevExtra = optsRec.extraImports;""")
 patch("            ...snapshotCompilerMod.createSnapshotImports(compiler, () => memory),", """
             ...originalImports,
@@ -77,6 +95,5 @@ patch("            ...snapshotCompilerMod.createSnapshotImports(compiler, () => 
 patch("        const exps = kernelRef?.exports;", """
         const exps = kernelRef?.exports;
         const stats = readCirExecStats(exps, memory);
-        console.error('CIR_FINAL', JSON.stringify({variant, stats}));
-        globalThis.cirFinal = {variant, stats, bypass};""")
+        globalThis.cirFinal = {variant, stats, ...globalThis.cirMetrics()};""")
 backend.write_text(source)

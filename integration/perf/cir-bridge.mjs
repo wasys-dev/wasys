@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 const CIR3_MIN_BYTES = 40;
 const CIR3_MAGIC = [0x43, 0x49, 0x52, 0x33];
+const TIMING_SAMPLE_LIMIT = 4096;
 
 function u32(value) {
   return typeof value === 'bigint' ? Number(value) : (Number(value) >>> 0);
@@ -8,6 +9,18 @@ function u32(value) {
 
 function asU64(value) {
   return typeof value === 'bigint' ? value : BigInt(value);
+}
+
+function nowMs() {
+  try {
+    const value = globalThis.performance?.now?.();
+    if (Number.isFinite(value)) return value;
+  } catch {}
+  return Date.now();
+}
+
+function addCount(record, reason) {
+  record[reason] = (record[reason] ?? 0) + 1;
 }
 
 function inputBytes(memory, ptr, length) {
@@ -36,9 +49,9 @@ function isValidCir3(bytes, pc) {
   return view.getUint32(4, true) === bytes.byteLength && view.getBigUint64(8, true) === pc;
 }
 
-function compileJit(compiler, memory, pc, bytes, limit, pages,
+function compileJit(compile, memory, pc, bytes, limit, pages,
                     countPtr, output, capacity, alreadyCompiled) {
-  const compiled = alreadyCompiled ?? compiler.compile(pc, bytes, limit, pages, {
+  const compiled = alreadyCompiled ?? compile('jit', pc, bytes, limit, pages, {
     tailChaining:false,
     multiblock:false,
     hoistFastMem:false,
@@ -53,10 +66,96 @@ function compileJit(compiler, memory, pc, bytes, limit, pages,
 }
 
 export function createCirTrialCompileBridge({compiler, memory, kernelExports,
-    trialEnabled = false, linkedFallback}) {
+    trialEnabled = false, linkedFallback, timingEnabled =
+      (typeof process !== 'undefined' && process.env?.CIR_BRIDGE_TIMING === '1')}) {
   if (!compiler || typeof compiler.compile !== 'function' ||
       typeof memory !== 'function' || typeof kernelExports !== 'function') {
     throw new TypeError('compiler, memory(), and kernelExports() are required');
+  }
+
+  const metrics = {
+    variant: trialEnabled ? 'cold' : 'single',
+    timingEnabled: Boolean(timingEnabled),
+    attempts: 0,
+    hits: 0,
+    fallbacks: 0,
+    fallbackReasons: Object.create(null),
+    failureReasons: Object.create(null),
+    compileCalls: 0,
+    compileThrows: 0,
+    emittedBytes: 0,
+    emittedBytesByKind: {jit:0, cir:0},
+    stagedBytes: 0,
+    compileTimeMs: 0,
+    compileTimeMinMs: null,
+    compileTimeMaxMs: null,
+    compileTimeSamplesMs: [],
+    compileTimeSamplesDropped: 0,
+  };
+
+  function compile(kind, ...args) {
+    metrics.compileCalls++;
+    const started = metrics.timingEnabled ? nowMs() : 0;
+    try {
+      const result = compiler.compile(...args);
+      const cirBytes = result?.coldIR instanceof Uint8Array ? result.coldIR.byteLength : 0;
+      const jitBytes = result?.block instanceof Uint8Array ? result.block.byteLength : 0;
+      if (cirBytes) {
+        metrics.emittedBytes += cirBytes;
+        metrics.emittedBytesByKind.cir += cirBytes;
+      }
+      if (jitBytes) {
+        metrics.emittedBytes += jitBytes;
+        metrics.emittedBytesByKind.jit += jitBytes;
+      }
+      return result;
+    } catch (error) {
+      metrics.compileThrows++;
+      addCount(metrics.failureReasons, kind + '_compile_throw');
+      throw error;
+    } finally {
+      if (metrics.timingEnabled) {
+        const elapsed = nowMs() - started;
+        if (Number.isFinite(elapsed) && elapsed >= 0) {
+          metrics.compileTimeMs += elapsed;
+          metrics.compileTimeMinMs = metrics.compileTimeMinMs === null
+            ? elapsed : Math.min(metrics.compileTimeMinMs, elapsed);
+          metrics.compileTimeMaxMs = metrics.compileTimeMaxMs === null
+            ? elapsed : Math.max(metrics.compileTimeMaxMs, elapsed);
+          if (metrics.compileTimeSamplesMs.length < TIMING_SAMPLE_LIMIT) {
+            metrics.compileTimeSamplesMs.push(Number(elapsed.toFixed(3)));
+          } else {
+            metrics.compileTimeSamplesDropped++;
+          }
+        }
+      }
+    }
+  }
+
+  function snapshot() {
+    return {
+      variant: metrics.variant,
+      timingEnabled: metrics.timingEnabled,
+      attempts: metrics.attempts,
+      hits: metrics.hits,
+      fallbacks: metrics.fallbacks,
+      fallbackReasons: Object.fromEntries(Object.entries(metrics.fallbackReasons).sort()),
+      failureReasons: Object.fromEntries(Object.entries(metrics.failureReasons).sort()),
+      compileCalls: metrics.compileCalls,
+      compileThrows: metrics.compileThrows,
+      emittedBytes: metrics.emittedBytes,
+      emittedBytesByKind: {...metrics.emittedBytesByKind},
+      stagedBytes: metrics.stagedBytes,
+      compileTiming: {
+        enabled: metrics.timingEnabled,
+        calls: metrics.timingEnabled ? metrics.compileCalls : 0,
+        elapsedMs: metrics.timingEnabled ? Number(metrics.compileTimeMs.toFixed(3)) : null,
+        minMs: metrics.compileTimeMinMs === null ? null : Number(metrics.compileTimeMinMs.toFixed(3)),
+        maxMs: metrics.compileTimeMaxMs === null ? null : Number(metrics.compileTimeMaxMs.toFixed(3)),
+        samplesMs: metrics.timingEnabled ? metrics.compileTimeSamplesMs.slice() : [],
+        samplesDropped: metrics.compileTimeSamplesDropped,
+      },
+    };
   }
 
   return {
@@ -65,7 +164,10 @@ export function createCirTrialCompileBridge({compiler, memory, kernelExports,
       const linearBuffer = linearMemory?.buffer;
       const validBuffer = linearBuffer instanceof ArrayBuffer ||
         (typeof SharedArrayBuffer !== 'undefined' && linearBuffer instanceof SharedArrayBuffer);
-      if (!linearMemory || !validBuffer) return 0;
+      if (!linearMemory || !validBuffer) {
+        addCount(metrics.failureReasons, 'invalid_memory');
+        return 0;
+      }
 
       const pc = asU64(pcArg);
       const bytes = inputBytes(linearMemory, ptr, length);
@@ -76,26 +178,50 @@ export function createCirTrialCompileBridge({compiler, memory, kernelExports,
       // Never install a provisional, unlinked block in the linked cache.
       // Replay the original request through the SDK, including two-page
       // negotiation and its original budget, when a draft is unavailable.
-      const fallback = provisional => linkedFallback
-        ? linkedFallback(pcArg, ptr, length, countPtr, output, capacity, maxInstructions)
-        : compileJit(compiler, linearMemory, pc, bytes, limit, pages,
-            countPtr, output, capacity, provisional);
+      const fallback = (reason, provisional) => {
+        if (trialEnabled) {
+          metrics.fallbacks++;
+          addCount(metrics.fallbackReasons, reason ?? 'fallback');
+        }
+        return linkedFallback
+          ? linkedFallback(pcArg, ptr, length, countPtr, output, capacity, maxInstructions)
+          : compileJit(compile, linearMemory, pc, bytes, limit, pages,
+              countPtr, output, capacity, provisional);
+      };
 
       // The caller is the x86-64 Track B path. Exclude invalid PCs, page
       // crossing windows, and the kernel's explicitly forced one-instruction
       // retries from cold CIR attempts.
-      let canAttempt = trialEnabled && pc < (1n << 47n) && bytes.byteLength > 0 &&
-        bytes.byteLength <= remaining && requestedLimit > 1 && limit > 1;
+      let canAttempt = trialEnabled;
+      let rejectReason;
+      if (canAttempt && (pc < 0n || pc >= (1n << 47n))) rejectReason = 'pc_range';
+      else if (canAttempt && bytes.byteLength === 0) rejectReason = 'empty_input';
+      else if (canAttempt && bytes.byteLength > remaining) rejectReason = 'page_crossing';
+      else if (canAttempt && (requestedLimit <= 1 || limit <= 1)) rejectReason = 'single_instruction';
+      if (rejectReason) canAttempt = false;
       const exps = kernelExports();
       if (canAttempt) {
-        canAttempt = typeof exps?.kwfex_abi10_cir_can_attempt === 'function' &&
-          Number(exps.kwfex_abi10_cir_can_attempt(pc)) !== 0;
+        if (typeof exps?.kwfex_abi10_cir_can_attempt !== 'function') {
+          canAttempt = false;
+          rejectReason = 'gate_missing';
+        } else {
+          try {
+            if (Number(exps.kwfex_abi10_cir_can_attempt(pc)) === 0) {
+              canAttempt = false;
+              rejectReason = 'gate_rejected';
+            }
+          } catch (error) {
+            addCount(metrics.failureReasons, 'gate_throw');
+            throw error;
+          }
+        }
       }
       if (!canAttempt) {
-        return fallback();
+        return fallback(rejectReason);
       }
 
-      const compiled = compiler.compile(pc, bytes, limit, pages, {
+      metrics.attempts++;
+      const compiled = compile('cold', pc, bytes, limit, pages, {
         tailChaining:false,
         multiblock:false,
         hoistFastMem:false,
@@ -104,33 +230,53 @@ export function createCirTrialCompileBridge({compiler, memory, kernelExports,
         collectMarkers:true,
         coldTrial:true,
       });
-      if (compiled.needPage !== undefined) return linkedFallback ? fallback() : -1;
+      if (compiled.needPage !== undefined) {
+        addCount(metrics.failureReasons, 'need_page');
+        return linkedFallback ? fallback('need_page') : -1;
+      }
       if (!compiled.coldIR) {
-        return fallback(compiled);
+        addCount(metrics.failureReasons, 'no_cold_ir');
+        return fallback('no_cold_ir', compiled);
       }
 
       const consumedBytes = Number(compiler.getLastDecodedBytes?.() ?? 0);
       const cir = compiled.coldIR;
       const decoded = Number(compiled.telemetry?.decoded ?? 0);
       const cirCapacity = u32(capacity);
-      if (!isValidCir3(cir, pc) || !Number.isSafeInteger(consumedBytes) ||
-          consumedBytes <= 0 || consumedBytes > bytes.byteLength ||
-          consumedBytes > remaining || decoded <= 0 || decoded > limit ||
-          cir.byteLength > cirCapacity ||
-          typeof exps?.kwfex_abi10_cir_stage_draft !== 'function') {
-        return fallback();
+      let invalidReason;
+      if (!isValidCir3(cir, pc)) invalidReason = 'invalid_cir3';
+      else if (!Number.isSafeInteger(consumedBytes) || consumedBytes <= 0 ||
+          consumedBytes > bytes.byteLength || consumedBytes > remaining) invalidReason = 'invalid_source_length';
+      else if (decoded <= 0 || decoded > limit) invalidReason = 'invalid_decoded_count';
+      else if (cir.byteLength > cirCapacity) invalidReason = 'cir_too_large';
+      else if (typeof exps?.kwfex_abi10_cir_stage_draft !== 'function') invalidReason = 'stage_missing';
+      if (invalidReason) {
+        addCount(metrics.failureReasons, invalidReason);
+        return fallback(invalidReason);
       }
 
       // The output buffer is a short-lived staging area in the kernel's own
       // memory. StageDraft copies it synchronously before this callback returns.
       new Uint8Array(linearMemory.buffer, u32(output), cir.byteLength).set(cir);
-      const staged = Number(exps.kwfex_abi10_cir_stage_draft(
-        pc, consumedBytes, BigInt(u32(output)), cir.byteLength));
-      if (staged === 1) return -5;
+      let staged;
+      try {
+        staged = Number(exps.kwfex_abi10_cir_stage_draft(
+          pc, consumedBytes, BigInt(u32(output)), cir.byteLength));
+      } catch (error) {
+        addCount(metrics.failureReasons, 'stage_throw');
+        throw error;
+      }
+      if (staged === 1) {
+        metrics.hits++;
+        metrics.stagedBytes += cir.byteLength;
+        return -5;
+      }
 
       // A rejected stage is not a cache hit and never returns the draft sentinel.
-      return fallback();
+      addCount(metrics.failureReasons, 'stage_rejected');
+      return fallback('stage_rejected');
     },
+    snapshot,
   };
 }
 

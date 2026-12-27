@@ -39,7 +39,7 @@ const vm = await createKernel({
     serial += typeof data === 'string' ? data : decoder.decode(data, {stream: true});
     if (!firstPrompt && /^\/ # /m.test(serial)) {
       firstPrompt = performance.now();
-      counters = observer?.snapshot();
+      counters = globalThis.cirMetrics?.() ?? observer?.snapshot();
     }
   },
 });
