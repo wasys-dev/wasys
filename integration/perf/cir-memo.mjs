@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
+import {Buffer} from 'node:buffer';
 
 const SLOT_COUNT = 4096;
-const SLOT_MASK = SLOT_COUNT - 1;
 const MAX_STORAGE_BYTES = 8 * 1024 * 1024;
 const MAX_INPUT_BYTES = 4096;
 const MAX_CIR_BYTES = 16 * 1024;
@@ -9,8 +9,28 @@ const MIN_CIR3_BYTES = 40;
 const MAX_U64 = (1n << 64n) - 1n;
 const CIR3_MAGIC = [0x43, 0x49, 0x52, 0x33];
 
+function isSharedBuffer(buffer) {
+  if (typeof SharedArrayBuffer !== 'undefined' && buffer instanceof SharedArrayBuffer)
+    return true;
+  try {
+    return Object.prototype.toString.call(buffer) === '[object SharedArrayBuffer]';
+  } catch {
+    return false;
+  }
+}
+
 function isSharedView(view) {
-  return typeof SharedArrayBuffer !== 'undefined' && view.buffer instanceof SharedArrayBuffer;
+  return isSharedBuffer(view.buffer);
+}
+
+function hasValidViewBounds(view) {
+  const offset = view.byteOffset;
+  const length = view.byteLength;
+  const backingLength = view.buffer?.byteLength;
+  return Number.isSafeInteger(offset) && offset >= 0 &&
+    Number.isSafeInteger(length) && length >= 0 &&
+    Number.isSafeInteger(backingLength) && backingLength >= 0 &&
+    offset <= backingLength && length <= backingLength - offset;
 }
 
 function copyBytes(view) {
@@ -19,10 +39,16 @@ function copyBytes(view) {
   return copy;
 }
 
+function copyInput(view) {
+  // Buffer.from(Uint8Array) copies the view contents, including its bounds.
+  return Buffer.from(view);
+}
+
 function normalizeKey(pc, bytes, limit, pages) {
   if (typeof pc !== 'bigint' || pc < 0n || pc > MAX_U64) return {error:'pc'};
   if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0 ||
       bytes.byteLength > MAX_INPUT_BYTES) return {error:'input_size'};
+  if (!hasValidViewBounds(bytes)) return {error:'input_bounds'};
   if (isSharedView(bytes)) return {error:'shared_input'};
   if (!Number.isSafeInteger(limit) || limit <= 0) return {error:'limit'};
   if (!Number.isSafeInteger(pages) || pages <= 0) return {error:'pages'};
@@ -32,6 +58,7 @@ function normalizeKey(pc, bytes, limit, pages) {
 function validateCir3(cir, pc, inputLength, limit, consumedBytes, decoded) {
   if (!(cir instanceof Uint8Array) || cir.byteLength < MIN_CIR3_BYTES ||
       cir.byteLength > MAX_CIR_BYTES) return 'cir_size';
+  if (!hasValidViewBounds(cir)) return 'cir_bounds';
   if (isSharedView(cir)) return 'shared_cir';
   if (!Number.isSafeInteger(consumedBytes) || consumedBytes <= 0 ||
       consumedBytes > inputLength) return 'consumed_bytes';
@@ -40,50 +67,19 @@ function validateCir3(cir, pc, inputLength, limit, consumedBytes, decoded) {
     if (cir[i] !== CIR3_MAGIC[i]) return 'cir_magic';
   }
   const view = new DataView(cir.buffer, cir.byteOffset, cir.byteLength);
-  if (view.getUint32(4, true) !== cir.byteLength || view.getBigUint64(8, true) !== pc) {
+  if (view.getUint32(4, true) !== cir.byteLength || view.getBigUint64(8, true) !== pc)
     return 'cir_header';
-  }
   return null;
 }
 
-function hashByte(hash, value) {
-  return Math.imul((hash ^ value) >>> 0, 0x01000193) >>> 0;
-}
-
-function hashU64(hash, value) {
-  let remaining = value;
-  for (let i = 0; i < 8; ++i) {
-    hash = hashByte(hash, Number(remaining & 0xffn));
-    remaining >>= 8n;
-  }
-  return hash;
-}
-
-function keySlot(pc, bytes, limit, pages) {
-  let hash = 0x811c9dc5;
-  hash = hashU64(hash, pc);
-  hash = hashU64(hash, BigInt(limit));
-  hash = hashU64(hash, BigInt(pages));
-  hash = hashByte(hash, bytes.byteLength & 0xff);
-  hash = hashByte(hash, (bytes.byteLength >>> 8) & 0xff);
-  hash = hashByte(hash, (bytes.byteLength >>> 16) & 0xff);
-  hash = hashByte(hash, (bytes.byteLength >>> 24) & 0xff);
-  for (let i = 0; i < bytes.byteLength; ++i) hash = hashByte(hash, bytes[i]);
-  hash ^= hash >>> 16;
-  hash = Math.imul(hash, 0x7feb352d) >>> 0;
-  hash ^= hash >>> 15;
-  hash = Math.imul(hash, 0x846ca68b) >>> 0;
-  hash ^= hash >>> 16;
-  return hash & SLOT_MASK;
-}
-
 function sameKey(entry, pc, bytes, limit, pages) {
-  if (entry.pc !== pc || entry.limit !== limit || entry.pages !== pages ||
-      entry.input.byteLength !== bytes.byteLength) return false;
-  for (let i = 0; i < bytes.byteLength; ++i) {
-    if (entry.input[i] !== bytes[i]) return false;
-  }
-  return true;
+  return entry.pc === pc && entry.limit === limit && entry.pages === pages &&
+    entry.input.byteLength === bytes.byteLength && Buffer.compare(entry.input, bytes) === 0;
+}
+
+function samePending(pending, pc, bytes, limit, pages) {
+  return pending && pending.pc === pc && pending.limit === limit && pending.pages === pages &&
+    pending.input.byteLength === bytes.byteLength && Buffer.compare(pending.input, bytes) === 0;
 }
 
 function copyResult(entry) {
@@ -99,7 +95,9 @@ function copyResult(entry) {
 }
 
 export function createCirMemo() {
-  const slots = new Array(SLOT_COUNT).fill(null);
+  // One recent compile snapshot per PC. A PC with a different input or budget
+  // replaces its prior entry; exact requests are compared by native Buffer code.
+  const entries = new Map();
   const metrics = {
     lookups:0,
     hits:0,
@@ -114,7 +112,10 @@ export function createCirMemo() {
     storageBytes:0,
     rejectionReasons:Object.create(null),
   };
-  let evictionCursor = 0;
+  // A lookup miss captures source bytes before the original compiler call.
+  // The capture is consumed by the following remember() or discarded by the
+  // next lookup(), preventing compiler-side writes from changing the key.
+  let pending = null;
 
   function reject(reason) {
     metrics.rejected++;
@@ -122,59 +123,70 @@ export function createCirMemo() {
     return null;
   }
 
-  function clearSlot(index, eviction = false) {
-    const entry = slots[index];
+  function clearEntry(pc, eviction = false) {
+    const entry = entries.get(pc);
     if (!entry) return false;
-    slots[index] = null;
+    entries.delete(pc);
     metrics.entries--;
     metrics.storageBytes -= entry.payloadBytes;
     if (eviction) metrics.evictions++;
     return true;
   }
 
+  function evictOldest() {
+    const first = entries.keys().next();
+    if (first.done) return false;
+    clearEntry(first.value, true);
+    return true;
+  }
+
   function makeRoom(requiredBytes) {
-    while (metrics.storageBytes + requiredBytes > MAX_STORAGE_BYTES) {
-      let victim = -1;
-      for (let checked = 0; checked < SLOT_COUNT; ++checked) {
-        const index = evictionCursor;
-        evictionCursor = (evictionCursor + 1) & SLOT_MASK;
-        if (slots[index]) {
-          victim = index;
-          break;
-        }
-      }
-      if (victim < 0) return false;
-      clearSlot(victim, true);
+    while (metrics.entries >= SLOT_COUNT ||
+           metrics.storageBytes + requiredBytes > MAX_STORAGE_BYTES) {
+      if (!evictOldest()) return false;
     }
     return true;
   }
 
   function lookup(pc, bytes, limit, pages) {
     metrics.lookups++;
+    pending = null;
     const key = normalizeKey(pc, bytes, limit, pages);
     if (key.error) {
       metrics.misses++;
       reject('lookup_' + key.error);
       return null;
     }
-    const index = keySlot(key.pc, key.bytes, key.limit, key.pages);
-    const entry = slots[index];
-    if (!entry || !sameKey(entry, key.pc, key.bytes, key.limit, key.pages)) {
-      metrics.misses++;
-      if (entry) metrics.collisions++;
-      return null;
+
+    const entry = entries.get(key.pc);
+    if (entry && sameKey(entry, key.pc, key.bytes, key.limit, key.pages)) {
+      const result = copyResult(entry);
+      if (!result) {
+        metrics.misses++;
+        return reject('lookup_copy_failed');
+      }
+      metrics.hits++;
+      return result;
     }
-    const result = copyResult(entry);
-    if (!result) {
-      metrics.misses++;
-      return reject('lookup_copy_failed');
+
+    metrics.misses++;
+    try {
+      pending = {
+        pc:key.pc,
+        input:copyInput(key.bytes),
+        limit:key.limit,
+        pages:key.pages,
+      };
+    } catch {
+      reject('lookup_copy_failed');
     }
-    metrics.hits++;
-    return result;
+    return null;
   }
 
   function remember(pc, bytes, limit, pages, artifact) {
     metrics.remembers++;
+    const captured = pending;
+    pending = null;
     const key = normalizeKey(pc, bytes, limit, pages);
     if (key.error) return reject(key.error);
     if (!artifact || typeof artifact !== 'object') return reject('artifact');
@@ -186,9 +198,19 @@ export function createCirMemo() {
     if (invalidCir) return reject(invalidCir);
 
     let inputCopy;
+    if (captured && !samePending(captured, key.pc, key.bytes, key.limit, key.pages))
+      return reject('remember_key_changed');
+    if (captured) {
+      inputCopy = captured.input;
+    } else {
+      try {
+        inputCopy = copyInput(key.bytes);
+      } catch {
+        return reject('copy_failed');
+      }
+    }
     let cirCopy;
     try {
-      inputCopy = copyBytes(key.bytes);
       cirCopy = copyBytes(cir);
     } catch {
       return reject('copy_failed');
@@ -196,12 +218,10 @@ export function createCirMemo() {
 
     const payloadBytes = inputCopy.byteLength + cirCopy.byteLength;
     if (payloadBytes > MAX_STORAGE_BYTES) return reject('storage_entry_too_large');
-    const index = keySlot(key.pc, inputCopy, key.limit, key.pages);
-    const prior = slots[index];
+    const prior = entries.get(key.pc);
     if (prior) {
-      if (!sameKey(prior, key.pc, inputCopy, key.limit, key.pages)) metrics.collisions++;
       metrics.replacements++;
-      clearSlot(index);
+      clearEntry(key.pc);
     }
     if (!makeRoom(payloadBytes)) return reject('storage_full');
 
@@ -215,7 +235,7 @@ export function createCirMemo() {
       decoded,
       payloadBytes,
     };
-    slots[index] = entry;
+    entries.set(key.pc, entry);
     metrics.entries++;
     metrics.storageBytes += payloadBytes;
     metrics.stored++;
