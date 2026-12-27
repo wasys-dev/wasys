@@ -4,8 +4,8 @@ from pathlib import Path
 
 
 rows = [json.loads(line) for line in Path("results.jsonl").read_text().splitlines()]
-if [r["cir"]["variant"] for r in rows] != ["linked", "single", "cold", "cold", "single", "linked"]:
-    raise ValueError("expected two opposite-order triplets")
+if [r["cir"]["variant"] for r in rows] != ["linked", "hybrid", "hybrid", "linked"]:
+    raise ValueError("expected two opposite-order pairs")
 for row in rows:
     mode = row["cir"]["variant"]
     stats = row["cir"]["stats"]
@@ -18,5 +18,5 @@ for row in rows:
     if any(stats[k] != 0 for k in ["fixtureCirExports", "rollbackFailed", "registerWhileBusyViolations"]):
         raise ValueError("cold IR invariant failure")
     for k in ["realFexCirExports", "blocksExecuted", "insnsExecuted", "draftPublished"]:
-        if (mode == "cold") != (stats[k] > 0):
+        if (mode == "hybrid") != (stats[k] > 0):
             raise ValueError(f"{mode}: unexpected {k}")

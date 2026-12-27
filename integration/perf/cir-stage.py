@@ -25,8 +25,9 @@ def patch(old, new):
 
 source = """import {createCirTrialCompileBridge, readCirExecStats} from '../trackb/cir-bridge.mjs';
 const variant = process.env.CIR_MODE;
-if (!['linked', 'single', 'cold'].includes(variant)) throw Error('Select a CIR variant');
-const linked = variant === 'linked';
+if (!['linked', 'single', 'cold', 'hybrid'].includes(variant)) throw Error('Select a CIR variant');
+const linked = variant === 'linked' || variant === 'hybrid';
+const interpret = variant === 'cold' || variant === 'hybrid';
 """ + source
 # Both single-block variants use identical compiler, JIT settings and dispatcher.
 for name in ("multiblock", "hoistFastMem", "tailChaining"):
@@ -37,20 +38,22 @@ for name in ("multiblock_enabled", "direct_chaining_mode"):
     patch(name + ": () => 3,", name + ": () => linked ? 3 : 0,")
 patch("    const prevExtra = optsRec.extraImports;", """
     let initialized = false;
+    const originalImports = snapshotCompilerMod.createSnapshotImports(compiler, () => memory);
     const bridge = createCirTrialCompileBridge({
         compiler, memory: () => memory, kernelExports: () => kernelRef?.exports,
-        trialEnabled: variant === 'cold',
+        trialEnabled: interpret,
+        linkedFallback: linked ? originalImports.compile_snapshot : undefined,
     });
     const prevExtra = optsRec.extraImports;""")
 patch("            ...snapshotCompilerMod.createSnapshotImports(compiler, () => memory),", """
-            ...snapshotCompilerMod.createSnapshotImports(compiler, () => memory),
-            ...(linked ? {} : {
+            ...originalImports,
+            ...(variant === 'linked' ? {} : {
                 compile_snapshot: (pc, ptr, length, countPtr, output, capacity, maxInstructions) => {
                     if (!memory) return 0;
                     if (!initialized) {
                         // Inside the first compile call CPU initialization has already
                         // finished. This export only toggles the CPU-private sidecar.
-                        if (kernelRef.exports.kwfex_abi10_cir_set_enabled(variant === 'cold' ? 1 : 0, 32) !== 1)
+                        if (kernelRef.exports.kwfex_abi10_cir_set_enabled(interpret ? 1 : 0, 32) !== 1)
                             throw Error('Failed to configure cold interpreter');
                         initialized = true;
                     }

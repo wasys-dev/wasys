@@ -53,7 +53,7 @@ function compileJit(compiler, memory, pc, bytes, limit, pages,
 }
 
 export function createCirTrialCompileBridge({compiler, memory, kernelExports,
-    trialEnabled = false}) {
+    trialEnabled = false, linkedFallback}) {
   if (!compiler || typeof compiler.compile !== 'function' ||
       typeof memory !== 'function' || typeof kernelExports !== 'function') {
     throw new TypeError('compiler, memory(), and kernelExports() are required');
@@ -73,6 +73,13 @@ export function createCirTrialCompileBridge({compiler, memory, kernelExports,
       const requestedLimit = u32(maxInstructions);
       const limit = Math.min(32, requestedLimit);
       const pages = linearMemory.buffer.byteLength / 65536;
+      // Never install a provisional, unlinked block in the linked cache.
+      // Replay the original request through the SDK, including two-page
+      // negotiation and its original budget, when a draft is unavailable.
+      const fallback = provisional => linkedFallback
+        ? linkedFallback(pcArg, ptr, length, countPtr, output, capacity, maxInstructions)
+        : compileJit(compiler, linearMemory, pc, bytes, limit, pages,
+            countPtr, output, capacity, provisional);
 
       // The caller is the x86-64 Track B path. Exclude invalid PCs, page
       // crossing windows, and the kernel's explicitly forced one-instruction
@@ -85,8 +92,7 @@ export function createCirTrialCompileBridge({compiler, memory, kernelExports,
           Number(exps.kwfex_abi10_cir_can_attempt(pc)) !== 0;
       }
       if (!canAttempt) {
-        return compileJit(compiler, linearMemory, pc, bytes, limit, pages,
-          countPtr, output, capacity);
+        return fallback();
       }
 
       const compiled = compiler.compile(pc, bytes, limit, pages, {
@@ -98,10 +104,9 @@ export function createCirTrialCompileBridge({compiler, memory, kernelExports,
         collectMarkers:true,
         coldTrial:true,
       });
-      if (compiled.needPage !== undefined) return -1;
+      if (compiled.needPage !== undefined) return linkedFallback ? fallback() : -1;
       if (!compiled.coldIR) {
-        return compileJit(compiler, linearMemory, pc, bytes, limit, pages,
-          countPtr, output, capacity, compiled);
+        return fallback(compiled);
       }
 
       const consumedBytes = Number(compiler.getLastDecodedBytes?.() ?? 0);
@@ -113,8 +118,7 @@ export function createCirTrialCompileBridge({compiler, memory, kernelExports,
           consumedBytes > remaining || decoded <= 0 || decoded > limit ||
           cir.byteLength > cirCapacity ||
           typeof exps?.kwfex_abi10_cir_stage_draft !== 'function') {
-        return compileJit(compiler, linearMemory, pc, bytes, limit, pages,
-          countPtr, output, capacity);
+        return fallback();
       }
 
       // The output buffer is a short-lived staging area in the kernel's own
@@ -125,8 +129,7 @@ export function createCirTrialCompileBridge({compiler, memory, kernelExports,
       if (staged === 1) return -5;
 
       // A rejected stage is not a cache hit and never returns the draft sentinel.
-      return compileJit(compiler, linearMemory, pc, bytes, limit, pages,
-        countPtr, output, capacity);
+      return fallback();
     },
   };
 }
