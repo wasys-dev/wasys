@@ -76,6 +76,7 @@ jobs:
           set -euo pipefail
           ulimit -c 0
           export CIR_BRIDGE_TIMING=1
+          export CIR_USERLAND=1
           for variant in linked hybrid once once hybrid linked; do
             cp --reflink=auto clean.ext4 fixed/test.ext4
             echo "Starting $variant"
