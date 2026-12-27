@@ -3,6 +3,8 @@ import {Buffer} from 'node:buffer';
 
 const SLOT_COUNT = 4096;
 const MAX_STORAGE_BYTES = 8 * 1024 * 1024;
+const EXPANDED_SLOT_COUNT = 16 * 1024;
+const EXPANDED_MAX_STORAGE_BYTES = 16 * 1024 * 1024;
 const MAX_INPUT_BYTES = 4096;
 const MAX_CIR_BYTES = 16 * 1024;
 const MIN_CIR3_BYTES = 40;
@@ -94,7 +96,10 @@ function copyResult(entry) {
   }
 }
 
-export function createCirMemo() {
+export function createCirMemo({expanded = false} = {}) {
+  const useExpandedLimits = expanded === true;
+  const slotCount = useExpandedLimits ? EXPANDED_SLOT_COUNT : SLOT_COUNT;
+  const maxStorageBytes = useExpandedLimits ? EXPANDED_MAX_STORAGE_BYTES : MAX_STORAGE_BYTES;
   // One recent compile snapshot per PC. A PC with a different input or budget
   // replaces its prior entry; exact requests are compared by native Buffer code.
   const entries = new Map();
@@ -141,8 +146,8 @@ export function createCirMemo() {
   }
 
   function makeRoom(requiredBytes) {
-    while (metrics.entries >= SLOT_COUNT ||
-           metrics.storageBytes + requiredBytes > MAX_STORAGE_BYTES) {
+    while (metrics.entries >= slotCount ||
+           metrics.storageBytes + requiredBytes > maxStorageBytes) {
       if (!evictOldest()) return false;
     }
     return true;
@@ -217,7 +222,7 @@ export function createCirMemo() {
     }
 
     const payloadBytes = inputCopy.byteLength + cirCopy.byteLength;
-    if (payloadBytes > MAX_STORAGE_BYTES) return reject('storage_entry_too_large');
+    if (payloadBytes > maxStorageBytes) return reject('storage_entry_too_large');
     const prior = entries.get(key.pc);
     if (prior) {
       metrics.replacements++;
@@ -244,8 +249,8 @@ export function createCirMemo() {
 
   function snapshot() {
     return {
-      slotCount:SLOT_COUNT,
-      storageLimitBytes:MAX_STORAGE_BYTES,
+      slotCount,
+      storageLimitBytes:maxStorageBytes,
       storageBytes:metrics.storageBytes,
       maxInputBytes:MAX_INPUT_BYTES,
       maxCirBytes:MAX_CIR_BYTES,

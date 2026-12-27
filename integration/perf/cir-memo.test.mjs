@@ -111,10 +111,31 @@ assert.equal(remember(invalidMemo, pc, bytes, limit, pages, malformed), null);
 assert.equal(invalidMemo.snapshot().entries, 0);
 
 const snapshot = memo.snapshot();
+assert.equal(snapshot.slotCount, 4096);
+assert.equal(snapshot.storageLimitBytes, 8 * 1024 * 1024);
 assert(snapshot.hits >= 4);
 assert(snapshot.misses >= 5);
 assert(snapshot.storageBytes <= snapshot.storageLimitBytes);
 assert(snapshot.entries <= snapshot.slotCount);
 assert.doesNotThrow(() => JSON.stringify(snapshot));
+
+// Expanded opt-in capacity retains more than the original 4096 slots without
+// eviction while preserving the same exact key and result checks.
+const expandedMemo = createCirMemo({expanded:true});
+for (let i = 0; i < 4097; ++i) {
+  const expandedPc = 0x500000n + BigInt(i * 16);
+  const expandedBytes = sourceBytes(i & 0xff);
+  assert.equal(expandedMemo.lookup(expandedPc, expandedBytes, limit, pages), null);
+  assert(remember(expandedMemo, expandedPc, expandedBytes, limit, pages));
+}
+const expandedSnapshot = expandedMemo.snapshot();
+assert.equal(expandedSnapshot.slotCount, 16 * 1024);
+assert.equal(expandedSnapshot.storageLimitBytes, 16 * 1024 * 1024);
+assert.equal(expandedSnapshot.entries, 4097);
+assert.equal(expandedSnapshot.evictions, 0);
+assert(expandedMemo.lookup(0x500000n, sourceBytes(0), limit, pages),
+  'the oldest expanded entry remains available');
+
 console.log(JSON.stringify({result:'CIR_MEMO_MOCK_OK', snapshot,
-  replacement:replacementMemo.snapshot(), stale:earlyMemo.snapshot()}));
+  replacement:replacementMemo.snapshot(), stale:earlyMemo.snapshot(),
+  expanded:expandedSnapshot}));

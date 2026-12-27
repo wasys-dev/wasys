@@ -49,8 +49,15 @@ for row in rows:
         if mode not in ("linked","compile") and (measured["blocks"], measured["vectorBlocks"], measured["insns"]) != (1,1,10):
             raise ValueError("SSE2 entry block did not execute in the interpreter")
     hints = mode in ("reader-hints", "hints")
-    stacked = mode in ("stacked", "reader-stacked")
-    reader = mode in ("reader", "reader-deferred", "reader-hints", "reader-stacked")
+    expanded = mode in ("expanded", "reader-expanded")
+    stacked = expanded or mode in ("stacked", "reader-stacked")
+    reader = mode in ("reader", "reader-deferred", "reader-hints", "reader-stacked", "reader-expanded")
+    if stacked:
+        memo = row["cir"]["memo"]
+        limit = (16384, 16 << 20) if expanded else (4096, 8 << 20)
+        if ((memo["slotCount"], memo["storageLimitBytes"]) != limit or
+                not 0 < memo["entries"] <= limit[0] or not 0 < memo["storageBytes"] <= limit[1]):
+            raise ValueError("unexpected CIR memo capacity")
     avoided = bridge["fallbackReasons"].get("remembered_decline", 0)
     if (avoided > 0) != hints or avoided != row["cir"].get("declineMemo", {}).get("hits", 0):
         raise ValueError(f"{mode}: unexpected decline memo activity")
@@ -75,5 +82,6 @@ for row in rows:
     for name, enabled in (("modules", ("module","both","all")),
                           ("linkedMemo", ("compile","both","all","stacked","reader-stacked")),
                           ("memo", ("memo","all","refresh-memo","heat","deferred","heat-deferred","reader","reader-deferred","reader-hints","hints","stacked","reader-stacked"))):
-        if (mode in enabled) != (row["cir"].get(name, {}).get("hits", 0) > 0):
+        expected = mode in enabled or (expanded and name in ("memo", "linkedMemo"))
+        if expected != (row["cir"].get(name, {}).get("hits", 0) > 0):
             raise ValueError(f"{mode}: unexpected {name} activity")

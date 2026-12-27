@@ -302,7 +302,10 @@ try {
   assert.equal(floats.length, fp ? 6 : 0);
   const {active, installed, released} = vm.slotStats;
   assert(active === 0 && installed > 0 && installed === released && vm.compilerClosedClean);
+  // Each Linux boot runs in a fresh Node process on the same Ubuntu runner.
+  const {maxRSS, userCPUTime, systemCPUTime} = process.resourceUsage();
   console.log(JSON.stringify({name, node:process.version, cir:globalThis.cirFinal,
+    resources:{peakKiB:maxRSS, userUs:userCPUTime, systemUs:systemCPUTime},
     ...(userland ? {userland} : {}),
     ...(userlandPipeline ? {userlandPipeline} : {}),
     ...(cirSimd ? {simdProbe} : {}),
