@@ -25,9 +25,9 @@ def patch(old, new):
 
 source = """import {createCirTrialCompileBridge, readCirExecStats} from '../trackb/cir-bridge.mjs';
 const variant = process.env.CIR_MODE;
-if (!['linked', 'single', 'cold', 'hybrid', 'once'].includes(variant)) throw Error('Select a CIR variant');
-const linked = ['linked','hybrid','once'].includes(variant);
-const interpret = ['cold','hybrid','once'].includes(variant);
+if (!['linked', 'single', 'cold', 'hybrid', 'once', 'probe'].includes(variant)) throw Error('Select a CIR variant');
+const linked = !['single','cold'].includes(variant);
+const interpret = !['linked','single'].includes(variant);
 """ + source
 # Both single-block variants use identical compiler, JIT settings and dispatcher.
 for name in ("multiblock", "hoistFastMem", "tailChaining"):
@@ -59,6 +59,7 @@ patch("    const prevExtra = optsRec.extraImports;", """
     const bridge = createCirTrialCompileBridge({
         compiler, memory: () => memory, kernelExports: () => kernelRef?.exports,
         trialEnabled: interpret,
+        probe: variant === 'probe',
         linkedFallback: linked ? originalImports.compile_snapshot : undefined,
     });
     globalThis.cirMetrics = () => {
@@ -95,5 +96,10 @@ patch("            ...snapshotCompilerMod.createSnapshotImports(compiler, () => 
 patch("        const exps = kernelRef?.exports;", """
         const exps = kernelRef?.exports;
         const stats = readCirExecStats(exps, memory);
+        const names = ['none','asid','codeGen','linkEpoch','pfn','absent','short','bytes','pte','mapping','other'];
+        const ptr = Number(exps.kwfex_abi10_cir_preexec_auth_reject_stats());
+        if (!ptr) throw Error('Missing CIR authorization diagnostics');
+        const counts = new BigUint64Array(memory.buffer, ptr, names.length);
+        stats.reasons = Object.fromEntries(names.map((name,i)=>[name, Number(counts[i])]));
         globalThis.cirFinal = {variant, stats, ...globalThis.cirMetrics()};""")
 backend.write_text(source)
