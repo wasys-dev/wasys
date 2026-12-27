@@ -33,3 +33,10 @@ staged second pages and declined grants. Status 5 requests a page and is
 not a five-byte output module. Retry time includes useful work and is not
 an estimate of recoverable overhead. Instrumentation changes absolute timings;
 compare only paired runs with the same setting. No guest addresses are logged.
+
+The optional `compilers` comparison holds the SDK fixed at the cross-page
+build. It stages two hash-pinned wafex main builds in separate throwaway
+installs. Only the expected compiler hash changes in each installed SDK.
+Neither the source packages nor the release assets change. Keep the output
+`compiler-pair.json` with `results.jsonl` for verification by `report.py`.
+This is a development benchmark. It does not qualify either binary for release.
