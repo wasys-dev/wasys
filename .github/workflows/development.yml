@@ -10,7 +10,7 @@ on:
       suite:
         type: choice
         description: Linux execution profiles
-        options: [probe, reuse, combined, rebind, promotion, coverage, readers, hints, edges, composition, arithmetic, capacity, pages]
+        options: [probe, reuse, combined, rebind, promotion, coverage, readers, hints, edges, composition, arithmetic, capacity, pages, original]
         default: probe
 permissions:
   actions: read
@@ -64,7 +64,7 @@ jobs:
             [[ "$id" =~ ^[0-9]+$ ]]
             gh api "repos/$GITHUB_REPOSITORY/releases/assets/$id" -H 'Accept: application/octet-stream' >"runtime/$file"
           done < integration/runtime.sha256
-          python3 integration/perf/hybrid.py fetch
+          if [[ $SUITE != original ]]; then python3 integration/perf/hybrid.py fetch; fi
       - name: Validate SDK inputs and stage two development assets
         run: |
           set -euo pipefail
@@ -77,8 +77,10 @@ jobs:
             npm install --offline --ignore-scripts --no-audit --no-fund ../candidate-sdk/*.tgz
             npm ls --all
           )
-          python3 integration/perf/hybrid.py stage
-          python3 integration/perf/cir-stage.py
+          if [[ $SUITE != original ]]; then
+            python3 integration/perf/hybrid.py stage
+            python3 integration/perf/cir-stage.py
+          fi
           bash integration/perf/build.sh runtime fixed
           cp --reflink=auto fixed/test.ext4 clean.ext4
       - name: Compare fixed Linux workloads and verify code remapping in Node
@@ -101,6 +103,7 @@ jobs:
             arithmetic) profiles=(linked stacked reader-stacked) ;;
             capacity) profiles=(linked stacked expanded reader-stacked reader-expanded) ;;
             pages) profiles=(linked compile page-jit stacked page-stacked) ;;
+            original) profiles=(original original) ;;
             composition) profiles=(linked compile deferred stacked reader-deferred reader-stacked) ;;
             *) exit 1 ;;
           esac
@@ -112,7 +115,14 @@ jobs:
             echo "Starting $variant"
             CIR_MODE="$variant" timeout 140 node consumer/run.mjs runtime fixed candidate | tee -a results.jsonl
           done
-          python3 integration/perf/cir-check.py
+          if [[ $SUITE == original ]]; then
+            (cd runtime && sha256sum -c ../integration/runtime.sha256)
+            test "$(wc -l <results.jsonl)" = 4
+            jq -se 'all(.[]; .closed and .active==0 and .exit==0 and .installed==.released and .installed>0 and
+              (has("cir")|not) and (.measurements|length)==24 and (.userland|length)==2 and (.userlandPipeline|length)==2)' results.jsonl
+          else
+            python3 integration/perf/cir-check.py
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -106,6 +106,10 @@ function noteUserlandOutput(text) {
 }
 
 function compileCallCounts() {
+  if (process.env.CIR_MODE === 'original') {
+    assert(!globalThis.cirMetrics, 'unexpected experimental compiler instrumentation');
+    return {};
+  }
   const {bridge, sdk} = globalThis.cirMetrics();
   return {jit: sdk.calls, trial: bridge.compileCalls, hits: bridge.hits};
 }
