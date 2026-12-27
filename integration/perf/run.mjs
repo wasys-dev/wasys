@@ -70,7 +70,7 @@ try {
   assert.equal(floats.length, fp ? 6 : 0);
   const {active, installed, released} = vm.slotStats;
   assert(active === 0 && installed > 0 && installed === released && vm.compilerClosedClean);
-  console.log(JSON.stringify({name, node:process.version,
+  console.log(JSON.stringify({name, node:process.version, cir:globalThis.cirFinal,
     kernel:sha(resolve(runtime, 'kernel32.wasm')), compiler:sha(asset('compiler.wasm')),
     executables:programs.map(p=>sha(resolve(directory,p))), promptMs:firstPrompt-start,
     counters, measurements:measurements.filter(m => m.kind !== fpLabel), floats,

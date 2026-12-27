@@ -4,22 +4,21 @@ on:
   workflow_dispatch:
     inputs:
       build_run:
-        description: Successful wasys-dev/kwfex hybrid.yml main dispatch
+        description: Pinned experimental CI build
         required: true
         type: string
 permissions:
   actions: read
   contents: write # read the runtime before publication
 concurrency:
-  group: dev-linux-${{ inputs.build_run }}
+  group: dev-cir-${{ inputs.build_run }}
   cancel-in-progress: false
 jobs:
   linux:
-    if: github.repository == 'wasys-dev/wasys' && github.ref == 'refs/heads/main'
+    if: github.repository == 'wasys-dev/wasys' && github.ref == 'refs/heads/codex/rc-cir-node'
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     env:
-      MODE: draft # use the test HTTP mirror, never substitute public release bytes
       BUILD_RUN: ${{ inputs.build_run }}
     steps:
       - uses: actions/checkout@v4
@@ -60,9 +59,8 @@ jobs:
         run: |
           set -euo pipefail
           (cd runtime && sha256sum -c ../integration/runtime.sha256)
-          npm ci --ignore-scripts --no-audit --no-fund --prefix integration/acceptance
           mkdir consumer
-          cp integration/acceptance/{node,boot}.mjs consumer/
+          cp integration/perf/{run,observed-compiler}.mjs consumer/
           (
             cd consumer
             echo '{"private":true,"type":"module"}' > package.json
@@ -70,23 +68,26 @@ jobs:
             npm ls --all
           )
           python3 integration/perf/hybrid.py stage
-      - name: Boot Alpine twice per entry in Node and Chrome
+          python3 integration/perf/cir-stage.py
+          bash integration/perf/build.sh runtime fixed
+          cp --reflink=auto fixed/test.ext4 clean.ext4
+      - name: Compare linked JIT, single-block JIT and cold IR in Node
         run: |
           set -euo pipefail
           ulimit -c 0
-          for spec in wasys/unkernel @wasys-dev/unkernel; do
-            for round in cold warm; do
-              UNKERNEL_CACHE_DIR="$RUNNER_TEMP/cache-$spec" timeout 220 node consumer/node.mjs "$MODE" "$spec" "$round" "$PWD/runtime" | tee -a boots.jsonl
-            done
+          for variant in linked single cold cold single linked; do
+            cp --reflink=auto clean.ext4 fixed/test.ext4
+            echo "Starting $variant"
+            CIR_MODE="$variant" timeout 140 node consumer/run.mjs runtime fixed candidate | tee -a results.jsonl
           done
-          timeout 380 node integration/acceptance/chrome.mjs "$PWD/consumer" "$PWD/runtime" | tee -a boots.jsonl
-          jq -es 'length == 8 and all(.[]; .compilerClosed and .active == 0 and .installed > 0 and .installed == .released and .code == 0)' boots.jsonl
+          python3 integration/perf/cir-check.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: development-linux-${{ github.run_id }}
+          name: cold-linux-${{ github.run_id }}
           path: |
-            boots.jsonl
+            results.jsonl
             development/build.json
-            candidate-sdk/SHA256SUMS
+            fixed/*.log
+            fixed/hashes.txt
           if-no-files-found: warn
