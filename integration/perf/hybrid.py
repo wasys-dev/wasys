@@ -25,23 +25,23 @@ def fetch():
         raise ValueError("expected a workflow run number")
     info = json.loads(api("runs/" + run))
     if not (info["event"] == "pull_request" and info["head_branch"] == "codex/rc-cir-linux"
-            and info["head_sha"] == "b04495a90e1a6cc7dcbdf0b3dce0c2f6a5236a20"
+            and info["head_sha"] == "50086af5e0aa2efc546d7cb4e0c46fc8e236a167"
             and info["path"] == ".github/workflows/hybrid.yml"
             and info["conclusion"] == "success"
             and info["head_repository"]["full_name"] == "wasys-dev/kwfex"):
         raise ValueError("not the expected successful CIR trial build")
-    rev = "b76dc82a1ff73bb7f9f7f711a4530813eb7b06b8"
+    rev = "f51d416d9b27983b4139648e2718bbd9c65e3d47"
     assets = json.loads(api(f"runs/{run}/artifacts"))["artifacts"]
     artifact, = [a for a in assets if a["name"] == f"experimental-linux-cir-{rev}" and not a["expired"]]
     archive = api(f"artifacts/{artifact['id']}/zip")
-    if "sha256:" + digest(archive) != artifact["digest"] or digest(archive) != "e9d1cc1d838f07166978361aa8e470e869f920982cb594a3af9b22c77587a9f5":
+    if "sha256:" + digest(archive) != artifact["digest"] or digest(archive) != "5f386d363813fc8033c3d2e045e3da7a59b246df6a9306705cecd82bb7ea339e":
         raise ValueError("kernel artifact digest mismatch")
     root = Path("development")
     root.mkdir()
     with zipfile.ZipFile(io.BytesIO(archive)) as z:
         manifest = json.loads(z.read("result/manifest.json"))
         compiler, fex = z.read("wafex-ci-external/revisions.txt").decode().splitlines()
-        if compiler != "d1d9c24793f9f181f5684b3ac0b27fe128aa4e5b":
+        if compiler != "9ae870ab18b123a59f41d8be2b0f7cc4d8e95a68" or fex != "45d877cb8df69df18ad72e17b7a23f3de78dd9ac":
             raise ValueError("bad cold compiler pair")
         (root / "snapshot-compiler.mjs").write_bytes(z.read("wafex-ci-external/cir-linux/snapshot-compiler.mjs"))
         if (manifest["schema"] != "track-b-abi10-formal-bundle-v1"
