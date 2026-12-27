@@ -1,0 +1,23 @@
+# Paired Linux SDK benchmarks
+
+Run the manual workflow on main while the two pinned SDK push artifacts
+are available. It compares the SDK before and after cross-page branch
+support. Both use the same v0.1.0 Linux kernel, Alpine image and compiler.
+It cannot establish a speedup from newer compiler code.
+
+Build the two freestanding SSE2 x86-64 ELF files once and compare every
+workload, loop count and result digest with the same binaries run natively.
+The clock surrounds a group of operations, not one invocation of libc.
+Each line reports the median of seven samples in one process. The copy
+offset labels 0, 1 and 3 denote source/destination offsets 0/0, 1/1 and 3/7.
+Search varies alignment and hit position (including misses). See search.c
+for the exact positions. Native outputs are correctness references.
+
+Each VM gets a fresh Node process and cache directory. Prompt time starts
+just before createKernel and ends at the first interactive prompt. Assets
+are local, so this excludes network time. A successful round requires both
+programs, Linux poweroff, compiler closure and balanced installation slots.
+Each SDK runs first in three of the six pairs. The summary reports medians
+of absolute times and paired candidate/base ratios with their full range.
+Lower elapsed time is better. Shared runners are noisy. Treat this as
+diagnostic evidence, not a timing threshold or a comparison with other VMs.
