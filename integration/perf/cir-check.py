@@ -49,8 +49,8 @@ for row in rows:
         if mode not in ("linked","compile","page-jit") and (measured["blocks"], measured["vectorBlocks"], measured["insns"]) != (1,1,10):
             raise ValueError("SSE2 entry block did not execute in the interpreter")
     hints = mode in ("reader-hints", "hints")
-    expanded = mode in ("expanded", "reader-expanded")
-    two_page = mode in ("page-jit", "page-stacked")
+    expanded = mode in ("expanded", "reader-expanded", "page-expanded")
+    two_page = mode in ("page-jit", "page-stacked", "page-expanded")
     linked_memo = row["cir"].get("linkedMemo", {})
     if two_page != bool(linked_memo.get("twoPageEnabled")) or two_page != (linked_memo.get("twoPageHits", 0) > 0):
         raise ValueError("two-page linked reuse not exercised as requested")

@@ -10,7 +10,7 @@ on:
       suite:
         type: choice
         description: Linux execution profiles
-        options: [probe, reuse, combined, rebind, promotion, coverage, readers, hints, edges, composition, arithmetic, capacity, pages, original]
+        options: [probe, reuse, combined, rebind, promotion, coverage, readers, hints, edges, composition, arithmetic, capacity, pages, original, crossover]
         default: probe
 permissions:
   actions: read
@@ -103,6 +103,7 @@ jobs:
             arithmetic) profiles=(linked stacked reader-stacked) ;;
             capacity) profiles=(linked stacked expanded reader-stacked reader-expanded) ;;
             pages) profiles=(linked compile page-jit stacked page-stacked) ;;
+            crossover) profiles=(linked stacked expanded page-stacked page-expanded) ;;
             original) profiles=(original original) ;;
             composition) profiles=(linked compile deferred stacked reader-deferred reader-stacked) ;;
             *) exit 1 ;;
