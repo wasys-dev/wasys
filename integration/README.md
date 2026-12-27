@@ -22,8 +22,8 @@ checksums and all five runtime asset hashes before booting Alpine. Each
 entry point must show the expected shell, ELF, pipe and child exit results,
 power down, close the compiler and release every module slot.
 
-* `draft` reads the unpublished runtime assets using the workflow's read-only
-  token. Only this mode substitutes local response bodies for Node downloads.
+* `draft` reads the unpublished runtime assets using an isolated download step with a push-capable
+  token that runs no downloaded code. Only this mode substitutes local response bodies for Node downloads.
 * `public` exercises public release downloads using the exact candidate tarballs.
 * `registry` installs the unscoped package from npm in a fresh directory and
   checks all three package versions and SHA-512 identities against that build.

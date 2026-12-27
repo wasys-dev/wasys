@@ -14,7 +14,10 @@ on:
         type: string
 permissions:
   actions: read
-  contents: read
+  # GitHub hides unpublished releases from read-only tokens. Never upload
+  # draft bytes as public workflow artifacts. Only the API steps receive a
+  # token; checkout does not persist it and the SDK runs without credentials.
+  contents: write
 concurrency:
   group: linux-sdk-acceptance-${{ inputs.packages_run }}-${{ inputs.mode }}
   cancel-in-progress: false
@@ -34,6 +37,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
+          token: ''
           node-version: '25.9.0'
       - name: Verify the build and fetch the three tarballs
         env:
@@ -70,7 +74,8 @@ jobs:
               curl --fail --silent --show-error --location --retry 3 --proto '=https' "$BASE/$file" -o "runtime/$file"
             fi
           done < integration/runtime.sha256
-          (cd runtime && sha256sum -c ../integration/runtime.sha256)
+      - name: Check the isolated runtime before executing anything from it
+        run: (cd runtime && sha256sum -c ../integration/runtime.sha256)
       - name: Install the candidate or check npm's complete dependency graph
         run: |
           set -euo pipefail
