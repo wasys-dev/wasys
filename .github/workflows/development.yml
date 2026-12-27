@@ -26,6 +26,7 @@ jobs:
     env:
       BUILD_RUN: ${{ inputs.build_run }}
       SUITE: ${{ inputs.suite }}
+      CIR_REMAP: '1'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -77,7 +78,7 @@ jobs:
           python3 integration/perf/cir-stage.py
           bash integration/perf/build.sh runtime fixed
           cp --reflink=auto fixed/test.ext4 clean.ext4
-      - name: Compare linked JIT, single-block JIT and cold IR in Node
+      - name: Compare fixed Linux workloads and verify code remapping in Node
         run: |
           set -euo pipefail
           ulimit -c 0

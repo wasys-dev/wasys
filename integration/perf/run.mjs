@@ -15,8 +15,10 @@ const asset = file => file === 'compiler.wasm' && process.env.WASYS_COMPILER_PAI
 const programs = ['copy', 'search'];
 const fp = process.env.WASYS_FP === '1';
 const cirUserland = process.env.CIR_USERLAND === '1';
+const cirRemap = process.env.CIR_REMAP === '1';
 const fpLabel = process.env.WASYS_FP64 === '1' ? 'FP_F64' : 'FP_ONLY';
 if (fp) programs.push('fp');
+if (cirRemap) programs.push('remap');
 const baseline = programs.flatMap(p => readFileSync(resolve(directory, p + '.log'), 'utf8').trim().split('\n'));
 const normalize = line => line.replace(/ ns=(?:\d+|0x[\da-f]+) /, ' ');
 const base = 'https://github.com/wasys-dev/wasys/releases/download/v0.1.0/';
@@ -199,7 +201,8 @@ try {
   await vm.close();
   const lines = serial.replaceAll('\r','').split('\n');
   assert(lines.includes('PROBES_OK') && serial.includes('reboot: Power down'));
-  const actual = lines.filter(line => line.startsWith('FIXED_') || line.startsWith(fpLabel));
+  const actual = lines.filter(line => line.startsWith('FIXED_') || line.startsWith(fpLabel) ||
+    (cirRemap && line.startsWith('CIR_REMAP_')));
   assert.deepEqual(actual.map(normalize), baseline.map(normalize));
   const measurements = actual.filter(line => / ns=/.test(line)).map(line => {
     const [kind, ...fields] = line.split(' ');
@@ -214,6 +217,7 @@ try {
   assert(active === 0 && installed > 0 && installed === released && vm.compilerClosedClean);
   console.log(JSON.stringify({name, node:process.version, cir:globalThis.cirFinal,
     ...(userland ? {userland} : {}),
+    ...(cirRemap ? {remap:actual.find(line => line.startsWith('CIR_REMAP_OK '))} : {}),
     kernel:sha(resolve(runtime, 'kernel32.wasm')), compiler:sha(asset('compiler.wasm')),
     executables:programs.map(p=>sha(resolve(directory,p))), promptMs:firstPrompt-start,
     counters, measurements:measurements.filter(m => m.kind !== fpLabel), floats,

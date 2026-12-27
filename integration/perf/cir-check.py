@@ -21,6 +21,8 @@ for row in rows:
         raise ValueError("cold IR invariant failure")
     if [r["checksum"] for r in row["userland"]] != ["3186295498 19"] * 2:
         raise ValueError("BusyBox checksum mismatch")
+    if row["remap"] != "CIR_REMAP_OK first=11111111 second=22222222 child=33333333 parent=22222222 remap=44444444":
+        raise ValueError("stale executable page or incorrect fork isolation")
     if not 0 <= sum(stats["reasons"].values()) <= stats["authRejects"]:
         raise ValueError("invalid authorization accounting")
     bridge = row["cir"]["bridge"]
