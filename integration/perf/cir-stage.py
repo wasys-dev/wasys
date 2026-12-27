@@ -51,9 +51,10 @@ import {createDeclineMemo} from '../trackb/decline-memo.mjs';
 const variant = process.env.CIR_MODE;
 const heat = ['heat','heat-deferred'].includes(variant);
 const rememberDeclines = ['reader-hints','hints'].includes(variant);
-const readOnly = ['reader','reader-deferred','reader-hints'].includes(variant);
-const promoteAfter = rememberDeclines || ['deferred','heat-deferred','reader-deferred'].includes(variant) ? 128 : 32;
-const refresh = rememberDeclines || heat || ['refresh','refresh-memo','deferred','reader-deferred'].includes(variant);
+const stacked = ['stacked','reader-stacked'].includes(variant);
+const readOnly = ['reader','reader-deferred','reader-hints','reader-stacked'].includes(variant);
+const promoteAfter = stacked || rememberDeclines || ['deferred','heat-deferred','reader-deferred'].includes(variant) ? 128 : 32;
+const refresh = stacked || rememberDeclines || heat || ['refresh','refresh-memo','deferred','reader-deferred'].includes(variant);
 if (!refresh && !readOnly && !['linked', 'single', 'cold', 'hybrid', 'once', 'probe', 'module', 'compile', 'both', 'memo', 'all'].includes(variant)) throw Error('Select a CIR variant');
 const linked = !['single','cold'].includes(variant);
 const interpret = readOnly || refresh || ['cold','hybrid','once','probe','memo','all'].includes(variant);
@@ -94,7 +95,7 @@ patch("    const prevExtra = optsRec.extraImports;", """
         }},
     });
     const sdkImports = snapshotCompilerMod.createSnapshotImports(sdkCompiler, () => memory);
-    const linkedMemo = ['compile', 'both', 'all'].includes(variant) ? createLinkedMemo(sdkImports, () => memory) : null;
+    const linkedMemo = stacked || ['compile', 'both', 'all'].includes(variant) ? createLinkedMemo(sdkImports, () => memory) : null;
     const originalImports = linkedMemo?.imports ?? sdkImports;
     const memo = (readOnly || ['memo', 'all'].includes(variant) || (refresh && variant !== 'refresh')) ? createCirMemo() : null;
     const declineMemo = rememberDeclines ? createDeclineMemo() : null;

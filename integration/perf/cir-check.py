@@ -39,21 +39,22 @@ for row in rows:
         raise ValueError("CIR3 entry counter outside the fixed guest interval")
     if measured["monotonicNsReads"] < 4:
         raise ValueError("missing host monotonic clock for RDTSC")
-    if mode == "linked" and measured["blocks"]:
+    if mode in ("linked","compile") and measured["blocks"]:
         raise ValueError("pure JIT executed a CIR3 block")
     if os.getenv("CIR_ALIGN") == "1":
         if row["alignment"] != "CIR_ALIGN_OK":
             raise ValueError("unexpected vector alignment fault behavior")
-        if mode != "linked" and (measured["blocks"], measured["vectorBlocks"], measured["insns"]) != (1,1,10):
+        if mode not in ("linked","compile") and (measured["blocks"], measured["vectorBlocks"], measured["insns"]) != (1,1,10):
             raise ValueError("SSE2 entry block did not execute in the interpreter")
     hints = mode in ("reader-hints", "hints")
-    reader = mode in ("reader", "reader-deferred", "reader-hints")
+    stacked = mode in ("stacked", "reader-stacked")
+    reader = mode in ("reader", "reader-deferred", "reader-hints", "reader-stacked")
     avoided = bridge["fallbackReasons"].get("remembered_decline", 0)
     if (avoided > 0) != hints or avoided != row["cir"].get("declineMemo", {}).get("hits", 0):
         raise ValueError(f"{mode}: unexpected decline memo activity")
     if (bridge["declineKinds"].get("memory_write_unavailable", 0) > 0) != reader:
         raise ValueError(f"{mode}: unexpected store fallback behavior")
-    deferred = hints or mode in ("deferred", "heat-deferred", "reader-deferred")
+    deferred = stacked or hints or mode in ("deferred", "heat-deferred", "reader-deferred")
     refresh = heat or deferred or mode in ("refresh", "refresh-memo")
     h = stats["heat"]
     if h["promoteAfter"] != (128 if deferred else 32) or h["active"] != int(heat):
@@ -70,7 +71,7 @@ for row in rows:
         if (reader or refresh or mode in ("hybrid","probe","memo","all")) != (stats[k] > 0):
             raise ValueError(f"{mode}: unexpected {k}")
     for name, enabled in (("modules", ("module","both","all")),
-                          ("linkedMemo", ("compile","both","all")),
-                          ("memo", ("memo","all","refresh-memo","heat","deferred","heat-deferred","reader","reader-deferred","reader-hints","hints"))):
+                          ("linkedMemo", ("compile","both","all","stacked","reader-stacked")),
+                          ("memo", ("memo","all","refresh-memo","heat","deferred","heat-deferred","reader","reader-deferred","reader-hints","hints","stacked","reader-stacked"))):
         if (mode in enabled) != (row["cir"].get(name, {}).get("hits", 0) > 0):
             raise ValueError(f"{mode}: unexpected {name} activity")

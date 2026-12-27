@@ -10,7 +10,7 @@ on:
       suite:
         type: choice
         description: Linux execution profiles
-        options: [probe, reuse, combined, rebind, promotion, coverage, readers, hints, edges]
+        options: [probe, reuse, combined, rebind, promotion, coverage, readers, hints, edges, composition]
         default: probe
 permissions:
   actions: read
@@ -28,7 +28,7 @@ jobs:
       SUITE: ${{ inputs.suite }}
       CIR_REMAP: '1'
       CIR_SIMD: '1'
-      CIR_ALIGN: ${{ inputs.suite == 'edges' && '1' || '0' }}
+      CIR_ALIGN: ${{ (inputs.suite == 'edges' || inputs.suite == 'composition') && '1' || '0' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -97,6 +97,7 @@ jobs:
             readers) profiles=(linked memo reader deferred reader-deferred) ;;
             hints) profiles=(linked deferred hints reader-deferred reader-hints) ;;
             edges) profiles=(linked deferred reader-deferred) ;;
+            composition) profiles=(linked compile deferred stacked reader-deferred reader-stacked) ;;
             *) exit 1 ;;
           esac
           export CIR_SERIES="${profiles[*]}"
