@@ -25,7 +25,7 @@ if (fp) programs.push('fp');
 if (cirRemap) programs.push('remap');
 if (cirSimd) programs.push('cir-simd');
 if (cirAlign) programs.push('align');
-if (cirDiv) programs.push('div');
+if (cirDiv) programs.unshift('div');
 const baseline = programs.flatMap(p => readFileSync(resolve(directory, p + '.log'), 'utf8').trim().split('\n'));
 const normalize = line => line.replace(/ ns=(?:\d+|0x[\da-f]+) /, ' ')
   .replace(/ cycles=0x[0-9a-f]+ /, ' cycles=RDTSC_DIAGNOSTIC ');
@@ -245,7 +245,7 @@ const vm = await createKernel({
   onOutput(data) {
     const text = typeof data === 'string' ? data : decoder.decode(data, {stream: true});
     serial += text;
-    if (cirUserland || cirUserlandPipeline) noteUserlandOutput(text);
+    if (cirUserland || cirUserlandPipeline || cirDiv) noteUserlandOutput(text);
     if (!firstPrompt && /^\/ # /m.test(serial)) {
       firstPrompt = performance.now();
       counters = globalThis.cirMetrics?.() ?? observer?.snapshot();
@@ -260,6 +260,14 @@ try {
   for (let i = 0; !firstPrompt && i < 100; ++i) await pause(50);
   if (observer) assert(counters?.singlePage.calls > 0, "compiler hook did not run");
   assert(firstPrompt, 'shell did not reach interactive prompt');
+  if (cirDiv) {
+    const waiter = armUserlandLine('CIR_DIV_DONE', 'CIR_DIV_FAIL');
+    const before = performance.now();
+    vm.write("/fixed-div && printf 'CIR_DIV_%s\\n' DONE || printf 'CIR_DIV_%s\\n' FAIL\n");
+    await waiter.promise;
+    assert(serial.replaceAll('\r', '').split('\n').includes('CIR_DIV_OK'));
+    console.error('DIV and four wait statuses verified in', Math.round(performance.now()-before), 'ms');
+  }
   const userland = cirUserland ? await runCirUserland(vm) : null;
   if (userland) {
     assert.deepEqual(userland.map(result => result.round), ['A', 'B']);
@@ -272,7 +280,7 @@ try {
     assert(userlandPipeline.every(result => result.exitStatus === 0 && result.correct &&
       result.output === USERLAND_PIPELINE_RESULT));
   }
-  vm.write(programs.map(p => '/fixed-' + p).join(' && ') + ' && echo PROBES_OK; sync; poweroff -f\n');
+  vm.write(programs.filter(p => p !== 'div').map(p => '/fixed-' + p).join(' && ') + ' && echo PROBES_OK; sync; poweroff -f\n');
   const result = await vm.exited;
   assert.equal(result.code, 0);
   await vm.close();
@@ -281,7 +289,7 @@ try {
   const actual = lines.filter(line => line.startsWith('FIXED_') || line.startsWith(fpLabel) ||
     (cirRemap && line.startsWith('CIR_REMAP_')) ||
     (cirAlign && line.startsWith('CIR_ALIGN_')) ||
-    (cirDiv && line.startsWith('CIR_DIV_')) ||
+    (cirDiv && line === 'CIR_DIV_OK') ||
     (cirSimd && line.startsWith('SSE2_LINUX ')));
   assert.deepEqual(actual.map(normalize), baseline.map(normalize));
   const simdProbe = cirSimd ? actual.filter(line => line.startsWith('SSE2_LINUX ')) : [];
@@ -317,6 +325,9 @@ try {
     counters, measurements:measurements.filter(m => m.kind !== fpLabel), floats,
     active, installed, released, exit:result.code, closed:true}));
 } catch (err) {
+  const end = globalThis.cirMetrics?.();
+  console.error('failure context', {elapsedMs:performance.now()-start, calls:end?.sdk?.calls,
+    compilerMs:end?.sdk?.ms, attempts:end?.bridge?.attempts, cpu:process.cpuUsage()});
   console.error(serial.slice(-1700));
   throw err;
 }
