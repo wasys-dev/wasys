@@ -121,7 +121,7 @@ export function createCirTrialCompileBridge({compiler, memory, kernelExports,
       // memory. StageDraft copies it synchronously before this callback returns.
       new Uint8Array(linearMemory.buffer, u32(output), cir.byteLength).set(cir);
       const staged = Number(exps.kwfex_abi10_cir_stage_draft(
-        pc, consumedBytes, u32(output), cir.byteLength));
+        pc, consumedBytes, BigInt(u32(output)), cir.byteLength));
       if (staged === 1) return -5;
 
       // A rejected stage is not a cache hit and never returns the draft sentinel.

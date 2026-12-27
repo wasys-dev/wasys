@@ -7,7 +7,12 @@ root = Path("consumer/node_modules/@wasys-dev/unkernel/dist")
 assert root.resolve().is_relative_to(Path("consumer").resolve())
 backend = root / "core/wasys-backend.js"
 shutil.copyfile("integration/perf/cir-bridge.mjs", root / "trackb/cir-bridge.mjs")
-shutil.copyfile("development/snapshot-compiler.mjs", root / "trackb/snapshot-compiler.mjs")
+snapshot = root / "trackb/snapshot-compiler.mjs"
+original = snapshot.read_text()
+imports = original[original.index("export function createSnapshotImports("):]
+trial = Path("development/snapshot-compiler.mjs").read_text()
+assert "export function createSnapshotImports(" not in trial
+snapshot.write_text(trial + "\n" + imports)
 source = backend.read_text()
 
 
@@ -25,7 +30,7 @@ const linked = variant === 'linked';
 """ + source
 # Both single-block variants use identical compiler, JIT settings and dispatcher.
 for name in ("multiblock", "hoistFastMem", "tailChaining"):
-    if source.count(name + ": true,") != 3:
+    if source.count(name + ": true,") != 2:
         raise ValueError("unexpected " + name)
     source = source.replace(name + ": true,", name + ": linked,")
 for name in ("multiblock_enabled", "direct_chaining_mode"):
@@ -37,8 +42,11 @@ patch("    const prevExtra = optsRec.extraImports;", """
         trialEnabled: variant === 'cold',
     });
     const prevExtra = optsRec.extraImports;""")
-patch("                const guestBytes = new Uint8Array(memory.buffer, u32(ptr), u32(length)).slice();", """
-                if (!linked) {
+patch("            ...snapshotCompilerMod.createSnapshotImports(compiler, () => memory),", """
+            ...snapshotCompilerMod.createSnapshotImports(compiler, () => memory),
+            ...(linked ? {} : {
+                compile_snapshot: (pc, ptr, length, countPtr, output, capacity, maxInstructions) => {
+                    if (!memory) return 0;
                     if (!initialized) {
                         // Inside the first compile call CPU initialization has already
                         // finished. This export only toggles the CPU-private sidecar.
@@ -48,7 +56,7 @@ patch("                const guestBytes = new Uint8Array(memory.buffer, u32(ptr)
                     }
                     return bridge.compileSnapshot(pc, ptr, length, countPtr, output, capacity, maxInstructions);
                 }
-                const guestBytes = new Uint8Array(memory.buffer, u32(ptr), u32(length)).slice();""")
+            }),""")
 patch("        const exps = kernelRef?.exports;", """
         const exps = kernelRef?.exports;
         const stats = readCirExecStats(exps, memory);
