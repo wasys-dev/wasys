@@ -1,0 +1,39 @@
+{
+  "name": "wasys",
+  "version": "0.1.0",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wasys-dev/wasys.git"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "description": "The Wasys compatibility entry point for the Unkernel SDK",
+  "engines": {
+    "node": ">=24.20"
+  },
+  "dependencies": {
+    "@wasys-dev/unkernel": "0.3.0-alpha.1"
+  },
+  "exports": {
+    "./unkernel": {
+      "node": {
+        "types": "./unkernel.d.mts",
+        "default": "./unkernel.mjs"
+      },
+      "default": {
+        "types": "./unkernel-web.d.mts",
+        "default": "./unkernel-web.mjs"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "LICENSE",
+    "README.md",
+    "unkernel.d.mts",
+    "unkernel.mjs",
+    "unkernel-web.d.mts",
+    "unkernel-web.mjs"
+  ]
+}

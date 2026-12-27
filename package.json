@@ -69,16 +69,17 @@
     "build": "npm --prefix packages/core run build && node -e \"import('node:fs').then(fs=>fs.rmSync('dist',{recursive:true,force:true}))\" && tsc",
     "typecheck": "npm --prefix packages/core run typecheck && tsc --noEmit",
     "test": "npm --prefix packages/core test && node --test test/*.test.ts test/*.test.mjs",
-    "test:e2e": "node --test --test-concurrency=1 test/*-e2e.mjs"
+    "test:e2e": "node --test --test-concurrency=1 test/*-e2e.mjs",
+    "check:packages": "bash integration/check-packages.sh"
   },
   "dependencies": {
-    "@wasys-dev/core": "^0.1.0",
-    "@wasys-dev/unkernel": "^0.3.0"
+    "@wasys-dev/core": "^0.1.0"
   },
   "peerDependencies": {
     "@wasys-dev/kernel": "*",
     "@wasys-dev/web-devices": "*",
-    "@wasys-dev/code-arena": "*"
+    "@wasys-dev/code-arena": "*",
+    "@wasys-dev/unkernel": "0.3.0-alpha.1"
   },
   "peerDependenciesMeta": {
     "@wasys-dev/kernel": {
@@ -89,10 +90,14 @@
     },
     "@wasys-dev/code-arena": {
       "optional": true
+    },
+    "@wasys-dev/unkernel": {
+      "optional": true
     }
   },
   "devDependencies": {
     "@types/node": "^24",
     "typescript": "^7"
-  }
+  },
+  "private": true
 }
