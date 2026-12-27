@@ -2,6 +2,11 @@
 name: Paired Linux SDK benchmarks
 on:
   workflow_dispatch:
+    inputs:
+      observe:
+        description: Instrument compiler and JIT calls until the first prompt
+        type: boolean
+        default: false
 permissions:
   actions: read
   contents: write # required to download the unpublished runtime
@@ -50,13 +55,15 @@ jobs:
           done < integration/runtime.sha256
           (cd runtime && sha256sum -c ../integration/runtime.sha256)
       - name: Build once, check native outputs and boot alternating pairs
+        env:
+          WASYS_OBSERVE_COMPILE: ${{ inputs.observe && '1' || '0' }}
         run: |
           set -euo pipefail
           ulimit -c 0
           bash integration/perf/build.sh runtime fixed
           for name in base candidate; do
             mkdir "$name"
-            cp integration/perf/run.mjs "$name/"
+            cp integration/perf/{run,observed-compiler}.mjs "$name/"
             (cd "$name"
             echo '{"private":true,"type":"module"}' > package.json
             npm install --offline --ignore-scripts --no-fund --no-audit ../"$name"-sdk/*.tgz

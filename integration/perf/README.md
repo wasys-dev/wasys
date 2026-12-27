@@ -26,3 +26,10 @@ Each ELF repeats the six cases in reverse inside the same process. Every
 repeat must have the same digest. Compare identical cases across the two
 passes to distinguish early tiering effects from persistent throughput
 changes. Both passes use the same clock and the same inner loop.
+
+Use the optional observe input to time synchronous compiler and installation
+imports through the first prompt. Counters distinguish initial compiles,
+staged second pages and declined grants. Status 5 requests a page and is
+not a five-byte output module. Retry time includes useful work and is not
+an estimate of recoverable overhead. Instrumentation changes absolute timings;
+compare only paired runs with the same setting. No guest addresses are logged.

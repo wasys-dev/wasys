@@ -50,3 +50,30 @@ describe("Installed slots", lambda row: row["installed"])
 for index, (phase, kind, size, offset, _, _) in enumerate(keys):
     describe(f"{phase} {kind[6:]} {size} +{offset} (ns)",
              lambda row: int(row["measurements"][index]["ns"]))
+
+
+if any("counters" in r for r in rows):
+    for r in rows:
+        c = r["counters"]
+        one, two = c["singlePage"], c["twoPage"]
+        jit = c["jit"]["kw_host_jit_compile"]
+        if not (jit["available"] and jit["calls"] and one["calls"]):
+            raise ValueError("compiler or installation hook missing")
+        if any(x["throws"] for x in (one, two, jit)):
+            raise ValueError("exception during observed compilation")
+        retries = one["statusCounts"].get("needBranchPage", 0)
+        staged = c["twoPageVariants"]["staged"]["calls"]
+        fallback = c["twoPageVariants"]["declinedFallback"]["calls"]
+        if retries != two["calls"] or staged + fallback != retries:
+            raise ValueError("unaccounted branch-page retry")
+        r["compile_ms"] = one["elapsedMs"] + two["elapsedMs"]
+        r["code_bytes"] = one["successfulOutputBytes"] + two["successfulOutputBytes"]
+    describe("Compiler imports (ms)", lambda r: r["compile_ms"])
+    describe("JIT installation (ms)", lambda r: r["counters"]["jit"]["kw_host_jit_compile"]["elapsedMs"])
+    describe("Bytes emitted", lambda r: r["code_bytes"])
+    for name in ("base", "candidate"):
+        data = [r["counters"] for r in rows if r["name"] == name]
+        print(name, "median staged / declined / total retry ms:",
+              stats.median(c["twoPageVariants"]["staged"]["calls"] for c in data),
+              stats.median(c["twoPageVariants"]["declinedFallback"]["calls"] for c in data),
+              stats.median(c["twoPage"]["elapsedMs"] for c in data))

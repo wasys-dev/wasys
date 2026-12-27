@@ -4,6 +4,7 @@ import {resolve} from 'node:path';
 import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {setTimeout as pause} from 'node:timers/promises';
+import {observeCompiler} from './observed-compiler.mjs';
 import {createKernel} from 'wasys/unkernel';
 
 const [runtime, directory, name] = process.argv.slice(2);
@@ -18,16 +19,22 @@ globalThis.fetch = async input => {
   assert(['compiler.wasm', 'kernel32.wasm', 'initramfs-alpine-rc.cpio'].includes(file));
   return new Response(readFileSync(resolve(runtime, file)));
 };
+const observer = process.env.WASYS_OBSERVE_COMPILE === '1' ? observeCompiler() : null;
+let counters;
 const start = performance.now();
 let serial = '';
 let firstPrompt;
 const decoder = new TextDecoder();
 const vm = await createKernel({
   distro: resolve(directory, 'test.ext4'), memoryMiB: 512, net: false, vsock: false,
+  extraImports: observer?.extraImports,
   log() {},
   onOutput(data) {
     serial += typeof data === 'string' ? data : decoder.decode(data, {stream: true});
-    if (!firstPrompt && /^\/ # /m.test(serial)) firstPrompt = performance.now();
+    if (!firstPrompt && /^\/ # /m.test(serial)) {
+      firstPrompt = performance.now();
+      counters = observer?.snapshot();
+    }
   },
 });
 try {
@@ -36,6 +43,7 @@ try {
     await pause(50);
   }
   for (let i = 0; !firstPrompt && i < 100; ++i) await pause(50);
+  if (observer) assert(counters?.singlePage.calls > 0, "compiler hook did not run");
   assert(firstPrompt, 'shell did not reach interactive prompt');
   vm.write('/fixed-copy && /fixed-search && echo PROBES_OK; sync; poweroff -f\n');
   const result = await vm.exited;
@@ -57,7 +65,7 @@ try {
   console.log(JSON.stringify({name, node:process.version,
     kernel:sha(resolve(runtime, 'kernel32.wasm')), compiler:sha(resolve(runtime, 'compiler.wasm')),
     executables:programs.map(p=>sha(resolve(directory,p))), promptMs:firstPrompt-start,
-    measurements, active, installed, released, exit:result.code, closed:true}));
+    counters, measurements, active, installed, released, exit:result.code, closed:true}));
 } catch (err) {
   console.error(serial.slice(-1700));
   throw err;
