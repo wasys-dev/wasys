@@ -10,7 +10,7 @@ on:
       suite:
         type: choice
         description: Linux execution profiles
-        options: [probe, reuse, combined, rebind, promotion, coverage, readers]
+        options: [probe, reuse, combined, rebind, promotion, coverage, readers, hints]
         default: probe
 permissions:
   actions: read
@@ -94,6 +94,7 @@ jobs:
             promotion) profiles=(linked memo refresh-memo heat deferred heat-deferred) ;;
             coverage) profiles=(linked probe memo deferred) ;;
             readers) profiles=(linked memo reader deferred reader-deferred) ;;
+            hints) profiles=(linked deferred hints reader-deferred reader-hints) ;;
             *) exit 1 ;;
           esac
           export CIR_SERIES="${profiles[*]}"

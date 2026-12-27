@@ -26,9 +26,51 @@ for program in "${programs[@]}"; do
       -nostdlib -static -Wl,-e,_start -Wl,--build-id=none -s \
       "$here/remap.c" -o remap
   elif [[ $program == cir-simd ]]; then
+    unstripped="$program.unstripped"
     clang -nostdlib -static -fno-pic -fno-pie -msse2 -mno-avx \
-      -Wl,-e,_start -Wl,--build-id=none -s \
-      "$here/cir-simd.S" -o cir-simd
+      -Wl,-e,_start -Wl,--build-id=none \
+      -Wl,--section-start=.cirprobe=0x29c00000 -Wl,-z,separate-code \
+      "$here/cir-simd.S" -o "$unstripped"
+    simd_symbol=$(nm -S --defined-only "$unstripped" |
+      awk '$4 == "simd_kernel" { print $1, $2; found++ } END { if (found != 1) exit 1 }')
+    read -r simd_address simd_size <<< "$simd_symbol"
+    test "$simd_address" = 0000000029c00000
+    simd_size_bytes=$((16#$simd_size))
+    test "$simd_size_bytes" -gt 0
+    test "$simd_size_bytes" -le 4096
+    test "$(stat -c %s "$unstripped")" -le 131072
+    readelf -SW "$unstripped" |
+      grep -Eq '\.cirprobe[[:space:]]+PROGBITS[[:space:]]+0000000029c00000 .* AX([[:space:]]|$)'
+    readelf -W -l "$unstripped" | awk '
+      $1 == "LOAD" {
+        address = $3
+        sub(/^0x0*/, "", address)
+        if (address == "29c00000" && $7 == "R" && $8 == "E") found = 1
+      }
+      END { exit !found }
+    '
+    objdump -d -j .cirprobe --disassemble=simd_kernel "$unstripped" > "$program.cirprobe.asm"
+    first_ops=$(awk '
+      /<simd_kernel>:/ { active = 1; next }
+      active && /^[[:space:]]*[[:xdigit:]]+:/ {
+        print
+        if (++count == 8) exit
+      }
+    ' "$program.cirprobe.asm")
+    test "$(printf '%s\n' "$first_ops" | awk 'NF { count++ } END { print count + 0 }')" = 8
+    if printf '%s\n' "$first_ops" |
+      grep -Eq '[[:space:]](j[a-z0-9]*|callq?|retq?|mov[a-z0-9]*|stos[a-z0-9]*)[[:space:]]'; then
+      exit 1
+    fi
+    if printf '%s\n' "$first_ops" | grep -Fq '('; then
+      exit 1
+    fi
+    if printf '%s\n' "$first_ops" |
+      grep -Ev '[[:space:]](paddw|psllw|psrlw|packuswb|punpcklbw|pxor)[[:space:]]' >/dev/null; then
+      exit 1
+    fi
+    strip --strip-all -o "$program" "$unstripped"
+    rm -f "$unstripped"
   else
     clang -O2 -fno-builtin -fno-stack-protector -nostdlib -static -msse2 -mno-avx \
       -Wl,--build-id=none -s "$here/$program.c" -o "$program"

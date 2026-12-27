@@ -29,13 +29,25 @@ run_case:
   movq %rsi, %r13
   movl %edx, %r14d
 
+  movdqa initial_words(%rip), %xmm0
+  movdqa add_words_a(%rip), %xmm1
+  movdqa add_words_b(%rip), %xmm2
+  movdqa add_words_c(%rip), %xmm3
+  movdqa toggle_words(%rip), %xmm4
+  pxor %xmm7, %xmm7
+  leaq simd_kernel(%rip), %r11
+  cmpl $8, %r12d
+  je .Lkernel_selected
+  leaq simd_kernel_steady(%rip), %r11
+.Lkernel_selected:
+
   lfence
   rdtsc
   shlq $32, %rdx
   orq %rdx, %rax
   movq %rax, start_tsc(%rip)
   movl %r12d, %edi
-  call simd_kernel
+  call *%r11
   lfence
   rdtsc
   shlq $32, %rdx
@@ -78,16 +90,35 @@ run_case:
   movl $1, %eax
   ret
 
+.section .cirprobe,"ax",@progbits
+.p2align 4
+.globl simd_kernel
 .type simd_kernel,@function
 simd_kernel:
+  # Keep the measured entry block well below the CIR3 guest/record limits.
+  # Only its first iteration is in the distinctive executable range.
+  paddw %xmm1, %xmm0
+  psllw $3, %xmm0
+  psrlw $2, %xmm0
+  paddw %xmm2, %xmm0
+  packuswb %xmm0, %xmm0
+  punpcklbw %xmm7, %xmm0
+  psllw $1, %xmm0
+  paddw %xmm3, %xmm0
+  pxor %xmm4, %xmm3
+  jmp simd_kernel_remaining
+.size simd_kernel, .-simd_kernel
+
+.section .text
+.type simd_kernel_remaining,@function
+simd_kernel_remaining:
+  decl %edi
+.size simd_kernel_remaining, .-simd_kernel_remaining
+
+.type simd_kernel_steady,@function
+simd_kernel_steady:
   movl %edi, %ecx
-  movdqa initial_words(%rip), %xmm0
-  movdqa add_words_a(%rip), %xmm1
-  movdqa add_words_b(%rip), %xmm2
-  movdqa add_words_c(%rip), %xmm3
-  movdqa toggle_words(%rip), %xmm4
-  pxor %xmm7, %xmm7
-.Lsimd_loop:
+.Lsimd_steady_loop:
   paddw %xmm1, %xmm0
   psllw $3, %xmm0
   psrlw $2, %xmm0
@@ -98,8 +129,9 @@ simd_kernel:
   paddw %xmm3, %xmm0
   pxor %xmm4, %xmm3
   decl %ecx
-  jnz .Lsimd_loop
+  jnz .Lsimd_steady_loop
   ret
+.size simd_kernel_steady, .-simd_kernel_steady
 
 .type scalar_reference,@function
 scalar_reference:

@@ -25,23 +25,23 @@ def fetch():
         raise ValueError("expected a workflow run number")
     info = json.loads(api("runs/" + run))
     if not (info["event"] == "pull_request" and info["head_branch"] == "codex/rc-cir-linux"
-            and info["head_sha"] == "667300190b222d15c0673f7c1595b45abe08e609"
+            and info["head_sha"] == "252805fade8657396fd17be41dd7c1000f83429a"
             and info["path"] == ".github/workflows/hybrid.yml"
             and info["conclusion"] == "success"
             and info["head_repository"]["full_name"] == "wasys-dev/kwfex"):
         raise ValueError("not the expected successful CIR trial build")
-    rev = "e956c315f98166c3148db25be015b53808a28887"
+    rev = "5f03506badce53d14fb9efb63f7751fc6575d9f9"
     assets = json.loads(api(f"runs/{run}/artifacts"))["artifacts"]
     artifact, = [a for a in assets if a["name"] == f"experimental-linux-cir-{rev}" and not a["expired"]]
     archive = api(f"artifacts/{artifact['id']}/zip")
-    if "sha256:" + digest(archive) != artifact["digest"] or digest(archive) != "cb9163594e0c3470a5a12340ee36feb483ee5fce129018f1ded4b51cb420b1fd":
+    if "sha256:" + digest(archive) != artifact["digest"] or digest(archive) != "d97d5ffbff6a38eb6fbf637c2d65fa1dfd618af33716248852fd3b4dd2162685":
         raise ValueError("kernel artifact digest mismatch")
     root = Path("development")
     root.mkdir()
     with zipfile.ZipFile(io.BytesIO(archive)) as z:
         manifest = json.loads(z.read("result/manifest.json"))
         compiler, fex = z.read("wafex-ci-external/revisions.txt").decode().splitlines()
-        if compiler != "ffb22f22c9eabc0b52d994b802c9c3adc6949e3d" or fex != "d0166e59a83c91f468684f369daaa6bf21104243":
+        if compiler != "9929faca4a3c562c0e003c391e200a4988066726" or fex != "d0166e59a83c91f468684f369daaa6bf21104243":
             raise ValueError("bad cold compiler pair")
         (root / "snapshot-compiler.mjs").write_bytes(z.read("wafex-ci-external/cir-linux/snapshot-compiler.mjs"))
         if (manifest["schema"] != "track-b-abi10-formal-bundle-v1"

@@ -34,10 +34,21 @@ for row in rows:
     if len(row["simdProbe"]) != 2 or not all(v.endswith(" PASS") for v in row["simdProbe"]):
         raise ValueError("missing fixed SSE2 phase")
     heat = mode in ("heat", "heat-deferred")
-    reader = mode in ("reader", "reader-deferred")
+    measured = stats["simdEntry"]
+    if not (0 <= measured["vectorBlocks"] <= measured["blocks"] <= measured["insns"] <= 10):
+        raise ValueError("CIR3 entry counter outside the fixed guest interval")
+    if measured["monotonicNsReads"] < 4:
+        raise ValueError("missing host monotonic clock for RDTSC")
+    if mode == "linked" and measured["blocks"]:
+        raise ValueError("pure JIT executed a CIR3 block")
+    hints = mode in ("reader-hints", "hints")
+    reader = mode in ("reader", "reader-deferred", "reader-hints")
+    avoided = bridge["fallbackReasons"].get("remembered_decline", 0)
+    if (avoided > 0) != hints or avoided != row["cir"].get("declineMemo", {}).get("hits", 0):
+        raise ValueError(f"{mode}: unexpected decline memo activity")
     if (bridge["declineKinds"].get("memory_write_unavailable", 0) > 0) != reader:
         raise ValueError(f"{mode}: unexpected store fallback behavior")
-    deferred = mode in ("deferred", "heat-deferred", "reader-deferred")
+    deferred = hints or mode in ("deferred", "heat-deferred", "reader-deferred")
     refresh = heat or deferred or mode in ("refresh", "refresh-memo")
     h = stats["heat"]
     if h["promoteAfter"] != (128 if deferred else 32) or h["active"] != int(heat):
@@ -55,6 +66,6 @@ for row in rows:
             raise ValueError(f"{mode}: unexpected {k}")
     for name, enabled in (("modules", ("module","both","all")),
                           ("linkedMemo", ("compile","both","all")),
-                          ("memo", ("memo","all","refresh-memo","heat","deferred","heat-deferred","reader","reader-deferred"))):
+                          ("memo", ("memo","all","refresh-memo","heat","deferred","heat-deferred","reader","reader-deferred","reader-hints","hints"))):
         if (mode in enabled) != (row["cir"].get(name, {}).get("hits", 0) > 0):
             raise ValueError(f"{mode}: unexpected {name} activity")

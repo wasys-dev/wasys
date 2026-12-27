@@ -7,10 +7,19 @@ root = Path("consumer/node_modules/@wasys-dev/unkernel/dist")
 assert root.resolve().is_relative_to(Path("consumer").resolve())
 backend = root / "core/wasys-backend.js"
 shutil.copyfile("integration/perf/cir-bridge.mjs", root / "trackb/cir-bridge.mjs")
-for mod in ("linked-memo", "cir-memo", "module-reuse"):
+for mod in ("linked-memo", "cir-memo", "module-reuse", "decline-memo"):
     shutil.copyfile(f"integration/perf/{mod}.mjs", root / f"trackb/{mod}.mjs")
 slot_path = root / "trackb/slot_host.mjs"
 slot = slot_path.read_text()
+# The freestanding helper is a call counter. Use one monotonic ns clock across
+# all measured Node variants, independent of how many blocks were compiled.
+assert slot.count("runtime[name] = fn;") == 1
+slot = slot.replace("runtime[name] = fn;", """
+    runtime[name] = name === 'WafexCycleCounter' ? () => {
+      ++globalThis.cirTscReads;
+      return process.hrtime.bigint();
+    } : fn;""")
+slot = "globalThis.cirTscReads = 0;\n" + slot
 assert slot.count("const instOpts = general ?") == slot.count("new WebAssembly.Module(bytes)") == 1
 slot = slot.replace("new WebAssembly.Module(bytes)",
                     "moduleReuse ? moduleReuse.compile(bytes) : new WebAssembly.Module(bytes)")
@@ -38,11 +47,13 @@ def patch(old, new):
 source = """import {createCirTrialCompileBridge, readCirExecStats} from '../trackb/cir-bridge.mjs';
 import {createLinkedMemo} from '../trackb/linked-memo.mjs';
 import {createCirMemo} from '../trackb/cir-memo.mjs';
+import {createDeclineMemo} from '../trackb/decline-memo.mjs';
 const variant = process.env.CIR_MODE;
 const heat = ['heat','heat-deferred'].includes(variant);
-const readOnly = ['reader','reader-deferred'].includes(variant);
-const promoteAfter = ['deferred','heat-deferred','reader-deferred'].includes(variant) ? 128 : 32;
-const refresh = heat || ['refresh','refresh-memo','deferred','reader-deferred'].includes(variant);
+const rememberDeclines = ['reader-hints','hints'].includes(variant);
+const readOnly = ['reader','reader-deferred','reader-hints'].includes(variant);
+const promoteAfter = rememberDeclines || ['deferred','heat-deferred','reader-deferred'].includes(variant) ? 128 : 32;
+const refresh = rememberDeclines || heat || ['refresh','refresh-memo','deferred','reader-deferred'].includes(variant);
 if (!refresh && !readOnly && !['linked', 'single', 'cold', 'hybrid', 'once', 'probe', 'module', 'compile', 'both', 'memo', 'all'].includes(variant)) throw Error('Select a CIR variant');
 const linked = !['single','cold'].includes(variant);
 const interpret = readOnly || refresh || ['cold','hybrid','once','probe','memo','all'].includes(variant);
@@ -55,6 +66,8 @@ for name in ("multiblock", "hoistFastMem", "tailChaining"):
 for name in ("multiblock_enabled", "direct_chaining_mode"):
     patch(name + ": () => 3,", name + ": () => linked ? 3 : 0,")
 patch("mode0_enabled: () => 1,", """mode0_enabled: () => {
+                if (kernelRef.exports.kwfex_abi10_cir_exec_range_stats_set(1,0x29c00000n,0x29c01000n) !== 1)
+                    throw Error('CIR3 program counter range selection failed');
                 if (refresh && kernelRef.exports.kwfex_abi10_cir_rebind_set_enabled(1) !== 1)
                     throw Error('CIR rebind must be selected before CPU initialization');
                 if (heat && kernelRef.exports.kwfex_abi10_cir_ghost_set_enabled(1) !== 1)
@@ -84,10 +97,11 @@ patch("    const prevExtra = optsRec.extraImports;", """
     const linkedMemo = ['compile', 'both', 'all'].includes(variant) ? createLinkedMemo(sdkImports, () => memory) : null;
     const originalImports = linkedMemo?.imports ?? sdkImports;
     const memo = (readOnly || ['memo', 'all'].includes(variant) || (refresh && variant !== 'refresh')) ? createCirMemo() : null;
+    const declineMemo = rememberDeclines ? createDeclineMemo() : null;
     const bridge = createCirTrialCompileBridge({
         compiler, memory: () => memory, kernelExports: () => kernelRef?.exports,
         trialEnabled: interpret,
-        probe: variant === 'probe' || refresh || !!memo, memo, readOnly,
+        probe: variant === 'probe' || refresh || !!memo, memo, readOnly, declineMemo,
         linkedFallback: linked ? originalImports.compile_snapshot : undefined,
     });
     globalThis.cirMetrics = () => {
@@ -96,7 +110,7 @@ patch("    const prevExtra = optsRec.extraImports;", """
         delete observed.compileTiming.samplesMs;
         return {sdk:{...backendStats}, bridge:observed, bypass, memo:memo?.snapshot(),
             linkedMemo:linkedMemo ? {...linkedMemo.snapshot} : undefined,
-            modules:globalThis.moduleReuseStats?.()};
+            declineMemo:declineMemo?.snapshot(), modules:globalThis.moduleReuseStats?.()};
     };
     const prevExtra = optsRec.extraImports;""")
 patch("            ...snapshotCompilerMod.createSnapshotImports(compiler, () => memory),", """
@@ -126,6 +140,13 @@ patch("            ...snapshotCompilerMod.createSnapshotImports(compiler, () => 
 patch("        const exps = kernelRef?.exports;", """
         const exps = kernelRef?.exports;
         const stats = readCirExecStats(exps, memory);
+        const rangePtr = Number(exps.kwfex_abi10_cir_exec_range_stats());
+        if (!rangePtr) throw Error('No CIR3 execution range diagnostics');
+        const range = new BigUint64Array(memory.buffer,rangePtr,6);
+        if (range[0] !== 1n || range[1] !== 0x29c00000n || range[2] !== 0x29c01000n)
+            throw Error('Unexpected CIR3 program counter range');
+        stats.simdEntry = {blocks: Number(range[3]), insns: Number(range[4]),
+                           vectorBlocks: Number(range[5]), monotonicNsReads: globalThis.cirTscReads};
         const names = ['none','asid','codeGen','linkEpoch','pfn','absent','short','bytes','pte','mapping','other'];
         const ptr = Number(exps.kwfex_abi10_cir_preexec_auth_reject_stats());
         if (!ptr) throw Error('Missing CIR authorization diagnostics');
