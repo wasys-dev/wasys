@@ -42,7 +42,7 @@ for row in rows:
         if [m["sample"] for m in samples] != ["warmup", "1", "2", "3", "4", "5"]:
             raise ValueError("incomplete floating point run")
         for m in samples:
-            if (m["bits"] != reference["floats"][0]["bits"] or int(m["mxcsr"], 0) != 0x1fa0
+            if (m["kind"] != reference["floats"][0]["kind"] or m["bits"] != reference["floats"][0]["bits"] or int(m["mxcsr"], 0) != 0x1fa0
                     or int(m["ns"], 0) <= 0):
                 raise ValueError("unexpected vector bits, MXCSR or elapsed time")
     if not (row["installed"] == row["released"] > 0 and row["active"] == row["exit"] == 0 and row["closed"]):
@@ -64,8 +64,9 @@ print("Metric                                   Base    Candidate   Ratio [min, 
 describe("Prompt (ms)", lambda row: row["promptMs"])
 describe("Installed slots", lambda row: row["installed"])
 if reference.get("floats"):
-    describe("Packed SSE first (ns)", lambda r: int(r["floats"][0]["ns"], 0))
-    describe("Packed SSE steady (ns)", lambda r: stats.median(int(m["ns"], 0) for m in r["floats"][1:]))
+    label = "SSE2 f64" if reference["floats"][0]["kind"] == "FP_F64" else "SSE f32"
+    describe(f"Packed {label} first (ns)", lambda r: int(r["floats"][0]["ns"], 0))
+    describe(f"Packed {label} steady (ns)", lambda r: stats.median(int(m["ns"], 0) for m in r["floats"][1:]))
 for index, (phase, kind, size, offset, _, _) in enumerate(keys):
     describe(f"{phase} {kind[6:]} {size} +{offset} (ns)",
              lambda row: int(row["measurements"][index]["ns"]))

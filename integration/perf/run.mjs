@@ -14,6 +14,7 @@ const asset = file => file === 'compiler.wasm' && process.env.WASYS_COMPILER_PAI
   ? resolve(name + '.wasm') : resolve(runtime, file);
 const programs = ['copy', 'search'];
 const fp = process.env.WASYS_FP === '1';
+const fpLabel = process.env.WASYS_FP64 === '1' ? 'FP_F64' : 'FP_ONLY';
 if (fp) programs.push('fp');
 const baseline = programs.flatMap(p => readFileSync(resolve(directory, p + '.log'), 'utf8').trim().split('\n'));
 const normalize = line => line.replace(/ ns=(?:\d+|0x[\da-f]+) /, ' ');
@@ -56,7 +57,7 @@ try {
   await vm.close();
   const lines = serial.replaceAll('\r','').split('\n');
   assert(lines.includes('PROBES_OK') && serial.includes('reboot: Power down'));
-  const actual = lines.filter(line => line.startsWith('FIXED_') || line.startsWith('FP_ONLY'));
+  const actual = lines.filter(line => line.startsWith('FIXED_') || line.startsWith(fpLabel));
   assert.deepEqual(actual.map(normalize), baseline.map(normalize));
   const measurements = actual.filter(line => / ns=/.test(line)).map(line => {
     const [kind, ...fields] = line.split(' ');
@@ -64,7 +65,7 @@ try {
     assert(BigInt(entry.ns) > 0n);
     return {kind, ...entry};
   });
-  const floats = measurements.filter(m => m.kind === 'FP_ONLY');
+  const floats = measurements.filter(m => m.kind === fpLabel);
   assert.equal(measurements.length, fp ? 30 : 24);
   assert.equal(floats.length, fp ? 6 : 0);
   const {active, installed, released} = vm.slotStats;
@@ -72,7 +73,7 @@ try {
   console.log(JSON.stringify({name, node:process.version,
     kernel:sha(resolve(runtime, 'kernel32.wasm')), compiler:sha(asset('compiler.wasm')),
     executables:programs.map(p=>sha(resolve(directory,p))), promptMs:firstPrompt-start,
-    counters, measurements:measurements.filter(m => m.kind !== 'FP_ONLY'), floats,
+    counters, measurements:measurements.filter(m => m.kind !== fpLabel), floats,
     active, installed, released, exit:result.code, closed:true}));
 } catch (err) {
   console.error(serial.slice(-1700));
