@@ -41,6 +41,8 @@ for row in rows:
         raise ValueError("missing host monotonic clock for RDTSC")
     if mode in ("linked","compile") and measured["blocks"]:
         raise ValueError("pure JIT executed a CIR3 block")
+    if os.getenv("CIR_DIV") == "1" and row["division"] != "CIR_DIV_OK":
+        raise ValueError("unexpected DIV result or SIGFPE delivery")
     if os.getenv("CIR_ALIGN") == "1":
         if row["alignment"] != "CIR_ALIGN_OK":
             raise ValueError("unexpected vector alignment fault behavior")

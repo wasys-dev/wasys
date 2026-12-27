@@ -19,11 +19,13 @@ const cirUserlandPipeline = process.env.CIR_USERLAND_PIPELINE === '1';
 const cirRemap = process.env.CIR_REMAP === '1';
 const cirSimd = process.env.CIR_SIMD === '1';
 const cirAlign = process.env.CIR_ALIGN === '1';
+const cirDiv = process.env.CIR_DIV === '1';
 const fpLabel = process.env.WASYS_FP64 === '1' ? 'FP_F64' : 'FP_ONLY';
 if (fp) programs.push('fp');
 if (cirRemap) programs.push('remap');
 if (cirSimd) programs.push('cir-simd');
 if (cirAlign) programs.push('align');
+if (cirDiv) programs.push('div');
 const baseline = programs.flatMap(p => readFileSync(resolve(directory, p + '.log'), 'utf8').trim().split('\n'));
 const normalize = line => line.replace(/ ns=(?:\d+|0x[\da-f]+) /, ' ')
   .replace(/ cycles=0x[0-9a-f]+ /, ' cycles=RDTSC_DIAGNOSTIC ');
@@ -279,6 +281,7 @@ try {
   const actual = lines.filter(line => line.startsWith('FIXED_') || line.startsWith(fpLabel) ||
     (cirRemap && line.startsWith('CIR_REMAP_')) ||
     (cirAlign && line.startsWith('CIR_ALIGN_')) ||
+    (cirDiv && line.startsWith('CIR_DIV_')) ||
     (cirSimd && line.startsWith('SSE2_LINUX ')));
   assert.deepEqual(actual.map(normalize), baseline.map(normalize));
   const simdProbe = cirSimd ? actual.filter(line => line.startsWith('SSE2_LINUX ')) : [];
@@ -304,6 +307,7 @@ try {
     ...(userlandPipeline ? {userlandPipeline} : {}),
     ...(cirSimd ? {simdProbe} : {}),
     ...(cirAlign ? {alignment:actual.find(line => line.startsWith('CIR_ALIGN_'))} : {}),
+    ...(cirDiv ? {division:actual.find(line => line.startsWith('CIR_DIV_'))} : {}),
     ...(cirRemap ? {remap:actual.find(line => line.startsWith('CIR_REMAP_OK '))} : {}),
     kernel:sha(resolve(runtime, 'kernel32.wasm')), compiler:sha(asset('compiler.wasm')),
     executables:programs.map(p=>sha(resolve(directory,p))), promptMs:firstPrompt-start,
