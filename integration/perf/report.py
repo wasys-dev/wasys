@@ -13,12 +13,17 @@ reference = rows[0]
 
 
 def key(m):
-    return (m["kind"], m["bytes"], m["offset"], m["loops"], m["digest"])
+    return (m["phase"], m["kind"], m["bytes"], m["offset"], m["loops"], m["digest"])
 
 
 keys = [key(m) for m in reference["measurements"]]
-if len(set(keys)) != 12:
-    raise ValueError("expected twelve distinct stimulus/result combinations")
+for kind in ("FIXED_COPY", "FIXED_SEARCH"):
+    first = [k[1:] for k in keys if k[:2] == ("first", kind)]
+    repeat = [k[1:] for k in keys if k[:2] == ("repeat", kind)]
+    if len(first) != 6 or first != repeat[::-1]:
+        raise ValueError("missing reverse pass or digest mismatch")
+if len(set(keys)) != 24:
+    raise ValueError("expected twenty-four distinct stimulus/result combinations")
 for row in rows:
     if any(row[k] != reference[k] for k in ("kernel", "compiler", "executables", "node")):
         raise ValueError("runtime or ELF changed within this comparison")
@@ -42,6 +47,6 @@ def describe(label, value):
 print("Metric                                   Base    Candidate   Ratio [min, max]")
 describe("Prompt (ms)", lambda row: row["promptMs"])
 describe("Installed slots", lambda row: row["installed"])
-for index, (kind, size, offset, _, _) in enumerate(keys):
-    describe(f"{kind} {size} offset {offset} (ns)",
+for index, (phase, kind, size, offset, _, _) in enumerate(keys):
+    describe(f"{phase} {kind[6:]} {size} +{offset} (ns)",
              lambda row: int(row["measurements"][index]["ns"]))

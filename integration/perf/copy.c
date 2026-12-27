@@ -135,10 +135,11 @@ static void SortSamples(u64* Samples) {
 }
 
 static __attribute__((noinline)) int RunCase(usize Bytes, usize SrcOffset, usize DstOffset,
-                                              usize LabelOffset, usize Loops) {
+                                              usize LabelOffset, usize Loops, const char* Phase) {
   for (usize Index = 0; Index < BUFFER_BYTES; ++Index) Destination[Index] = 0xa5;
 
   // Warm the exact same call site and fixed 64-byte path before timing.
+#pragma clang loop unroll(disable)
   for (u32 Warmup = 0; Warmup < 3; ++Warmup) {
     FixedCopySSE2(Destination + DstOffset, Source + SrcOffset, Bytes);
   }
@@ -163,7 +164,9 @@ static __attribute__((noinline)) int RunCase(usize Bytes, usize SrcOffset, usize
 
   char Line[192];
   char* Output = Line;
-  Output = AppendText(Output, "FIXED_COPY bytes=");
+  Output = AppendText(Output, "FIXED_COPY phase=");
+  Output = AppendText(Output, Phase);
+  Output = AppendText(Output, " bytes=");
   Output = AppendU64(Output, Bytes);
   Output = AppendText(Output, " offset=");
   Output = AppendU64(Output, LabelOffset);
@@ -182,10 +185,17 @@ __attribute__((force_align_arg_pointer, noreturn)) void _start(void) {
     Source[Index] = (unsigned char)(Index * 37u + (Index >> 5) * 19u + 0x5au);
   }
 
-  // Each of seven samples copies 2 MiB; six cases total 84 MiB.
-  if (RunCase(4096, 0, 0, 0, 512) != 0 || RunCase(4096, 1, 1, 1, 512) != 0 ||
-      RunCase(4096, 3, 7, 3, 512) != 0 || RunCase(65536, 0, 0, 0, 32) != 0 ||
-      RunCase(65536, 1, 1, 1, 32) != 0 || RunCase(65536, 3, 7, 3, 32) != 0) {
+  // Each sample copies 2 MiB; each six-case phase measures 84 MiB.
+  // offset=3 is the deliberate different-alignment pair: Source+3 to Destination+7.
+  if (RunCase(4096, 0, 0, 0, 512, "first") != 0 || RunCase(4096, 1, 1, 1, 512, "first") != 0 ||
+      RunCase(4096, 3, 7, 3, 512, "first") != 0 || RunCase(65536, 0, 0, 0, 32, "first") != 0 ||
+      RunCase(65536, 1, 1, 1, 32, "first") != 0 || RunCase(65536, 3, 7, 3, 32, "first") != 0) {
+    (void)WriteText("FIXED_COPY_FAIL\n");
+    Exit(1);
+  }
+  if (RunCase(65536, 3, 7, 3, 32, "repeat") != 0 || RunCase(65536, 1, 1, 1, 32, "repeat") != 0 ||
+      RunCase(65536, 0, 0, 0, 32, "repeat") != 0 || RunCase(4096, 3, 7, 3, 512, "repeat") != 0 ||
+      RunCase(4096, 1, 1, 1, 512, "repeat") != 0 || RunCase(4096, 0, 0, 0, 512, "repeat") != 0) {
     (void)WriteText("FIXED_COPY_FAIL\n");
     Exit(1);
   }

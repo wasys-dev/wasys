@@ -14,7 +14,7 @@ for program in copy search; do
   objdump -d "$program" > "$program.asm"
   "./$program" > "$program.log"
   grep -Fx "FIXED_${program^^}_OK" "$program.log"
-  test "$(grep -c "^FIXED_${program^^} bytes=" "$program.log")" = 6
+  test "$(grep -c "^FIXED_${program^^} .*bytes=" "$program.log")" = 12
   # Modify only a copy. Never mount an image on the runner. Compare the
   # extracted bytes too, since debugfs can exit successfully on errors.
   debugfs -w -R "write $program /fixed-$program" test.ext4
