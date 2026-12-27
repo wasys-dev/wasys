@@ -2,13 +2,13 @@
 // This module runs unchanged in the Node consumer and in the browser.
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-export async function boot(spec, distro, assets) {
+export async function boot(spec, distro, assets, wafexRuntime) {
   const {createKernel} = await import(spec);
   let serial = '';
   const decoder = new TextDecoder();
   const start = performance.now();
   const vm = await createKernel({
-    distro, assets, memoryMiB: 512, net: false, vsock: false, log: () => {},
+    distro, assets, wafexRuntime, memoryMiB: 512, net: false, vsock: false, log: () => {},
     onOutput(data) {
       serial += typeof data === 'string' ? data : decoder.decode(data, {stream: true});
     },
@@ -46,7 +46,12 @@ export async function boot(spec, distro, assets) {
   const {active, installed, released} = vm.slotStats;
   if (code !== 0 || active !== 0 || !(installed > 0) || installed !== released || !vm.compilerClosedClean)
     throw Error('Unclean shutdown: ' + JSON.stringify({code, active, installed, released}));
+  const stats = vm.executionStats?.stats;
+  if (wafexRuntime && (!(stats?.insnsExecuted > 0) || !(stats.realFexCirExports > 0)
+      || stats.fixtureCirExports !== 0 || stats.rollbackFailed !== 0 || stats.registerWhileBusyViolations !== 0))
+    throw Error('Expected real FEX cold IR execution and clean rollback');
   return {spec, code, installed, released, active, compilerClosed: true,
+    ...(wafexRuntime ? {execution:wafexRuntime.mode, stats} : {}),
     stages: ['Alpine 3.21.3', 'x86_64', 'ELF=0', 'PIPE=3', 'WAIT=42', 'Power down', 'closed'],
     elapsedMs: Math.round(performance.now() - start)};
 }

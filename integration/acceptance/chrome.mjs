@@ -69,10 +69,15 @@ try {
       page.on('console', msg => { if (msg.type() === 'error') console.error(msg.text()); });
       await page.goto('http://127.0.0.1:' + server.address().port + '/');
       for (const spec of entries) {
-        const result = await page.evaluate(async name => {
+        const result = await page.evaluate(async ({name, hybrid}) => {
           const {boot} = await import('/boot.mjs');
-          return boot(name, location.origin + '/alpine.ext4', {baseUrl: location.origin + '/'});
-        }, spec);
+          const pair = hybrid ? {
+            mode:'hybrid',
+            kernel: await WebAssembly.compileStreaming(fetch('/x86_64/hybrid/kernel32.wasm')),
+            compiler: await WebAssembly.compileStreaming(fetch('/x86_64/wafex/compiler.wasm')),
+          } : undefined;
+          return boot(name, location.origin + '/alpine.ext4', {baseUrl: location.origin + '/'}, pair);
+        }, {name:spec, hybrid:process.env.PAIR_CHROME === '1'});
         console.log(JSON.stringify({engine: 'Chrome ' + browser.version(), round, ...result}));
       }
       await page.close();
