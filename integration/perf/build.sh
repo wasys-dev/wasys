@@ -12,7 +12,13 @@ programs=(copy search)
 if [[ ${WASYS_FP:-0} == 1 ]]; then programs+=(fp); fi
 for program in "${programs[@]}"; do
   if [[ $program == fp ]]; then
-    clang -nostdlib -static -Wl,--build-id=none -s "$here/fp.S" -o fp
+    fp_flags=()
+    label=FP_ONLY
+    if [[ ${WASYS_FP64:-0} == 1 ]]; then
+      fp_flags+=(-DFP_F64)
+      label=FP_F64
+    fi
+    clang "${fp_flags[@]}" -nostdlib -static -Wl,--build-id=none -s "$here/fp.S" -o fp
   else
     clang -O2 -fno-builtin -fno-stack-protector -nostdlib -static -msse2 -mno-avx \
       -Wl,--build-id=none -s "$here/$program.c" -o "$program"
@@ -20,8 +26,8 @@ for program in "${programs[@]}"; do
   objdump -d "$program" > "$program.asm"
   "./$program" > "$program.log"
   if [[ $program == fp ]]; then
-    grep -Fx FP_ONLY_OK fp.log
-    test "$(grep -c '^FP_ONLY sample=' fp.log)" = 6
+    grep -Fx "${label}_OK" fp.log
+    test "$(grep -c "^${label} sample=" fp.log)" = 6
   else
     grep -Fx "FIXED_${program^^}_OK" "$program.log"
     test "$(grep -c "^FIXED_${program^^} .*bytes=" "$program.log")" = 12

@@ -51,9 +51,15 @@ run_one:
   mov $333333, %ecx
   .balign 16
 .Larith_loop:
+#ifdef FP_F64
+  addpd %xmm1, %xmm0
+  mulpd %xmm2, %xmm0
+  subpd %xmm3, %xmm0
+#else
   addps %xmm1, %xmm0
   mulps %xmm2, %xmm0
   subps %xmm3, %xmm0
+#endif
   dec %ecx
   jne .Larith_loop
 
@@ -167,6 +173,15 @@ write_all:
 .data
 .balign 16
 initial_vector:
+#ifdef FP_F64
+  .double 1.23456789012345, 2.34567890123456
+addend:
+  .double 0.25, 0.375
+multiplier:
+  .quad 0x3ff0000000000001, 0x3ff0000000000001
+subtractor:
+  .double 0.25000000000000006, 0.37500000000000006
+#else
   .float 1.234567, 2.345678, 3.456789, 4.567891
 addend:
   .long 0x3e800000, 0x3e800000, 0x3e800000, 0x3e800000
@@ -174,6 +189,7 @@ multiplier:
   .long 0x3f800001, 0x3f800001, 0x3f800001, 0x3f800001
 subtractor:
   .long 0x3e800001, 0x3e800001, 0x3e800001, 0x3e800001
+#endif
 mxcsr_initial:
   .long 0x1f80
 mxcsr_after:
@@ -198,10 +214,18 @@ hex_buffer:
 hex_digits:
   .ascii "0123456789abcdef"
 warm_prefix:
+#ifdef FP_F64
+  .ascii "FP_F64 sample=warmup ns=0x"
+#else
   .ascii "FP_ONLY sample=warmup ns=0x"
+#endif
 warm_prefix_end:
 sample_prefix:
+#ifdef FP_F64
+  .ascii "FP_F64 sample="
+#else
   .ascii "FP_ONLY sample="
+#endif
 sample_prefix_end:
 ns_prefix:
   .ascii " ns=0x"
@@ -215,7 +239,11 @@ vector_prefix_end:
 newline:
   .byte 10
 success_text:
+#ifdef FP_F64
+  .ascii "FP_F64_OK\n"
+#else
   .ascii "FP_ONLY_OK\n"
+#endif
 success_text_end:
 
 .section .note.GNU-stack,"",@progbits

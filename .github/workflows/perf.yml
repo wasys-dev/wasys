@@ -11,6 +11,10 @@ on:
         description: Also check packed SSE results and MXCSR against native x86-64
         type: boolean
         default: false
+      fp64:
+        description: Run packed SSE2 doubles instead of single precision
+        type: boolean
+        default: false
       observe:
         description: Instrument compiler and JIT calls until the first prompt
         type: boolean
@@ -68,14 +72,16 @@ jobs:
         if: inputs.compilers
         env:
           GH_TOKEN: ${{ github.token }}
-          WASYS_FP: ${{ inputs.fp && '1' || '0' }}
+          WASYS_FP: ${{ (inputs.fp || inputs.fp64) && '1' || '0' }}
+          WASYS_FP64: ${{ inputs.fp64 && '1' || '0' }}
         run: |
           cp -r candidate-sdk base-sdk
           python3 integration/perf/compiler-pair.py download
       - name: Build once, check native outputs and boot alternating pairs
         env:
           WASYS_OBSERVE_COMPILE: ${{ inputs.observe && '1' || '0' }}
-          WASYS_FP: ${{ inputs.fp && '1' || '0' }}
+          WASYS_FP: ${{ (inputs.fp || inputs.fp64) && '1' || '0' }}
+          WASYS_FP64: ${{ inputs.fp64 && '1' || '0' }}
         run: |
           set -euo pipefail
           ulimit -c 0

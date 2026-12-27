@@ -19,7 +19,14 @@ builds = {
 }
 
 
-if os.environ.get("WASYS_FP") == "1":
+if os.environ.get("WASYS_FP64") == "1":
+    builds = {
+        "base": (52138202320, 17986584343, "0df0b0ab7176fdaf0a34ba547d23dd01b940f5fa",
+                 "9e72065c62035c2ab7da4ba1c2532bb88054156c69e8cc48112ce41f6f37ef2b"),
+        "candidate": (52138919046, 17987038973, "73c9575e3cf6ff8f1f3aa35b991c3eb2f5fb2def",
+                      "22810fbc3665cc0efd1716b26c52b34b60c830aea0f2032e48cc8c0b94c2cc11"),
+    }
+elif os.environ.get("WASYS_FP") == "1":
     # Adjacent main revisions. The production diff is VectorFloatOps.cpp only.
     builds = {
         "base": (52133934006, 17985258024, "00df922e201d12133821d08f877fbd031fc8ac9a",
