@@ -39,7 +39,9 @@ source = """import {createCirTrialCompileBridge, readCirExecStats} from '../trac
 import {createLinkedMemo} from '../trackb/linked-memo.mjs';
 import {createCirMemo} from '../trackb/cir-memo.mjs';
 const variant = process.env.CIR_MODE;
-const refresh = ['refresh','refresh-memo'].includes(variant);
+const heat = ['heat','heat-deferred'].includes(variant);
+const promoteAfter = ['deferred','heat-deferred'].includes(variant) ? 128 : 32;
+const refresh = heat || ['refresh','refresh-memo','deferred'].includes(variant);
 if (!refresh && !['linked', 'single', 'cold', 'hybrid', 'once', 'probe', 'module', 'compile', 'both', 'memo', 'all'].includes(variant)) throw Error('Select a CIR variant');
 const linked = !['single','cold'].includes(variant);
 const interpret = refresh || ['cold','hybrid','once','probe','memo','all'].includes(variant);
@@ -54,6 +56,8 @@ for name in ("multiblock_enabled", "direct_chaining_mode"):
 patch("mode0_enabled: () => 1,", """mode0_enabled: () => {
                 if (refresh && kernelRef.exports.kwfex_abi10_cir_rebind_set_enabled(1) !== 1)
                     throw Error('CIR rebind must be selected before CPU initialization');
+                if (heat && kernelRef.exports.kwfex_abi10_cir_ghost_set_enabled(1) !== 1)
+                    throw Error('Failed to enable eviction heat');
                 return 1;
             },""")
 patch("    const prevExtra = optsRec.extraImports;", """
@@ -78,7 +82,7 @@ patch("    const prevExtra = optsRec.extraImports;", """
     const sdkImports = snapshotCompilerMod.createSnapshotImports(sdkCompiler, () => memory);
     const linkedMemo = ['compile', 'both', 'all'].includes(variant) ? createLinkedMemo(sdkImports, () => memory) : null;
     const originalImports = linkedMemo?.imports ?? sdkImports;
-    const memo = ['memo', 'all', 'refresh-memo'].includes(variant) ? createCirMemo() : null;
+    const memo = (['memo', 'all'].includes(variant) || (refresh && variant !== 'refresh')) ? createCirMemo() : null;
     const bridge = createCirTrialCompileBridge({
         compiler, memory: () => memory, kernelExports: () => kernelRef?.exports,
         trialEnabled: interpret,
@@ -102,7 +106,7 @@ patch("            ...snapshotCompilerMod.createSnapshotImports(compiler, () => 
                     if (!initialized) {
                         // Inside the first compile call CPU initialization has already
                         // finished. This export only toggles the CPU-private sidecar.
-                        if (kernelRef.exports.kwfex_abi10_cir_set_enabled(interpret ? 1 : 0, 32) !== 1)
+                        if (kernelRef.exports.kwfex_abi10_cir_set_enabled(interpret ? 1 : 0, promoteAfter) !== 1)
                             throw Error('Failed to configure cold interpreter');
                         initialized = true;
                     }
@@ -130,5 +134,10 @@ patch("        const exps = kernelRef?.exports;", """
         if (!refreshPtr) throw Error('Missing CIR rebind diagnostics');
         const fresh = new BigUint64Array(memory.buffer, refreshPtr, 2);
         stats.refresh = {active: Number(fresh[0]), recovered: Number(fresh[1])};
+        const heatPtr = Number(exps.kwfex_abi10_cir_ghost_stats());
+        if (!heatPtr) throw Error('Missing eviction heat diagnostics');
+        const heatStats = new BigUint64Array(memory.buffer, heatPtr, 7);
+        stats.heat = {promoteAfter, ...Object.fromEntries(
+            ['active','count','saved','restored','inherited','replaced','cleared'].map((k,i)=>[k,Number(heatStats[i])]))};
         globalThis.cirFinal = {variant, stats, ...globalThis.cirMetrics()};""")
 backend.write_text(source)

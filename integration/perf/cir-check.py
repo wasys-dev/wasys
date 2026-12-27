@@ -29,7 +29,15 @@ for row in rows:
     if not 0 <= sum(stats["reasons"].values()) <= stats["authRejects"]:
         raise ValueError("invalid authorization accounting")
     bridge = row["cir"]["bridge"]
-    refresh = mode in ("refresh", "refresh-memo")
+    heat = mode in ("heat", "heat-deferred")
+    deferred = mode in ("deferred", "heat-deferred")
+    refresh = heat or deferred or mode in ("refresh", "refresh-memo")
+    h = stats["heat"]
+    if h["promoteAfter"] != (128 if deferred else 32) or h["active"] != int(heat):
+        raise ValueError(f"{mode}: promotion settings differ")
+    if not (0 <= h["restored"] <= h["saved"] and 0 <= h["count"] <= 256 and
+            (h["restored"] > 0) == heat and (h["inherited"] > 0) == heat):
+        raise ValueError(f"{mode}: invalid eviction heat accounting")
     if stats["refresh"]["active"] != int(refresh) or (stats["refresh"]["recovered"] > 0) != refresh:
         raise ValueError(f"{mode}: missing or unexpected strict reauthorization")
     if (refresh or mode in ("probe","memo","all")) and (bridge["emittedBytesByKind"]["jit"] or
@@ -40,6 +48,6 @@ for row in rows:
             raise ValueError(f"{mode}: unexpected {k}")
     for name, enabled in (("modules", ("module","both","all")),
                           ("linkedMemo", ("compile","both","all")),
-                          ("memo", ("memo","all","refresh-memo"))):
+                          ("memo", ("memo","all","refresh-memo","heat","deferred","heat-deferred"))):
         if (mode in enabled) != (row["cir"].get(name, {}).get("hits", 0) > 0):
             raise ValueError(f"{mode}: unexpected {name} activity")
