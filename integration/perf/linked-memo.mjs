@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import {Buffer} from 'node:buffer';
 
 const MAX_ENTRIES = 4096;
 const MAX_PAYLOAD_BYTES = 8 * 1024 * 1024;
@@ -36,11 +37,7 @@ function consumedLength(value) {
 }
 
 function equalViewToCopy(view, copy) {
-  if (view.byteLength !== copy.byteLength) return false;
-  for (let i = 0; i < copy.byteLength; ++i) {
-    if (view[i] !== copy[i]) return false;
-  }
-  return true;
+  return view.byteLength === copy.byteLength && Buffer.compare(view, copy) === 0;
 }
 
 // One last successful artifact per PC. Hits compare against a view of current
@@ -57,7 +54,8 @@ export function createLinkedMemo(imports, getMemory) {
   const takeConsumedBytes = imports.take_consumed_bytes;
   const getRequestedBranchPage = imports.get_requested_branch_page;
   const entries = new Map();
-  const lru = new Set();
+  let lruHead = null;
+  let lruTail = null;
   let payloadBytes = 0;
   let hits = 0;
   let misses = 0;
@@ -121,23 +119,34 @@ export function createLinkedMemo(imports, getMemory) {
     };
   }
 
-  function touch(pc) {
-    lru.delete(pc);
-    lru.add(pc);
+  function touch(entry) {
+    if (entry === lruTail) return;
+    if (entry.prev) entry.prev.next = entry.next;
+    else lruHead = entry.next;
+    if (entry.next) entry.next.prev = entry.prev;
+    entry.prev = lruTail;
+    entry.next = null;
+    if (lruTail) lruTail.next = entry;
+    else lruHead = entry;
+    lruTail = entry;
   }
 
   function removeEntry(pc) {
     const entry = entries.get(pc);
     if (!entry) return;
     entries.delete(pc);
-    lru.delete(pc);
+    if (entry.prev) entry.prev.next = entry.next;
+    else lruHead = entry.next;
+    if (entry.next) entry.next.prev = entry.prev;
+    else lruTail = entry.prev;
+    entry.prev = null;
+    entry.next = null;
     payloadBytes -= entry.payloadBytes;
   }
 
   function evictOldest() {
-    const oldest = lru.values().next().value;
-    if (oldest === undefined) return false;
-    removeEntry(oldest);
+    if (!lruHead) return false;
+    removeEntry(lruHead.pc);
     return true;
   }
 
@@ -160,7 +169,7 @@ export function createLinkedMemo(imports, getMemory) {
     countView.setUint32(context.countPtr, entry.decoded, true);
     pendingConsumedBytes = entry.consumed;
     pendingBranchPage = 0n;
-    touch(context.pc);
+    touch(entry);
     ++hits;
     return entry.wasm.byteLength;
   }
@@ -173,7 +182,8 @@ export function createLinkedMemo(imports, getMemory) {
     while (entries.size >= MAX_ENTRIES || payloadBytes + payload > MAX_PAYLOAD_BYTES) {
       if (!evictOldest()) return;
     }
-    entries.set(context.pc, {
+    const entry = {
+      pc:context.pc,
       input: inputCopy,
       wasm: wasmBytes,
       decoded,
@@ -181,8 +191,13 @@ export function createLinkedMemo(imports, getMemory) {
       limit: context.limit,
       pages: context.pages,
       payloadBytes: payload,
-    });
-    lru.add(context.pc);
+      prev: lruTail,
+      next: null,
+    };
+    entries.set(context.pc, entry);
+    if (lruTail) lruTail.next = entry;
+    else lruHead = entry;
+    lruTail = entry;
     payloadBytes += payload;
   }
 
@@ -259,7 +274,8 @@ export function createLinkedMemo(imports, getMemory) {
     get bypasses() { return bypasses; },
     clear() {
       entries.clear();
-      lru.clear();
+      lruHead = null;
+      lruTail = null;
       payloadBytes = 0;
     },
   });

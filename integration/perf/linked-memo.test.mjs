@@ -8,7 +8,7 @@ const COUNT = 0x300;
 const OUTPUT = 0x400;
 const MODULE = Uint8Array.from([0, 97, 115, 109, 1, 0, 0, 0, 1, 2, 3, 4]);
 
-function mockImports() {
+function mockImports(targetMemory = memory) {
   let compiles = 0;
   let twoPageCalls = 0;
   let lastConsumed = 0;
@@ -18,7 +18,7 @@ function mockImports() {
       ++compiles;
       lastConsumed = 0;
       branchPage = 0n;
-      const bytes = new Uint8Array(memory.buffer, inputPtr, inputLength);
+      const bytes = new Uint8Array(targetMemory.buffer, inputPtr, inputLength);
       if (inputLength === 0) return 0;
       if (bytes[0] === 0xe1) return -1;
       if (bytes[0] === 0xe2) {
@@ -28,8 +28,8 @@ function mockImports() {
       if (bytes[0] === 0xe3) return -5;
       if (bytes[0] === 0xe4) return 0;
       if (capacity < MODULE.byteLength) return 0;
-      new Uint8Array(memory.buffer, outputPtr, MODULE.byteLength).set(MODULE);
-      new DataView(memory.buffer).setUint32(countPtr, bytes[0] === 0xe5 ? 1 : 2, true);
+      new Uint8Array(targetMemory.buffer, outputPtr, MODULE.byteLength).set(MODULE);
+      new DataView(targetMemory.buffer).setUint32(countPtr, bytes[0] === 0xe5 ? 1 : 2, true);
       lastConsumed = bytes[0] === 0xe6 ? 0 : inputLength;
       return MODULE.byteLength;
     },
@@ -53,12 +53,12 @@ function mockImports() {
   return {imports, get compiles() { return compiles; }, get twoPageCalls() { return twoPageCalls; }};
 }
 
-function putInput(bytes) {
-  new Uint8Array(memory.buffer, INPUT, bytes.length).set(bytes);
+function putInput(bytes, targetMemory = memory) {
+  new Uint8Array(targetMemory.buffer, INPUT, bytes.length).set(bytes);
 }
 
-function compile(imports, {pc = 0x1234n, bytes = Uint8Array.from([1, 2, 3, 4]), limit = 8, capacity = 64} = {}) {
-  putInput(bytes);
+function compile(imports, {pc = 0x1234n, bytes = Uint8Array.from([1, 2, 3, 4]), limit = 8, capacity = 64} = {}, targetMemory = memory) {
+  putInput(bytes, targetMemory);
   return imports.compile_snapshot(pc, INPUT, bytes.length, COUNT, OUTPUT, capacity, limit);
 }
 
@@ -149,6 +149,38 @@ for (let i = 0; i < 4097; ++i) {
 }
 assert.equal(snapshot.entries, 4096);
 assert.ok(snapshot.bytes <= 8 * 1024 * 1024);
+
+// A hit refreshes true LRU order. Touch PC 0, insert one new PC, and ensure
+// PC 1 is evicted while the touched PC remains reusable.
+snapshot.clear();
+const lruBase = 0x200000n;
+for (let i = 0; i < 4096; ++i)
+  assert.equal(compile(imports, {pc:lruBase + BigInt(i) * 4n}), MODULE.byteLength);
+const beforeLruTouch = mock.compiles;
+assert.equal(compile(imports, {pc:lruBase}), MODULE.byteLength);
+assert.equal(mock.compiles, beforeLruTouch);
+assert.equal(compile(imports, {pc:lruBase + 4096n * 4n}), MODULE.byteLength);
+assert.equal(snapshot.entries, 4096);
+const beforeLruProbe = mock.compiles;
+assert.equal(compile(imports, {pc:lruBase}), MODULE.byteLength);
+assert.equal(mock.compiles, beforeLruProbe, 'recently touched PC should remain in the LRU');
+assert.equal(compile(imports, {pc:lruBase + 4n}), MODULE.byteLength);
+assert.equal(mock.compiles, beforeLruProbe + 1, 'least recently used PC should be recompiled');
+
+// Buffer.compare accepts shared-memory views and preserves their bounds.
+const sharedMemory = new WebAssembly.Memory({initial:2, maximum:4, shared:true});
+const sharedMock = mockImports(sharedMemory);
+const {imports:sharedImports, snapshot:sharedSnapshot} =
+  createLinkedMemo(sharedMock.imports, () => sharedMemory);
+const sharedBytes = Uint8Array.from([9, 8, 7, 6]);
+assert.equal(compile(sharedImports, {pc:0x3300n, bytes:sharedBytes}, sharedMemory), MODULE.byteLength);
+assert.equal(compile(sharedImports, {pc:0x3300n, bytes:sharedBytes}, sharedMemory), MODULE.byteLength);
+assert.equal(sharedMock.compiles, 1);
+assert.equal(sharedSnapshot.hits, 1);
+sharedMemory.grow(1);
+assert.equal(compile(sharedImports, {pc:0x3300n, bytes:sharedBytes}, sharedMemory), MODULE.byteLength);
+assert.equal(sharedMock.compiles, 2, 'shared memory page count remains part of the key');
+assert.equal(sharedSnapshot.entries, 1);
 
 snapshot.clear();
 assert.equal(snapshot.entries, 0);

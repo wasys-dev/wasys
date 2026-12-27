@@ -6,13 +6,29 @@ const BYTE_LIMIT = 4 * 1024 * 1024;
 function hashBytes(bytes) {
   let hash = 0x811c9dc5;
   hash = Math.imul(hash ^ bytes.length, 0x01000193) >>> 0;
-  for (const byte of bytes) hash = Math.imul(hash ^ byte, 0x01000193) >>> 0;
+  let i = 0;
+  const end = bytes.length - (bytes.length & 3);
+  // Mix four input bytes per multiply. This hash is only an index hint;
+  // resident bytes are still compared in full before a hit is returned.
+  for (; i < end; i += 4) {
+    const word = bytes[i] | (bytes[i + 1] << 8) | (bytes[i + 2] << 16) | (bytes[i + 3] << 24);
+    hash = Math.imul(hash ^ word, 0x01000193) >>> 0;
+  }
+  for (; i < bytes.length; ++i)
+    hash = Math.imul(hash ^ bytes[i], 0x01000193) >>> 0;
   return hash;
 }
 
 function equalBytes(a, b) {
   if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; ++i) {
+  let i = 0;
+  const end = a.length - (a.length & 3);
+  for (; i < end; i += 4) {
+    const aWord = a[i] | (a[i + 1] << 8) | (a[i + 2] << 16) | (a[i + 3] << 24);
+    const bWord = b[i] | (b[i + 1] << 8) | (b[i + 2] << 16) | (b[i + 3] << 24);
+    if (aWord !== bWord) return false;
+  }
+  for (; i < a.length; ++i) {
     if (a[i] !== b[i]) return false;
   }
   return true;
