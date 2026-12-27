@@ -47,3 +47,7 @@ includes initial loop translation. The steady measurement is the median
 of the next five passes. Each starts at MXCSR 0x1f80. All four result
 lanes and the final MXCSR must match the native run for every sample.
 The workload tests finite normal inputs. It does not cover exceptional lanes.
+When both `fp` and `compilers` are selected the pins compare wafex
+`00df922e` and `e91592b8` (guarded packed arithmetic). Leave `fp` off
+to repeat the direct-call preflight comparison. The input archives are
+short-lived CI artifacts. Missing or expired pins stop the run.

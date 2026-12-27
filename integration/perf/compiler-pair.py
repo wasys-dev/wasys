@@ -3,6 +3,7 @@
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -16,6 +17,16 @@ builds = {
     "candidate": (52128190474, 17982968763, "138bc39b8630de2f45b1b1d79f22149d834f47c3",
                   "61207cab273c6b07bfc3c8bbd2e361e8eb14ba926f34a8fd940ce1a4da3bf8d7"),
 }
+
+
+if os.environ.get("WASYS_FP") == "1":
+    # Adjacent main revisions. The production diff is VectorFloatOps.cpp only.
+    builds = {
+        "base": (52133934006, 17985258024, "00df922e201d12133821d08f877fbd031fc8ac9a",
+                 "7ba196d8878acfc8cf042a5b5da82ffc9b7071513d8a4eb845380e586f49c822"),
+        "candidate": (52135089451, 17986169252, "e91592b8e120a73627124c69431e84c86791ac77",
+                      "4d3e3bc1cf14393d6bf7c625bdb74da49670c75927a430ea7c7dd9a0f3996dd0"),
+    }
 
 
 def sha(data):
