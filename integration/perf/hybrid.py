@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Pair a main-branch kernel build and its compiler with a disposable SDK."""
+"""Use only a pinned cold-IR build in the disposable development consumer."""
 import hashlib
 import io
 import json
@@ -24,22 +24,26 @@ def fetch():
     if not re.fullmatch("[1-9][0-9]*", run):
         raise ValueError("expected a workflow run number")
     info = json.loads(api("runs/" + run))
-    if not (info["event"] == "workflow_dispatch" and info["head_branch"] == "main"
+    if not (info["event"] == "pull_request" and info["head_branch"] == "codex/rc-cir-linux"
+            and info["head_sha"] == "b04495a90e1a6cc7dcbdf0b3dce0c2f6a5236a20"
             and info["path"] == ".github/workflows/hybrid.yml"
             and info["conclusion"] == "success"
             and info["head_repository"]["full_name"] == "wasys-dev/kwfex"):
-        raise ValueError("not a successful main hybrid build")
-    rev = info["head_sha"]
+        raise ValueError("not the expected successful CIR trial build")
+    rev = "b76dc82a1ff73bb7f9f7f711a4530813eb7b06b8"
     assets = json.loads(api(f"runs/{run}/artifacts"))["artifacts"]
-    artifact, = [a for a in assets if a["name"] == f"hybrid-linux-{rev}" and not a["expired"]]
+    artifact, = [a for a in assets if a["name"] == f"experimental-linux-cir-{rev}" and not a["expired"]]
     archive = api(f"artifacts/{artifact['id']}/zip")
-    if "sha256:" + digest(archive) != artifact["digest"]:
+    if "sha256:" + digest(archive) != artifact["digest"] or digest(archive) != "e9d1cc1d838f07166978361aa8e470e869f920982cb594a3af9b22c77587a9f5":
         raise ValueError("kernel artifact digest mismatch")
     root = Path("development")
     root.mkdir()
     with zipfile.ZipFile(io.BytesIO(archive)) as z:
         manifest = json.loads(z.read("result/manifest.json"))
         compiler, fex = z.read("wafex-ci-external/revisions.txt").decode().splitlines()
+        if compiler != "d1d9c24793f9f181f5684b3ac0b27fe128aa4e5b":
+            raise ValueError("bad cold compiler pair")
+        (root / "snapshot-compiler.mjs").write_bytes(z.read("wafex-ci-external/cir-linux/snapshot-compiler.mjs"))
         if (manifest["schema"] != "track-b-abi10-formal-bundle-v1"
                 or manifest["wafex_int_commit"] != compiler or manifest["kernel_cpus"] != 1
                 or not all(re.fullmatch("[a-f0-9]{40}", s) for s in (compiler, fex, rev))):
