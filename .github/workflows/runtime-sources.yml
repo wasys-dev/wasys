@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: MIT
+name: Runtime source archive
+on:
+  pull_request:
+    branches: [main]
+    paths: ['integration/runtime*', '.github/workflows/runtime-sources.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  runtime-sources:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify patch series and package source trees
+        run: bash integration/runtime-sources.sh "$RUNNER_TEMP/runtime"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtime-sources-${{ github.sha }}
+          path: ${{ runner.temp }}/runtime/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
