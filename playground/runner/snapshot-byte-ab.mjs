@@ -26,7 +26,7 @@ try {
     for (const n of [128, 513, 960, 4096]) {
       const input = new Uint8Array(new SharedArrayBuffer(n + 11), 3, n);
       const saved = new Uint8Array(new ArrayBuffer(n + 11), 5, n);
-      crypto.getRandomValues(input);
+      for (let i = 0; i < n; ++i) input[i] = i * 31 + (i >>> 8);
       saved.set(input);
       if (!a(input,saved) || !b(input,saved)) throw Error('unchanged input rejected');
       for (let i = 0; i < n; ++i) {
