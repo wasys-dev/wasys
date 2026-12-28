@@ -7,28 +7,12 @@
     "zip": "1876df3dc4c7a26e1e7730809a9036b41ae4b955778d3e177c52d621da6c7343",
     "sha": "db7a98f6e3cfab7b850f4641a81ff7af77cd122a15c128c680c469f57dcb5bac"
   },
-  "prera": {
-    "run": 52211530685,
-    "head": "4b83c1d61d8a562d73ff50a691b2660ec8a2b6ce",
-    "id": 18016397541,
-    "revision": "5ad63dcfe1ae018e07b34c457ae44a022c979dfd",
-    "zip": "a3ecf41bf9d1e718e0877bb1b3606fd5d47798c2c8bce946e38b09078f5b053b",
-    "sha": "670a1a76892e363e9b3f9787a496061a35f101ef65862fec7af3138dca916952"
-  },
-  "onepass": {
-    "run": 52211771117,
-    "head": "5597b77acd4c2fb2783055e0e863ac5761d4f43e",
-    "id": 18015879553,
-    "revision": "dd14cf7c484ec0eee147a3ed239d4bd48cc5af6e",
-    "zip": "38b5d1b9b4cd3b37198e87ea0c27e5a62da46f8f0380725fb946c29398faf730",
-    "sha": "d1619b13f2c1eaefda95b3089b8b8608ce5b93ab4606300bb3678903c139ddf1"
-  },
-  "moved": {
-    "run": 52212063119,
-    "head": "81ee97faa14c7a5aa93742fdd798f35238ded68f",
-    "id": 18017845938,
-    "revision": "c9f30032d00bef47a1b18247f3cd1b442fea1a3a",
-    "zip": "ee4c7f1e3fa971352821cd0908619164d204b05cc5d3f7b34b2c02181e4e487a",
-    "sha": "899ca6e49c1c787e7b6614ec2fbaca18f58ca1b9ceeedf92268ca0a1ba6b1e50"
+  "capacity": {
+    "run": 52212825866,
+    "head": "55be2c8dcc66c381d85c28156f2e290bf5ec3fed",
+    "id": 18016319725,
+    "revision": "c3406227c7a61492a7fd3b3b2c75f9ceb4e8fd23",
+    "zip": "54be513906ec7208977ee5914954c84b1aadebee2cc64cefb77c32f39d0df3d5",
+    "sha": "ca9fd1a705e2fc94d874a68ba0b5440f6006c24d7d08321abe00a42aa02c75e3"
   }
 }

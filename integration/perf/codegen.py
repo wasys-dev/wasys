@@ -56,7 +56,10 @@ def run(group):
     assert pins == json.loads(PINS.read_text())
     # Each SDK revision is built once, then used from its own offline consumer.
     # All four arms see the same kernel, executables and clean filesystem.
-    if list(pins) == ['control', 'proof']:
+    limits = {'base':32, 'small':16, 'medium':48, 'large':64}
+    if list(pins) == ['control', 'capacity']:
+        variants = {a:('trace','capacity') for a in limits}
+    elif list(pins) == ['control', 'proof']:
         variants = {'base':('current','control'), 'unfiltered':('unfiltered','proof'),
                     'shadow':('shadow','proof'), 'reuse':('reuse','proof')}
     elif list(pins) == ['control', 'prera', 'refresh']:
@@ -85,9 +88,10 @@ def run(group):
             assert rev == SDK[source]
             subprocess.run(['cp','--reflink=auto','clean.ext4','fixed/test.ext4'],check=True)
             print('Booting',arm,mode,rev,flush=True)
+            overrides = {'WAFEX_CI_LINKED_MIB':str(limits[arm])} if codegen == 'capacity' else {}
             raw = subprocess.check_output(['timeout','160','node',f'consumer/{source}/run.mjs',
                                            'runtime','fixed','candidate'],
-                                          env=dict(os.environ,PAIR_MODE=mode,PAIR_COMPILER=codegen,
+                                          env=dict(os.environ,**overrides,PAIR_MODE=mode,PAIR_COMPILER=codegen,
                                                    WAFEX_CI_FORK_PC='1' if arm=='shadow' else '0'),text=True)
             row = json.loads(raw)
             assert row['mode'] == mode
@@ -121,6 +125,12 @@ def run(group):
                     assert cold['relocationShadowFailures'] == 0
                     assert cold['relocationShadowChecks'] == (m['hits'] if source == 'shadow' else 0)
                     print(arm, m, cold['relocationHits'], flush=True)
+                if codegen == 'capacity':
+                    linked = ex['linked']
+                    assert linked['maxEntries'] == 16384
+                    assert linked['bytes'] <= linked['maxPayloadBytes'] == limits[arm] * 1024 * 1024
+                    assert linked['evictionObservation'] is None and 'wasmCompileTiming' not in ex
+                    assert ex['preRA']['mode'] == 3 and ex['preRA']['reuseHits'] > 0
                 if codegen in ('prera','onepass','moved','refresh'):
                     stats = ex['preRA']
                     assert stats['mode'] == {'off':0, 'early':1, 'session':3}[source]
@@ -135,12 +145,12 @@ def run(group):
             rows.append(row)
     ORDERS[group] = ' '.join(modes)
     check(rows,group)
-    if group == 'codegen0' and 'trace' in SDK and 'prera' in pins:
+    if group == 'codegen0' and 'trace' in SDK and ('prera' in pins or 'capacity' in pins):
         # A separate boot keeps timing probes and byte comparisons outside
         # every performance sample, including the session treatment.
         assert Path('packed/trace/unkernel.sha').read_text().strip() == SDK['trace']
         subprocess.run(['cp','--reflink=auto','clean.ext4','fixed/test.ext4'],check=True)
-        trace_pin = 'refresh' if 'refresh' in pins else 'prera'
+        trace_pin = 'capacity' if 'capacity' in pins else ('refresh' if 'refresh' in pins else 'prera')
         trace = json.loads(subprocess.check_output([
             'timeout','160','node','consumer/trace/run.mjs','runtime','fixed','candidate'],
             env=dict(os.environ, PAIR_MODE='hybrid', PAIR_COMPILER=trace_pin,
@@ -156,8 +166,14 @@ def run(group):
                 assert abs(sum(b[metric] for b in jit[name].values()) - jit[metric]) < 1e-5
         print('Outside timing: immediate fallback pairs',pairs,flush=True)
         print('Compiler attribution',timing,flush=True)
+        if 'capacity' in pins:
+            linked = ex['linked']
+            obs = linked['evictionObservation']
+            assert linked['maxPayloadBytes'] == 32*1024*1024 and obs['recentKeys'] <= 16384
+            assert sum(sum(obs[k].values()) for k in ('singlePage','twoPage')) == linked['jitMissKeyAbsent']
+            print('Previously evicted keys (not proof of reusable code)', obs, flush=True)
         Path('attribution.json').write_text(json.dumps({
-            'preRA':ex['preRA'], 'pairing':pairs, 'timing':timing,
+            'preRA':ex['preRA'], 'pairing':pairs, 'timing':timing, 'linked':ex['linked'],
             'sdk':SDK['trace'], 'compiler':trace['compiler'], 'kernel':trace['kernel']
         },indent=2)+'\n')
         assert pairs['pairs'] > 0 and timing['preRAShortCircuit']['timedCalls'] > 0
@@ -172,7 +188,7 @@ def run(group):
                 raise ValueError('Missing or unexpected relocated parent-to-child stage')
         if row['arm'] in ('shadow','reuse','unfiltered','reloc','combined') and not row['execution']['cold']['relocationHits']:
             raise ValueError('No relocated draft staged: ' + row['arm'])
-        needs_export = row['arm'] in ('early','session','onepass','moved','refresh','filtered') or (
+        needs_export = 'capacity' in pins or row['arm'] in ('early','session','onepass','moved','refresh','filtered') or (
             row['arm'] == 'base' and ('onepass' in pins or 'refresh' in pins))
         if needs_export and not row['execution']['preRA']['exportHits']:
             raise ValueError('Pre-RA was enabled but never executed')

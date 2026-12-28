@@ -114,8 +114,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: wasys-dev/unkernel
-          ref: e09980cf999afeab82410018794cc4cf6d1d7fb1
-          fetch-depth: 8
+          ref: e84cf5f8b14578216a02278934975d557386a111
+          fetch-depth: 9
           persist-credentials: false
           path: sdk-source
       - uses: actions/setup-node@v4
