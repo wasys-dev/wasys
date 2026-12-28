@@ -1,60 +1,45 @@
 // SPDX-License-Identifier: MIT
-// Diagnostic interposition only. The original Ruby binary remains unchanged.
+// Capture the caller state before Ruby's rb_bug prologue modifies registers.
 #define _GNU_SOURCE
 #include <dlfcn.h>
-#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
-typedef unsigned long value_t;
-static value_t last_class, last_id;
-static const void *last_entry;
-static unsigned long calls, last_flags, last_called, last_type;
-typedef struct {
-    value_t flags, defined_class;
-    const unsigned int *def;
-    value_t called_id, owner;
-} method_entry;
-
-const void *rb_method_entry_at(value_t klass, value_t id) {
-    static const void *(*next)(value_t, value_t);
-    if (!next) {
-        next = dlsym(RTLD_NEXT, "rb_method_entry_at");
-        if (!next) _exit(125);
-        write(2, "METHOD_PROBE_ACTIVE\n", 20);
-    }
-    const void *entry = next(klass, id);
-    last_class = klass;
-    last_id = id;
-    last_entry = entry;
-    const method_entry *me = entry;
-    last_flags = me ? me->flags : 0;
-    last_called = me ? me->called_id : 0;
-    last_type = me && me->def ? (*me->def & 15u) : ~0ul;
-    ++calls;
-    return entry;
+__attribute__((constructor)) static void loaded(void) {
+    write(2, "METHOD_PROBE_ACTIVE\n", 20);
 }
 
-__attribute__((noreturn))
-void rb_bug(const char *fmt, ...) {
-    static void (*next)(const char *, ...);
-    const char *(*id2name)(value_t) = dlsym(RTLD_NEXT, "rb_id2name");
-    value_t *integer = dlsym(RTLD_NEXT, "rb_cInteger");
-    value_t *floating = dlsym(RTLD_NEXT, "rb_cFloat");
-    char msg[1024], line[512];
-    va_list args;
-    va_start(args, fmt);
-    vsnprintf(msg, sizeof(msg), fmt, args);
-    va_end(args);
-    const char *name = (id2name && last_id) ? id2name(last_id) : "?";
+// Stack layout: rax, rcx, rdx, rsi, rdi, r8, r9, r10, r11,
+// rbx, rbp, r12, r13, r14, r15, return address.
+__attribute__((used, noinline, noreturn))
+void probe_bug(const char *fmt, const unsigned long *r) {
+    Dl_info info = {0};
+    char line[1024];
+    dladdr((void *)r[15], &info);
+    unsigned long pc = r[15] - (unsigned long)info.dli_fbase;
     int n = snprintf(line, sizeof(line),
-        "METHOD_PROBE_BUG calls=%lu class=%#lx id=%#lx name=%s entry=%p flags=%#lx called=%#lx type=%lu integer=%d float=%d\n",
-        calls, last_class, last_id, name ? name : "?", last_entry, last_flags, last_called, last_type,
-        integer && *integer == last_class, floating && *floating == last_class);
+        "METHOD_PROBE_BUG module=%s pc=%#lx rax=%#lx rcx=%#lx rdx=%#lx "
+        "rsi=%#lx rdi=%#lx r8=%#lx r9=%#lx r10=%#lx r11=%#lx "
+        "rbx=%#lx rbp=%#lx r12=%#lx r13=%#lx r14=%#lx r15=%#lx\n",
+        info.dli_fname ? info.dli_fname : "?", pc, r[0], r[1], r[2],
+        r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], r[11],
+        r[12], r[13], r[14]);
     if (n > 0) write(2, line, (size_t)n < sizeof(line) ? (size_t)n : sizeof(line)-1);
-    next = dlsym(RTLD_NEXT, "rb_bug");
-    if (next) next("%s", msg);
+    void (*next)(const char *, ...) = dlsym(RTLD_NEXT, "rb_bug");
+    if (next && strcmp(fmt, "undefined optimized method: %s") == 0)
+        next(fmt, (const char *)r[3]);
+    if (next) next("Ruby probe intercepted unexpected bug: %s", fmt);
     abort();
+}
+
+__attribute__((naked, noreturn))
+void rb_bug(const char *fmt, ...) {
+    __asm__ volatile(
+        "push %r15\n\t" "push %r14\n\t" "push %r13\n\t" "push %r12\n\t"
+        "push %rbp\n\t" "push %rbx\n\t" "push %r11\n\t" "push %r10\n\t"
+        "push %r9\n\t"  "push %r8\n\t"  "push %rdi\n\t" "push %rsi\n\t"
+        "push %rdx\n\t" "push %rcx\n\t" "push %rax\n\t"
+        "mov %rsp, %rsi\n\t" "call probe_bug\n\t" "ud2\n\t");
 }
