@@ -75,8 +75,18 @@ function safeTriage(error) {
     'mode','cutoff','seen','exportHits','exportDeclines','totalRARuns',
     'totalFrontendDecodes','reuseStores','reuseHits','reuseRejects','reuseInvalidations',
   ].map(name => [name, safeCounter(preRA[name])]).filter(([, value]) => value !== null)) : null;
+  // CI observation only: expose code locations without error messages,
+  // guest data, absolute paths, addresses, or full stacks.
+  const diagnostic = process.env.WAFEX_WASM_OUTPUT_OBSERVE === '1' ? {
+    name:['Error','TypeError','RangeError','RuntimeError','AssertionError'].includes(error?.name)
+      ? error.name : 'other',
+    frames:String(error?.stack ?? '').split('\n').slice(1, 9).flatMap(line => {
+      const m = line.match(/(?:^|[\s/(])([A-Za-z0-9_.-]+\.(?:mjs|js|ts)):(\d+):(\d+)\)?$/);
+      return m ? [m[1] + ':' + m[2] + ':' + m[3]] : [];
+    }),
+  } : undefined;
   return {
-    stage, linuxExit,
+    stage, linuxExit, ...(diagnostic ? {diagnostic} : {}),
     errorCategory:exitBeforePrompt ? 'early_exit'
       : error instanceof WebAssembly.RuntimeError ? 'wasm_trap'
       : error?.code === 'ERR_ASSERTION' ? 'assertion' : 'runner_error',
