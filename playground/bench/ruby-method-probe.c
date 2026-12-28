@@ -11,7 +11,12 @@
 typedef unsigned long value_t;
 static value_t last_class, last_id;
 static const void *last_entry;
-static unsigned long calls;
+static unsigned long calls, last_flags, last_called, last_type;
+typedef struct {
+    value_t flags, defined_class;
+    const unsigned int *def;
+    value_t called_id, owner;
+} method_entry;
 
 const void *rb_method_entry_at(value_t klass, value_t id) {
     static const void *(*next)(value_t, value_t);
@@ -24,6 +29,10 @@ const void *rb_method_entry_at(value_t klass, value_t id) {
     last_class = klass;
     last_id = id;
     last_entry = entry;
+    const method_entry *me = entry;
+    last_flags = me ? me->flags : 0;
+    last_called = me ? me->called_id : 0;
+    last_type = me && me->def ? (*me->def & 15u) : ~0ul;
     ++calls;
     return entry;
 }
@@ -41,8 +50,8 @@ void rb_bug(const char *fmt, ...) {
     va_end(args);
     const char *name = (id2name && last_id) ? id2name(last_id) : "?";
     int n = snprintf(line, sizeof(line),
-        "METHOD_PROBE_BUG calls=%lu class=%#lx id=%#lx name=%s entry=%p integer=%d float=%d\n",
-        calls, last_class, last_id, name ? name : "?", last_entry,
+        "METHOD_PROBE_BUG calls=%lu class=%#lx id=%#lx name=%s entry=%p flags=%#lx called=%#lx type=%lu integer=%d float=%d\n",
+        calls, last_class, last_id, name ? name : "?", last_entry, last_flags, last_called, last_type,
         integer && *integer == last_class, floating && *floating == last_class);
     if (n > 0) write(2, line, (size_t)n < sizeof(line) ? (size_t)n : sizeof(line)-1);
     next = dlsym(RTLD_NEXT, "rb_bug");
