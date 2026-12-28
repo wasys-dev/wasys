@@ -26,7 +26,7 @@ has separate X11 and Blender experiments. No Docker daemon is required.
   to the [unoci](https://github.com/taeold/unoci) EROFS encoder from MIT-licensed
   `@unoci/cli@0.1.1`. Only the pinned Wasm encoder ships, without the CLI.
 * The first conversion downloads all layers. Limits are 40 tar or gzip layers,
-  96 MiB per layer, 128 MiB compressed total and 512 MiB unpacked. The browser
+  128 MiB compressed total and 512 MiB unpacked. The browser
   writes EROFS parts directly to origin-private storage and marks the disk ready
   only after conversion and flush. A retry overwrites an interrupted conversion.
 * Subsequent starts resolve the image version and reuse the disk by manifest digest.

@@ -88,7 +88,7 @@ export default {
             : 'Docker Hub could not supply this public image (' + res.status + ').',
         );
       }
-      const limit = blob ? 96 * 1024 * 1024 : 2 * 1024 * 1024;
+      const limit = blob ? 128 * 1024 * 1024 : 2 * 1024 * 1024;
       const length = Number(res.headers.get('content-length'));
       if (length > limit) {
         await res.body.cancel();
@@ -102,7 +102,9 @@ export default {
         'Cross-Origin-Resource-Policy': 'same-origin',
       };
       const response = new Response(res.body, { headers });
-      ctx.waitUntil(caches.default.put(key, response.clone()).catch(() => {}));
+      // Keep large and unknown-size layer transfers on a single streaming path.
+      if (!blob || (length > 0 && length <= 32 * 1024 * 1024))
+        ctx.waitUntil(caches.default.put(key, response.clone()).catch(() => {}));
       return response;
     } catch {
       return error(502, 'Registry connection failed');

@@ -17,23 +17,18 @@ async function get(repo, kind, ref, max, size) {
   if (!r.ok) fail('Registry HTTP ' + r.status + ' · ' + (await r.text()).slice(0, 140));
   if (size !== undefined && (!Number.isSafeInteger(size) || size <= 0 || size > max))
     fail('Invalid descriptor size');
-  const chunks = [];
+  const bytes = new Uint8Array(size ?? max);
   let total = 0;
   for await (const chunk of r.body) {
     total += chunk.length;
     if (total > (size ?? max)) fail('Registry response too large');
-    chunks.push(chunk);
+    bytes.set(chunk, total - chunk.length);
   }
   if (size !== undefined && total !== size) fail('Incomplete registry response');
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-  for (const c of chunks) {
-    bytes.set(c, offset);
-    offset += c.length;
-  }
-  const id = await sha(bytes);
+  const data = bytes.subarray(0, total);
+  const id = await sha(data);
   if (digest.test(ref) && ref !== id) fail('SHA-256 mismatch for ' + kind);
-  return { bytes, id };
+  return { bytes: data, id };
 }
 function check(desc) {
   if (!digest.test(desc?.digest) || !Number.isSafeInteger(desc.size) || desc.size <= 0 || desc.urls?.length)
@@ -69,8 +64,8 @@ export async function resolveImage(input) {
     )
       fail('Only tar and gzip layers are supported');
     total += layer.size;
-    if (layer.size > 96 * MiB || total > 128 * MiB)
-      fail('Image exceeds 96 MiB per layer or 128 MiB total download');
+    if (total > 128 * MiB)
+      fail('Image exceeds 128 MiB total download');
   }
   const info = json((await get(repo, 'blobs', check(config).digest, 2 * MiB, config.size)).bytes);
   if (info.architecture !== 'amd64' || info.os !== 'linux') fail('This playground requires linux/amd64');
@@ -117,10 +112,19 @@ async function convert(image, out, report) {
   for (const [index, layer] of image.layers.entries()) {
     if (index) ok(wasm.erofs_next_layer());
     report({ stage: 'Verifying layer ' + (index + 1) + ' / ' + image.layers.length });
-    const { bytes } = await get(image.repo, 'blobs', layer.digest, 96 * MiB, layer.size);
+    const { bytes } = await get(image.repo, 'blobs', layer.digest, 128 * MiB, layer.size);
     received += bytes.length;
     report({ stage: 'Converting layer ' + (index + 1) + ' / ' + image.layers.length, received });
-    let stream = new Blob([bytes]).stream();
+    // Feed only verified bytes, without another whole-layer Blob copy.
+    let next = 0;
+    let stream = new ReadableStream({
+      pull(controller) {
+        const end = Math.min(next + partSize, bytes.length);
+        controller.enqueue(bytes.subarray(next, end));
+        next = end;
+        if (next === bytes.length) controller.close();
+      },
+    });
     if (layer.mediaType.endsWith('gzip')) stream = stream.pipeThrough(new DecompressionStream('gzip'));
     for await (const c of stream) {
       unpacked += c.length;
