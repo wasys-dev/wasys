@@ -22,10 +22,11 @@ const mime = {
   '.wasm': 'application/wasm',
   '.txt': 'text/plain',
 };
-export function serve(port = 0) {
+export function serve(port = 0, relay) {
   return createServer(async (req, res) => {
     try {
       const path = new URL(req.url, 'http://localhost').pathname;
+      if (relay && path.startsWith('/api/oci/')) return await relay(req, res);
       const file = resolve(root, '.' + path + (path.endsWith('/') ? 'index.html' : ''));
       if (!file.startsWith(root + sep)) throw Error('Invalid file');
       const data = await readFile(file);

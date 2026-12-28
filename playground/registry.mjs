@@ -70,7 +70,7 @@ export default {
       return error(400, 'Invalid Docker Hub reference');
     }
     const key = new Request(url.href);
-    const hit = await caches.default.match(key);
+    const hit = await globalThis.caches?.default?.match(key);
     if (hit) return hit;
     try {
       const path = '/v2/' + repo + '/' + kind + '/' + ref;
@@ -103,7 +103,7 @@ export default {
       };
       const response = new Response(res.body, { headers });
       // Keep large and unknown-size layer transfers on a single streaming path.
-      if (!blob || (length > 0 && length <= 32 * 1024 * 1024))
+      if (globalThis.caches?.default && (!blob || (length > 0 && length <= 32 * 1024 * 1024)))
         ctx.waitUntil(caches.default.put(key, response.clone()).catch(() => {}));
       return response;
     } catch {
