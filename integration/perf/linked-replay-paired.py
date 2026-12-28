@@ -128,7 +128,7 @@ def report(root):
     def total(r):
         return sum(v['elapsedMs'] for k in ('userland', 'userlandPipeline') for v in r[k])
     print()
-    for numerator, denominator in [('hints','fast'), ('hints','off'), ('fast','off')]:
+    for numerator, denominator in [('indexed','hints'),('indexed','off'),('hints','off')]:
         ratios = [total(g[numerator]) / total(g[denominator]) for g in groups]
         print(f"Median paired {numerator}/{denominator} userland + pipeline: "
               f"**{statistics.median(ratios):.3f}×** (lower is better).")
