@@ -51,3 +51,37 @@ When both `fp` and `compilers` are selected the pins compare wafex
 `00df922e` and `e91592b8` (guarded packed arithmetic). Leave `fp` off
 to repeat the direct-call preflight comparison. The input archives are
 short-lived CI artifacts. Missing or expired pins stop the run.
+
+## Paired x86-exp control
+
+The development comparison uses a common Alpine image, 512 MiB, one CPU,
+memory32, table32, Node 25.9.0 and an upstream x86-exp build pinned to
+81da182fb05da2259df2f1fc886f75b24cbddd40. The control links the original
+kwemu library with its JIT enabled and no wafex wrapper flags. The three
+wafex variants share one kernel and compiler. The test calls the SDK's
+per-instance execution policy. It does not patch the installed SDK.
+
+* upstream uses the upstream kwemu tiering policy.
+* jit uses the linked wafex compiler directly.
+* memo adds bounded, byte-checked reuse for linked single- and two-page blocks.
+* hybrid enables cold FEX IR, per-page authorization and promotion to linked JIT.
+
+Each runner compiles its x86-64 programs once, checks them on native Linux,
+writes them to a private disk image, reads back each ELF, and creates a fresh
+disk copy and Node process for every boot. Two runners use reverse pairs of
+engine orders. All executable digests must match between runners. The summary
+reports boot medians and the median of matched time ratios. Within each set
+of four boots there is one sample per mode. A higher time ratio means slower
+execution. Use the two downloaded results files in order:
+
+    python3 integration/perf/paired.py report first/results.jsonl second/results.jsonl
+
+Shell timing begins before kernel and compiler Wasm compilation and excludes
+package installation and network transfers. The short shell pipelines include
+process creation, pipes and code generation. The fixed ISA loop records 17
+samples per case, discards eight warmups, and takes the median of nine guest
+CLOCK_MONOTONIC timings. Copy and search summarize three offsets from the
+repeat phase separately per size. These loops may still include tier changes.
+RDTSC is never used to compare engines. Do not infer application throughput
+from one instruction sequence. The separate exceptions and Chrome groups
+check behavior and shutdown without contributing timings.
