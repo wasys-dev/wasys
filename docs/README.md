@@ -9,7 +9,7 @@
 
 ## Earlier development work
 
-These documents describe the original Linux-on-Wasm workspace, the offline evaluation kit and proposed APIs. Use the guide above for the published package.
+These documents describe the original Linux-on-Wasm workspace, the offline evaluation kit and proposed APIs. Use the guide above for the current SDK.
 
 - [Offline kit](OFFLINE-KIT.md) and [evaluation results](V0.1.0-CANDIDATE.md)
 - [System architecture](ARCHITECTURE.md) and [repository map](ECOSYSTEM.md)

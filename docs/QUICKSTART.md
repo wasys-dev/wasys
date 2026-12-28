@@ -2,7 +2,7 @@
 
 ## Node.js
 
-Install `@wasys-dev/wasys@0.1.0` and run the [Node.js example](../README.md#start-in-nodejs). The first boot needs network access. The default x86-64 runtime and Alpine disk are published alongside the [release](https://github.com/wasys-dev/wasys/releases/tag/v0.1.0).
+See the [Node.js example and current installation options](../README.md#start-in-nodejs). The first boot needs network access. The default x86-64 runtime and Alpine disk are published alongside the [release](https://github.com/wasys-dev/wasys/releases/tag/v0.1.0).
 
 The Node entry includes `fetchDistro`. The browser entry expects a disk URL. Both provide `createKernel`. Always close the VM with `await vm.close()` when finished, including after a failed command.
 

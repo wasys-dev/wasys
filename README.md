@@ -4,6 +4,8 @@ Wasys runs operating systems on WebAssembly. Version 0.1.0 boots an **x86-64 Alp
 
 ## Start in Node.js
 
+> The scoped package is awaiting npm publication. To try the same API today, install `@wasys-dev/unkernel@0.3.0-alpha.1` and import from `@wasys-dev/unkernel` in the example below. The following install command is for the upcoming package.
+
 Use Node.js 24.20 or newer with WebAssembly JSPI and Memory64. The Linux boot checks use Node.js 25.9.0.
 
 ```sh
