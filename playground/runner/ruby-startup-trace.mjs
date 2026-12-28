@@ -90,13 +90,18 @@ const send = (type, value) => postMessage({ type, value });`;
                   const moduleBytes = new Uint8Array(memory, outputPtr, moduleLength);
                   moduleHash = c3Hash(moduleBytes);
                   moduleHead = Array.from(moduleBytes.subarray(0, 24), b => b.toString(16).padStart(2, '0')).join('');
-                  if (c3TraceTotal < 16)
+                  if (c3TraceTotal < 16 || inputHash === '456d0292e4334202')
                     moduleHex = Array.from(moduleBytes, b => b.toString(16).padStart(2, '0')).join('');
                   if (countPtr >= 0 && countPtr <= memory.byteLength - 4)
                     decoded = new DataView(memory).getUint32(countPtr, true);
                 }
               } catch {}
               c3TraceTotal++;
+              const scalarArgs = inputHash === '456d0292e4334202'
+                ? args.map((value) => typeof value === 'bigint'
+                  ? '0x' + value.toString(16)
+                  : typeof value === 'number' ? '0x' + Math.trunc(value).toString(16) : String(value))
+                : null;
               c3TraceRecords.push([
                 name === 'compile_snapshot_2page' ? 2 : 1,
                 pc,
@@ -113,6 +118,7 @@ const send = (type, value) => postMessage({ type, value });`;
                 c3RawCalls === rawBefore,
                 inputHex,
                 moduleHex,
+                scalarArgs,
               ]);
             }
             return result;
