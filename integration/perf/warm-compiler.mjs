@@ -199,7 +199,8 @@ export function wrapCompiler(compiler, {record = false} = {}) {
 
   const api = {
     compile(...args) {
-      const info = (record || retaining) && (!staged || staged.bytes)
+      // Immutable replay dictionary. A new PC cannot match any prewarmed result.
+      const info = (record || (retaining && byPc.has(args[0]))) && (!staged || staged.bytes)
         ? callInfo(args, staged) : null;
       if (retaining && info) {
         const entry = find(info);
@@ -234,7 +235,6 @@ export function wrapCompiler(compiler, {record = false} = {}) {
       }
       lastDecoded = compiler.getLastDecodedBytes();
       if (captured) { trace.push(captured); traceBytes += recordSize(info); }
-      if (retaining) remember(info, result, lastDecoded);
       return result;
     },
     getLastDecodedBytes() { return lastDecoded ?? compiler.getLastDecodedBytes(); },

@@ -7,10 +7,13 @@ import {resolve} from 'node:path';
 import {serialize, deserialize} from 'node:v8';
 import {setTimeout as delay} from 'node:timers/promises';
 import {createKernel} from 'wasys/unkernel';
+import {compareTraces} from './trace-match.mjs';
 import {wrapCompiler} from './warm-compiler.mjs';
 
 const arm = process.argv[2];
-assert(['record','cold','module','warm','cached'].includes(arm));
+const recording = arm === 'record' || arm === 'diagnose';
+const n = ({short:32, medium:128, long:512})[arm];
+assert(recording || n || ['cold','warm','cached'].includes(arm));
 const track = name => import(new URL('./trackb/'+name+'.mjs', import.meta.resolve('@wasys-dev/unkernel/node')));
 const [compilerLib, blockLib, slots, policy] = await Promise.all(
   ['snapshot-compiler','snapshot-block','slot_host','execution'].map(track));
@@ -36,12 +39,12 @@ const instantiate = async mod => {
   return c;
 };
 let mod, compiler, wrapped, traceLength = 0;
-if (arm !== 'cold' && arm !== 'record') mod = await compile('compiler','compiler.wasm');
-if (arm === 'warm' || arm === 'cached') {
+if (arm !== 'cold' && !recording) mod = await compile('compiler','compiler.wasm');
+if (mod) {
   compiler = await instantiate(mod);
   wrapped = wrapCompiler(compiler);
   const replayStart = now();
-  const trace = deserialize(readFileSync('training.bin'));
+  const trace = deserialize(readFileSync(n ? 'training-'+n+'.bin' : 'training.bin'));
   traceLength = trace.length;
   assert(traceLength > 0);
   wrapped.replay(trace, arm === 'cached');
@@ -63,7 +66,7 @@ const host = await slots.createWafexHostRuntime(() => ref, {
   multiblock:true, hoistFastMem:true, tailChaining:true, mem32Table32:true,
 });
 compiler ??= await instantiate(compilerMod);
-wrapped ??= wrapCompiler(compiler,{record:arm==='record'});
+wrapped ??= wrapCompiler(compiler,{record:recording});
 const execution = policy.createExecution('hybrid',wrapped.api,compilerLib.createSnapshotImports,
   ()=>memory,()=>ref?.exports);
 let serial='', prompt, output, firstCompile, firstInstall, installs=0, installMs=0;
@@ -94,7 +97,7 @@ try {
         prompt=now();
         firstCompile=wrapped.snapshot();
         firstInstall={installs,installMs};
-        if (arm==='record') traceLength=wrapped.trace.length;
+        if (recording) traceLength=wrapped.trace.length;
       }
     },
   });
@@ -105,7 +108,18 @@ try {
   times.prompt=prompt-ready;
   times.allIn=prompt-start;
   times.boot=prompt-bootStart;
-  if (arm==='record') writeFileSync('training.bin',serialize(wrapped.trace.slice(0,traceLength)),{flag:'wx'});
+  let matches;
+  if (arm==='record') {
+    writeFileSync('training.bin',serialize(wrapped.trace.slice(0,traceLength)),{flag:'wx'});
+    for (const size of [32,128,512]) {
+      assert(size < traceLength);
+      writeFileSync('training-'+size+'.bin',serialize(wrapped.trace.slice(0,size)),{flag:'wx'});
+    }
+  } else if (arm==='diagnose') {
+    matches=compareTraces(deserialize(readFileSync('training.bin')),wrapped.trace.slice(0,traceLength));
+    assert.equal(matches.cold.total + matches.jit.total,traceLength);
+    assert.equal(matches.invalidTraining + matches.cold.invalid + matches.jit.invalid,0);
+  }
   const shellStats=execution.snapshot();
   vm.write('echo OS=$(cat /etc/alpine-release); echo ARCH=$(uname -m); /bin/true && echo ELF=$?; echo PIPE=$(printf "a\\nb\\nc\\n" | wc -l); sh -c "exit 42"; echo WAIT=$?; sync; poweroff -f\n');
   const {code}=await vm.exited;
@@ -119,7 +133,7 @@ try {
   const ptr=Number(ref.exports.kwfex_slot_stats())>>>0;
   const [active,installed,released]=Array.from(new BigUint64Array(memory.buffer,ptr,3),Number);
   assert(active===0 && installed===released && installed>0);
-  output={arm,node:process.version,times,traceLength,firstCompile,firstInstall,
+  output={arm,matches,node:process.version,times,traceLength,firstCompile,firstInstall,
     shell:{cold:shellStats.cold.compileCalls,jit:shellStats.calls,promotions:shellStats.stats.promotedEntries},
     code,active,installed,released,insns:stats.insnsExecuted};
 } catch(err) {

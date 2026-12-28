@@ -92,14 +92,14 @@ jobs:
           if-no-files-found: warn
 
   paired:
-    if: github.repository == 'wasys-dev/wasys' && github.ref == 'refs/heads/codex/paired-cold-start'
+    if: github.repository == 'wasys-dev/wasys' && github.ref == 'refs/heads/codex/paired-replay-cost'
     permissions:
       contents: read
       actions: read
     strategy:
       fail-fast: false
       matrix:
-        group: [start0, start1, start2, start3]
+        group: [start0, start1, start2, start3, start4, start5]
     runs-on: ubuntu-24.04
     timeout-minutes: 28
     env:
@@ -131,17 +131,17 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           mkdir -p runtime consumer/current packed
           bash integration/check-packages.sh "$PWD/sdk-source" "$PWD/packed/current"
-          cp integration/perf/{startup,warm-compiler}.mjs consumer/current/
+          cp integration/perf/{startup,warm-compiler,trace-match}.mjs consumer/current/
           (cd consumer/current && echo '{"private":true,"type":"module"}' >package.json &&
             npm install --offline --ignore-scripts --no-fund --no-audit ../../packed/current/*.tgz)
           for file in alpine.ext4 initramfs-alpine-rc.cpio; do
             curl --fail -L --retry 3 "https://github.com/wasys-dev/wasys/releases/download/v0.1.0/$file" -o "runtime/$file"
             grep -F "  $file" integration/runtime.sha256 | (cd runtime && sha256sum -c -)
           done
-      - name: Record startup requests and boot the four variants in both orders
+      - name: Record startup requests and boot six variants in rotated order
         run: |
           ulimit -c 0
-          node --test integration/perf/warm-compiler.test.mjs
+          node --test integration/perf/{warm-compiler,trace-match}.test.mjs
           python3 integration/perf/startup.py "$GROUP"
       - uses: actions/upload-artifact@v4
         if: always()
