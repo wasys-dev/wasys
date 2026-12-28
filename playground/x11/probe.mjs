@@ -1,38 +1,69 @@
 // SPDX-License-Identifier: MIT
 import { inspectFrame } from './assert-frame.mjs';
 import { createKernel } from '@wasys-dev/wasys/unkernel';
-import { writeFileSync } from 'node:fs';
+import { writeFileSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 
-const app = process.argv[2];
+const script = process.argv[2] === 'gimp-script';
+const candidate = script || process.argv[2] === 'gimp-fixed';
+const app = candidate ? 'gimp' : process.argv[2];
 if (!['x11', 'gimp', 'blender'].includes(app)) throw Error('Choose an application');
 const start = Date.now();
+const samples = new Map();
+let phase = () => ({});
+let compiles = 0;
 let serial = '',
   installs = 0;
 const decoder = new TextDecoder();
 const vm = await createKernel({
+  ...(candidate
+    ? {
+        assets: {
+          baseUrl: 'https://fixture.invalid/v0.1.0/',
+          fetch: async (url) => {
+            const path = new URL(url).pathname;
+            if (
+              ![
+                '/v0.1.0/x86_64/wafex/compiler.wasm',
+                '/v0.1.0/x86_64/hybrid/kernel32.wasm',
+                '/v0.1.0/x86_64/initramfs-alpine-rc.cpio',
+              ].includes(path)
+            )
+              throw Error(path);
+            return new Response(readFileSync('dist' + path));
+          },
+        },
+      }
+    : {}),
   distro: resolve('dist/lab/apps.ext4'),
   memoryMiB: app === 'x11' ? 512 : 1536,
   net: false,
   vsock: false,
   display: { width: 640, height: 400 },
   log: (line) => console.error(String(line).slice(0, 300)),
-  extraImports({ unkernel, wafex }) {
-    // Diagnostic only. A rejected multi-instruction translation installs
-    // nothing. Report the request and try a smaller block on the same PC.
+  extraImports({ unkernel, wafex, env }, kernel) {
+    phase = () => {
+      const counters = (name, len) =>
+        Array.from(new BigUint64Array(env.memory.buffer, Number(kernel.exports[name]()), len), Number);
+      const [hits, misses, , , otherInvalidations, , active] = counters('kwfex_abi10_phase_stats', 9);
+      const [global, range, physical, , , stale] = counters('kwfex_abi10_flush_diag', 6);
+      return { hits, misses, active, otherInvalidations, global, range, physical, stale };
+    };
     if (app === 'gimp')
       for (const key of ['compile_snapshot', 'compile_snapshot_2page']) {
         const compile = wafex[key];
         wafex[key] = (...args) => {
+          if ((compiles++ & 63) === 0 && samples.size < 16384) {
+            const pc = args[0].toString(16);
+            samples.set(pc, 1 + (samples.get(pc) || 0));
+          }
           try {
             return compile(...args);
           } catch (error) {
             const n = key === 'compile_snapshot' ? 6 : 9;
             console.error(key, 'pc', args[0].toString(16), 'limit', args[n], error.message);
-            if (error.message !== 'Expected 3 === 0' || args[n] <= 1) throw error;
-            args[n] = 1;
-            return compile(...args);
+            throw error;
           }
         };
       }
@@ -50,10 +81,16 @@ const vm = await createKernel({
     process.stdout.write(line);
   },
 });
-const timer = setInterval(
-  () => console.error({ seconds: Math.round((Date.now() - start) / 1000), installs }),
-  15000,
-);
+const timer = setInterval(() => {
+  console.error({
+    seconds: Math.round((Date.now() - start) / 1000),
+    installs,
+    compiles,
+    ...phase(),
+    topPCs: [...samples].sort((a, b) => b[1] - a[1]).slice(0, 3),
+  });
+  samples.clear();
+}, 15000);
 try {
   while (!/^\/ # /m.test(serial)) {
     if (Date.now() - start > 90000) throw Error('Shell startup timed out');
@@ -103,7 +140,11 @@ try {
     );
   const { code } = await vm.exited;
   await vm.close();
-  const expected = { x11: /^X_CLIENTS$/m, blender: /^BLENDER_SCENE .+Cube/m, gimp: /GIMP_IMAGE=64/ };
+  const expected = {
+    x11: /^X_CLIENTS$/m,
+    blender: /^BLENDER_SCENE .+Cube/m,
+    gimp: script ? /GIMP_IMAGE=64x48/ : /GIMP_IMAGE=64x48 RGB=19,117,209 DELETED/,
+  };
   console.log({ code, ...vm.slotStats, compilerClosed: vm.compilerClosedClean });
   if (
     code !== 0 ||
