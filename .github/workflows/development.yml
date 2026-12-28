@@ -99,7 +99,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [reuse0, reuse1, reuse2, reuse3, exceptions, chrome]
+        group: [codegen0, codegen1, codegen2, codegen3, exceptions, chrome]
     runs-on: ubuntu-24.04
     timeout-minutes: 28
     env:
@@ -113,8 +113,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: wasys-dev/unkernel
-          ref: 9796854f026e34ba17cc3478ce3b431847cd2c4d
-          fetch-depth: 5
+          ref: c847e14e907324cabb938ecfa26d11eaa2a9eed7
+          fetch-depth: 16
           persist-credentials: false
           path: sdk-source
       - uses: actions/setup-node@v4
@@ -124,7 +124,9 @@ jobs:
       - name: Verify paired kernel archive
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 integration/perf/pair-fetch.py
+        run: |
+          python3 integration/perf/pair-fetch.py
+          python3 integration/perf/codegen.py fetch
       - name: Install SDK tarballs and prepare real x86-64 executables
         run: |
           set -euo pipefail
@@ -133,14 +135,14 @@ jobs:
           # Each revision is built into a separate offline consumer. Never patch
           # installed modules or expose benchmark-only switches to applications.
           while read -r arm rev; do
-            if [[ $GROUP != reuse* && $arm != modules ]]; then continue; fi
+            if [[ $GROUP != codegen* && $arm != current ]]; then continue; fi
             git -C sdk-source checkout --quiet --detach "$rev"
             bash integration/check-packages.sh "$PWD/sdk-source" "$PWD/packed/$arm"
             mkdir "consumer/$arm"
             cp integration/perf/{run,observed-compiler}.mjs "consumer/$arm/"
             (cd "consumer/$arm" && echo '{"private":true,"type":"module"}' >package.json &&
               npm install --offline --ignore-scripts --no-fund --no-audit "../../packed/$arm/"*.tgz)
-          done < integration/perf/reuse-revisions.txt
+          done < integration/perf/codegen-sdk.txt
           for file in alpine.ext4 initramfs-alpine-rc.cpio; do
             curl --fail -L --retry 3 "https://github.com/wasys-dev/wasys/releases/download/v0.1.0/$file" -o "runtime/$file"
             grep -F "  $file" integration/runtime.sha256 | (cd runtime && sha256sum -c -)
@@ -161,13 +163,13 @@ jobs:
         if: matrix.group == 'chrome'
         run: |
           set -euo pipefail
-          PAIR_CHROME=1 timeout 430 node integration/acceptance/chrome.mjs "$PWD/consumer/modules" "$PWD/runtime" | tee results.jsonl
+          PAIR_CHROME=1 timeout 430 node integration/acceptance/chrome.mjs "$PWD/consumer/current" "$PWD/runtime" | tee results.jsonl
           jq -es 'length == 4 and all(.[]; .stats.insnsExecuted>0 and .compilerClosed and .code==0)' results.jsonl
       - name: Boot each engine in its own Node process
         if: matrix.group != 'chrome'
         run: |
           ulimit -c 0
-          python3 integration/perf/reuse.py "$GROUP"
+          python3 integration/perf/codegen.py "$GROUP"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

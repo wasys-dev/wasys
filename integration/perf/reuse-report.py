@@ -16,7 +16,7 @@ def report(root):
         arms=order(d.name)
         assert [r['arm'] for r in rows]==arms
         ORDERS[d.name]=' '.join('upstream' if a=='upstream' else 'hybrid' for a in arms)
-        check(rows,d.name)
+        check(rows,d.name,labels=12)
         for r in rows:
             stock = r['arm']=='upstream'
             assert r['sdk']==revisions['base' if stock else r['arm']]

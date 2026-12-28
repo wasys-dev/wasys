@@ -12,10 +12,10 @@ from paired import check, ORDERS
 ARMS = ['upstream', 'base', 'stream', 'hints', 'expanded', 'modules']
 
 
-def order(group):
+def order(group, arms=ARMS):
     i = int(group[-1])
     # Pair runner 0 with the reverse of its order, and rotate the other pair.
-    slots = ARMS if i < 2 else ARMS[3:] + ARMS[:3]
+    slots = arms if i < 2 else arms[3:] + arms[:3]
     return slots[::-1] if i % 2 else slots
 
 

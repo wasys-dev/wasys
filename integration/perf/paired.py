@@ -16,7 +16,7 @@ ORDERS = {
 MODES = ['upstream', 'jit', 'memo', 'hybrid']
 
 
-def check(rows, group):
+def check(rows, group, *, labels=13):
     if [r['mode'] for r in rows] != ORDERS[group].split():
         raise ValueError('incomplete or misordered Linux comparison')
     for r in rows:
@@ -35,7 +35,7 @@ def check(rows, group):
         if group == 'exceptions':
             if not (r['division'] and r['alignment'] and len(r['simdProbe']) == 2):
                 raise ValueError('missing Linux trap probes')
-        elif not (len(r['isaSamples']) == 12 and all(len(a) == 17 for a in r['isaSamples'].values())
+        elif not (len(r['isaSamples']) == labels and all(len(a) == 17 for a in r['isaSamples'].values())
                   and len(r['userland']) == len(r['userlandPipeline']) == 2):
             raise ValueError('missing results')
 
