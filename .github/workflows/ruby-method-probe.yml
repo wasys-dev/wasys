@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: MIT
+name: Ruby method probe
+on:
+  push:
+    branches: [codex/ruby-method-probe]
+    paths:
+      - playground/bench/ruby-method-probe.c
+      - playground/bench/ruby-method-probe.mjs
+      - .github/workflows/ruby-method-probe.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: playground
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '25.9.0'
+      - run: npm ci --ignore-scripts
+      - name: Build diagnostic library for musl
+        run: |
+          docker run --rm -v "$PWD/bench:/work" alpine:3.24 sh -ec '
+            apk add --no-cache gcc musl-dev
+            gcc -shared -fPIC -Os -s /work/ruby-method-probe.c -o /work/ruby-method-probe.so -ldl
+          '
+      - name: Run diagnostic
+        env:
+          RUBY_METHOD_PROBE: bench/ruby-method-probe.so
+        run: node bench/ruby-method-probe.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ruby-method-probe
+          path: playground/ruby-artifacts/
+          if-no-files-found: warn
+          retention-days: 14
