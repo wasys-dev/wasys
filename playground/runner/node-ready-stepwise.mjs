@@ -47,6 +47,7 @@ const summarizeProfile = profile => {
     singleStepExactBytesEnabled: profile.singleStepExactBytesEnabled,
     boundedModuleReuseEnabled: profile.boundedModuleReuseEnabled,
     instanceReuseEnabled: profile.instanceReuseEnabled,
+    diagnosticErrors: profile.diagnosticErrors ?? [],
     points: {
       sum100000Start: Boolean(profile.points?.sum100000Start),
       sum100000End: Boolean(profile.points?.sum100000End),

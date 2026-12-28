@@ -172,7 +172,7 @@ async function boot({ name, command, cols, rows }) {
         const value = Number(clean.slice('WASYS_NPM_PEAK_RSS_KB '.length));
         if (Number.isFinite(value)) profile.npmPeakRssKiB = value;
       } else if (clean === 'WASYS_NPM_BEGIN') {
-        memo?.snapshot.resetMissBreakdown();
+        memo?.snapshot.resetMissBreakdown?.();
         profile.active = newProfileScope({sampleStartCall:calls});
         profile.npmStart = profilePoint();
       } else if (clean.startsWith('WASYS_NPM_RC ')) {
