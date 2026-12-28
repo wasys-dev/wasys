@@ -114,7 +114,10 @@ def run(group):
         if row['arm'] == 'shadow':
             fork = row['execution']['cold']['forkPC']
             print('Parent/child mapping observations', fork, flush=True)
-            if not (fork['source']['stored'] and fork['sourceToDestinationStaged'] == 1):
+            dest = fork['destination']
+            if not (fork['source']['stored'] and fork['sourceToDestinationStaged'] == 1
+                    and dest['lookupHits'] == 1 and dest['lookupMisses'] >= 1
+                    and dest['relocationStaged'] == 1 and dest['stageSucceeded'] >= 2):
                 raise ValueError('Missing or unexpected relocated parent-to-child stage')
         if row['arm'] in ('shadow','reuse','unfiltered') and not row['execution']['cold']['relocationHits']:
             raise ValueError('No relocated draft staged: ' + row['arm'])

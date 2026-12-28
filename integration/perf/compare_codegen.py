@@ -195,6 +195,14 @@ def main(root):
         if len({(g[arm]['compiler'], g[arm]['sdk']) for g in groups}) != 1:
             raise ValueError('Compiler or SDK changed between rounds')
     print(render(groups, 'base'))
+    if all('launch' in row for group in groups for row in group.values()):
+        print('### Repeated BusyBox exec (median ms by invocation)')
+        print(table(['Arm','A','B','C','D'], [
+            [label(arm), *(fmt(statistics.median(g[arm]['launch'][i]['elapsedMs'] for g in groups), 1)
+                           for i in range(4))] for arm in groups[0]]))
+    if 'shadow' in groups[0]:
+        checks = sum(g['shadow']['execution']['cold']['relocationShadowChecks'] for g in groups)
+        print(f'\nVerified {checks} shadow comparisons and four parent-to-child stages.')
 
 
 if __name__ == '__main__':

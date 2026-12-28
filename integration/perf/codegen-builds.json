@@ -8,11 +8,11 @@
     "sha": "db7a98f6e3cfab7b850f4641a81ff7af77cd122a15c128c680c469f57dcb5bac"
   },
   "proof": {
-    "run": 52201601856,
-    "head": "07c7acca04ac633733286a5c3422b3d723bce167",
-    "id": 18012457105,
-    "revision": "5ff7d2a28c076d44a154e692024bbf0b38e04d4a",
-    "zip": "71dbee662034e0e61ed05fdd343936d9b06a933be241bd3f32a5be60df1cd97f",
-    "sha": "ce3c09ae04c650cd49bbd6cdd4e77f0123e14883901eaa021e0cd1ffcef70b99"
+    "run": 52204066230,
+    "head": "411679fcfa2638dfd961fb12f41980363d84f2c6",
+    "id": 18013502945,
+    "revision": "150c4378c3564484200852b098020dd0c3e1ad77",
+    "zip": "eb40331190c3642146fffa53a87155ab9150cb1f2a0d0d538b6ad3aec06eef18",
+    "sha": "b6b18c50c829c6191d91bdd034cf51546253c98d2b7bcda1dfe9064dab52af97"
   }
 }
