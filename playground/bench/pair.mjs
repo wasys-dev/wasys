@@ -119,7 +119,8 @@ async function run(arm, round) {
           constructor(...args) {
             super(...args);
             this.addEventListener("message", ({ data }) => {
-              if (data.type === "output") record(data.value);
+              if (data.type === "running") window.armed = true;
+              if (data.type === "output" && window.armed) record(data.value);
               if (
                 data.type === "progress" &&
                 data.value.stage === "Booting Linux"
@@ -209,6 +210,7 @@ async function run(arm, round) {
     row.proof = await page.evaluate(() => window.serial.slice(-220));
     console.log("FIRST", JSON.stringify(row));
     await cmd("uname -m", arm ? /aarch64/ : /x86_64/);
+    row.arch = arm ? "aarch64" : "x86_64";
     row.repeatMs = [];
     for (let i = 0; i < (round === 1 ? 3 : 1); i++)
       row.repeatMs.push(
