@@ -24,6 +24,7 @@ const cirRemap = process.env.CIR_REMAP === '1';
 const cirSimd = process.env.CIR_SIMD === '1';
 const cirAlign = process.env.CIR_ALIGN === '1';
 const cirDiv = process.env.CIR_DIV === '1';
+const shortExec = process.env.WAFEX_SHORT_EXEC === '1';
 if (cirRemap) programs.push('remap');
 if (cirSimd) programs.push('cir-simd');
 if (cirAlign) programs.push('align');
@@ -375,6 +376,47 @@ printf 'CIR_LAUNCH_%s\n' READY`;
   return results;
 }
 
+// Exercise real execve repeatedly in the guest; host acknowledgements occur
+// only between batches. Each Python invocation must print the pinned version.
+async function runShortExec(vm) {
+  const version = readFileSync(resolve(directory, 'python-version.txt'), 'utf8').trim();
+  assert(/^Python 3[.]12[.][0-9]+$/.test(version), 'unexpected Python version');
+  const setup = [
+    '__short_exec() {',
+    '  for n in 1 2 3 4 5 6 7 8 9 10 11 12; do',
+    '    if [ "$1" = true ]; then',
+    '      /bin/true || { printf "SHORT_FAIL %s %s\\n" "$1" "$n"; return 1; }',
+    '    elif [ "$1" = python ]; then',
+    '      __version=$(PATH=/opt/pybench/bin:/bin:/usr/bin LD_LIBRARY_PATH=/opt/pybench/lib python3 --version 2>&1) || { printf "SHORT_FAIL %s %s\\n" "$1" "$n"; return 1; }',
+    '      [ "$__version" = "' + version + '" ] || { printf "SHORT_FAIL %s %s\\n" "$1" "$n"; return 1; }',
+    '    else return 1; fi',
+    '  done',
+    '  printf "SHORT_%s_%s_OK\\n" "$1" "$2"',
+    '}',
+    'printf "SHORT_%s\\n" READY',
+  ].join('\n');
+  assert(!setup.includes('SHORT_READY'), 'setup echo must not satisfy the waiter');
+  const ready = armUserlandLine('SHORT_READY', 'SHORT_FAIL ', 15000);
+  try { vm.write(setup + '\n'); } catch (error) { ready.cancel(); throw error; }
+  await ready.promise;
+  const results = [];
+  for (const [workload, round] of [['true','A'],['python','A'],['true','B'],['python','B']]) {
+    const marker = 'SHORT_' + workload + '_' + round + '_OK';
+    const command = '__short_exec ' + workload + ' ' + round + '\n';
+    assert(!command.includes(marker), 'command echo must not contain the marker');
+    const before = compileCallCounts();
+    const waiter = armUserlandLine(marker, 'SHORT_FAIL ', 45000);
+    const start = performance.now();
+    try { vm.write(command); } catch (error) { waiter.cancel(); throw error; }
+    const completion = await waiter.promise;
+    assert.equal(completion.line, marker);
+    results.push({workload, round, count:12, correct:true, exitStatus:0,
+      elapsedMs:Number((completion.receivedAt - start).toFixed(3)),
+      compileCalls:compileCallDelta(before, compileCallCounts())});
+  }
+  return results;
+}
+
 // No host acknowledgements, sleeps or host-side iteration within the timed block.
 async function runExecBatch(vm) {
   const setup = String.raw`__codex_batch() {
@@ -461,6 +503,8 @@ vm = await createKernel({
   assert(firstPrompt, 'shell did not reach interactive prompt');
   stage = 'shell_ready';
   const shellCompiles = compileCallCounts();
+  if (shortExec) stage = 'short_exec';
+  const shortExecResults = shortExec ? await runShortExec(vm) : null;
   if (cirLaunch) stage = 'launch';
   const launch = cirLaunch ? await runCirLaunch(vm) : null;
   if (launch) {
@@ -595,6 +639,9 @@ vm = await createKernel({
   console.log(JSON.stringify({name, node:process.version,
     resources:{peakKiB:maxRSS, userUs:userCPUTime, systemUs:systemCPUTime},
     linkedPair, linkedHash,
+    ...(shortExecResults ? {shortExec:shortExecResults,
+      pythonFixture:sha(resolve(directory, 'python-fixture.sha256')),
+      pythonImage:readFileSync(resolve(directory, 'python-image.txt'), 'utf8').trim()} : {}),
     ...(launch ? {launch, batch} : {}),
     ...(userland ? {userland} : {}),
     ...(userlandPipeline ? {userlandPipeline} : {}),

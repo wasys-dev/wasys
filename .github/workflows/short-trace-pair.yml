@@ -1,0 +1,94 @@
+# SPDX-License-Identifier: MIT
+name: Short trace repeated exec
+on:
+  push:
+    branches: [codex/short-trace-pair]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  paired:
+    if: github.repository == 'wasys-dev/wasys'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        round: [0, 1, 2, 3]
+    env:
+      BUILD_RUN: '52188340861'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: wasys-dev/unkernel
+          ref: abc8c6c648451aa0b6ce5af1b66265f624291a8b
+          persist-credentials: false
+          path: sdk-off
+      - uses: actions/checkout@v4
+        with:
+          repository: wasys-dev/unkernel
+          ref: 6498ff3084a8b6d904704e96082aad53d0b95bd3
+          persist-credentials: false
+          path: sdk-on
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '25.9.0'
+          cache: npm
+      - name: Fetch pinned kernel and compiler
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 integration/perf/pair-fetch.py
+          python3 integration/perf/codegen.py fetch
+      - name: Prepare SDKs and identical Linux fixtures
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-audit --no-fund
+          mkdir runtime packed consumer
+          for arm in off on; do
+            bash integration/check-packages.sh "$PWD/sdk-$arm" "$PWD/packed/$arm"
+            mkdir "consumer/$arm"
+            cp integration/perf/{run,observed-compiler,linked-run}.mjs "consumer/$arm/"
+            (cd "consumer/$arm" && echo '{"private":true,"type":"module"}' >package.json &&
+              npm install --offline --ignore-scripts --no-fund --no-audit "../../packed/$arm/"*.tgz)
+          done
+          for file in alpine.ext4 initramfs-alpine-rc.cpio; do
+            curl --fail -L --retry 3 "https://github.com/wasys-dev/wasys/releases/download/v0.1.0/$file" -o "runtime/$file"
+            grep -F "  $file" integration/runtime.sha256 | (cd runtime && sha256sum -c -)
+          done
+          bash integration/perf/build.sh runtime fixed
+          bash integration/perf/install-linked-reloc.sh fixed
+          bash integration/perf/install-python-version.sh fixed
+          cp --reflink=auto fixed/test.ext4 clean.ext4
+      - name: Run real true and Python processes
+        run: |
+          ulimit -c 0
+          python3 integration/perf/short-trace-pair.py run "${{ matrix.round }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: short-trace-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.round }}
+          path: |
+            results.jsonl
+            development/build.json
+            packed/off/unkernel.sha
+            packed/on/unkernel.sha
+            fixed/python-image.txt
+            fixed/python-fixture.sha256
+          if-no-files-found: warn
+  report:
+    needs: paired
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: short-trace-${{ github.run_id }}-${{ github.run_attempt }}-*
+          path: results
+      - name: Compare same-runner rounds
+        run: python3 integration/perf/short-trace-pair.py report results >> "$GITHUB_STEP_SUMMARY"
