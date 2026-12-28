@@ -61,7 +61,8 @@ jobs:
           (cd live && sha256sum -c ../runner/hosted.sha256)
           while read -r hash asset; do
             [[ "$asset" =~ ^preview/[0-9a-f]{64}\.wasm$ || "$asset" == modules/@wasys-dev/unkernel/dist/core/wasys-backend.js ]]
-            curl -fsS --retry 2 --max-time 60 --create-dirs "$PLAYGROUND_URL/$asset" -o "live/$asset"
+            # The static host redirects scoped paths from @ to %40.
+            curl -fsSL --proto-redir '=https' --retry 2 --max-time 60 --create-dirs "$PLAYGROUND_URL/$asset" -o "live/$asset"
           done < runner/preview.sha256
           (cd live && sha256sum -c ../runner/preview.sha256)
       - run: node runner/browser.mjs
