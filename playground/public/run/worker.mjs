@@ -29,17 +29,13 @@ async function boot({ name, command, cols, rows }) {
     const profile = profileEnabled
       ? { active: null, points: {}, lineBuffer: '', scopes: {}, nodePid: null, maps: [] }
       : null;
-    const newProfileScope = ({discoverPage = false, samplePage = null, sampleStartCall = 0} = {}) => ({
+    const newProfileScope = ({discoverPage = false, sampleStartCall = 0} = {}) => ({
       discoverPage,
       pcPageCalls: discoverPage ? new Map() : null,
-      samplePage,
-      samplePageNumber: samplePage === null ? null : samplePage >> 12n,
       firstSampleEndCall: sampleStartCall + 50,
       nextSampleCall: sampleStartCall + 10000,
       sampleStartCall,
-      sampledCandidateCallbacks: 0,
-      sampledCandidateInputBytes: 0,
-      sampledCandidateSingleSteps: 0,
+      sampledPageCounts: new Map(),
       samples: [],
     });
     const readU64Export = (name, fields) => {
@@ -153,7 +149,6 @@ async function boot({ name, command, cols, rows }) {
       } else if (clean === 'WASYS_NODE_STEP_BEGIN 100000') {
         profile.points.sum100000Start = profilePoint();
         profile.active = newProfileScope({
-          samplePage: profile.discoveryPage ? BigInt(profile.discoveryPage) : null,
           sampleStartCall: calls,
         });
       } else if (clean.startsWith('WASYS_NODE_STEP_END 100000 ')) {
@@ -182,9 +177,14 @@ async function boot({ name, command, cols, rows }) {
         const b = end?.[group]?.[key];
         return Number.isFinite(a) && Number.isFinite(b) ? b - a : null;
       };
-      const hotPage = scope?.samplePage === null || !scope ? null
-        : '0x' + scope.samplePage.toString(16);
-      const hotPageAddress = hotPage ? scope.samplePage : null;
+      const topSampledPages = scope ? [...scope.sampledPageCounts.entries()]
+        .map(([page, samples]) => ({page, samples}))
+        .sort((a, b) => b.samples - a.samples)
+        .slice(0, 5) : [];
+      const hotPage = topSampledPages[0]?.page ?? null;
+      const samplesForHotPage = scope && hotPage
+        ? scope.samples.filter(sample => sample.page === hotPage) : [];
+      const hotPageAddress = hotPage ? BigInt(hotPage) : null;
       const hotPageMap = hotPageAddress === null ? null : profile.maps.find(line => {
         const match = line.match(/^([0-9a-f]+)-([0-9a-f]+)\s+(\S+)/i);
         if (!match) return false;
@@ -248,16 +248,19 @@ async function boot({ name, command, cols, rows }) {
           translationCallbackTimeMs: null,
           hotPageEvidence: {
             hotPage,
-            sampledPage: hotPage,
-            sampleCadence: 'first 50 raw callbacks, then every 10000th raw callback; retain candidate-page samples only',
-            sampledCandidateCallbacks: scope.sampledCandidateCallbacks,
-            sampledCandidateInputBytes: scope.sampledCandidateInputBytes,
-            sampledCandidateSingleSteps: scope.sampledCandidateSingleSteps,
-            candidatePageMatchesAllSamples: scope.samples.length > 0 &&
-              scope.samples.every(sample => sample.page === hotPage),
+            discoveryCandidatePage: profile.discoveryPage,
+            sampledPageMatchesDiscovery: hotPage !== null && hotPage === profile.discoveryPage,
+            sampleCadence: 'first 50 raw callbacks, then every 10000th raw callback',
+            sampledCallbackCount: scope.samples.length,
+            hottestSampledPageCount: samplesForHotPage.length,
+            hottestSampledPageShare: scope.samples.length
+              ? samplesForHotPage.length / scope.samples.length : null,
+            topSampledPages,
+            sampledPageInputBytes: samplesForHotPage.reduce((sum, sample) => sum + sample.len, 0),
+            sampledSingleStepCallbacks: samplesForHotPage.filter(sample => sample.max_insns <= 1).length,
             nodePid: profile.nodePid,
             procMapsEntry: hotPageMap,
-            samples: scope.samples,
+            samples: samplesForHotPage,
             exactSingleStepBypassCount: null,
             exactSingleStepBypassNote: 'The pinned ABI exposes install, writable, invalidation, and eviction diagnostics but not WafexExtCacheStats.single_step_bypasses; sampled max_insns and writable metadata are reported instead.',
           },
@@ -289,41 +292,35 @@ async function boot({ name, command, cols, rows }) {
                 const key = pcPage.toString(16);
                 scope.pcPageCalls.set(key, (scope.pcPageCalls.get(key) ?? 0) + 1);
               }
-              if (scope.samplePageNumber !== null &&
-                  (calls <= scope.firstSampleEndCall || calls === scope.nextSampleCall)) {
+              if (calls <= scope.firstSampleEndCall || calls === scope.nextSampleCall) {
                 if (calls === scope.nextSampleCall) scope.nextSampleCall += 10000;
                 const pc = typeof args[0] === 'bigint' ? args[0] : BigInt(args[0]);
                 const pcPage = pc >> 12n;
-                if (pcPage === scope.samplePageNumber) {
-                  scope.sampledCandidateCallbacks++;
-                  const length = Number(args[2]);
-                  scope.sampledCandidateInputBytes += Number.isSafeInteger(length) && length > 0 ? length : 0;
-                  const limit = Number(name === 'compile_snapshot_2page' ? args[9] : args[6]);
-                  if (limit <= 1) scope.sampledCandidateSingleSteps++;
-                  sample = {
-                    pc: '0x' + pc.toString(16),
-                    page: '0x' + pcPage.toString(16) + '000',
-                    flags: name === 'compile_snapshot_2page' ? Number(args[10]) >>> 0 : null,
-                    max_insns: limit,
-                    len: length,
-                    fnv1a32: hashInput(imports.env.memory, args[1], args[2]),
-                    page2Fnv1a32: name === 'compile_snapshot_2page'
-                      ? hashInput(imports.env.memory, args[4], args[5]) : null,
-                    rawCallbackOrdinal: calls - scope.sampleStartCall,
-                  };
-                }
+                const page = '0x' + pcPage.toString(16) + '000';
+                scope.sampledPageCounts.set(page, (scope.sampledPageCounts.get(page) ?? 0) + 1);
+                const length = Number(args[2]);
+                const limit = Number(name === 'compile_snapshot_2page' ? args[9] : args[6]);
+                sample = {
+                  pc: '0x' + pc.toString(16),
+                  page,
+                  flags: name === 'compile_snapshot_2page' ? Number(args[10]) >>> 0 : null,
+                  max_insns: limit,
+                  len: length,
+                  fnv1a32: hashInput(imports.env.memory, args[1], args[2]),
+                  page2Fnv1a32: name === 'compile_snapshot_2page'
+                    ? hashInput(imports.env.memory, args[4], args[5]) : null,
+                  rawCallbackOrdinal: calls - scope.sampleStartCall,
+                };
               }
             }
             const result = compile(...args);
             if (result >= 8) emitted++;
             if (scope && sample) {
-              const branchHintFlag = 0x01000000;
-              const limit = sample.max_insns;
               scope.samples.push({
                 ...sample,
-                linkedMemo: name === 'compile_snapshot_2page' && !(sample.flags & branchHintFlag)
+                linkedMemo: name === 'compile_snapshot_2page' && !(sample.flags & 0x01000000)
                   ? 'bypass:branch-flag-off'
-                  : limit <= 1
+                  : sample.max_insns <= 1
                     ? 'bypass:single-instruction-limit'
                     : 'raw-compiler-callback; dispatch miss/bypass detail unavailable at this boundary',
                 effectiveWritable: readWafexDiagnostics()?.adapter?.effectiveWritable ?? null,
