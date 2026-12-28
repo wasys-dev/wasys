@@ -4,8 +4,9 @@ import { chromium } from "playwright-core";
 import { appendFileSync } from "node:fs";
 import { strict as assert } from "node:assert";
 import { cpus } from "node:os";
-const diag = process.argv[2].startsWith("split-");
-const key = process.argv[2].replace(/^split-/, "");
+const batch = process.argv[2].startsWith("batch-");
+const diag = batch || process.argv[2].startsWith("split-");
+const key = process.argv[2].replace(/^(split|batch)-/, "");
 const tasks = {
   alpine: [
     "alpine:3.24",
@@ -218,7 +219,24 @@ async function run(arm, round) {
     console.log("FIRST", JSON.stringify(row));
     await cmd("uname -m", arm ? /aarch64/ : /x86_64/);
     row.arch = arm ? "aarch64" : "x86_64";
-    if (diag) {
+    if (batch) {
+      row.batch = {};
+      for (const body of [":", "( : )", "/bin/true"]) {
+        const values = (row.batch[body] = []);
+        for (let r = 0; r < 3; r++) {
+          const start = await line(
+            "echo START''NOW; for i in 1 2 3 4 5 6 7 8 9 10; do " +
+              body +
+              " || { echo STOP''NOW0:1; break; }; done; echo STOP''NOW$i:$?",
+          );
+          const a = await marker(/STARTNOW/, start.offset);
+          const b = await marker(/STOPNOW[0-9]+:[0-9]+/, a.end);
+          assert.equal(b.match, "STOPNOW10:0");
+          values.push([Math.round(a.ms - start.ms), Math.round(b.ms - a.ms)]);
+        }
+        console.log("BATCH", site, body, values);
+      }
+    } else if (diag) {
       row.split = {};
       const scripts =
         key === "alpine" || key === "debian"

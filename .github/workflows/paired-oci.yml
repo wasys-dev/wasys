@@ -8,7 +8,7 @@ on:
     inputs:
       suite:
         type: choice
-        options: [applications, split]
+        options: [applications, split, batch]
         default: applications
 permissions:
   contents: read
@@ -20,7 +20,7 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        app: ${{ fromJSON((inputs.suite == 'split' || contains(github.event.head_commit.message, '[split]')) && '["split-alpine","split-debian","split-python","split-redis","split-node","split-ruby"]' || '["alpine","python","ruby","debian","redis","postgres","node"]') }}
+        app: ${{ fromJSON((inputs.suite == 'batch' || contains(github.event.head_commit.message, '[batch]')) && '["batch-alpine","batch-debian"]' || (inputs.suite == 'split' || contains(github.event.head_commit.message, '[split]')) && '["split-alpine","split-debian","split-python","split-redis","split-node","split-ruby"]' || '["alpine","python","ruby","debian","redis","postgres","node"]') }}
     defaults:
       run:
         working-directory: playground
