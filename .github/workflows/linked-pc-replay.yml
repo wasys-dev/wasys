@@ -1,0 +1,88 @@
+# SPDX-License-Identifier: MIT
+name: Linked PC replay Linux pair
+on:
+  push:
+    branches: [codex/paired-linked-replay]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  linux:
+    if: github.repository == 'wasys-dev/wasys'
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [forward, reverse]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      BUILD_RUN: '52188340861'
+      CIR_REMAP: '1'
+      CIR_LAUNCH: '1'
+      CIR_USERLAND: '1'
+      CIR_USERLAND_PIPELINE: '1'
+      PAIR_ISA: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: wasys-dev/unkernel
+          ref: f1410d44e8f1e6e2a4895a321850baaa71ac7464
+          persist-credentials: false
+          path: sdk-source
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '25.9.0'
+          cache: npm
+      - name: Fetch pinned kernel and compiler artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 integration/perf/pair-fetch.py
+          python3 integration/perf/codegen.py fetch
+      - name: Prepare SDK and Linux fixtures
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-audit --no-fund
+          mkdir runtime consumer
+          bash integration/check-packages.sh "$PWD/sdk-source" "$PWD/packed/sdk"
+          cp integration/perf/{run,observed-compiler,linked-run}.mjs consumer/
+          (cd consumer && echo '{"private":true,"type":"module"}' >package.json &&
+            npm install --offline --ignore-scripts --no-fund --no-audit ../packed/sdk/*.tgz)
+          for file in alpine.ext4 initramfs-alpine-rc.cpio; do
+            curl --fail -L --retry 3 "https://github.com/wasys-dev/wasys/releases/download/v0.1.0/$file" -o "runtime/$file"
+            grep -F "  $file" integration/runtime.sha256 | (cd runtime && sha256sum -c -)
+          done
+          bash integration/perf/build.sh runtime fixed
+          bash integration/perf/install-linked-reloc.sh fixed
+          cp --reflink=auto fixed/test.ext4 clean.ext4
+      - name: Compare off, independently checked shadow and authorized replay
+        run: |
+          ulimit -c 0
+          python3 integration/perf/linked-replay-paired.py '${{ matrix.group }}'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linked-pc-${{ github.run_id }}-${{ matrix.group }}
+          path: |
+            results.jsonl
+            development/build.json
+            packed/sdk/unkernel.sha
+            fixed/linked-reloc.sha256
+            fixed/hashes.txt
+          if-no-files-found: warn
+  report:
+    needs: linux
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: linked-pc-${{ github.run_id }}-*
+          path: rounds
+      - name: Validate both rounds and summarize
+        run: python3 integration/perf/linked-replay-paired.py report rounds >> "$GITHUB_STEP_SUMMARY"

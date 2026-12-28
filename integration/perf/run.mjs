@@ -159,10 +159,15 @@ import {runLinkedPair} from './linked-run.mjs';
 function compileCallCounts() {
   if (mode) {
     if (stock) return {jit:vm.stats().jit.compiled};
-    const {calls, cold, linked, modules, stats, preRA, pcShadow} = vm.executionStats;
+    const {calls, cold, linked, modules, stats, preRA, pcShadow, pcReplay} = vm.executionStats;
     const counts = {};
     if (pcShadow) {
       for (const k of ['calls','matches','mismatches','samePCMatches']) counts['pc_'+k] = pcShadow[k];
+    }
+    if (pcReplay) {
+      for (const k of ['hits','misses','derivedStores','evictions','capacityMisses'])
+        counts['pcReplay_'+k] = pcReplay[k];
+      counts.replayedOutputs = linked?.replayedOutputs ?? 0;
     }
     return {...counts, jit:calls, cold:cold?.attempts ?? 0, coldCompiles:cold?.compileCalls ?? 0,
       shortHits:linked?.shortHits ?? 0, moduleOutputs:linked?.moduleOutputs ?? 0, branchRequests:linked?.branchRequests ?? 0,
@@ -405,8 +410,12 @@ async function pairedOptions() {
     stock ? null : WebAssembly.compile(readFileSync(compilerPath))]);
   assert.equal(WebAssembly.Module.imports(kernel).some(i=>i.module==='wafex'), !stock);
   const initrd = readFileSync(asset('initramfs-alpine-rc.cpio'));
+  const linkedPC = process.env.WAFEX_LINKED_PC ?? 'off';
+  assert(['off','shadow','replay'].includes(linkedPC), 'unknown linked PC experiment');
+  assert(!stock || linkedPC === 'off', 'stock has no linked PC compiler');
   return {initrd, cpus:1, cmdline:'console=hvc0 rdinit=/init', jit:true,
-    ...(stock ? {kernel} : {wafexRuntime:{kernel,compiler,mode}})};
+    ...(stock ? {kernel} : {wafexRuntime:{kernel,compiler,mode,
+      ...(linkedPC === 'off' ? {} : {linkedPC})}})};
 }
 try {
 vm = await createKernel({
