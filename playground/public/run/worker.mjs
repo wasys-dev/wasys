@@ -43,7 +43,7 @@ async function boot({ name, command, cols, rows }) {
     // compile_snapshot has no ASID parameter, so PC/page counts are aggregate
     // churn indicators and do not identify an invalidation or owning process.
     const profile = profileEnabled
-      ? { active: null, points: {}, lineBuffer: '', scopes: {}, nodePid: null, maps: [], npmPeakRssKiB: null }
+      ? { active: null, points: {}, lineBuffer: '', scopes: {}, nodePid: null, maps: [], npmPeakRssKiB: null, errors: [] }
       : null;
     const newProfileScope = ({discoverPage = false, sampleStartCall = 0} = {}) => ({
       discoverPage,
@@ -211,7 +211,12 @@ async function boot({ name, command, cols, rows }) {
       profile.lineBuffer += part.replaceAll('\r', '');
       let newline;
       while ((newline = profile.lineBuffer.indexOf('\n')) !== -1) {
-        profileLine(profile.lineBuffer.slice(0, newline));
+        const line = profile.lineBuffer.slice(0, newline);
+        try {
+          profileLine(line);
+        } catch (error) {
+          profile.errors.push(String(error?.stack || error).slice(0, 500));
+        }
         profile.lineBuffer = profile.lineBuffer.slice(newline + 1);
       }
       if (profile.lineBuffer.length > 8192) profile.lineBuffer = profile.lineBuffer.slice(-4096);
@@ -282,6 +287,7 @@ async function boot({ name, command, cols, rows }) {
       const npmEnd = profile.npmEnd;
       return {
         schema: 'node-ready-profile-v2',
+        diagnosticErrors: profile.errors,
         singleStepExactBytesEnabled,
         boundedModuleReuseEnabled,
         instanceReuseEnabled,
