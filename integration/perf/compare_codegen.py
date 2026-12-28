@@ -184,7 +184,7 @@ def main(root):
         key = f'codegen{i}'
         path, = root.glob(f'*-{key}/results.jsonl')
         group = load(path)
-        modes = dict.fromkeys(('post','pre','post_ro','pre_ro'), 'hybrid')
+        modes = dict.fromkeys(('base','short','both','step'), 'hybrid')
         assert set(group) == set(modes)
         ORDERS[key] = ' '.join(modes[arm] for arm in group)
         assert len({group[k]['compiler'] for k in group}) == 1
