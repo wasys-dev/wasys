@@ -66,4 +66,6 @@ The preview uses one virtual CPU. Test trusted workloads first. Some instruction
 
 ## Development
 
-The repository root is a private npm workspace. The public package is built from [release/wasys](release/wasys). See the [documentation index](docs/README.md), [package and Linux checks](integration/README.md) and [contributing guide](.github/CONTRIBUTING.md).
+The private root manages two npm workspaces. [packages/wasys](packages/wasys) contains the public entry points and type declarations. [packages/core](packages/core) provides the shared runtime registry. The adapter lives in [wasys-dev/unkernel](https://github.com/wasys-dev/unkernel).
+
+Run `npm ci --ignore-scripts` and `npm pack --workspace=@wasys-dev/wasys --dry-run` to inspect the public package. See the [documentation index](docs/README.md), [package and Linux checks](integration/README.md) and [contributing guide](.github/CONTRIBUTING.md).

@@ -3,7 +3,7 @@
 ## Version 0.1.0
 
 - [Install Wasys and boot Alpine in Node.js or a browser](QUICKSTART.md)
-- [Inspect the npm entry point](../release/wasys)
+- [Inspect the npm entry point](../packages/wasys)
 - [Verify the SDK, runtime and Linux shutdown](../integration/README.md)
 - [Get the runtime, source archives and checksums](https://github.com/wasys-dev/wasys/releases/tag/v0.1.0)
 
