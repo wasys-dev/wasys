@@ -182,35 +182,30 @@ async function run({jitless = false, singleStepExactBytes = false,
     assert.equal(hit.match, 'WASYS_NODE_EXIT 0');
     row.totalMs = Math.round(hit.ms - start.ms);
     if (runNpm) {
+      const peakPrelude = "const fs=require('node:fs');let done=false;function report(){if(done)return;done=true;const m=fs.readFileSync('/proc/self/status','utf8').match(/^VmHWM:\\s+(\\d+)/m);if(m)console.log('WASYS_NPM_PEAK_RSS_KB '+m[1])}process.on('exit',report);process.on('SIGTERM',()=>{report();console.log('WASYS_NPM_TERM');process.exit(143)})";
       const npmProgram = jitless
         ? 'timeout 300 node --jitless "$(readlink -f "$(command -v npm)")" -v'
         : 'timeout 300 npm -v';
       const npmStart = await send('printf "\\nWASYS_NPM_""BEGIN\\n"; ' +
-        'npm_tmp="/tmp/wasys-npm-$$"; ' + npmProgram + ' > "$npm_tmp.out" 2>&1 & npm_pid=$!; ' +
-        '(peak=0; while kill -0 "$npm_pid" 2>/dev/null; do ' +
-        'kids=$(cat "/proc/$npm_pid/task/$npm_pid/children" 2>/dev/null); ' +
-        'rss=$(awk \'/VmRSS:/{s+=$2} END{print s+0}\' "/proc/$npm_pid/status" ' +
-        '$(for p in $kids; do printf "/proc/%s/status " "$p"; done) 2>/dev/null); ' +
-        '[ "$rss" -le "$peak" ] || peak=$rss; sleep 1; done; ' +
-        'printf "%s" "$peak" > "$npm_tmp.peak") & sampler=$!; ' +
-        'wait "$npm_pid"; npm_rc=$?; wait "$sampler"; cat "$npm_tmp.out"; ' +
-        'npm_peak=$(cat "$npm_tmp.peak" 2>/dev/null || printf 0); ' +
-        'printf "\\nWASYS_NPM_PEAK_RSS_KB %s\\n" "$npm_peak"; ' +
-        'printf "\\nWASYS_NPM_""RC %s\\n" "$npm_rc"; rm -f "$npm_tmp.out" "$npm_tmp.peak"');
+        'printf \'%s\\n\' ' + quote(peakPrelude) + ' > /tmp/wasys-npm-peak.cjs; ' +
+        'export NODE_OPTIONS=--require=/tmp/wasys-npm-peak.cjs; ' + npmProgram + '; npm_rc=$?; ' +
+        'printf "\\nWASYS_NPM_""RC %s\\n" "$npm_rc"; rm -f /tmp/wasys-npm-peak.cjs');
       const npmHit = await wait('^WASYS_NPM_RC ([0-9]+)$', npmStart.offset);
       const npmText = stripVTControlCharacters(await page.evaluate(
         offset => window.serial.slice(offset), npmStart.offset)).replaceAll('\r', '');
       const npmRc = Number(npmHit.match.split(' ')[1]);
       const npmVersion = npmText.split('\n').map(line => line.trim())
         .find(line => /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(line)) ?? null;
-      const peakMatch = npmText.match(/^WASYS_NPM_PEAK_RSS_KB (\d+)$/m);
-      // Alpine's BusyBox timeout reports a child it terminated with 143 and
-      // prints "Terminated"; GNU timeout reports 124. Accept both only when
-      // the corresponding timeout evidence is present in the guest output.
+      const peakValues = [...npmText.matchAll(/^WASYS_NPM_PEAK_RSS_KB (\d+)$/gm)]
+        .map(match => Number(match[1]));
+      const peakRssKiB = peakValues.length ? Math.max(...peakValues) : null;
+      // Alpine's BusyBox timeout reports 143; the Node preload records SIGTERM
+      // before exiting. GNU timeout reports 124. Require explicit timeout evidence.
       const timedOut = npmRc === 124 ||
-        (npmRc === 143 && /(?:^|\n)Terminated(?:\n|$)/.test(npmText));
+        (npmRc === 143 && (/(?:^|\n)Terminated(?:\n|$)/.test(npmText) ||
+          /(?:^|\n)WASYS_NPM_TERM(?:\n|$)/.test(npmText)));
       row.npm = {rc:npmRc, version:npmVersion, wallMs:Number((npmHit.ms - npmStart.ms).toFixed(3)),
-        timedOut, peakRssKiB:peakMatch ? Number(peakMatch[1]) : null, output:npmText.slice(-500)};
+        timedOut, peakRssKiB, output:npmText.slice(-500)};
       console.log('NODE_STEP_NPM', mode, JSON.stringify(row.npm));
     }
     await send('uname -m; exit');
