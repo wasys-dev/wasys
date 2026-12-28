@@ -115,7 +115,7 @@ async function run({jitless = false, singleStepExactBytes = false} = {}) {
     // Split the exit marker in the command so shell echo cannot match it.
     const start = await send('node ' + (jitless ? '--jitless ' : '') + '-e ' + quote(evalSource) +
       '; rc=$?; printf "\\nWASYS_NODE_""EXIT %s\\n" "$rc"');
-    const deadline = Date.now() + 360000;
+    const deadline = Date.now() + 900000;
     const wait = async (pattern, offset) => marker(pattern, offset, Math.max(1, deadline - Date.now()));
     let hit = await wait('^WASYS_NODE_STEP_READY v[0-9.]+$', start.offset);
     row.readyMs = Math.round(hit.ms - start.ms);

@@ -26,6 +26,10 @@ async function boot({ name, command, cols, rows }) {
     let linkedMemoCallbackCalls = 0,
       linkedMemoCallbackTimeMs = 0,
       rawCompilerCallbackTimeMs = 0,
+      webAssemblyModuleConstructs = 0,
+      webAssemblyModuleConstructTimeMs = 0,
+      webAssemblyInstanceConstructs = 0,
+      webAssemblyInstanceConstructTimeMs = 0,
       observedMemoMisses = 0,
       observedMemoBypasses = 0;
     const workerParams = new URL(self.location.href).searchParams;
@@ -122,6 +126,10 @@ async function boot({ name, command, cols, rows }) {
           linkedMemoCallbackCalls,
           linkedMemoCallbackTimeMs,
           rawCompilerCallbackTimeMs,
+          webAssemblyModuleConstructs,
+          webAssemblyModuleConstructTimeMs,
+          webAssemblyInstanceConstructs,
+          webAssemblyInstanceConstructTimeMs,
         } : null,
         memo: cache ? {
           hits: cache.hits,
@@ -232,6 +240,10 @@ async function boot({ name, command, cols, rows }) {
           webAssemblyModulesFreed: delta('jit', 'freed'),
           webAssemblyCompileFailures: delta('jit', 'failed'),
           webAssemblyModuleBytes: delta('jit', 'bytes'),
+          externalModuleConstructs: delta('callbackTiming', 'webAssemblyModuleConstructs'),
+          externalModuleConstructTimeMs: delta('callbackTiming', 'webAssemblyModuleConstructTimeMs'),
+          externalInstanceConstructs: delta('callbackTiming', 'webAssemblyInstanceConstructs'),
+          externalInstanceConstructTimeMs: delta('callbackTiming', 'webAssemblyInstanceConstructTimeMs'),
           linkedMemoCallbackCalls: delta('callbackTiming', 'linkedMemoCallbackCalls'),
           linkedMemoCallbackTimeMs: delta('callbackTiming', 'linkedMemoCallbackTimeMs'),
           rawCompilerCallbackTimeMs: delta('callbackTiming', 'rawCompilerCallbackTimeMs'),
@@ -306,6 +318,35 @@ async function boot({ name, command, cols, rows }) {
         } : null,
       };
     };
+    if (singleStepExactBytesEnabled) {
+      const nativeModule = WebAssembly.Module;
+      const nativeInstance = WebAssembly.Instance;
+      WebAssembly.Module = new Proxy(nativeModule, {
+        get(target, key) { return Reflect.get(target, key, target); },
+        construct(target, args) {
+          if (!profile?.active) return Reflect.construct(target, args, target);
+          const startedAt = performance.now();
+          ++webAssemblyModuleConstructs;
+          try {
+            return Reflect.construct(target, args, target);
+          } finally {
+            webAssemblyModuleConstructTimeMs += performance.now() - startedAt;
+          }
+        },
+      });
+      WebAssembly.Instance = new Proxy(nativeInstance, {
+        construct(target, args) {
+          if (!profile?.active) return Reflect.construct(target, args, target);
+          const startedAt = performance.now();
+          ++webAssemblyInstanceConstructs;
+          try {
+            return Reflect.construct(target, args, target);
+          } finally {
+            webAssemblyInstanceConstructTimeMs += performance.now() - startedAt;
+          }
+        },
+      });
+    }
     vm = await createKernel({
       cols,
       rows,
