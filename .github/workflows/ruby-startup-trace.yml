@@ -6,6 +6,7 @@ on:
     paths:
       - .github/workflows/ruby-startup-trace.yml
       - playground/runner/ruby-startup-trace.mjs
+      - playground/runner/getrandom-capture.c
 permissions:
   contents: read
 jobs:
@@ -14,7 +15,7 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        arm: [notail64]
+        arm: [seedcapture]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
@@ -51,6 +52,17 @@ jobs:
           echo "Compiler source $SOURCE, wasm SHA-256 $digest, artifact $id"
       - name: Install the compiler into the local preview only
         run: node runner/preview.mjs "$RUNNER_TEMP/compiler.wasm"
+      - name: Build the transient musl getrandom capture shim
+        if: matrix.arm == 'seedcapture'
+        env:
+          RUBY_IMAGE: 'ruby@sha256:116b27bdc5453ebb6f185d635b64cda3ab95415035b9467f8f21622762fbfe2f'
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -v "$PWD/runner:/src:ro" \
+            -v "$RUNNER_TEMP:/out" \
+            "$RUBY_IMAGE" sh -lc 'apk add --no-cache gcc musl-dev >/dev/null && gcc -shared -fPIC -O2 -o /out/c3-getrandom.so /src/getrandom-capture.c'
+          echo "C3_SEED_SHIM_BASE64=$(base64 -w0 "$RUNNER_TEMP/c3-getrandom.so")" >> "$GITHUB_ENV"
       - name: Symbolize Ruby startup trace offsets
         env:
           RUBY_IMAGE: 'ruby@sha256:116b27bdc5453ebb6f185d635b64cda3ab95415035b9467f8f21622762fbfe2f'
@@ -67,6 +79,7 @@ jobs:
             echo "image=$RUBY_IMAGE"
             echo "library=$library"
             file "$RUNNER_TEMP/libruby.so"
+            nm -D --undefined-only "$RUNNER_TEMP/libruby.so" | grep -E 'getrandom|syscall' || true
             for pc in 0x16a4d6 0x18d04a 0x18d099 0x394009 0x394010 0x394072; do
               start=$(printf '0x%x' "$((pc - 0x20))")
               stop=$(printf '0x%x' "$((pc + 0x60))")

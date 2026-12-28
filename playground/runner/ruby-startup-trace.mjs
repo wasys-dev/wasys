@@ -30,7 +30,7 @@ await once(server, 'listening');
 
 const diagnosticArm = process.env.C3_DIAG_ARM ?? 'default64';
 const launchCount = Number(process.env.C3_LAUNCHES ?? 30);
-assert.ok(['default64', 'all1', 'all2_notail', 'notail64', 'nocache', 'noaslr', 'fixedseed', 'nostage16a4d6', 'pc1_16a4d6', 'pc1_pair', 'pc1_three', 'pc1_four'].includes(diagnosticArm), 'known diagnostic arm');
+assert.ok(['default64', 'all1', 'all2_notail', 'notail64', 'seedcapture', 'nocache', 'noaslr', 'fixedseed', 'nostage16a4d6', 'pc1_16a4d6', 'pc1_pair', 'pc1_three', 'pc1_four'].includes(diagnosticArm), 'known diagnostic arm');
 assert.ok(Number.isInteger(launchCount) && launchCount >= 1 && launchCount <= 30, 'launch count is between 1 and 30');
 
 function instrumentWorker(source, arm) {
@@ -431,6 +431,13 @@ try {
     noAslrAvailable = aslrPreflight === 'enabled';
   }
 
+  if (diagnosticArm === 'seedcapture') {
+    const shim = process.env.C3_SEED_SHIM_BASE64 ?? '';
+    assert.match(shim, /^[A-Za-z0-9+/=]+$/, 'captured musl getrandom shim is present');
+    await send("printf '%s' '" + shim + "' | base64 -d > /tmp/c3-getrandom.so && chmod 700 /tmp/c3-getrandom.so && printf 'C3SEEDSHIM_READY\\n'");
+    await marker('C3SEEDSHIM_READY');
+  }
+
   for (let i = 0; i < launchCount; i++) {
     const begin = 'C3TRACE_BEGIN_' + i;
     // Split each marker in the shell command so terminal echo cannot satisfy
@@ -438,7 +445,7 @@ try {
     await send("printf 'C3TRACE_BEG%s_%s\\n' 'IN' " + i);
     await marker(begin);
     const offset = await page.evaluate(() => window.serial.length);
-    const hashWitness = diagnosticArm === 'fixedseed' ? 'puts "C3_HASH_WITNESS=" + "wasys".hash.to_s; ' : '';
+    const hashWitness = ['fixedseed', 'seedcapture'].includes(diagnosticArm) ? 'puts "C3_HASH_WITNESS=" + "wasys".hash.to_s; ' : '';
     const program = 'p (0...100000).sum{|i|i*i}; ' + hashWitness + 'puts "C3MAP_BEGIN"; print File.read("/proc/self/maps"); puts "C3MAP_END"';
     const rubyCommand = "ruby -e '" + program + "'";
     const command = diagnosticArm === 'noaslr' && noAslrAvailable
@@ -446,7 +453,13 @@ try {
       : diagnosticArm === 'fixedseed'
         ? 'RUBY_HASH_SEED=1 ' + rubyCommand
       : rubyCommand;
-    await send(command + "; rc=$?; printf 'RC=%s C3RES%s_%s\\n' \"$rc\" 'ULT' " + i);
+    const resultSuffix = diagnosticArm === 'seedcapture'
+      ? `; rc=$?; printf 'C3SEED_${i}='; if [ -r /tmp/c3-getrandom-${i}.log ]; then sed -n 's/^.* hex=//p' /tmp/c3-getrandom-${i}.log | tr -d '\\n'; fi; printf '\\n'; printf 'RC=%s C3RES%s_%s\\n' "$rc" 'ULT' ${i}`
+      : `; rc=$?; printf 'RC=%s C3RES%s_%s\\n' "$rc" 'ULT' ${i}`;
+    const launchCommand = diagnosticArm === 'seedcapture'
+      ? `LD_PRELOAD=/tmp/c3-getrandom.so C3_GETRANDOM_LOG=/tmp/c3-getrandom-${i}.log ${command}${resultSuffix}`
+      : command + resultSuffix;
+    await send(launchCommand);
     await marker('C3RESULT_' + i);
     const text = await page.evaluate((start) => window.serial.slice(start), offset);
     const rc = text.match(new RegExp('RC=(\\d+) C3RESULT_' + i));
@@ -460,10 +473,11 @@ try {
     assert.equal(Object.values(trace.limitCounts).reduce((sum, counts) => sum + counts.calls, 0), trace.total, 'limit accounting covers every compiler call');
     const bug = text.match(/undefined optimized method: ([^\s\r\n]+)/)?.[1] ?? null;
     const hashWitnessValue = text.match(/C3_HASH_WITNESS=(-?\d+)/)?.[1] ?? null;
+    const randomBytes = text.match(new RegExp('C3SEED_' + i + '=([0-9a-f]*)'))?.[1] ?? null;
     const successMap = text.match(/C3MAP_BEGIN\n([\s\S]*?)\nC3MAP_END/);
     const crashMap = text.match(/\* Process memory map:\n([\s\S]*?)\n\n+Aborted/);
     const processMap = successMap?.[1] ?? crashMap?.[1] ?? null;
-    const row = { invocation: i, pass, rc: rc ? Number(rc[1]) : null, bug, hashWitness: hashWitnessValue, text, processMap, trace };
+    const row = { invocation: i, pass, rc: rc ? Number(rc[1]) : null, bug, hashWitness: hashWitnessValue, randomBytes, text, processMap, trace };
     results.push(row);
     diagnostics.push(trace);
     await writeFile(resultDir + '/partial.json', JSON.stringify({
@@ -482,6 +496,7 @@ try {
         rc: entry.rc,
         bug: entry.bug,
         hashWitness: entry.hashWitness,
+        randomBytes: entry.randomBytes,
         rubyBase: entry.trace.rubyBase,
         compilerCalls: entry.trace.total,
         branchStageOverrideCount: entry.trace.branchStageOverrideCount ?? 0,
@@ -549,17 +564,18 @@ try {
       tailChaining: !['all1', 'all2_notail', 'notail64'].includes(diagnosticArm),
       linkedMemo: diagnosticArm === 'nocache' ? 'bypassed' : diagnosticArm === 'all1' ? 'enabled but limit=1 bypasses entries' : 'enabled',
       aslr: diagnosticArm === 'noaslr' ? aslrPreflight : 'unchanged',
-      rubyHashSeed: diagnosticArm === 'fixedseed' ? '1' : 'uncontrolled',
+      rubyHashSeed: diagnosticArm === 'fixedseed' ? '1' : diagnosticArm === 'seedcapture' ? 'uncontrolled; getrandom bytes captured' : 'uncontrolled',
       branchStage: diagnosticArm === 'nostage16a4d6' ? 'forced off at libruby+0x16a4d6' : 'unchanged',
     },
     addressEvidence: {
       distinctRubyBases: [...new Set(results.map((row) => row.trace.rubyBase).filter(Boolean))],
       failedRubyBases: results.filter((row) => !row.pass).map((row) => row.trace.rubyBase),
       successfulRubyBases: results.filter((row) => row.pass).map((row) => row.trace.rubyBase),
-      rubyHashSeedBytesObserved: false,
-      fixedSeedHashWitnesses: results.map((row) => row.hashWitness).filter((value) => value !== null),
+      rubyHashSeedBytesObserved: diagnosticArm === 'seedcapture' && results.some((row) => row.randomBytes),
+      hashWitnesses: results.map((row) => row.hashWitness).filter((value) => value !== null),
+      fixedSeedHashWitnesses: diagnosticArm === 'fixedseed' ? results.map((row) => row.hashWitness).filter((value) => value !== null) : [],
     },
-    outcomes: results.map(({ invocation, pass, rc, bug, text, processMap, trace }) => ({ invocation, pass, rc, bug, outputTail: pass ? '' : text.slice(-6000), processMap, compilerCalls: trace.total })),
+    outcomes: results.map(({ invocation, pass, rc, bug, randomBytes, text, processMap, trace }) => ({ invocation, pass, rc, bug, randomBytes, outputTail: pass ? '' : text.slice(-6000), processMap, compilerCalls: trace.total })),
     firstDifferences,
     shutdown,
     diagnostics: diagnosticsForReport(),
@@ -601,17 +617,18 @@ try {
         tailChaining: !['all1', 'all2_notail', 'notail64'].includes(diagnosticArm),
         linkedMemo: diagnosticArm === 'nocache' ? 'bypassed' : diagnosticArm === 'all1' ? 'enabled but limit=1 bypasses entries' : 'enabled',
         aslr: diagnosticArm === 'noaslr' ? aslrPreflight : 'unchanged',
-        rubyHashSeed: diagnosticArm === 'fixedseed' ? '1' : 'uncontrolled',
+        rubyHashSeed: diagnosticArm === 'fixedseed' ? '1' : diagnosticArm === 'seedcapture' ? 'uncontrolled; getrandom bytes captured' : 'uncontrolled',
         branchStage: diagnosticArm === 'nostage16a4d6' ? 'forced off at libruby+0x16a4d6' : 'unchanged',
       },
       addressEvidence: {
         distinctRubyBases: [...new Set(results.map((row) => row.trace.rubyBase).filter(Boolean))],
         failedRubyBases: results.filter((row) => !row.pass).map((row) => row.trace.rubyBase),
         successfulRubyBases: results.filter((row) => row.pass).map((row) => row.trace.rubyBase),
-        rubyHashSeedBytesObserved: false,
-        fixedSeedHashWitnesses: results.map((row) => row.hashWitness).filter((value) => value !== null),
+        rubyHashSeedBytesObserved: diagnosticArm === 'seedcapture' && results.some((row) => row.randomBytes),
+        hashWitnesses: results.map((row) => row.hashWitness).filter((value) => value !== null),
+        fixedSeedHashWitnesses: diagnosticArm === 'fixedseed' ? results.map((row) => row.hashWitness).filter((value) => value !== null) : [],
       },
-      outcomes: results.map(({ invocation, pass, rc, bug, text, processMap, trace }) => ({ invocation, pass, rc, bug, outputTail: pass ? '' : text.slice(-6000), processMap, compilerCalls: trace?.total ?? 0 })),
+      outcomes: results.map(({ invocation, pass, rc, bug, randomBytes, text, processMap, trace }) => ({ invocation, pass, rc, bug, randomBytes, outputTail: pass ? '' : text.slice(-6000), processMap, compilerCalls: trace?.total ?? 0 })),
       firstDifferences,
       diagnostics: [...diagnosticsForReport(), ...partialsForReport(failureSnapshot?.partialDiagnostics ?? [])],
       shutdown,
