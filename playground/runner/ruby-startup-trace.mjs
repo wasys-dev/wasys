@@ -1,0 +1,317 @@
+// SPDX-License-Identifier: MIT
+// Observe compiler inputs/outputs around each Ruby launch without changing its
+// instruction limit, compiler settings, cache mode, or command.
+import { chromium } from 'playwright-core';
+import { createHash } from 'node:crypto';
+import { strict as assert } from 'node:assert';
+import { once } from 'node:events';
+import { Readable } from 'node:stream';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import registry from '../registry.mjs';
+
+const compiler = process.env.PREVIEW_DIGEST;
+assert.match(compiler ?? '', /^[0-9a-f]{64}$/, 'pinned preview compiler digest');
+const image = 'ruby@sha256:116b27bdc5453ebb6f185d635b64cda3ab95415035b9467f8f21622762fbfe2f';
+const expected = '333328333350000';
+const resultDir = 'ruby-startup-trace-results';
+await mkdir(resultDir, { recursive: true });
+
+const server = (await import('../server.mjs')).serve(0, async (req, res) => {
+  const response = await registry.fetch(
+    new Request('http://127.0.0.1:' + server.address().port + req.url, { headers: req.headers }),
+    {},
+    { waitUntil() {} },
+  );
+  res.writeHead(response.status, Object.fromEntries(response.headers));
+  Readable.fromWeb(response.body)
+    .on('error', (err) => res.destroy(err))
+    .pipe(res);
+});
+await once(server, 'listening');
+
+function instrumentWorker(source) {
+  const declaration = `let vm;
+let c3TraceInvocation = null;
+let c3TraceTotal = 0;
+let c3TraceRecords = [];
+let c3RawCalls = 0;
+function c3Number(value) { return typeof value === 'bigint' ? Number(value) : Number(value); }
+function c3Hash(bytes) {
+  let a = 0x811c9dc5, b = 0x9e3779b9;
+  for (const byte of bytes) {
+    a = Math.imul(a ^ byte, 0x01000193) >>> 0;
+    b = (Math.imul(b ^ byte, 0x85ebca6b) + 0xc2b2ae35) >>> 0;
+  }
+  return a.toString(16).padStart(8, '0') + b.toString(16).padStart(8, '0');
+}
+const send = (type, value) => postMessage({ type, value });`;
+  const sendLine = 'const send = (type, value) => postMessage({ type, value });';
+  const workerHead = 'let vm;\n' + sendLine;
+  assert.equal(source.split(workerHead).length, 2, 'worker declarations');
+  source = source.replace(workerHead, declaration);
+
+  const rawCounter = '          raw[name] = (...args) => {\n            calls++;';
+  assert.equal(source.split(rawCounter).length, 3, 'both raw compiler wrappers');
+  source = source.replaceAll(rawCounter, '          raw[name] = (...args) => {\n            calls++;\n            c3RawCalls++;');
+
+  const install = '        imports.wafex = memo.imports;';
+  assert.equal(source.split(install).length, 2, 'memo import installation');
+  source = source.replace(install, `        const measured = {...memo.imports};
+        for (const name of ['compile_snapshot', 'compile_snapshot_2page']) {
+          const compile = measured[name];
+          if (typeof compile !== 'function') continue;
+          measured[name] = (...args) => {
+            const tracing = c3TraceInvocation !== null;
+            const rawBefore = c3RawCalls;
+            const twoPage = name === 'compile_snapshot_2page';
+            const inputPtr = c3Number(args[1]);
+            const inputLength = c3Number(args[2]);
+            const countPtr = c3Number(args[twoPage ? 6 : 3]);
+            const outputPtr = c3Number(args[twoPage ? 7 : 4]);
+            let inputHash = null, inputHead = null, pc = null;
+            if (tracing) {
+              pc = typeof args[0] === 'bigint' ? args[0].toString(16) : Number(args[0]).toString(16);
+              try {
+                const input = new Uint8Array(imports.env.memory.buffer, inputPtr, inputLength);
+                inputHash = c3Hash(input);
+                inputHead = Array.from(input.subarray(0, 32), b => b.toString(16).padStart(2, '0')).join('');
+              } catch {}
+            }
+            const result = compile(...args);
+            if (tracing) {
+              const status = c3Number(result);
+              let decoded = null, moduleHash = null, moduleHead = null, moduleLength = 0;
+              try {
+                const memory = imports.env.memory.buffer;
+                if (status >= 8) {
+                  moduleLength = status;
+                  const moduleBytes = new Uint8Array(memory, outputPtr, moduleLength);
+                  moduleHash = c3Hash(moduleBytes);
+                  moduleHead = Array.from(moduleBytes.subarray(0, 24), b => b.toString(16).padStart(2, '0')).join('');
+                  if (countPtr >= 0 && countPtr <= memory.byteLength - 4)
+                    decoded = new DataView(memory).getUint32(countPtr, true);
+                }
+              } catch {}
+              c3TraceTotal++;
+              c3TraceRecords.push([
+                name === 'compile_snapshot_2page' ? 2 : 1,
+                pc,
+                inputLength,
+                inputHash,
+                inputHead,
+                c3Number(args[twoPage ? 9 : 6]),
+                twoPage ? c3Number(args[10]) : null,
+                status,
+                decoded,
+                moduleLength,
+                moduleHash,
+                moduleHead,
+                c3RawCalls === rawBefore,
+              ]);
+            }
+            return result;
+          };
+        }
+        imports.wafex = measured;`);
+
+  const serialLine = "      serial = (serial + part).slice(-4096);";
+  assert.equal(source.split(serialLine).length, 2, 'worker output handler');
+  source = source.replace(serialLine, `      const begin = part.match(/C3TRACE_BEGIN_(\\d+)/);
+      if (begin) {
+        c3TraceInvocation = Number(begin[1]);
+        c3TraceTotal = 0;
+        c3TraceRecords = [];
+      }
+      const end = part.match(/C3TRACE_END_(\\d+)/);
+      if (end && c3TraceInvocation === Number(end[1])) {
+        send('diagnostic', {invocation: c3TraceInvocation, total: c3TraceTotal, records: c3TraceRecords});
+        c3TraceInvocation = null;
+        c3TraceRecords = [];
+      }
+      serial = (serial + part).slice(-4096);`);
+  return source;
+}
+
+const chrome = await chromium.launch({ channel: 'chrome' });
+const ctx = await chrome.newContext();
+const page = await ctx.newPage();
+const results = [];
+const diagnostics = [];
+const assetChecks = [];
+const startedAt = new Date().toISOString();
+let shutdown = null;
+let guestCleanExit = false;
+let cleanupComplete = false;
+let report = null;
+
+ctx.on('response', (response) => {
+  if (new URL(response.url()).pathname !== '/preview/' + compiler + '.wasm') return;
+  assetChecks.push((async () => {
+    assert.ok(response.ok(), 'compiler HTTP status');
+    const digest = createHash('sha256').update(await response.body()).digest('hex');
+    assert.equal(digest, compiler, 'compiler response digest');
+  })());
+});
+
+page.on('console', (message) => {
+  if (message.text().startsWith('Image shutdown ')) shutdown = JSON.parse(message.text().slice(15));
+});
+await page.addInitScript(() => {
+  window.serial = '';
+  window.events = [];
+  window.diagnostics = [];
+  const NativeWorker = Worker;
+  window.Worker = class extends NativeWorker {
+    constructor(...args) {
+      super(...args);
+      this.addEventListener('message', ({ data }) => {
+        if (data.type === 'output') {
+          window.serial += data.value.replaceAll('\r', '');
+          window.events.push([window.serial.length, performance.now()]);
+        }
+        if (data.type === 'diagnostic') window.diagnostics.push(data.value);
+      });
+    }
+  };
+});
+
+let exitError = null;
+try {
+  const worker = await readFile('dist/run/worker.mjs', 'utf8');
+  const tracedWorker = instrumentWorker(worker);
+  await page.route('**/run/worker.mjs', async (route) =>
+    route.fulfill({ response: await route.fetch(), body: tracedWorker }),
+  );
+  await page.goto('http://127.0.0.1:' + server.address().port + '/run/');
+  await page.fill('#name', image);
+  await page.locator('details').first().evaluate((element) => { element.open = true; });
+  await page.fill('#args', '["/bin/sh","-l"]');
+  const started = await page.evaluate(() => performance.now());
+  await page.click('#run');
+
+  async function marker(needle, timeout = 180000) {
+    await page.waitForFunction(
+      (value) => window.serial.includes(value) || document.querySelector('#stage[data-mode=error]'),
+      needle,
+      { timeout },
+    );
+    const at = await page.evaluate((value) => {
+      const index = window.serial.indexOf(value);
+      return index < 0 ? null : window.events.find((entry) => entry[0] >= index + value.length)?.[1] ?? null;
+    }, needle);
+    assert.ok(at, await page.locator('#stage').innerText());
+    return at;
+  }
+  const shellMs = Math.round((await marker('# ')) - started);
+
+  async function send(command) {
+    await page.locator('.xterm-helper-textarea').focus();
+    await page.keyboard.insertText(command);
+    const offset = await page.evaluate(() => window.serial.length);
+    await page.keyboard.press('Enter');
+    return offset;
+  }
+
+  for (let i = 0; i < 12; i++) {
+    const begin = 'C3TRACE_BEGIN_' + i;
+    await send('echo ' + begin);
+    await marker(begin);
+    const offset = await page.evaluate(() => window.serial.length);
+    const command = "ruby -e 'p (0...100000).sum{|i|i*i}'";
+    await send(command + '; rc=$?; echo RC=$rc C3RESULT_' + i);
+    await marker('C3RESULT_' + i);
+    const text = await page.evaluate((start) => window.serial.slice(start), offset);
+    const rc = text.match(new RegExp('RC=(\\d+) C3RESULT_' + i));
+    const pass = rc?.[1] === '0' && text.includes(expected);
+    await send('echo C3TRACE_END_' + i);
+    await marker('C3TRACE_END_' + i);
+    await page.waitForFunction((index) => window.diagnostics.some((row) => row.invocation === index), i, { timeout: 30000 });
+    const trace = await page.evaluate((index) => window.diagnostics.find((row) => row.invocation === index), i);
+    const bug = text.match(/undefined optimized method: ([^\s\r\n]+)/)?.[1] ?? null;
+    const row = { invocation: i, pass, rc: rc ? Number(rc[1]) : null, bug, text: text.slice(-220), trace };
+    results.push(row);
+    diagnostics.push(trace);
+    console.log('RUBY_TRACE_CASE', i, pass, 'rc=' + row.rc, 'bug=' + (bug ?? '-'), 'compileCalls=' + trace.total);
+  }
+
+  await send('uname -m; exit');
+  await page.waitForSelector('#stage[data-mode=off],#stage[data-mode=error]', { timeout: 90000 });
+  const serial = await page.evaluate(() => window.serial);
+  assert.match(serial, /\nx86_64\n/);
+  assert.match(serial, /reboot: Power down/);
+  assert.equal(await page.locator('#stage').innerText(), 'Exited 0');
+  assert.equal(shutdown?.compilerClosed, true);
+  assert.equal(shutdown?.active, 0);
+  assert.ok(shutdown?.installed > 0 && shutdown.installed === shutdown.released);
+  await Promise.all(assetChecks);
+  guestCleanExit = true;
+
+  const successful = results.find((row) => row.pass);
+  const compareTraces = (failed, good) => {
+    const left = failed.trace.records;
+    const right = good.trace.records;
+    const fields = [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+    const same = (a, b) => fields.every((field) => a[field] === b[field]);
+    const count = Math.min(left.length, right.length);
+    let index = 0;
+    while (index < count && same(left[index], right[index])) index++;
+    if (index < count) return { failedInvocation: failed.invocation, successfulInvocation: good.invocation, index, failed: left[index], successful: right[index] };
+    if (left.length !== right.length) return { failedInvocation: failed.invocation, successfulInvocation: good.invocation, index, failedRecords: left.length, successfulRecords: right.length };
+    return { failedInvocation: failed.invocation, successfulInvocation: good.invocation, identical: true, records: left.length };
+  };
+  const firstDifferences = successful
+    ? results.filter((row) => !row.pass).map((row) => compareTraces(row, successful))
+    : [];
+  report = {
+    startedAt,
+    compilerSource: process.env.PREVIEW_SOURCE,
+    compilerSha256: compiler,
+    image,
+    shellMs,
+    outcomes: results.map(({ invocation, pass, rc, bug, trace }) => ({ invocation, pass, rc, bug, compilerCalls: trace.total })),
+    firstDifferences,
+    shutdown,
+    diagnostics,
+    guestCleanExit,
+  };
+  console.log('RUBY_TRACE_SUMMARY', JSON.stringify({
+    source: report.compilerSource,
+    compiler,
+    outcomes: report.outcomes,
+    firstDifferences,
+    shutdown,
+    guestCleanExit,
+  }));
+  assert.ok(results.every((row) => row.pass), JSON.stringify(report.outcomes));
+} catch (error) {
+  exitError = error;
+  report ??= {
+      startedAt,
+      compilerSource: process.env.PREVIEW_SOURCE,
+      compilerSha256: compiler,
+      image,
+      outcomes: results.map(({ invocation, pass, rc, bug, trace }) => ({ invocation, pass, rc, bug, compilerCalls: trace?.total ?? 0 })),
+      firstDifferences: [],
+      diagnostics,
+      shutdown,
+      guestCleanExit,
+    };
+  report.error = error?.stack ?? String(error);
+  console.error('RUBY_TRACE_FAILURE', error?.stack ?? String(error));
+} finally {
+  try {
+    await page.close();
+    await ctx.close();
+    await chrome.close();
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    cleanupComplete = true;
+  } catch (error) {
+    if (!exitError) exitError = error;
+  }
+}
+if (report) {
+  report.guestCleanExit = guestCleanExit;
+  report.cleanupComplete = cleanupComplete;
+  await writeFile(resultDir + '/results.json', JSON.stringify(report, null, 2) + '\n');
+}
+if (exitError) process.exitCode = 1;

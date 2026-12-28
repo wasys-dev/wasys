@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: MIT
+name: Ruby startup compiler trace (diagnostic)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ruby-startup-trace:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: playground
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '25.9.0'
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - name: Stage the exact PR 145 backport compiler
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: '52309472892'
+          SOURCE: '827a8f86cdc8e3f239143db28dc6fd3becc45bab'
+        run: |
+          set -euo pipefail
+          gh api "repos/wasys-dev/wafex/actions/runs/$RUN_ID/artifacts" > "$RUNNER_TEMP/artifacts.json"
+          read -r id archive_hash < <(jq -er --arg name "snapshot-$SOURCE" '.artifacts[] | select(.name==$name and .expired==false) | [.id, .digest] | @tsv' "$RUNNER_TEMP/artifacts.json")
+          gh api "repos/wasys-dev/wafex/actions/artifacts/$id/zip" > "$RUNNER_TEMP/compiler.zip"
+          echo "${archive_hash#sha256:}  $RUNNER_TEMP/compiler.zip" | sha256sum -c -
+          test "$(unzip -p "$RUNNER_TEMP/compiler.zip" revisions.txt | head -1)" = "$SOURCE"
+          unzip -p "$RUNNER_TEMP/compiler.zip" compiler.wasm > "$RUNNER_TEMP/compiler.wasm"
+          digest=$(sha256sum "$RUNNER_TEMP/compiler.wasm" | cut -d' ' -f1)
+          echo "PREVIEW_SOURCE=$SOURCE" >> "$GITHUB_ENV"
+          echo "PREVIEW_DIGEST=$digest" >> "$GITHUB_ENV"
+          echo "Compiler source $SOURCE, wasm SHA-256 $digest, artifact $id"
+      - name: Install the compiler into the local preview only
+        run: node runner/preview.mjs "$RUNNER_TEMP/compiler.wasm"
+      - name: Run the unchanged Ruby startup sequence with call tracing
+        run: node runner/ruby-startup-trace.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ruby-startup-trace
+          path: playground/ruby-startup-trace-results/
+          if-no-files-found: warn
+          retention-days: 14
