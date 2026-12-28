@@ -42,13 +42,9 @@ async function boot({ name, command, cols, rows }) {
       entries: new Set(),
       repeatedPcCompiles: 0,
       samplePage,
+      samplePageKey: samplePage === null ? null : samplePage.toString(16),
       sampleEnabled,
       samplePageCalls: 0,
-      preferWritableExecutable: profile.maps.some(line => {
-        const match = line.match(/^[0-9a-f]+-[0-9a-f]+\s+(\S+)/i);
-        return match?.[1].includes('w') && match[1].includes('x');
-      }),
-      singleInstructionRequests: 0,
       singleInstructionRawCalls: 0,
       samples: [],
     });
@@ -135,43 +131,6 @@ async function boot({ name, command, cols, rows }) {
         'unbindMappingEvents', 'rebindHashMismatches', 'rebindPermissionRejects',
       ]),
     });
-    const readMemoCounters = () => {
-      const snapshot = memo?.snapshot;
-      if (!snapshot) return null;
-      return Object.fromEntries([
-        'hits', 'branchHintHits', 'misses', 'bypasses', 'twoPageMisses', 'twoPageBypasses',
-        'branchHintMisses', 'branchHintBypasses', 'jitMissKeyAbsent', 'jitMissInputChanged',
-        'jitMissContextChanged', 'jitMissTwoPageContentChanged', 'jitMissOutputCapacity',
-        'jitMissOutputUnavailable',
-      ].map(key => [key, snapshot[key]]));
-    };
-    const memoDecision = (before, after, status, name, args) => {
-      if (!before || !after) return 'memo-stats-unavailable';
-      if (after.hits > before.hits) {
-        return after.branchHintHits > before.branchHintHits ? 'hit:branch-hint' : 'hit';
-      }
-      if (after.bypasses > before.bypasses || after.twoPageBypasses > before.twoPageBypasses ||
-          after.branchHintBypasses > before.branchHintBypasses) {
-        if (name === 'compile_snapshot_2page' && !(Number(args[10]) & 1)) return 'bypass:branch-flag-off';
-        const limit = Number(name === 'compile_snapshot_2page' ? args[9] : args[6]);
-        if (limit <= 1) return 'bypass:single-instruction-limit';
-        return 'bypass:linked-context-ineligible';
-      }
-      for (const [key, label] of [
-        ['jitMissKeyAbsent', 'key-absent'],
-        ['jitMissInputChanged', 'input-changed'],
-        ['jitMissContextChanged', 'context-changed'],
-        ['jitMissTwoPageContentChanged', 'second-page-changed'],
-        ['jitMissOutputCapacity', 'output-capacity'],
-        ['jitMissOutputUnavailable', 'output-unavailable'],
-      ]) {
-        if (after[key] > before[key]) return `miss:${label}`;
-      }
-      if (after.misses > before.misses || after.twoPageMisses > before.twoPageMisses) {
-        return Number(status) === 5 ? 'miss:branch-page-request' : 'miss:compiler-result-not-cacheable';
-      }
-      return 'no-linked-memo-counter-change';
-    };
     const hashInput = (memory, ptrArg, lengthArg) => {
       try {
         const pointer = Number(ptrArg);
@@ -333,7 +292,12 @@ async function boot({ name, command, cols, rows }) {
         },
         sum100000: scope ? {
           compileCalls: scope.calls,
-          linkedMemoRequests: scope.requests,
+          linkedMemoRequests: (() => {
+            const hits = delta('memo', 'hits');
+            const misses = delta('memo', 'misses');
+            const bypasses = delta('memo', 'bypasses');
+            return [hits, misses, bypasses].every(Number.isFinite) ? hits + misses + bypasses : null;
+          })(),
           emitted: scope.emitted,
           inputBytes: scope.inputBytes,
           translateMs: scope.compileMs,
@@ -341,7 +305,6 @@ async function boot({ name, command, cols, rows }) {
           uniqueGuestPages: scope.uniquePages.size,
           uniqueGuestEntries: scope.entries.size,
           repeatedPcCompiles: scope.repeatedPcCompiles,
-          singleInstructionRequests: scope.singleInstructionRequests,
           singleInstructionRawCalls: scope.singleInstructionRawCalls,
           pageHotspots,
           hotPageEvidence: {
@@ -376,9 +339,26 @@ async function boot({ name, command, cols, rows }) {
             calls++;
             const scope = profile?.active;
             const input = scope ? profileInput(name, args) : null;
+            let sample = null;
             if (scope) {
               scope.calls++;
               recordProfileInput(scope, input);
+              if (scope.sampleEnabled && scope.samplePageKey === input.pcPage) {
+                scope.samplePageCalls++;
+                if (scope.samplePageCalls <= 50 || scope.samplePageCalls % 10000 === 0) {
+                  sample = {
+                    pc: '0x' + input.pc.toString(16),
+                    page: '0x' + input.pcPage,
+                    flags: input.flags,
+                    max_insns: input.maxInsns,
+                    len: input.length,
+                    fnv1a32: hashInput(imports.env.memory, args[1], args[2]),
+                    page2Fnv1a32: name === 'compile_snapshot_2page'
+                      ? hashInput(imports.env.memory, args[4], args[5]) : null,
+                    pageCall: scope.samplePageCalls,
+                  };
+                }
+              }
             }
             const started = scope ? performance.now() : 0;
             try {
@@ -393,6 +373,15 @@ async function boot({ name, command, cols, rows }) {
                 const ms = performance.now() - started;
                 scope.compileMs += ms;
                 if (ms > scope.maxCompileMs) scope.maxCompileMs = ms;
+                if (sample) {
+                  scope.samples.push({
+                    ...sample,
+                    linkedMemo: input.maxInsns <= 1
+                      ? 'bypass:single-instruction-limit'
+                      : 'raw-compiler-callback; dispatch miss/bypass detail unavailable at this boundary',
+                    effectiveWritable: readWafexDiagnostics()?.adapter?.effectiveWritable ?? null,
+                  });
+                }
               }
             }
           };
@@ -403,66 +392,7 @@ async function boot({ name, command, cols, rows }) {
           expanded: true,
           shortBlocks: true,
         });
-        const linkedImports = memo.imports;
-        imports.wafex = { ...linkedImports };
-        for (const name of ['compile_snapshot', 'compile_snapshot_2page']) {
-          const dispatch = linkedImports[name];
-          if (typeof dispatch !== 'function') continue;
-          imports.wafex[name] = (...args) => {
-            const scope = profile?.active;
-            let sample = null;
-            let before = null;
-            let pc = 0n;
-            let page = '';
-            let limit = 0;
-            if (scope) {
-              scope.requests++;
-              limit = Number(name === 'compile_snapshot_2page' ? args[9] : args[6]);
-              if (limit === 1) {
-                scope.singleInstructionRequests++;
-              }
-              if (scope.sampleEnabled && scope.samplePage === null && limit === 1) {
-                pc = pcValue(args[0]);
-                const pageBase = (pc >> 12n) << 12n;
-                const mapEntry = scope.preferWritableExecutable ? mapEntryForPage(pageBase) : null;
-                const permissions = mapEntry?.match(/^[0-9a-f]+-[0-9a-f]+\s+(\S+)/i)?.[1];
-                const writableExecutable = permissions?.includes('w') && permissions.includes('x');
-                if (!scope.preferWritableExecutable || writableExecutable) scope.samplePage = pageBase;
-              }
-              if (scope.sampleEnabled && scope.samplePage !== null) {
-                if (pc === 0n) pc = pcValue(args[0]);
-                const pageBase = (pc >> 12n) << 12n;
-                if (pageBase === scope.samplePage) {
-                  scope.samplePageCalls++;
-                  if (scope.samplePageCalls <= 50 || scope.samplePageCalls % 10000 === 0) {
-                    before = readMemoCounters();
-                    page = pageBase.toString(16);
-                    sample = {
-                      pc: '0x' + pc.toString(16),
-                      page: '0x' + page,
-                      flags: name === 'compile_snapshot_2page' ? Number(args[10]) >>> 0 : null,
-                      max_insns: limit,
-                      len: Number(args[2]),
-                      fnv1a32: hashInput(imports.env.memory, args[1], args[2]),
-                      page2Fnv1a32: name === 'compile_snapshot_2page'
-                        ? hashInput(imports.env.memory, args[4], args[5]) : null,
-                      pageCall: scope.samplePageCalls,
-                    };
-                  }
-                }
-              }
-            }
-            const status = dispatch(...args);
-            if (sample) {
-              scope.samples.push({
-                ...sample,
-                linkedMemo: memoDecision(before, readMemoCounters(), status, name, args),
-                effectiveWritable: readWafexDiagnostics()?.adapter?.effectiveWritable ?? null,
-              });
-            }
-            return status;
-          };
-        }
+        imports.wafex = memo.imports;
       },
       onOutput(data) {
         const part = typeof data === 'string' ? data : decoder.decode(data, { stream: true });
