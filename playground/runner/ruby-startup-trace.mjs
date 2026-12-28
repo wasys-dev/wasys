@@ -30,7 +30,7 @@ await once(server, 'listening');
 
 const diagnosticArm = process.env.C3_DIAG_ARM ?? 'default64';
 const launchCount = Number(process.env.C3_LAUNCHES ?? 30);
-assert.ok(['default64', 'all1', 'nocache', 'noaslr'].includes(diagnosticArm), 'known diagnostic arm');
+assert.ok(['default64', 'all1', 'nocache', 'noaslr', 'fixedseed'].includes(diagnosticArm), 'known diagnostic arm');
 assert.ok(Number.isInteger(launchCount) && launchCount >= 1 && launchCount <= 30, 'launch count is between 1 and 30');
 
 function instrumentWorker(source, arm) {
@@ -420,10 +420,13 @@ try {
     await send("printf 'C3TRACE_BEG%s_%s\\n' 'IN' " + i);
     await marker(begin);
     const offset = await page.evaluate(() => window.serial.length);
-    const program = 'p (0...100000).sum{|i|i*i}; puts "C3MAP_BEGIN"; print File.read("/proc/self/maps"); puts "C3MAP_END"';
+    const hashWitness = diagnosticArm === 'fixedseed' ? 'puts "C3_HASH_WITNESS=" + "wasys".hash.to_s; ' : '';
+    const program = 'p (0...100000).sum{|i|i*i}; ' + hashWitness + 'puts "C3MAP_BEGIN"; print File.read("/proc/self/maps"); puts "C3MAP_END"';
     const rubyCommand = "ruby -e '" + program + "'";
     const command = diagnosticArm === 'noaslr' && noAslrAvailable
       ? "setarch x86_64 -R " + rubyCommand
+      : diagnosticArm === 'fixedseed'
+        ? 'RUBY_HASH_SEED=1 ' + rubyCommand
       : rubyCommand;
     await send(command + "; rc=$?; printf 'RC=%s C3RES%s_%s\\n' \"$rc\" 'ULT' " + i);
     await marker('C3RESULT_' + i);
@@ -438,10 +441,11 @@ try {
     assert.ok(trace.rubyAnchorPc && trace.rubyBase, 'ASLR-safe libruby anchor observed');
     assert.equal(Object.values(trace.limitCounts).reduce((sum, counts) => sum + counts.calls, 0), trace.total, 'limit accounting covers every compiler call');
     const bug = text.match(/undefined optimized method: ([^\s\r\n]+)/)?.[1] ?? null;
+    const hashWitnessValue = text.match(/C3_HASH_WITNESS=(-?\d+)/)?.[1] ?? null;
     const successMap = text.match(/C3MAP_BEGIN\n([\s\S]*?)\nC3MAP_END/);
     const crashMap = text.match(/\* Process memory map:\n([\s\S]*?)\n\n+Aborted/);
     const processMap = successMap?.[1] ?? crashMap?.[1] ?? null;
-    const row = { invocation: i, pass, rc: rc ? Number(rc[1]) : null, bug, text, processMap, trace };
+    const row = { invocation: i, pass, rc: rc ? Number(rc[1]) : null, bug, hashWitness: hashWitnessValue, text, processMap, trace };
     results.push(row);
     diagnostics.push(trace);
     console.log('RUBY_TRACE_CASE', i, pass, 'rc=' + row.rc, 'bug=' + (bug ?? '-'), 'compileCalls=' + trace.total, 'arm=' + trace.arm, 'rubyBase=0x' + trace.rubyBase);
@@ -505,12 +509,14 @@ try {
       tailChaining: diagnosticArm !== 'all1',
       linkedMemo: diagnosticArm === 'nocache' ? 'bypassed' : diagnosticArm === 'all1' ? 'enabled but limit=1 bypasses entries' : 'enabled',
       aslr: diagnosticArm === 'noaslr' ? aslrPreflight : 'unchanged',
+      rubyHashSeed: diagnosticArm === 'fixedseed' ? '1' : 'uncontrolled',
     },
     addressEvidence: {
       distinctRubyBases: [...new Set(results.map((row) => row.trace.rubyBase).filter(Boolean))],
       failedRubyBases: results.filter((row) => !row.pass).map((row) => row.trace.rubyBase),
       successfulRubyBases: results.filter((row) => row.pass).map((row) => row.trace.rubyBase),
       rubyHashSeedBytesObserved: false,
+      fixedSeedHashWitnesses: results.map((row) => row.hashWitness).filter((value) => value !== null),
     },
     outcomes: results.map(({ invocation, pass, rc, bug, text, processMap, trace }) => ({ invocation, pass, rc, bug, outputTail: pass ? '' : text.slice(-6000), processMap, compilerCalls: trace.total })),
     firstDifferences,
@@ -554,12 +560,14 @@ try {
         tailChaining: diagnosticArm !== 'all1',
         linkedMemo: diagnosticArm === 'nocache' ? 'bypassed' : diagnosticArm === 'all1' ? 'enabled but limit=1 bypasses entries' : 'enabled',
         aslr: diagnosticArm === 'noaslr' ? aslrPreflight : 'unchanged',
+        rubyHashSeed: diagnosticArm === 'fixedseed' ? '1' : 'uncontrolled',
       },
       addressEvidence: {
         distinctRubyBases: [...new Set(results.map((row) => row.trace.rubyBase).filter(Boolean))],
         failedRubyBases: results.filter((row) => !row.pass).map((row) => row.trace.rubyBase),
         successfulRubyBases: results.filter((row) => row.pass).map((row) => row.trace.rubyBase),
         rubyHashSeedBytesObserved: false,
+        fixedSeedHashWitnesses: results.map((row) => row.hashWitness).filter((value) => value !== null),
       },
       outcomes: results.map(({ invocation, pass, rc, bug, text, processMap, trace }) => ({ invocation, pass, rc, bug, outputTail: pass ? '' : text.slice(-6000), processMap, compilerCalls: trace?.total ?? 0 })),
       firstDifferences,
