@@ -10,12 +10,12 @@ permissions:
 jobs:
   diag:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 12
     strategy:
       fail-fast: false
       max-parallel: 4
       matrix:
-        mode: [npm-raw, npm-trace, npm-jitless, node-micro]
+        mode: [kernel-dmesg, single-thread, v8-flags, node-trace-boot]
     defaults:
       run:
         working-directory: playground
@@ -31,7 +31,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: z2-node26-diag-${{ matrix.mode }}
+          name: z2-node26-diag-r2-${{ matrix.mode }}
           path: |
             playground/z2-node26-diag.jsonl
             playground/z2-node26-*.png
