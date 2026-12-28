@@ -10,7 +10,7 @@ const image = 'ruby:4.0-alpine';
 const expected = /ruby 4\.0\.10 \([^\r\n]*\) \+PRISM \[x86_64-linux-musl\]/;
 const out = 'ruby-artifacts';
 await mkdir(out, { recursive: true });
-const results = { image, boots: [], native: null, errors: [] };
+const results = { compiler: process.env.RUBY_COMPILER_WASM ? 'pr144' : 'published', image, boots: [], native: null, errors: [] };
 let browser, digest;
 
 function fail(message) {
@@ -129,7 +129,11 @@ async function boot(ctx, round) {
 try {
   browser = await chromium.launch({ channel: 'chrome' });
   results.chrome = browser.version();
-  const ctx = await browser.newContext({ viewport: { width: 1440, height: 950 } });
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 950 }, serviceWorkers: 'block' });
+  if (process.env.RUBY_COMPILER_WASM) {
+    await ctx.route('**/x86_64/wafex/compiler.wasm', (route) =>
+      route.fulfill({ path: process.env.RUBY_COMPILER_WASM, contentType: 'application/wasm' }));
+  }
   for (let round = 1; round <= 2; ++round) await boot(ctx, round);
   await ctx.close();
 } catch (error) {

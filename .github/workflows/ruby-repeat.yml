@@ -9,10 +9,15 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 jobs:
   ruby-repeat:
     runs-on: ubuntu-24.04
     timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [published, pr144]
     defaults:
       run:
         working-directory: playground
@@ -24,11 +29,22 @@ jobs:
         with:
           node-version: '25.9.0'
       - run: npm ci --ignore-scripts
-      - run: node bench/ruby-repeat.mjs
+      - uses: actions/download-artifact@v4
+        if: matrix.compiler == 'pr144'
+        with:
+          name: snapshot-871ed2268e057abe89309b9a15c77f345f70fcf6
+          path: /tmp/ruby-pr144
+          repository: wasys-dev/wafex
+          run-id: '52281215452'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Run repeated Ruby
+        env:
+          RUBY_COMPILER_WASM: ${{ matrix.compiler == 'pr144' && '/tmp/ruby-pr144/compiler.wasm' || '' }}
+        run: node bench/ruby-repeat.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ruby-repeat-diagnostics
+          name: ruby-repeat-diagnostics-${{ matrix.compiler }}
           path: playground/ruby-artifacts/
           if-no-files-found: warn
           retention-days: 14
