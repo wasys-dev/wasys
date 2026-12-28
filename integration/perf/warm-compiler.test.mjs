@@ -67,9 +67,13 @@ assert.equal(second.telemetry.markers[0], 0, 'cache results are independently co
 warm.api.clearBranchPage();
 assert.equal(warm.api.compile(...trace[1].args).needBranchPage, 0x402000n,
   'status 5 remains a page request, with no grant or staged page');
+assert.equal(warm.snapshot().jitHits, 0, "a request for a second page is not a translated block");
+warm.api.stageBranchPage(0x402000n, Uint8Array.of(7, 8, 9));
+assert.equal(warm.api.compile(...trace[2].args).block[1], 7);
+warm.api.clearBranchPage();
 assert.equal(raw.events.filter(e => e[0] === 'compile').length, before);
 assert.deepEqual({hits:warm.snapshot().hits, cold:warm.snapshot().coldHits,
-  jit:warm.snapshot().jitHits, calls:warm.snapshot().calls}, {hits:3, cold:2, jit:1, calls:0});
+  jit:warm.snapshot().jitHits, calls:warm.snapshot().calls}, {hits:4, cold:2, jit:1, calls:0});
 
 // A different staged page, input, limit, pages, or option must compile again.
 warm.api.stageBranchPage(0x402000n, Uint8Array.of(8, 8, 9));
