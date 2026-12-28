@@ -119,11 +119,18 @@ function noteUserlandOutput(text) {
 function compileCallCounts() {
   if (mode) {
     if (stock) return {jit:vm.stats().jit.compiled};
-    const {calls, cold, linked, modules, stats} = vm.executionStats;
+    const {calls, cold, linked, modules, stats, preRA} = vm.executionStats;
     return {jit:calls, cold:cold?.attempts ?? 0, coldCompiles:cold?.compileCalls ?? 0,
       hints:linked?.branchHintHits ?? 0, twoPage:linked?.twoPageHits ?? 0,
       moduleHits:modules?.hits ?? 0, moduleMisses:modules?.misses ?? 0,
-      promotions:stats.promotedEntries, irEvictions:stats.evictions};
+      promotions:stats.promotedEntries, irEvictions:stats.evictions,
+      relocations:cold?.relocationHits ?? 0, shadowChecks:cold?.relocationShadowChecks ?? 0,
+      ...(preRA ? {
+        frontendDecodes:preRA.totalFrontendDecodes, raRuns:preRA.totalRARuns,
+        preRAExportHits:preRA.exportHits, preRAExportDeclines:preRA.exportDeclines,
+        sessionReuseStores:preRA.reuseStores, sessionReuseHits:preRA.reuseHits,
+        sessionReuseRejects:preRA.reuseRejects, sessionInvalidations:preRA.reuseInvalidations,
+      } : {})};
   }
   return {};
 }

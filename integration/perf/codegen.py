@@ -54,15 +54,25 @@ def run(group):
     build = json.loads((ROOT / 'build.json').read_text())
     pins = build['codegen']
     assert pins == json.loads(PINS.read_text())
-    arms = [list(pins)[(int(group[-1]) + i) % 4] for i in (0,1,3,2)]
+    # Each SDK revision is built once, then used from its own offline consumer.
+    # All four arms see the same kernel, executables and clean filesystem.
+    if list(pins) == ['control', 'proof']:
+        variants = {'base':('current','control'), 'metadata':('current','proof'),
+                    'shadow':('shadow','proof'), 'reuse':('reuse','proof')}
+    elif list(pins) == ['control', 'prera']:
+        variants = {'base':('current','control'), 'off':('off','prera'),
+                    'early':('early','prera'), 'session':('session','prera')}
+    else:
+        variants = {arm:('current',arm) for arm in pins}
+    assert len(variants) == 4
+    arms = [list(variants)[(int(group[-1]) + i) % 4] for i in (0,1,3,2)]
     modes = ['hybrid'] * len(arms)
     rows = []
     with open('results.jsonl','x') as out:
         for arm, mode in zip(arms, modes, strict=True):
-            source = 'current'
+            source, codegen = variants[arm]
             rev = Path('packed',source,'unkernel.sha').read_text().strip()
             assert rev == SDK[source]
-            codegen = arm
             subprocess.run(['cp','--reflink=auto','clean.ext4','fixed/test.ext4'],check=True)
             print('Booting',arm,mode,rev,flush=True)
             raw = subprocess.check_output(['timeout','160','node',f'consumer/{source}/run.mjs',
@@ -76,15 +86,36 @@ def run(group):
             if mode == 'hybrid':
                 ex = row['execution']
                 assert ex['cold']['compileThrows'] == 0 and ex['stats']['promotedEntries'] > 0
-                if source == 'current':
-                    assert ex['linked']['branchHintsEnabled'] and ex['linked']['expandedEnabled']
-                    assert ex['coldMemo']['storageBytes'] <= 16 * 1024 * 1024
-                    assert not ex.get('modules') and not ex.get('declines')
+                assert ex['linked']['branchHintsEnabled'] and ex['linked']['expandedEnabled']
+                assert ex['coldMemo']['storageBytes'] <= 16 * 1024 * 1024
+                assert not ex.get('modules') and not ex.get('declines')
+                if source in ('shadow','reuse'):
+                    m, cold = ex['relocationMemo'], ex['cold']
+                    assert m['bytes'] <= 4 * 1024 * 1024 and m['entries'] <= 4096
+                    assert cold['relocationShadowFailures'] == 0
+                    assert cold['relocationShadowChecks'] == (m['hits'] if source == 'shadow' else 0)
+                    print(arm, m, cold['relocationHits'], flush=True)
+                if codegen == 'prera':
+                    stats = ex['preRA']
+                    assert stats['mode'] == {'off':0, 'early':1, 'session':3}[source]
+                    assert stats['totalFrontendDecodes'] > 0
+                    if source == 'off':
+                        assert stats['exportHits'] == stats['exportDeclines'] == 0
+                    if source != 'session':
+                        assert stats['reuseHits'] == stats['reuseStores'] == 0
+                    print(arm, stats, flush=True)
             row.update(arm=arm,sdk=rev)
             print(json.dumps(row,separators=(',',':')),file=out,flush=True)
             rows.append(row)
     ORDERS[group] = ' '.join(modes)
     check(rows,group)
+    for row in rows:
+        if row['arm'] in ('shadow','reuse') and not row['execution']['cold']['relocationHits']:
+            raise ValueError('No relocated draft staged: ' + row['arm'])
+        if row['arm'] in ('early','session') and not row['execution']['preRA']['exportHits']:
+            raise ValueError('Pre-RA was enabled but never executed')
+        if row['arm'] == 'session' and not row['execution']['preRA']['reuseHits']:
+            raise ValueError('Front-end session had no matching JIT consumer')
 
 
 if __name__ == '__main__':
