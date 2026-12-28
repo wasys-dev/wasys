@@ -24,6 +24,9 @@ const cirRemap = process.env.CIR_REMAP === '1';
 const cirSimd = process.env.CIR_SIMD === '1';
 const cirAlign = process.env.CIR_ALIGN === '1';
 const cirDiv = process.env.CIR_DIV === '1';
+const observeWasmOutputs = process.env.WAFEX_WASM_OUTPUT_OBSERVE === '1';
+const linkedBudgetMiB = process.env.WAFEX_LINKED_BUDGET
+  ? Number(process.env.WAFEX_LINKED_BUDGET) : undefined;
 if (cirRemap) programs.push('remap');
 if (cirSimd) programs.push('cir-simd');
 if (cirAlign) programs.push('align');
@@ -427,9 +430,6 @@ async function pairedOptions() {
   const linkedPC = process.env.WAFEX_LINKED_PC ?? 'off';
   assert(['off','shadow','replay','replay-fast','replay-fast-hints','replay-indexed-hints','replay-offset-observe'].includes(linkedPC), 'unknown linked PC experiment');
   const linkedPCTiming = process.env.WAFEX_LINKED_TIMING === '1';
-  const observeWasmOutputs = process.env.WAFEX_WASM_OUTPUT_OBSERVE === '1';
-  const linkedBudgetMiB = process.env.WAFEX_LINKED_BUDGET
-    ? Number(process.env.WAFEX_LINKED_BUDGET) : undefined;
   assert(linkedBudgetMiB === undefined || [8,32,64].includes(linkedBudgetMiB));
   assert(!stock || (!observeWasmOutputs && linkedBudgetMiB === undefined));
   assert(!linkedPCTiming || ['replay','replay-fast','replay-fast-hints','replay-indexed-hints','replay-offset-observe'].includes(linkedPC));

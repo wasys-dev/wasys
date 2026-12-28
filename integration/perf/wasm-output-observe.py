@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-SDK = 'aa3edfe166dce7c3060c65b348a84ad71a02d383'
+SDK = '47d0eb5b1b0f22dfd5ecaf6245e6231f2409d180'
 COUNTERS = ('records', 'firstKeys', 'firstPCKeys', 'samePCNewKeys',
             'sameKeyRecompiles', 'samePCSameModule', 'crossPCSameModule',
             'newModules', 'keyOutputConflicts', 'dropped', 'evictions')

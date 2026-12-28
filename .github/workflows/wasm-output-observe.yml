@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: wasys-dev/unkernel
-          ref: aa3edfe166dce7c3060c65b348a84ad71a02d383
+          ref: 47d0eb5b1b0f22dfd5ecaf6245e6231f2409d180
           persist-credentials: false
           path: sdk-source
       - uses: actions/setup-node@v4
