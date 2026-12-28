@@ -7,20 +7,12 @@
     "zip": "1876df3dc4c7a26e1e7730809a9036b41ae4b955778d3e177c52d621da6c7343",
     "sha": "db7a98f6e3cfab7b850f4641a81ff7af77cd122a15c128c680c469f57dcb5bac"
   },
-  "trial": {
-    "run": 52223936038,
-    "head": "7ac76461e05ac085a8544e4a82dfca322d612613",
-    "id": 18020843236,
-    "revision": "0cd058b475c9ffd05af21548be54b2a86f93ded4",
-    "zip": "3ec202eeb5d566d9e7c5e826a51aaeb20f6cea65d1d2120ed377a97f6b3628b3",
-    "sha": "a27b8fba1808fe7fd4d9b3f6bb374a6702daa899a4502ee92979645f9fcb9d69"
-  },
-  "trialPC": {
-    "run": 52235868728,
-    "head": "ba8e72d88fb78e8d7c0c2b50eaa7cb9fe5c1f0b1",
-    "id": 18026262488,
-    "revision": "a437e1f3e84e7e51bbf0cb775da056f570731ecc",
-    "zip": "b3a7d223f650e16626204270e203eb82b21dd1fa8d39e4583d07f09d1a730394",
-    "sha": "01655d3729c29dca9161b85137c76941812f2d2eba8450e0d50d6fd3c2cb585f"
+  "preRA": {
+    "run": 52246632593,
+    "head": "0bd7198a37c7d4d3e585ef2c2c0455e2a56c5bcf",
+    "id": 18030631949,
+    "revision": "2a05cf8a52334e16270c37fa24b8939c21af1850",
+    "zip": "8feb4980ce663d847c7d6f2a467bf18baee174b25e74aa12406492fa746489cf",
+    "sha": "86caca21cdd140b33bacd0286ef5d18de86d377e7fbaf88a35f4accc06f9448b"
   }
 }

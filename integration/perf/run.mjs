@@ -422,7 +422,7 @@ async function pairedOptions() {
   assert(!stock || linkedPC === 'off', 'stock has no linked PC compiler');
   return {initrd, cpus:1, cmdline:'console=hvc0 rdinit=/init', jit:true,
     ...(stock ? {kernel} : {wafexRuntime:{kernel,compiler,mode,
-      memoPolicy: process.env.MEMO_POLICY || undefined,
+      preRAExperiment: process.env.PRE_RA_MODE ? Number(process.env.PRE_RA_MODE) : undefined,
       ...(linkedPC === 'off' ? {} : {linkedPC}),
       ...(linkedPCTiming ? {linkedPCTiming:true} : {})}})};
 }

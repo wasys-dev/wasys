@@ -8,23 +8,23 @@ import statistics
 import subprocess
 import sys
 
-BUDGETS = {'baseline': 8, 'large': 32, 'reuse': 32, 'hybrid': 32}
-ORDERS = {'first': ('baseline', 'large', 'reuse', 'hybrid'),
-          'second': ('hybrid', 'reuse', 'large', 'baseline'),
-          'third': ('reuse', 'hybrid', 'baseline', 'large'),
-          'fourth': ('large', 'baseline', 'hybrid', 'reuse')}
-SDK = '18b1a90127be942f61f8a294ca351d9ac9efce9a'
+MODES = {'reference':None, 'off':0, 'early':1, 'session':3}
+ORDERS = {'first': ('reference', 'off', 'early', 'session'),
+          'second': ('session', 'early', 'off', 'reference'),
+          'third': ('early', 'session', 'reference', 'off'),
+          'fourth': ('off', 'reference', 'session', 'early')}
+SDK = '5cfa42fae26dceccdb8721424d9f9d6b5e77dd4e'
 
 def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
 def check(row, arm, build):
-    assert row['mode'] == ('hybrid' if arm == 'hybrid' else 'memo') and row['node'] == 'v25.9.0'
+    assert row['mode'] == 'hybrid' and row['node'] == 'v25.9.0'
     assert row['closed'] and row['exit'] == 0 and row['active'] == 0
     assert row['installed'] == row['released'] > 0
     assert row['kernel'] == build['hashes']['kernel32.wasm']
-    assert row['compiler'] == build['codegen']['control']['sha']
+    assert row['compiler'] == build['codegen']['control' if arm == 'reference' else 'preRA']['sha']
     assert row['batch']['count'] == 12 and row['batch']['elapsedMs'] > 0
     for name in ('userland', 'userlandPipeline'):
         assert len(row[name]) == 2
@@ -37,13 +37,19 @@ def check(row, arm, build):
     link = ex['linked']
     assert ex['calls'] > 0 and link['moduleOutputs'] > 0
     assert link['moduleOutputs'] + link['branchRequests'] <= ex['calls']
-    assert link['maxPayloadBytes'] == BUDGETS[arm] * 1024**2
-    assert 0 < link['bytes'] <= link['maxPayloadBytes']
-    assert not ex.get('pcReplay')
-    hinting = arm in ('hybrid','reuse')
-    assert link['branchHintsEnabled'] == hinting
-    assert (link['branchHintHits'] > 0) == hinting
-    assert (ex['stats']['insnsExecuted'] > 0) == (arm == 'hybrid')
+    assert 0 < link['bytes'] <= link['maxPayloadBytes'] == 32*1024**2
+    assert link['branchHintsEnabled'] and link['branchHintHits'] > 0
+    assert ex['stats']['insnsExecuted'] > 0 and ex['cold']['compileThrows'] == 0
+    if arm == 'reference':
+        assert ex['preRA'] is None
+    else:
+        pre = ex['preRA']
+        assert pre['mode'] == MODES[arm]
+        assert pre['totalFrontendDecodes'] > 0 and pre['totalRARuns'] > 0
+        if MODES[arm] & 1:
+            assert pre['exportHits'] > 0
+        if arm != 'session':
+            assert pre['reuseHits'] == 0
     assert all(x['compileCalls']['moduleOutputs'] >= 0 for x in row['launch'])
     assert row['batch']['compileCalls']['jit'] >= row['batch']['compileCalls']['moduleOutputs']
 
@@ -58,8 +64,8 @@ def run(group):
             print('Booting linked PC', group, arm, flush=True)
             raw = subprocess.check_output(
                 ['timeout', '160', 'node', 'consumer/run.mjs', 'runtime', 'fixed', 'candidate'],
-                env=dict(os.environ, PAIR_MODE='hybrid' if arm == 'hybrid' else 'memo', PAIR_COMPILER='control',
-                         MEMO_POLICY=arm if arm in ('large','reuse') else ''),
+                env=dict(os.environ, PAIR_MODE='hybrid', PAIR_COMPILER='control' if arm == 'reference' else 'preRA',
+                         PRE_RA_MODE='' if arm == 'reference' else str(MODES[arm])),
                 text=True)
             row = json.loads(raw)
             check(row, arm, build)
@@ -89,19 +95,19 @@ def report(root):
             assert row['sdk'] == SDK
         groups.append({r['arm']:r for r in rows})
     rows = [r for g in groups for r in g.values()]
-    for key in ('kernel', 'compiler', 'executables', 'linkedHash', 'node'):
+    for key in ('kernel', 'executables', 'linkedHash', 'node'):
         assert len({json.dumps(r[key], sort_keys=True) for r in rows}) == 1, key
-    print('## Translation payload budgets on Alpine x86-64')
-    print('Fresh Node process per boot. Same compiler, kernel, disk and x86 programs per pair.')
-    print('| Order | Policy | Shell ms | First ms | B-D ms | Batch ms | Batch JIT calls | Batch modules | Branch requests | Evictions | VM modules | Peak RSS MiB |')
-    print('|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|')
+    print('## Actual Pre-RA compiler work on Alpine x86-64')
+    print('Fresh Node process per boot. W509 modes 0/1/3 and reference compiler. Same kernel, disk and x86 programs per pair.')
+    print('| Order | Policy | Shell ms | First ms | B-D ms | Batch ms | Batch JIT calls | Batch modules | Cold calls | Decode | RA | Restores | VM modules | Peak RSS MiB |')
+    print('|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|')
     for order, group in zip(ORDERS, groups, strict=True):
         for arm, r in group.items():
             b = r['batch']
             c = b['compileCalls']
             print(f"| {order} | {arm} | {r['promptMs']:.1f} | {r['launch'][0]['elapsedMs']:.1f} | "
                   f"{sum(x['elapsedMs'] for x in r['launch'][1:]):.1f} | {b['elapsedMs']:.1f} | "
-                  f"{c['jit']} | {c['moduleOutputs']} | {c['branchRequests']} | {c['evictions']} | "
+                  f"{c['jit']} | {c['moduleOutputs']} | {c['coldCompiles']} | {c.get('frontendDecodes','-')} | {c.get('raRuns','-')} | {c.get('sessionReuseHits','-')} | "
                   f"{r['execution']['linked']['moduleOutputs']} | {r['resources']['peakKiB']/1024:.1f} |")
 
 
