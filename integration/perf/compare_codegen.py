@@ -119,7 +119,7 @@ def render(groups, baseline):
               'Hits and shadow counters cover the full VM run. A dash means the field was unavailable.', '']
     counter_keys = ('cold_attempts', 'cold_compiles', 'jit', 'cold_hits', 'memo_hits', 'reloc',
                     'shadow_checks', 'shadow_failures')
-    lines.append(table(['Arm', 'Cold attempts', 'Cold compiles', 'JIT compiles', 'Cold staged', 'Memo hits',
+    lines.append(table(['Arm', 'Cold attempts', 'Cold compiles', 'JIT requests', 'Cold staged', 'Memo hits',
                         'Reloc hits', 'Shadow checks', 'Shadow failures'],
                        [[label(a), *(fmt(values[a][k]) for k in counter_keys)] for a in arms]))
     pre_ra = {a: (groups[0][a].get('execution') or {}).get('preRA') for a in arms}
@@ -184,7 +184,7 @@ def main(root):
         key = f'codegen{i}'
         path, = root.glob(f'*-{key}/results.jsonl')
         group = load(path)
-        modes = dict.fromkeys(('base','short','both','policy'), 'hybrid')
+        modes = {'base':'memo', 'short':'memo', 'hybrid':'hybrid', 'hybrid_short':'hybrid'}
         assert set(group) == set(modes)
         ORDERS[key] = ' '.join(modes[arm] for arm in group)
         assert len({group[k]['compiler'] for k in group}) == 1
@@ -198,7 +198,8 @@ def main(root):
     for arm in groups[0]:
         if len({(g[arm]['compiler'], g[arm]['sdk'], g[arm]['kernel']) for g in groups}) != 1:
             raise ValueError('Compiler or SDK changed between rounds')
-    print(render(groups, 'base'))
+    for base, trial in [('base','short'), ('hybrid','hybrid_short')]:
+        print(render([{k:g[k] for k in (base, trial)} for g in groups], base))
     print('### BusyBox exec per invocation (four runner medians)')
     data = []
     for arm in groups[0]:
@@ -208,8 +209,8 @@ def main(root):
             def metric(k):
                 return med(x['compileCalls'][k] for x in launches)
             data.append([arm, 'ABCD'[i], fmt(med(x['elapsedMs'] for x in launches),1),
-                         *(fmt(metric(k),1) for k in ('jit','coldCompiles','shortHits','movedHints','evictions'))])
-    print(table(['Arm','Round','ms','JIT requests','Cold compiles','Short hits','Cross-PC hints','Evictions'], data))
+                         *(fmt(metric(k),1) for k in ('jit','moduleOutputs','branchRequests','shortHits','evictions'))])
+    print(table(['Arm','Round','ms','JIT requests','Module outputs','Branch requests','Short hits','Evictions'], data))
 
 
 if __name__ == '__main__':

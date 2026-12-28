@@ -160,7 +160,7 @@ function compileCallCounts() {
     if (stock) return {jit:vm.stats().jit.compiled};
     const {calls, cold, linked, modules, stats, preRA} = vm.executionStats;
     return {jit:calls, cold:cold?.attempts ?? 0, coldCompiles:cold?.compileCalls ?? 0,
-      shortHits:linked?.shortHits ?? 0, movedHints:vm.executionStats.probeHints?.moved ?? 0, policyHits:vm.executionStats.probeHints?.hits ?? 0,
+      shortHits:linked?.shortHits ?? 0, moduleOutputs:linked?.moduleOutputs ?? 0, branchRequests:linked?.branchRequests ?? 0,
       shortOutputs:linked?.shortOutputs ?? 0, stepOutputs:linked?.stepOutputs ?? 0,
       linkedHits:linked?.hits ?? 0, evictions:linked?.capacityEvictions ?? 0,
       hints:linked?.branchHintHits ?? 0, twoPage:linked?.twoPageHits ?? 0,
