@@ -4,7 +4,8 @@ import { chromium } from "playwright-core";
 import { appendFileSync } from "node:fs";
 import { strict as assert } from "node:assert";
 import { cpus } from "node:os";
-const key = process.argv[2];
+const diag = process.argv[2].startsWith("split-");
+const key = process.argv[2].replace(/^split-/, "");
 const tasks = {
   alpine: [
     "alpine:3.24",
@@ -54,7 +55,13 @@ const tasks = {
     /PONG/,
   ],
 };
-const [image, smoke, test, work, check] = tasks[key];
+const focused = {
+  redis: ["redis-server --version", /Redis server v=8\.0\./],
+  node: ["node -v", /v26\.\d+\.\d+/],
+  python: ["python3 --version", /Python 3\.15\.\d+/],
+};
+const [image, smoke, test, work, check] =
+  diag && focused[key] ? [tasks[key][0], ...focused[key]] : tasks[key];
 const browser = await chromium.launch({ channel: "chrome" });
 console.log(browser.version(), cpus()[0].model, image, smoke, work);
 const ctx = await browser.newContext({
@@ -211,19 +218,55 @@ async function run(arm, round) {
     console.log("FIRST", JSON.stringify(row));
     await cmd("uname -m", arm ? /aarch64/ : /x86_64/);
     row.arch = arm ? "aarch64" : "x86_64";
-    row.repeatMs = [];
-    for (let i = 0; i < (round === 1 ? 3 : 1); i++)
-      row.repeatMs.push(
-        await cmd(
-          key === "redis" ? "redis-server --version" : smoke,
-          key === "redis" ? /Redis server v=8\.0\./ : test,
-        ),
-      );
-    if (work && round === 1) {
-      row.workMs = [];
-      for (let i = 0; i < 3; i++) row.workMs.push(await cmd(work, check));
+    if (diag) {
+      row.split = {};
+      const scripts =
+        key === "alpine" || key === "debian"
+          ? [
+              ":",
+              "( : )",
+              "/bin/true",
+              "/bin/cat /dev/null",
+              "/bin/true && /bin/true",
+            ]
+          : [smoke];
+      for (const script of scripts) {
+        const times = (row.split[script] = []);
+        for (let i = 0; i < (scripts.length > 1 ? 5 : 2); i++)
+          times.push(await cmd(script, scripts.length > 1 ? /ENDOK/ : test));
+        console.log("SPLIT", site, script, times);
+      }
+      if (key === "python") {
+        const off = await page.evaluate(() => window.serial.length);
+        row.processMs = await cmd(
+          "python3 -S -c 'import time; [(t:=time.perf_counter_ns(),s:=sum(i*i for i in range(100000)),print(s,time.perf_counter_ns()-t,flush=True)) for j in range(6)]'",
+          /333328333350000/,
+        );
+        row.loopNs = await page.evaluate(
+          (off) =>
+            Array.from(
+              window.serial.slice(off).matchAll(/333328333350000 (\d+)/g),
+              (m) => Number(m[1]),
+            ),
+          off,
+        );
+        assert.equal(row.loopNs.length, 6);
+      }
+    } else {
+      row.repeatMs = [];
+      for (let i = 0; i < (round === 1 ? 3 : 1); i++)
+        row.repeatMs.push(
+          await cmd(
+            key === "redis" ? "redis-server --version" : smoke,
+            key === "redis" ? /Redis server v=8\.0\./ : test,
+          ),
+        );
+      if (work && round === 1) {
+        row.workMs = [];
+        for (let i = 0; i < 3; i++) row.workMs.push(await cmd(work, check));
+      }
+      if (key === "redis") await cmd("redis-cli shutdown nosave", /ENDOK/);
     }
-    if (key === "redis") await cmd("redis-cli shutdown nosave", /ENDOK/);
     if (arm) {
       row.read = await page.locator("#range-meta").innerText();
       await line("exit");
@@ -253,6 +296,15 @@ async function run(arm, round) {
     ok.add(site + round);
   } catch (e) {
     row.error = e.message.slice(0, 280);
+    row.problem = await page
+      .evaluate(() =>
+        window.serial
+          ?.match(
+            /.*(?:\[BUG\]|Segmentation fault|Fatal|Abort|not supported|kernel panic|ERROR|illegal instruction|error:).{0,160}/i,
+          )?.[0]
+          ?.slice(-245),
+      )
+      .catch(() => null);
     row.tail = await page
       .evaluate(() => [
         document.querySelector("#status-text,#stage")?.textContent,
@@ -269,11 +321,11 @@ async function run(arm, round) {
   }
 }
 try {
-  for (const round of [1, 2])
+  for (const round of diag ? [1] : [1, 2])
     for (const arm of round === 1 ? [true, false] : [false, true]) {
       if (!bad.has(arm ? "unoci" : "wasys")) await run(arm, round);
     }
 } finally {
   await browser.close();
 }
-assert.equal(ok.size, 4);
+assert.equal(ok.size, diag ? 2 : 4);
