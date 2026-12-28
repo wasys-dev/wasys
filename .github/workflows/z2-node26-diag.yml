@@ -3,19 +3,19 @@ name: Z2 node:26-alpine npm diagnostic
 on:
   push:
     branches: [codex/agy-z2-node26-npm]
-    paths: ['playground/bench/z2-node26-diag.mjs', '.github/workflows/z2-node26-diag.yml']
+    paths: ['playground/bench/z2-node26-ab.mjs', '.github/workflows/z2-node26-diag.yml']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  diag:
+  ab:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       max-parallel: 4
       matrix:
-        mode: [kernel-dmesg, single-thread, v8-flags, node-trace-boot]
+        mode: [stock-010, wafex144-seq, wafex144-npm-raw, wafex144-npm-jitless]
     defaults:
       run:
         working-directory: playground
@@ -27,11 +27,44 @@ jobs:
         with:
           node-version: '25.9.0'
       - run: npm ci --ignore-scripts
-      - run: node bench/z2-node26-diag.mjs "${{ matrix.mode }}"
+      - run: npm run build
+      - if: startsWith(matrix.mode, 'wafex144')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          from hashlib import sha256
+          from io import BytesIO
+          from pathlib import Path
+          from subprocess import check_output
+          from zipfile import ZipFile
+
+          revision = '871ed2268e057abe89309b9a15c77f345f70fcf6'
+          fex = 'd53d985827bc07ebd995d61b30ab57377ffb419c'
+          digest = 'ea2d046439bea1b9adf45274d1d4c3452e3b9c59b20a3e7e61cfdd69aceb2dc2'
+          stock = '09ae9acda3fec91e190d33751b8595dc8f7b4f05e0eeec035a3ffea75c559d45'
+          data = check_output(['gh', 'api', 'repos/wasys-dev/wafex/actions/artifacts/18045520194/zip'])
+          if sha256(data).hexdigest() != 'd6ed0db55341e054abf678eec802d0051b22897c0d0d77ccab31818372ec452d':
+              raise ValueError('Unexpected artifact for run 52281215452')
+          with ZipFile(BytesIO(data)) as archive:
+              if archive.read('revisions.txt').decode().splitlines() != [revision, fex]:
+                  raise ValueError('Unexpected source pair')
+              compiler = archive.read('compiler.wasm')
+          if sha256(compiler).hexdigest() != digest:
+              raise ValueError('Compiler checksum mismatch')
+          backend = Path('dist/modules/@wasys-dev/unkernel/dist/core/wasys-backend.js')
+          text = backend.read_text()
+          if text.count(stock) != 1:
+              raise ValueError(f'Unexpected stock pin count: {text.count(stock)}')
+          backend.write_text(text.replace(stock, digest))
+          Path('dist/v0.1.0/x86_64/wafex/compiler.wasm').write_bytes(compiler)
+          print('DISPOSABLE_WAFEX144_OK', revision, fex, digest, len(compiler))
+          PY
+      - run: node bench/z2-node26-ab.mjs "${{ matrix.mode }}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: z2-node26-diag-r2-${{ matrix.mode }}
+          name: z2-node26-ab-${{ matrix.mode }}
           path: |
-            playground/z2-node26-diag.jsonl
-            playground/z2-node26-*.png
+            playground/z2-node26-ab.jsonl
+            playground/z2-node26-ab-*.png
