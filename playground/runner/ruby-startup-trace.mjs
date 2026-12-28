@@ -445,13 +445,23 @@ try {
     console.log('RUBY_TRACE_CASE', i, pass, 'rc=' + row.rc, 'bug=' + (bug ?? '-'), 'compileCalls=' + trace.total, 'arm=' + trace.arm, 'rubyBase=0x' + trace.rubyBase);
   }
 
-  const normalizeModulePcConstants = (moduleHex, rubyBaseHex) => {
+  const rubyMapEnd = (processMap, rubyBaseHex) => {
+    const base = BigInt('0x' + rubyBaseHex);
+    let end = base + 0x887000n; // Fallback for the pinned Ruby 4.0.10 Alpine image.
+    for (const line of (processMap ?? '').split('\n')) {
+      if (!line.includes('/libruby.so')) continue;
+      const range = line.match(/^([0-9a-f]+)-([0-9a-f]+)/i);
+      if (range) end = BigInt('0x' + range[2]) > end ? BigInt('0x' + range[2]) : end;
+    }
+    return end.toString(16);
+  };
+  const normalizeModulePcConstants = (moduleHex, rubyBaseHex, rubyMapEndHex) => {
     if (!moduleHex || !rubyBaseHex) return moduleHex;
     const bytes = Buffer.from(moduleHex, 'hex');
     const normalized = Buffer.from(bytes);
     const base = BigInt('0x' + rubyBaseHex);
-    const low = base + 0x66000n;
-    const high = base + 0x648000n;
+    const low = base;
+    const high = rubyMapEndHex ? BigInt('0x' + rubyMapEndHex) : base + 0x887000n;
     for (let i = 0; i < bytes.length; i++) {
       if (bytes[i] !== 0x42) continue; // Wasm i64.const
       const start = i + 1;
@@ -488,9 +498,11 @@ try {
       .map((record, allIndex) => ({record, allIndex}))
       .filter(({record}) => record[16] === 'libruby');
     const fields = [0, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25, 26];
+    const failedMapEnd = rubyMapEnd(failed.processMap, failed.trace.rubyBase);
+    const goodMapEnd = rubyMapEnd(good.processMap, good.trace.rubyBase);
     const same = (a, b) => fields.every((field) => a.record[field] === b.record[field]) &&
-      normalizeModulePcConstants(a.record[14], failed.trace.rubyBase) ===
-      normalizeModulePcConstants(b.record[14], good.trace.rubyBase);
+      normalizeModulePcConstants(a.record[14], failed.trace.rubyBase, failedMapEnd) ===
+      normalizeModulePcConstants(b.record[14], good.trace.rubyBase, goodMapEnd);
     const count = Math.min(left.length, right.length);
     let index = 0;
     while (index < count && same(left[index], right[index])) index++;
