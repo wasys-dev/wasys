@@ -186,13 +186,12 @@ async function run({jitless = false, singleStepExactBytes = false,
         ? 'timeout 300 node --jitless "$(readlink -f "$(command -v npm)")" -v'
         : 'timeout 300 npm -v';
       const npmStart = await send('printf "\\nWASYS_NPM_""BEGIN\\n"; ' +
-        'rss_tree() { rss_pid=$1; rss_total=$(awk \'$1=="VmRSS:"{print $2}\' "/proc/$rss_pid/status" 2>/dev/null); ' +
-        '[ -n "$rss_total" ] || rss_total=0; rss_children=$(cat "/proc/$rss_pid/task/$rss_pid/children" 2>/dev/null); ' +
-        'for rss_child in $rss_children; do rss_child_kb=$(rss_tree "$rss_child"); ' +
-        'rss_total=$((rss_total + rss_child_kb)); done; printf "%s" "$rss_total"; }; ' +
         'npm_tmp="/tmp/wasys-npm-$$"; ' + npmProgram + ' > "$npm_tmp.out" 2>&1 & npm_pid=$!; ' +
-        '(peak=0; while kill -0 "$npm_pid" 2>/dev/null; do rss=$(rss_tree "$npm_pid"); ' +
-        '[ -n "$rss" ] || rss=0; [ "$rss" -le "$peak" ] || peak=$rss; sleep 1; done; ' +
+        '(peak=0; while kill -0 "$npm_pid" 2>/dev/null; do ' +
+        'kids=$(cat "/proc/$npm_pid/task/$npm_pid/children" 2>/dev/null); ' +
+        'rss=$(awk \'/VmRSS:/{s+=$2} END{print s+0}\' "/proc/$npm_pid/status" ' +
+        '$(for p in $kids; do printf "/proc/%s/status " "$p"; done) 2>/dev/null); ' +
+        '[ "$rss" -le "$peak" ] || peak=$rss; sleep 1; done; ' +
         'printf "%s" "$peak" > "$npm_tmp.peak") & sampler=$!; ' +
         'wait "$npm_pid"; npm_rc=$?; wait "$sampler"; cat "$npm_tmp.out"; ' +
         'npm_peak=$(cat "$npm_tmp.peak" 2>/dev/null || printf 0); ' +
