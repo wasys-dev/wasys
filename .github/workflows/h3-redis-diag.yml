@@ -1,20 +1,16 @@
 # SPDX-License-Identifier: MIT
-name: H3 redis:8.0-alpine diagnostics
+name: H3 redis:8.0-alpine A/B (0.1.0 vs wafex#144)
 on:
   push:
     branches: [codex/agy-h3-redis8-alpine]
-    paths: ['playground/bench/h3-redis-diag.mjs', '.github/workflows/h3-redis-diag.yml']
+    paths: ['playground/bench/h3-redis-ab.mjs', '.github/workflows/h3-redis-diag.yml']
   workflow_dispatch:
-    inputs:
-      probe:
-        type: string
-        default: all
 permissions:
   contents: read
 jobs:
-  diag:
+  ab:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 12
     defaults:
       run:
         working-directory: playground
@@ -25,10 +21,47 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '25.9.0'
+      - name: Fetch and verify disposable wafex#144 compiler.wasm
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          from hashlib import sha256
+          from pathlib import Path
+          import subprocess, zipfile, io, urllib.request
+
+          ZIP_SHA = 'd6ed0db55341e054abf678eec802d0051b22897c0d0d77ccab31818372ec452d'
+          REV = '871ed2268e057abe89309b9a15c77f345f70fcf6'
+          FEX = 'd53d985827bc07ebd995d61b30ab57377ffb419c'
+          COMP_SHA = 'ea2d046439bea1b9adf45274d1d4c3452e3b9c59b20a3e7e61cfdd69aceb2dc2'
+
+          data = None
+          try:
+              data = subprocess.check_output(
+                  ['gh', 'api', 'repos/wasys-dev/wafex/actions/artifacts/18045520194/zip'],
+                  stderr=subprocess.PIPE,
+              )
+              print('Fetched via gh api')
+          except subprocess.CalledProcessError as e:
+              print('gh api failed, falling back to nightly.link:', e.stderr.decode(errors='replace').strip())
+              url = 'https://nightly.link/wasys-dev/wafex/actions/runs/52281215452/snapshot-871ed2268e057abe89309b9a15c77f345f70fcf6.zip'
+              with urllib.request.urlopen(url, timeout=60) as r:
+                  data = r.read()
+              print('Fetched via nightly.link')
+
+          assert sha256(data).hexdigest() == ZIP_SHA, f'zip sha mismatch: {sha256(data).hexdigest()}'
+          with zipfile.ZipFile(io.BytesIO(data)) as z:
+              revs = z.read('revisions.txt').decode().splitlines()
+              assert revs == [REV, FEX], f'unexpected revisions: {revs}'
+              compiler = z.read('compiler.wasm')
+          assert sha256(compiler).hexdigest() == COMP_SHA, f'compiler sha mismatch: {sha256(compiler).hexdigest()}'
+          Path('/tmp/candidate-compiler.wasm').write_bytes(compiler)
+          print('VERIFIED candidate compiler.wasm:', REV, FEX, COMP_SHA, len(compiler))
+          PY
       - run: npm ci --ignore-scripts
-      - run: node bench/h3-redis-diag.mjs "${{ inputs.probe || 'all' }}"
+      - run: node bench/h3-redis-ab.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: h3-redis-diag
-          path: playground/h3-diag-*.json
+          name: h3-redis-ab
+          path: playground/h3-ab-*.json
