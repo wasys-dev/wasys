@@ -198,8 +198,18 @@ def main(root):
     for arm in groups[0]:
         if len({(g[arm]['compiler'], g[arm]['sdk'], g[arm]['kernel']) for g in groups}) != 1:
             raise ValueError('Compiler or SDK changed between rounds')
-    for arm in ('post', 'pre'):
-        print(render(groups, arm))
+    print(render(groups, 'base'))
+    print('### BusyBox exec per invocation (four runner medians)')
+    data = []
+    for arm in groups[0]:
+        for i in range(4):
+            launches = [g[arm]['launch'][i] for g in groups]
+            med = statistics.median
+            def metric(k):
+                return med(x['compileCalls'][k] for x in launches)
+            data.append([arm, 'ABCD'[i], fmt(med(x['elapsedMs'] for x in launches),1),
+                         *(fmt(metric(k),1) for k in ('jit','coldCompiles','shortHits','stepHits','evictions'))])
+    print(table(['Arm','Round','ms','JIT requests','Cold compiles','Short hits','Step hits','Evictions'], data))
 
 
 if __name__ == '__main__':
