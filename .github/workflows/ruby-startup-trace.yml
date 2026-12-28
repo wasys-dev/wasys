@@ -14,7 +14,7 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        arm: [pc1_16a4d6]
+        arm: [pc1_pair]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
