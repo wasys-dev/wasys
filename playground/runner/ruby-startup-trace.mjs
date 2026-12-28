@@ -51,7 +51,7 @@ const send = (type, value) => postMessage({ type, value });`;
   source = source.replace(workerHead, declaration);
 
   const rawCounter = '          raw[name] = (...args) => {\n            calls++;';
-  assert.equal(source.split(rawCounter).length, 3, 'both raw compiler wrappers');
+  assert.equal(source.split(rawCounter).length, 2, 'raw compiler wrapper loop');
   source = source.replaceAll(rawCounter, '          raw[name] = (...args) => {\n            calls++;\n            c3RawCalls++;');
 
   const install = '        imports.wafex = memo.imports;';
