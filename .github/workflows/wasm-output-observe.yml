@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: MIT
+name: Exact PC Wasm output observation
+on:
+  push:
+    branches: [codex/module-output-pair]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  linux:
+    if: github.repository == 'wasys-dev/wasys'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      BUILD_RUN: '52188340861'
+      CIR_REMAP: '1'
+      CIR_LAUNCH: '1'
+      CIR_USERLAND: '1'
+      CIR_USERLAND_PIPELINE: '1'
+      PAIR_ISA: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: wasys-dev/unkernel
+          ref: aa3edfe166dce7c3060c65b348a84ad71a02d383
+          persist-credentials: false
+          path: sdk-source
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '25.9.0'
+          cache: npm
+      - name: Fetch pinned kernel and compiler artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 integration/perf/pair-fetch.py
+          python3 integration/perf/codegen.py fetch
+      - name: Prepare SDK and Linux fixtures
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-audit --no-fund
+          mkdir runtime consumer packed
+          bash integration/check-packages.sh "$PWD/sdk-source" "$PWD/packed/sdk"
+          cp integration/perf/{run,observed-compiler,linked-run}.mjs consumer/
+          (cd consumer && echo '{"private":true,"type":"module"}' >package.json &&
+            npm install --offline --ignore-scripts --no-fund --no-audit ../packed/sdk/*.tgz)
+          for file in alpine.ext4 initramfs-alpine-rc.cpio; do
+            curl --fail -L --retry 3 "https://github.com/wasys-dev/wasys/releases/download/v0.1.0/$file" -o "runtime/$file"
+            grep -F "  $file" integration/runtime.sha256 | (cd runtime && sha256sum -c -)
+          done
+          bash integration/perf/build.sh runtime fixed
+          bash integration/perf/install-linked-reloc.sh fixed
+          cp --reflink=auto fixed/test.ext4 clean.ext4
+      - name: Observe actual output bytes on real Linux
+        run: |
+          ulimit -c 0
+          python3 integration/perf/wasm-output-observe.py run
+      - name: Summarize bounded diagnostic
+        run: python3 integration/perf/wasm-output-observe.py report >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wasm-output-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            results.jsonl
+            development/build.json
+            packed/sdk/unkernel.sha
+            fixed/linked-reloc.sha256
+            fixed/hashes.txt
+          if-no-files-found: warn

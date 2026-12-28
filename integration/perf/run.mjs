@@ -161,6 +161,10 @@ function compileCallCounts() {
     if (stock) return {jit:vm.stats().jit.compiled};
     const {calls, cold, linked, modules, stats, preRA, pcShadow, pcReplay} = vm.executionStats;
     const counts = {};
+    const output = vm.wasmOutputStats;
+    if (output) for (const k of ['records','firstKeys','firstPCKeys','samePCNewKeys',
+      'sameKeyRecompiles','samePCSameModule','crossPCSameModule','newModules',
+      'keyOutputConflicts','dropped','evictions']) counts['wasmObs_'+k] = output[k];
     if (pcShadow) {
       for (const k of ['calls','matches','mismatches','samePCMatches']) counts['pc_'+k] = pcShadow[k];
     }
@@ -413,12 +417,19 @@ async function pairedOptions() {
   const linkedPC = process.env.WAFEX_LINKED_PC ?? 'off';
   assert(['off','shadow','replay','replay-fast','replay-fast-hints','replay-indexed-hints','replay-offset-observe'].includes(linkedPC), 'unknown linked PC experiment');
   const linkedPCTiming = process.env.WAFEX_LINKED_TIMING === '1';
+  const observeWasmOutputs = process.env.WAFEX_WASM_OUTPUT_OBSERVE === '1';
+  const linkedBudgetMiB = process.env.WAFEX_LINKED_BUDGET
+    ? Number(process.env.WAFEX_LINKED_BUDGET) : undefined;
+  assert(linkedBudgetMiB === undefined || [8,32,64].includes(linkedBudgetMiB));
+  assert(!stock || (!observeWasmOutputs && linkedBudgetMiB === undefined));
   assert(!linkedPCTiming || ['replay','replay-fast','replay-fast-hints','replay-indexed-hints','replay-offset-observe'].includes(linkedPC));
   assert(!stock || linkedPC === 'off', 'stock has no linked PC compiler');
   return {initrd, cpus:1, cmdline:'console=hvc0 rdinit=/init', jit:true,
     ...(stock ? {kernel} : {wafexRuntime:{kernel,compiler,mode,
       ...(linkedPC === 'off' ? {} : {linkedPC}),
-      ...(linkedPCTiming ? {linkedPCTiming:true} : {})}})};
+      ...(linkedPCTiming ? {linkedPCTiming:true} : {}),
+      ...(linkedBudgetMiB === undefined ? {} : {linkedBudgetMiB}),
+      ...(observeWasmOutputs ? {observeWasmOutputs:true} : {})}})};
 }
 try {
 vm = await createKernel({
@@ -602,7 +613,8 @@ vm = await createKernel({
     ...(cirAlign ? {alignment:actual.find(line => line.startsWith('CIR_ALIGN_'))} : {}),
     ...(cirDiv ? {division:actual.find(line => line.startsWith('CIR_DIV_'))} : {}),
     ...(cirRemap ? {remap:actual.find(line => line.startsWith('CIR_REMAP_OK '))} : {}),
-    mode, execution, shellCompiles, isaSamples, kernel:sha(kernelPath), compiler:stock ? null : sha(compilerPath),
+    mode, execution, ...(observeWasmOutputs ? {wasmOutputStats:vm.wasmOutputStats} : {}),
+    shellCompiles, isaSamples, kernel:sha(kernelPath), compiler:stock ? null : sha(compilerPath),
     executables:programs.map(p=>sha(resolve(directory,p))), promptMs:firstPrompt-start,
     counters, measurements:measurements.filter(m => m.kind !== fpLabel), floats,
     active, installed, released, exit:result.code, closed:true}));
