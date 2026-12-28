@@ -10,11 +10,11 @@ permissions:
   contents: read
 jobs:
   ruby-startup-trace:
-    name: ruby-startup-trace (libruby64 matched control)
+    name: ruby-startup-trace (libruby6 per-block trace)
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      C3_DIAG_ARM: libruby64
+      C3_DIAG_ARM: libruby6
       C3_LAUNCHES: '1'
     defaults:
       run:
@@ -52,7 +52,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ruby-startup-trace-libruby64-control
+          name: ruby-startup-trace-libruby6-per-block
           path: playground/ruby-startup-trace-results/
           if-no-files-found: warn
           retention-days: 14
