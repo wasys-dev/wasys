@@ -1,0 +1,18 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+set -eu
+Xvfb :1 -screen 0 640x400x24 -nolisten tcp -noreset -extension GLX -fbdir /tmp/frames &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || true' EXIT
+while ! test -S /tmp/.X11-unix/X1; do kill -0 "$pid"; sleep 1; done
+echo X_SOCKET
+xdpyinfo | grep 'dimensions:'
+echo X_SERVER
+xcalc -geometry 270x350+25+25 &
+calc=$!
+xeyes -geometry 270x170+340+100 &
+eyes=$!
+sleep 10
+kill -0 "$calc" "$eyes"
+ls -l /tmp/frames/
+echo X_CLIENTS

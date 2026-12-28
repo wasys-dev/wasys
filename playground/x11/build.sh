@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Build disposable x86-64 lab disks in CI. Never alter the release disk.
+set -euo pipefail
+case "$1" in
+  x11) packages='xvfb xcalc xeyes xdpyinfo libxtst';;
+  gimp) packages='gimp font-dejavu';;
+  blender) packages='blender font-dejavu';;
+  *) exit 2;;
+esac
+mkdir -p dist/lab
+docker run --rm --platform linux/amd64 -v "$PWD/dist/lab:/out" -v "$PWD/x11:/inputs:ro" alpine:3.21 \
+  sh -eu -c '
+    apk add --no-cache e2fsprogs
+    mkdir -p /rootfs/etc/apk/keys
+    cp /etc/apk/keys/* /rootfs/etc/apk/keys/
+    cp /etc/apk/repositories /rootfs/etc/apk/
+    apk --root /rootfs --initdb --no-cache --keys-dir /etc/apk/keys \
+      --repositories-file /etc/apk/repositories add alpine-baselayout busybox musl $1
+    mkdir -p /rootfs/usr/local/bin /rootfs/proc /rootfs/dev /rootfs/tmp /rootfs/sys
+    cp /inputs/probe.sh /inputs/session /rootfs/usr/local/bin/
+    chmod +x /rootfs/usr/local/bin/*
+    cp /rootfs/lib/apk/db/installed /out/installed
+    size=$(du -sm /rootfs | cut -f1)
+    truncate -s "$((size+size/5+32))M" /out/apps.ext4
+    mkfs.ext4 -q -F -O ^has_journal -d /rootfs /out/apps.ext4
+  ' sh "$packages"
+ls -lh dist/lab/apps.ext4
