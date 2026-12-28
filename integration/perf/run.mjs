@@ -55,7 +55,7 @@ let counters;
 const start = performance.now();
 let serial = '';
 let firstPrompt;
-let vm, linuxExit = null, exitBeforePrompt = false, stage = 'boot';
+let vm, linuxExit = null, exitBeforePrompt = false, stage = 'boot', shortProgress = null;
 
 const compilerFailureNames = new Set([
   'invalid_memory','gate_throw','memo_copy_failed','invalid_cir3','invalid_source_length',
@@ -76,8 +76,21 @@ function safeTriage(error) {
     'mode','cutoff','seen','exportHits','exportDeclines','totalRARuns',
     'totalFrontendDecodes','reuseStores','reuseHits','reuseRejects','reuseInvalidations',
   ].map(name => [name, safeCounter(preRA[name])]).filter(([, value]) => value !== null)) : null;
+  const shortDiagnostic = shortExec ? {
+    progress:shortProgress,
+    cause:typeof error?.message === 'string' && error.message.startsWith('timeout waiting for SHORT_')
+      ? 'wait_timeout' : typeof error?.message === 'string' && error.message.startsWith('CIR userland failed: SHORT_FAIL')
+        ? 'guest_check' : error?.message === 'Linux exited during userland' ? 'linux_exit' : 'other',
+    panic:serial.includes('Kernel panic - not syncing'),
+    oops:serial.includes('Oops:'),
+    kernelBug:serial.includes('BUG:'),
+    oom:serial.includes('Out of memory:'),
+    illegal:serial.includes('illegal instruction') || serial.includes('invalid opcode'),
+    segfault:serial.includes('segfault at'),
+    loader:serial.includes('error while loading shared libraries') || serial.includes('Error loading shared library'),
+  } : undefined;
   return {
-    stage, linuxExit,
+    stage, linuxExit, ...(shortDiagnostic ? {shortDiagnostic} : {}),
     errorCategory:exitBeforePrompt ? 'early_exit'
       : error instanceof WebAssembly.RuntimeError ? 'wasm_trap'
       : error?.code === 'ERR_ASSERTION' ? 'assertion' : 'runner_error',
@@ -379,6 +392,7 @@ printf 'CIR_LAUNCH_%s\n' READY`;
 // Exercise real execve repeatedly in the guest; host acknowledgements occur
 // only between batches. Each Python invocation must print the pinned version.
 async function runShortExec(vm) {
+  shortProgress = 'setup';
   const version = readFileSync(resolve(directory, 'python-version.txt'), 'utf8').trim();
   assert(/^Python 3[.]12[.][0-9]+$/.test(version), 'unexpected Python version');
   const setup = [
@@ -401,6 +415,7 @@ async function runShortExec(vm) {
   await ready.promise;
   const results = [];
   for (const [workload, round] of [['true','A'],['python','A'],['true','B'],['python','B']]) {
+    shortProgress = workload + '-' + round;
     const marker = 'SHORT_' + workload + '_' + round + '_OK';
     const command = '__short_exec ' + workload + ' ' + round + '\n';
     assert(!command.includes(marker), 'command echo must not contain the marker');
@@ -482,10 +497,12 @@ vm = await createKernel({
   // Observe once; polling the same pending promise with Promise.race would
   // retain one handler per poll. Rejections are classified without their text.
   vm.exited.then(result => {
+    if (userlandWaiter) userlandWaiter.fail(new Error('Linux exited during userland'));
     if (!firstPrompt) exitBeforePrompt = true;
     const code = result?.code;
     linuxExit = {state:'exited', code:Number.isInteger(code) && code >= 0 && code <= 255 ? code : null};
   }, () => {
+    if (userlandWaiter) userlandWaiter.fail(new Error('Linux exited during userland'));
     if (!firstPrompt) exitBeforePrompt = true;
     linuxExit = {state:'rejected', code:null};
   });
