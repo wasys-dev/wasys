@@ -46,7 +46,7 @@ jobs:
         run: |
           set -euo pipefail
           npm ci --ignore-scripts --no-audit --no-fund
-          mkdir runtime consumer
+          mkdir runtime consumer packed
           bash integration/check-packages.sh "$PWD/sdk-source" "$PWD/packed/sdk"
           cp integration/perf/{run,observed-compiler,linked-run}.mjs consumer/
           (cd consumer && echo '{"private":true,"type":"module"}' >package.json &&
