@@ -173,7 +173,7 @@ import {runLinkedPair} from './linked-run.mjs';
 function compileCallCounts() {
   if (mode) {
     if (stock) return {jit:vm.stats().jit.compiled};
-    const {calls, cold, linked, modules, stats, preRA, pcShadow, pcReplay} = vm.executionStats;
+    const {calls, cold, linked, modules, moduleReuse, stats, preRA, pcShadow, pcReplay} = vm.executionStats;
     const counts = {};
     if (pcShadow) {
       for (const k of ['calls','matches','mismatches','samePCMatches']) counts['pc_'+k] = pcShadow[k];
@@ -189,7 +189,11 @@ function compileCallCounts() {
       linkedHits:linked?.hits ?? 0, evictions:linked?.capacityEvictions ?? 0,
       admissionRejects:linked?.admissionRejects ?? 0,
       hints:linked?.branchHintHits ?? 0, twoPage:linked?.twoPageHits ?? 0,
-      moduleHits:modules?.hits ?? 0, moduleMisses:modules?.misses ?? 0,
+      moduleHits:moduleReuse?.hits ?? modules?.hits ?? 0,
+      moduleMisses:moduleReuse?.misses ?? modules?.misses ?? 0,
+      hostConstructs:moduleReuse?.constructs ?? 0, hostConstructMs:moduleReuse?.constructMs ?? 0,
+      hostInstances:moduleReuse?.instantiations ?? 0, hostInstantiateMs:moduleReuse?.instantiateMs ?? 0,
+      hostLookupMs:moduleReuse?.lookupMs ?? 0,
       promotions:stats.promotedEntries, irEvictions:stats.evictions,
       relocations:cold?.relocationHits ?? 0, shadowChecks:cold?.relocationShadowChecks ?? 0,
       ...(preRA ? {
@@ -472,14 +476,16 @@ async function pairedOptions() {
   assert(['off','shadow','replay','replay-fast','replay-fast-hints','replay-indexed-hints','replay-offset-observe'].includes(linkedPC), 'unknown linked PC experiment');
   const linkedPCTiming = process.env.WAFEX_LINKED_TIMING === '1';
   const memoPolicy = process.env.WAFEX_MEMO_POLICY || undefined;
-  assert(memoPolicy === undefined || (mode === 'memo' && ['large','reuse','reuse-pc75','reuse-pc50'].includes(memoPolicy)));
+  assert(memoPolicy === undefined || (mode === 'memo' && ['large','reuse'].includes(memoPolicy)));
+  const moduleReuse = process.env.WAFEX_MODULE_MODE || undefined;
+  assert(moduleReuse === undefined || (mode === 'memo' && ['measure','ghost'].includes(moduleReuse)));
   assert(!linkedPCTiming || ['replay','replay-fast','replay-fast-hints','replay-indexed-hints','replay-offset-observe'].includes(linkedPC));
   assert(!stock || linkedPC === 'off', 'stock has no linked PC compiler');
   return {initrd, cpus:1, cmdline:'console=hvc0 rdinit=/init', jit:true,
     ...(stock ? {kernel} : {wafexRuntime:{kernel,compiler,mode,
       ...(linkedPC === 'off' ? {} : {linkedPC}),
       ...(linkedPCTiming ? {linkedPCTiming:true} : {}),
-      ...(memoPolicy ? {memoPolicy} : {})}})};
+      ...(memoPolicy ? {memoPolicy} : {}), ...(moduleReuse ? {moduleReuse} : {})}})};
 }
 try {
 vm = await createKernel({
