@@ -30,7 +30,7 @@ await once(server, 'listening');
 
 const diagnosticArm = process.env.C3_DIAG_ARM ?? 'default64';
 const launchCount = Number(process.env.C3_LAUNCHES ?? 30);
-assert.ok(['default64', 'all6', 'libruby6', 'nonlibruby6', 'libruby64'].includes(diagnosticArm), 'known diagnostic arm');
+assert.ok(['default64', 'all1', 'nocache', 'noaslr'].includes(diagnosticArm), 'known diagnostic arm');
 assert.ok(Number.isInteger(launchCount) && launchCount >= 1 && launchCount <= 30, 'launch count is between 1 and 30');
 
 function instrumentWorker(source, arm) {
@@ -72,7 +72,14 @@ const send = (type, value) => postMessage({ type, value });`;
 
   const install = '        imports.wafex = memo.imports;';
   assert.equal(source.split(install).length, 2, 'memo import installation');
-  source = source.replace(install, `        const measured = {...memo.imports};
+  const memoStats = '      hits: memo.snapshot.hits - memo.snapshot.branchHintHits,';
+  assert.equal(source.split(memoStats).length, 2, 'memo shutdown counters');
+  source = source.replace(memoStats, `      hits: memo.snapshot.hits - memo.snapshot.branchHintHits,
+      misses: memo.snapshot.misses,
+      bypasses: memo.snapshot.bypasses,
+      entries: memo.snapshot.entries,
+      twoPageHits: memo.snapshot.twoPageHits,`);
+  source = source.replace(install, `        const measured = {...(c3DiagArm === 'nocache' ? raw : memo.imports)};
         for (const name of ['compile_snapshot', 'compile_snapshot_2page']) {
           const compile = measured[name];
           if (typeof compile !== 'function') continue;
@@ -128,13 +135,11 @@ const send = (type, value) => postMessage({ type, value });`;
                   } catch {}
                 }
               }
-              const cap = c3DiagArm === 'all6'
-                || (c3DiagArm === 'libruby6' && moduleClass === 'libruby')
-                || (c3DiagArm === 'nonlibruby6' && moduleClass !== 'libruby');
-              // A diagnostic cap may reduce a request, never raise a smaller one.
-              if (cap && requestedLimit > 6) {
-                args[limitIndex] = typeof args[limitIndex] === 'bigint' ? 6n : 6;
-                effectiveLimit = 6;
+              const cap = c3DiagArm === 'all1';
+              // Keep an existing one-instruction request at one; never inflate it.
+              if (cap && requestedLimit > 1) {
+                args[limitIndex] = typeof args[limitIndex] === 'bigint' ? 1n : 1;
+                effectiveLimit = 1;
                 limitOverridden = requestedLimit !== effectiveLimit;
               }
               const counts = c3TraceLimitCounts[moduleClass] ??= { calls: 0, requested: {}, effective: {}, overridden: 0 };
@@ -284,6 +289,9 @@ let guestCleanExit = false;
 let cleanupComplete = false;
 let report = null;
 let failureSnapshot = null;
+let firstDifferences = [];
+let noAslrAvailable = false;
+let aslrPreflight = 'not-run';
 
 ctx.on('response', (response) => {
   if (new URL(response.url()).pathname !== '/preview/' + compiler + '.wasm') return;
@@ -380,6 +388,14 @@ try {
     return offset;
   }
 
+  if (diagnosticArm === 'noaslr') {
+    const offset = await send("mode=missing; if command -v setarch >/dev/null 2>&1; then if setarch x86_64 -R /bin/true >/dev/null 2>&1; then mode=enabled; else mode=blocked; fi; fi; printf 'C3ASLR_RES%s_%s\\n' 'ULT' \"$mode\"");
+    await marker('C3ASLR_RESULT_');
+    const preflightText = await page.evaluate((start) => window.serial.slice(start), offset);
+    aslrPreflight = preflightText.match(/C3ASLR_RESULT_(enabled|blocked|missing)/)?.[1] ?? 'unobserved';
+    noAslrAvailable = aslrPreflight === 'enabled';
+  }
+
   for (let i = 0; i < launchCount; i++) {
     const begin = 'C3TRACE_BEGIN_' + i;
     // Split each marker in the shell command so terminal echo cannot satisfy
@@ -387,7 +403,11 @@ try {
     await send("printf 'C3TRACE_BEG%s_%s\\n' 'IN' " + i);
     await marker(begin);
     const offset = await page.evaluate(() => window.serial.length);
-    const command = "ruby -e 'p (0...100000).sum{|i|i*i}; puts \"C3MAP_BEGIN\"; print File.read(\"/proc/self/maps\"); puts \"C3MAP_END\"'";
+    const program = 'p (0...100000).sum{|i|i*i}; puts "C3MAP_BEGIN"; print File.read("/proc/self/maps"); puts "C3MAP_END"';
+    const rubyCommand = "ruby -e '" + program + "'";
+    const command = diagnosticArm === 'noaslr' && noAslrAvailable
+      ? "setarch x86_64 -R " + rubyCommand
+      : rubyCommand;
     await send(command + "; rc=$?; printf 'RC=%s C3RES%s_%s\\n' \"$rc\" 'ULT' " + i);
     await marker('C3RESULT_' + i);
     const text = await page.evaluate((start) => window.serial.slice(start), offset);
@@ -410,23 +430,10 @@ try {
     console.log('RUBY_TRACE_CASE', i, pass, 'rc=' + row.rc, 'bug=' + (bug ?? '-'), 'compileCalls=' + trace.total, 'arm=' + trace.arm, 'rubyBase=0x' + trace.rubyBase);
   }
 
-  await send('uname -m; exit');
-  await page.waitForSelector('#stage[data-mode=off],#stage[data-mode=error]', { timeout: 90000 });
-  const serial = await page.evaluate(() => window.serial);
-  assert.match(serial, /\nx86_64\n/);
-  assert.match(serial, /reboot: Power down/);
-  assert.equal(await page.locator('#stage').innerText(), 'Exited 0');
-  assert.equal(shutdown?.compilerClosed, true);
-  assert.equal(shutdown?.active, 0);
-  assert.ok(shutdown?.installed > 0 && shutdown.installed === shutdown.released);
-  await Promise.all(assetChecks);
-  guestCleanExit = true;
-
-  const successful = results.find((row) => row.pass);
   const compareTraces = (failed, good) => {
     const left = failed.trace.records;
     const right = good.trace.records;
-    const fields = [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+    const fields = [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 22, 23, 24];
     const same = (a, b) => fields.every((field) => a[field] === b[field]);
     const count = Math.min(left.length, right.length);
     let index = 0;
@@ -435,9 +442,32 @@ try {
     if (left.length !== right.length) return { failedInvocation: failed.invocation, successfulInvocation: good.invocation, index, failedRecords: left.length, successfulRecords: right.length };
     return { failedInvocation: failed.invocation, successfulInvocation: good.invocation, identical: true, records: left.length };
   };
-  const firstDifferences = successful
+  const successful = results.find((row) => row.pass);
+  firstDifferences = successful
     ? results.filter((row) => !row.pass).map((row) => compareTraces(row, successful))
     : [];
+  console.log('RUBY_TRACE_FIRST_DIFFERENCES', JSON.stringify(firstDifferences.map((row) => ({
+    failedInvocation: row.failedInvocation,
+    successfulInvocation: row.successfulInvocation,
+    index: row.index,
+    failed: row.failed ? { pc: row.failed[1], inputHash: row.failed[3], decoded: row.failed[8], moduleHash: row.failed[10], rawCompile: !row.failed[12] } : null,
+    successful: row.successful ? { pc: row.successful[1], inputHash: row.successful[3], decoded: row.successful[8], moduleHash: row.successful[10], rawCompile: !row.successful[12] } : null,
+  }))));
+  await send("printf 'C3SHUTDOWN_REA%s\\n' 'DY'; exit");
+  await marker('C3SHUTDOWN_READY');
+  await page.waitForSelector('#stage[data-mode=off],#stage[data-mode=error]', { timeout: 90000 });
+  const serial = await page.evaluate(() => window.serial);
+  assert.match(serial, /C3SHUTDOWN_READY/);
+  assert.match(serial, /WASYS_EXIT=0/);
+  assert.match(serial, /reboot: Power down/);
+  assert.doesNotMatch(serial.slice(-8192), /I\/O error, dev wda|failed to read inode meta block/);
+  assert.equal(await page.locator('#stage').innerText(), 'Exited 0');
+  assert.equal(shutdown?.compilerClosed, true);
+  assert.equal(shutdown?.active, 0);
+  assert.ok(shutdown?.installed > 0 && shutdown.installed === shutdown.released);
+  await Promise.all(assetChecks);
+  guestCleanExit = true;
+
   report = {
     startedAt,
     diagnosticArm,
@@ -446,6 +476,18 @@ try {
     compilerSha256: compiler,
     image,
     shellMs,
+    armConfig: {
+      instructionLimit: diagnosticArm === 'all1' ? 1 : 64,
+      tailChaining: diagnosticArm !== 'all1',
+      linkedMemo: diagnosticArm === 'nocache' ? 'bypassed' : diagnosticArm === 'all1' ? 'enabled but limit=1 bypasses entries' : 'enabled',
+      aslr: diagnosticArm === 'noaslr' ? aslrPreflight : 'unchanged',
+    },
+    addressEvidence: {
+      distinctRubyBases: [...new Set(results.map((row) => row.trace.rubyBase).filter(Boolean))],
+      failedRubyBases: results.filter((row) => !row.pass).map((row) => row.trace.rubyBase),
+      successfulRubyBases: results.filter((row) => row.pass).map((row) => row.trace.rubyBase),
+      rubyHashSeedBytesObserved: false,
+    },
     outcomes: results.map(({ invocation, pass, rc, bug, text, processMap, trace }) => ({ invocation, pass, rc, bug, outputTail: pass ? '' : text.slice(-6000), processMap, compilerCalls: trace.total })),
     firstDifferences,
     shutdown,
@@ -455,6 +497,10 @@ try {
   console.log('RUBY_TRACE_SUMMARY', JSON.stringify({
     arm: diagnosticArm,
     launches: launchCount,
+    pass: results.filter((row) => row.pass).length,
+    fail: results.filter((row) => !row.pass).length,
+    armConfig: report.armConfig,
+    addressEvidence: report.addressEvidence,
     source: report.compilerSource,
     compiler,
     outcomes: report.outcomes.map(({ invocation, pass, rc, bug, compilerCalls, processMap }) => ({ invocation, pass, rc, bug, compilerCalls, mapChars: processMap?.length ?? 0 })),
@@ -479,8 +525,20 @@ try {
       compilerSource: process.env.PREVIEW_SOURCE,
       compilerSha256: compiler,
       image,
+      armConfig: {
+        instructionLimit: diagnosticArm === 'all1' ? 1 : 64,
+        tailChaining: diagnosticArm !== 'all1',
+        linkedMemo: diagnosticArm === 'nocache' ? 'bypassed' : diagnosticArm === 'all1' ? 'enabled but limit=1 bypasses entries' : 'enabled',
+        aslr: diagnosticArm === 'noaslr' ? aslrPreflight : 'unchanged',
+      },
+      addressEvidence: {
+        distinctRubyBases: [...new Set(results.map((row) => row.trace.rubyBase).filter(Boolean))],
+        failedRubyBases: results.filter((row) => !row.pass).map((row) => row.trace.rubyBase),
+        successfulRubyBases: results.filter((row) => row.pass).map((row) => row.trace.rubyBase),
+        rubyHashSeedBytesObserved: false,
+      },
       outcomes: results.map(({ invocation, pass, rc, bug, text, processMap, trace }) => ({ invocation, pass, rc, bug, outputTail: pass ? '' : text.slice(-6000), processMap, compilerCalls: trace?.total ?? 0 })),
-      firstDifferences: [],
+      firstDifferences,
       diagnostics: [...diagnosticsForReport(), ...partialsForReport(failureSnapshot?.partialDiagnostics ?? [])],
       shutdown,
       guestCleanExit,

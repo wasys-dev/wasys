@@ -19,6 +19,14 @@ async function replace(file, before, after) {
 const adapter = 'modules/@wasys-dev/unkernel/dist/core/wasys-backend.js';
 await replace(adapter, 'x86_64/wafex/compiler.wasm', '../' + path);
 await replace(adapter, '09ae9acda3fec91e190d33751b8595dc8f7b4f05e0eeec035a3ffea75c559d45', digest);
+if (process.env.C3_DIAG_ARM === 'all1') {
+  await replace(
+    'modules/@wasys-dev/unkernel/dist/trackb/snapshot-compiler.mjs',
+    'tailChaining: true, mem32Table32: true',
+    'tailChaining: false, mem32Table32: true',
+  );
+  console.log('Diagnostic adapter tailChaining=false');
+}
 const link = '<a href="https://github.com/wasys-dev/wafex/commit/' + source + '">JIT preview</a>';
 for (const page of ['index.html', 'desktop/index.html']) {
   await replace(page, '>v0.1.0<', '>Preview<');
