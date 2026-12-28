@@ -60,6 +60,7 @@ jobs:
           done < runner/hosted.sha256
           (cd live && sha256sum -c ../runner/hosted.sha256)
       - run: node runner/browser.mjs
+      - run: node runner/exec.mjs postgres
       - uses: actions/upload-artifact@v4
         if: always()
         with:

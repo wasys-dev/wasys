@@ -143,8 +143,10 @@ async function run(mode) {
   }
 }
 try {
-  if (hosted) await run('hosted');
-  else {
+  if (hosted) {
+    const r = await run('hosted');
+    assert.ok(r.reuse.emitted > 0 && r.reuse.hits > 0);
+  } else {
     const a = await run('base'),
       b = await run('memo');
     if (app !== 'postgres') {
