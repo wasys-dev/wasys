@@ -1,0 +1,95 @@
+# SPDX-License-Identifier: MIT
+name: CALL return partition Linux comparison
+on:
+  push:
+    branches: [codex/paired-call-return]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  paired:
+    if: github.repository == 'wasys-dev/wasys' && github.ref == 'refs/heads/codex/paired-call-return'
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [a, b]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      BUILD_RUN: '52188340861'
+      GROUP: ${{ matrix.group }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: wasys-dev/unkernel
+          ref: 9542a22a08fa4d2279ab06a74c214642ffa45961
+          fetch-depth: 8
+          persist-credentials: false
+          path: sdk-source
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '25.9.0'
+          cache: npm
+      - name: Fetch pinned public Linux and compiler artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir runtime
+          while read -r hash file; do
+            [[ "$hash" =~ ^[a-f0-9]{64}$ && "$file" =~ ^[a-zA-Z0-9._-]+$ ]]
+            curl --fail -L --retry 3 "https://github.com/wasys-dev/wasys/releases/download/v0.1.0/$file" -o "runtime/$file"
+            echo "$hash  runtime/$file" | sha256sum -c -
+          done < integration/runtime.sha256
+          python3 integration/perf/pair-fetch.py
+          python3 integration/perf/codegen.py fetch
+      - name: Build isolated SDK and fixture
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-audit --no-fund
+          bash integration/check-packages.sh "$PWD/sdk-source" "$PWD/packed"
+          mkdir consumer
+          cp integration/perf/{run,observed-compiler,call-return-coverage}.mjs consumer/
+          (cd consumer && echo '{"private":true,"type":"module"}' > package.json &&
+            npm install --offline --ignore-scripts --no-fund --no-audit ../packed/*.tgz)
+          bash integration/perf/call-return-build.sh runtime fixed
+          cp --reflink=auto fixed/test.ext4 clean.ext4
+      - name: Run real Linux boots
+        run: |
+          ulimit -c 0
+          python3 integration/perf/call-return-paired.py "$GROUP"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: call-return-${{ matrix.group }}
+          path: |
+            results.jsonl
+            fixed/call-return.asm
+            fixed/call-return.sites
+            fixed/hashes.txt
+            development/build.json
+          if-no-files-found: warn
+  report:
+    needs: paired
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: call-return-*
+          path: rounds
+      - name: Verify and summarize
+        run: |
+          for group in a b; do
+            mkdir -p "rounds/$group"
+            mv "rounds/call-return-$group/results.jsonl" "rounds/$group/results.jsonl"
+          done
+          python3 integration/perf/call-return-paired.py report rounds >> "$GITHUB_STEP_SUMMARY"

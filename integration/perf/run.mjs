@@ -5,6 +5,7 @@ import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {setTimeout as pause} from 'node:timers/promises';
 import {observeCompiler} from './observed-compiler.mjs';
+import {createCallReturnCoverage} from './call-return-coverage.mjs';
 import {createKernel} from 'wasys/unkernel';
 
 const [runtime, directory, name] = process.argv.slice(2);
@@ -15,7 +16,10 @@ const asset = file => file === 'compiler.wasm' && process.env.WASYS_COMPILER_PAI
 const mode = process.env.PAIR_MODE;
 const stock = mode === 'upstream';
 const isa = process.env.PAIR_ISA === '1';
-const programs = ['copy', 'search'];
+const callReturn = process.env.CIR_CALL_RETURN === '1';
+const programs = callReturn ? ['call-return'] : ['copy', 'search'];
+const returnCoverage = callReturn && process.env.CALL_RETURN_COVERAGE === '1'
+  ? createCallReturnCoverage(resolve('fixed/call-return-sites.json')) : null;
 const fp = process.env.WASYS_FP === '1';
 const cirUserland = process.env.CIR_USERLAND === '1';
 const cirUserlandPipeline = process.env.CIR_USERLAND_PIPELINE === '1';
@@ -89,6 +93,7 @@ function safeTriage(error) {
       compiles:safeCounter(cold?.compileCalls), throws:safeCounter(cold?.compileThrows), failures,
     },
     preRA:preRACounts,
+    callReturn: returnCoverage?.snapshot() ?? null,
   };
 }
 function checkEarlyExit() {
@@ -306,6 +311,19 @@ printf 'CIR_USERLAND_PIPE_%s\n' READY`;
 
 // Run the same external BusyBox applet in one shell loop. The shell waits
 // for an acknowledgement between rounds so each counter delta has a boundary.
+async function runCallReturn(vm) {
+  const waiter = armUserlandLine('CALL_RETURN_EXIT=0', 'CALL_RETURN_EXIT=', 60000);
+  const started = performance.now();
+  try {
+    vm.write("/fixed-call-return; printf 'CALL_RETURN_EXIT=%s\\n' \"$?\"\n");
+  } catch (error) {
+    waiter.cancel();
+    throw error;
+  }
+  const completion = await waiter.promise;
+  return {elapsedMs:Number((completion.receivedAt - started).toFixed(3)), exitStatus:0};
+}
+
 async function runCirLaunch(vm) {
   const setup = String.raw`__codex_cir_launch() {
   for __cir_round in A B C D; do
@@ -381,12 +399,15 @@ try {
 vm = await createKernel({
   ...await pairedOptions(),
   distro: resolve(directory, 'test.ext4'), memoryMiB: 512, net: false, vsock: false,
-  extraImports: observer?.extraImports,
+  extraImports: observer || returnCoverage ? (imports, kernel) => {
+    observer?.extraImports(imports, kernel);
+    returnCoverage?.extraImports(imports, kernel);
+  } : undefined,
   log() {},
   onOutput(data) {
     const text = typeof data === 'string' ? data : decoder.decode(data, {stream: true});
     serial += text;
-    if (cirUserland || cirUserlandPipeline || cirDiv || cirLaunch) noteUserlandOutput(text);
+    if (cirUserland || cirUserlandPipeline || cirDiv || cirLaunch || callReturn) noteUserlandOutput(text);
     if (!firstPrompt && /^\/ # /m.test(serial)) {
       firstPrompt = performance.now();
       counters = observer?.snapshot();
@@ -448,11 +469,16 @@ vm = await createKernel({
     assert(userlandPipeline.every(result => result.exitStatus === 0 && result.correct &&
       result.output === USERLAND_PIPELINE_RESULT));
   }
+  let callReturnResult = null;
+  if (callReturn) {
+    stage = 'call_return';
+    callReturnResult = await runCallReturn(vm);
+  }
   stage = 'fixed_probes';
-  const commands = programs.filter(p => p !== 'div').map(p => p === 'mic-fault'
+  const commands = programs.filter(p => p !== 'div' && p !== 'call-return').map(p => p === 'mic-fault'
     ? '{ /fixed-mic-fault; rc=$?; test "$rc" = 139 && echo MIC_SIGSEGV; }'
     : '/fixed-' + p);
-  vm.write(commands.join(' && ') + ' && echo PROBES_OK; sync; poweroff -f\n');
+  vm.write((commands.length ? commands.join(' && ') + ' && ' : '') + 'echo PROBES_OK; sync; poweroff -f\n');
   stage = 'shutdown';
   const result = await vm.exited;
   stage = 'validate';
@@ -464,7 +490,7 @@ vm = await createKernel({
   assert(lines.includes('PROBES_OK') && serial.includes('reboot: Power down'));
   const actual = lines.filter(line => (isa && /^(GO|DONE) /.test(line)) || line.startsWith('FIXED_') || line.startsWith(fpLabel) ||
     (cirRemap && line.startsWith('CIR_REMAP_')) ||
-    (mic && line.startsWith('MIC_')) ||
+    (mic && line.startsWith('MIC_')) || (callReturn && line === 'CALL_RETURN_OK') ||
     (cirAlign && line.startsWith('CIR_ALIGN_')) ||
     (cirDiv && line === 'CIR_DIV_OK') ||
     (cirSimd && line.startsWith('SSE2_LINUX '))
@@ -487,7 +513,7 @@ vm = await createKernel({
   const floats = measurements.filter(m => m.kind === fpLabel);
   const divisions = measurements.filter(m => m.kind === 'DIV64');
   const bmi = measurements.filter(m => m.kind === 'BMI2');
-  assert.equal(measurements.length, bmi2 ? 52 : div64 ? 45 : fp ? 30 : 24);
+  assert.equal(measurements.length, callReturn ? 0 : bmi2 ? 52 : div64 ? 45 : fp ? 30 : 24);
   assert.equal(floats.length, fp ? 6 : 0);
   assert.equal(divisions.length, div64 ? 21 : 0);
   assert.equal(bmi.length, bmi2 ? 28 : 0);
@@ -547,9 +573,24 @@ vm = await createKernel({
   const {active, installed, released} = stock ? {} : vm.slotStats;
   if (!stock) assert(active === 0 && installed > 0 && installed === released && vm.compilerClosedClean);
   // Each Linux boot runs in a fresh Node process on the same Ubuntu runner.
+  const coverage = returnCoverage?.snapshot();
+  if (coverage) {
+    if (process.env.CALL_RETURN_EXPECT === 'candidate') {
+      assert(coverage.compiledTrees > 0 && coverage.roots >= 10000 && coverage.hits >= 10000,
+        'candidate return partition did not execute');
+      assert.equal(coverage.misses, 1, 'the rewritten return must miss the partition');
+    } else {
+      assert.equal(process.env.CALL_RETURN_EXPECT, 'control');
+      assert.equal(coverage.compiledTrees, 0);
+      assert.equal(coverage.roots, 0);
+      assert.equal(coverage.hits, 0);
+    }
+    returnCoverage.close();
+  }
   const {maxRSS, userCPUTime, systemCPUTime} = process.resourceUsage();
   console.log(JSON.stringify({name, node:process.version,
     resources:{peakKiB:maxRSS, userUs:userCPUTime, systemUs:systemCPUTime},
+    ...(callReturnResult ? {callReturn:callReturnResult, coverage} : {}),
     ...(launch ? {launch} : {}),
     ...(userland ? {userland} : {}),
     ...(userlandPipeline ? {userlandPipeline} : {}),

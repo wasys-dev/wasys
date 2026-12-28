@@ -7,12 +7,12 @@
     "zip": "1876df3dc4c7a26e1e7730809a9036b41ae4b955778d3e177c52d621da6c7343",
     "sha": "db7a98f6e3cfab7b850f4641a81ff7af77cd122a15c128c680c469f57dcb5bac"
   },
-  "jump": {
-    "run": 52192858596,
-    "head": "00e0bd045f2e03ab19df1f91a3313bdeb991fbf4",
-    "id": 18009776009,
-    "revision": "683de3138e944c606bc19618c2681d4fd7d1b49c",
-    "zip": "8a25370f5e69506eb94d38c5a06119a9dafddd51a599e8f25d4308abc48b1fd7",
-    "sha": "09ee41de5b422af47daa946ad81c3c40bd45f874aff140e405762ff398f0829e"
+  "candidate": {
+    "run": 52223099689,
+    "head": "6ec93dbe0b2ee6975f45ae2b26c7d1816b766a91",
+    "id": 18021032997,
+    "revision": "ad7b351cf762b4374211104aefc6d70b719d2e58",
+    "zip": "84fddec319c2979677c72db2d30617226dc444f20dc50ac8f11874d2cb711a35",
+    "sha": "c0be6dd3377f32695c6b41c5c623e613a291c8ca331a75f7daa7115506c442dc"
   }
 }
