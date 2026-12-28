@@ -1,0 +1,89 @@
+# SPDX-License-Identifier: MIT
+name: Linked PC multi-exit Linux coverage
+on:
+  push:
+    branches: [codex/linked-pc-multiexit-linux]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  linux:
+    if: github.repository == 'wasys-dev/wasys'
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [forward, reverse]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      BUILD_RUN: '52188340861'
+      CIR_REMAP: '1'
+      CIR_LAUNCH: '1'
+      CIR_USERLAND: '1'
+      CIR_USERLAND_PIPELINE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: wasys-dev/unkernel
+          ref: 09cb6829f61445daf91311da97a41d4a85943815
+          persist-credentials: false
+          path: sdk-source
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '25.9.0'
+          cache: npm
+      - name: Fetch pinned Linux and experimental compiler artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 integration/perf/pair-fetch.py
+          python3 integration/perf/linked-multiexit.py fetch
+      - name: Prepare isolated SDK and Linux fixtures
+        run: |
+          set -euo pipefail
+          git -C sdk-source apply --check "$PWD/integration/perf/linked-pc-multiexit-sdk.patch"
+          git -C sdk-source apply "$PWD/integration/perf/linked-pc-multiexit-sdk.patch"
+          npm ci --ignore-scripts --no-audit --no-fund
+          mkdir runtime consumer packed
+          bash integration/check-packages.sh "$PWD/sdk-source" "$PWD/packed/sdk"
+          cp integration/perf/{run,observed-compiler,linked-run}.mjs consumer/
+          (cd consumer && echo '{"private":true,"type":"module"}' >package.json &&
+            npm install --offline --ignore-scripts --no-fund --no-audit ../packed/sdk/*.tgz)
+          for file in alpine.ext4 initramfs-alpine-rc.cpio; do
+            curl --fail -L --retry 3 "https://github.com/wasys-dev/wasys/releases/download/v0.1.0/$file" -o "runtime/$file"
+            grep -F "  $file" integration/runtime.sha256 | (cd runtime && sha256sum -c -)
+          done
+          bash integration/perf/build.sh runtime fixed
+          bash integration/perf/install-linked-reloc.sh fixed
+          cp --reflink=auto fixed/test.ext4 clean.ext4
+      - name: Compare default hybrid off, shadow and replay
+        run: |
+          ulimit -c 0
+          python3 integration/perf/linked-multiexit.py '${{ matrix.group }}'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linked-multiexit-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.group }}
+          path: |
+            results.jsonl
+            development/build.json
+            packed/sdk/unkernel.sha
+            fixed/linked-reloc.sha256
+            fixed/hashes.txt
+          if-no-files-found: warn
+  report:
+    needs: linux
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: linked-multiexit-${{ github.run_id }}-*
+          path: rounds
+      - name: Validate and summarize
+        run: python3 integration/perf/linked-multiexit.py report rounds >> "$GITHUB_STEP_SUMMARY"

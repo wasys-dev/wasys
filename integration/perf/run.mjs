@@ -163,6 +163,8 @@ function compileCallCounts() {
     const counts = {};
     if (pcShadow) {
       for (const k of ['calls','matches','mismatches','samePCMatches']) counts['pc_'+k] = pcShadow[k];
+      if (pcShadow.shapes) for (const k of ['calls','singleExit','multiExit','multiExitMatches'])
+        counts['pcShape_'+k] = pcShadow.shapes[k];
     }
     if (pcReplay) {
       for (const k of ['hits','misses','derivedStores','evictions','capacityMisses'])

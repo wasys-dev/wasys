@@ -1,0 +1,269 @@
+diff --git a/js/trackb/linked-pc-index.mjs b/js/trackb/linked-pc-index.mjs
+index 7811392..12cd0dd 100644
+--- a/js/trackb/linked-pc-index.mjs
++++ b/js/trackb/linked-pc-index.mjs
+@@ -54,7 +54,7 @@ function matches(entry, key) {
+ }
+ function cloneValue(value) {
+   return {wasm:copy(value.wasm), decoded:value.decoded, consumed:value.consumed,
+-    exitOffset:value.exitOffset};
++    exitOffset:value.exitOffset, minExit:value.minExit ?? value.exitOffset, maxExit:value.maxExit ?? value.exitOffset};
+ }
+
+ // This index is for one fixed compiler configuration in one VM. The caller
+@@ -118,11 +118,12 @@ export function createLinkedPCIndex({maxBytes = 4194304, maxEntries = 2048, fast
+     let parts;
+     try { parts = keyParts(key); } catch { parts = null; }
+     if (!parts || !value) { ++stats.rejections; return false; }
+-    const {wasm, decoded, consumed, exitOffset} = value;
++    const {wasm, decoded, consumed, exitOffset, minExit = exitOffset, maxExit = exitOffset} = value;
+     if (!(wasm instanceof Uint8Array) || !wasm.byteLength ||
+         !uint(decoded) || decoded > parts.limit ||
+         !uint(consumed) || consumed > parts.input.byteLength ||
+-        typeof exitOffset !== 'bigint') {
++        typeof exitOffset !== 'bigint' || typeof minExit !== 'bigint' || typeof maxExit !== 'bigint' ||
++        minExit > exitOffset || exitOffset > maxExit) {
+       ++stats.rejections;
+       return false;
+     }
+@@ -143,7 +144,7 @@ export function createLinkedPCIndex({maxBytes = 4194304, maxEntries = 2048, fast
+     let inputCopy, valueCopy;
+     try {
+       inputCopy = copy(parts.input);
+-      valueCopy = cloneValue({wasm, decoded, consumed, exitOffset});
++      valueCopy = cloneValue({wasm, decoded, consumed, exitOffset, minExit, maxExit});
+     } catch {
+       ++stats.rejections;
+       return false;
+diff --git a/js/trackb/linked-pc-replay.mjs b/js/trackb/linked-pc-replay.mjs
+index 94d3f14..de182b6 100644
+--- a/js/trackb/linked-pc-replay.mjs
++++ b/js/trackb/linked-pc-replay.mjs
+@@ -27,15 +27,16 @@ function parts(key) {
+ }
+ function validValue(key, value) {
+   if (!value) return null;
+-  const {wasm, decoded, consumed, exitOffset} = value;
++  const {wasm, decoded, consumed, exitOffset, minExit = exitOffset, maxExit = exitOffset} = value;
+   if (!wasmHeader(wasm) || !uint(decoded) || decoded > key.limit ||
+       !uint(consumed) || consumed > key.input.byteLength || decoded > consumed ||
+       typeof exitOffset !== 'bigint' || exitOffset === 0n ||
+-      exitOffset < -4095n || exitOffset > 4095n) return null;
+-  const offset = (key.pc & 4095n) + exitOffset;
+-  const target = key.pc + exitOffset;
+-  if (offset < 0n || offset >= 4096n || target <= 0n || target >= MAX_PC) return null;
+-  return {wasm, decoded, consumed, exitOffset};
++      typeof minExit !== 'bigint' || typeof maxExit !== 'bigint' ||
++      minExit < -4095n || minExit > exitOffset || maxExit < exitOffset || maxExit > 4095n) return null;
++  const offset = key.pc & 4095n;
++  if (offset + minExit < 0n || offset + maxExit >= 4096n ||
++      key.pc + minExit <= 0n || key.pc + maxExit >= MAX_PC) return null;
++  return {wasm, decoded, consumed, exitOffset, minExit, maxExit};
+ }
+ function counters() {
+   return {lookups:0, hits:0, misses:0, invalidKeys:0, invalidValues:0,
+diff --git a/js/trackb/linked-pc-shadow.mjs b/js/trackb/linked-pc-shadow.mjs
+index e5e31df..64ecaf5 100644
+--- a/js/trackb/linked-pc-shadow.mjs
++++ b/js/trackb/linked-pc-shadow.mjs
+@@ -14,22 +14,23 @@ function stable(bytes) {
+ function counters() {
+   return {calls:0, hits:0, matches:0, misses:0, samePCChecks:0, samePCMatches:0,
+     mismatches:0, invalid:0, unretained:0,
+-    mismatchFields:{wasm:0, decoded:0, consumed:0, exitOffset:0}};
++    mismatchFields:{wasm:0, decoded:0, consumed:0, exitOffset:0, minExit:0, maxExit:0}};
+ }
+ function normalize(key, value, maxBytes) {
+   const {pc, input, limit, pages} = key ?? {};
+-  const {wasm, decoded, consumed, exitOffset} = value ?? {};
++  const {wasm, decoded, consumed, exitOffset, minExit = exitOffset, maxExit = exitOffset} = value ?? {};
+   if (typeof pc !== 'bigint' || pc < 0n || pc >= MAX_PC ||
+       !(input instanceof Uint8Array) || !input.byteLength ||
+       input.byteLength > 4096 - Number(pc & 4095n) ||
+       !uint(limit) || !uint(pages) || !(wasm instanceof Uint8Array) || !wasm.byteLength ||
+       !uint(decoded) || decoded > limit || !uint(consumed) || consumed > input.byteLength ||
+-      typeof exitOffset !== 'bigint') throw new TypeError('invalid linked PC shadow record');
++      typeof exitOffset !== 'bigint' || typeof minExit !== 'bigint' || typeof maxExit !== 'bigint' ||
++      minExit > exitOffset || exitOffset > maxExit) throw new TypeError('invalid linked PC shadow record');
+   // An oversized output cannot be retained. It can still mismatch a
+   // smaller stored output by length without copying a shared buffer.
+   const output = input.byteLength + wasm.byteLength <= maxBytes ? stable(wasm) : wasm;
+   return {key:{pc, input:stable(input), limit, pages},
+-    value:{wasm:output, decoded, consumed, exitOffset}};
++    value:{wasm:output, decoded, consumed, exitOffset, minExit, maxExit}};
+ }
+
+ // Diagnostic only: compare independently compiled outputs. The caller proves
+@@ -39,6 +40,27 @@ function normalize(key, value, maxBytes) {
+ export function createLinkedPCShadow({maxBytes = 4194304, maxEntries = 2048} = {}) {
+   const limits = {maxBytes, maxEntries};
+   let index = createLinkedPCIndex(limits), stats = counters();
++  const newShapes = () => ({calls:0, singleExit:0, multiExit:0, multiExitMatches:0, status:{}, firstRejected:{}, blocks:0, jumps:0,
++    conditionalJumps:0, exits:0, callsExits:0, returns:0});
++  let shapes = newShapes();
++  function recordShape(s, minExit, maxExit) {
++    if (!s || !['notChecked','proven','invalidExtent','notSingleBlock','unsupportedIR','unsafeExit'].includes(s.status) ||
++        typeof s.op !== 'string' || !/^[A-Za-z0-9_]{1,63}$/.test(s.op))
++      throw new TypeError('invalid linked PC shape');
++    for (const field of ['blocks','jumps','conditionalJumps','exits','calls','returns'])
++      if (!Number.isSafeInteger(s[field]) || s[field] < 0) throw new TypeError('invalid linked PC shape count');
++    ++shapes.calls;
++    if (s.status === 'proven') {
++      if (typeof minExit !== 'bigint' || typeof maxExit !== 'bigint' || minExit > maxExit)
++        throw new TypeError('invalid linked PC exit range');
++      if (minExit === maxExit) ++shapes.singleExit;
++      else ++shapes.multiExit;
++    }
++    shapes.status[s.status] = (shapes.status[s.status] ?? 0) + 1;
++    shapes.firstRejected[s.op] = (shapes.firstRejected[s.op] ?? 0) + 1;
++    for (const field of ['blocks','jumps','conditionalJumps','exits','returns']) shapes[field] += s[field];
++    shapes.callsExits += s.calls;
++  }
+
+   function compare(key, value) {
+     ++stats.calls;
+@@ -67,7 +89,7 @@ export function createLinkedPCShadow({maxBytes = 4194304, maxEntries = 2048} = {
+     const a = hit.value, b = current.value;
+     const different = [];
+     if (!sameBytes(a.wasm, b.wasm)) different.push('wasm');
+-    for (const field of ['decoded', 'consumed', 'exitOffset'])
++    for (const field of ['decoded', 'consumed', 'exitOffset', 'minExit', 'maxExit'])
+       if (a[field] !== b[field]) different.push(field);
+     if (different.length) {
+       ++stats.mismatches;
+@@ -83,6 +105,7 @@ export function createLinkedPCShadow({maxBytes = 4194304, maxEntries = 2048} = {
+       return false;
+     }
+     ++stats.matches;
++    if (b.minExit !== b.maxExit) ++shapes.multiExitMatches;
+     // Retaining a second origin allows the first PC to be checked against it
+     // on a later call. The index bounds all retained payload and entries.
+     if (!index.remember(current.key, current.value)) ++stats.unretained;
+@@ -92,13 +115,15 @@ export function createLinkedPCShadow({maxBytes = 4194304, maxEntries = 2048} = {
+   function snapshot() {
+     const s = index.snapshot();
+     return {...stats, mismatchFields:{...stats.mismatchFields},
++      shapes:{...shapes, status:{...shapes.status}, firstRejected:{...shapes.firstRejected}},
+       entries:s.entries, bytes:s.bytes, maxBytes:s.maxBytes, maxEntries:s.maxEntries,
+       evictions:s.evictions, bucketDrops:s.bucketDrops};
+   }
+   function clear() {
+     index.clear();
++    shapes = newShapes();
+     index = createLinkedPCIndex(limits);
+     stats = counters();
+   }
+-  return {compare, snapshot, clear};
++  return {compare, recordShape, snapshot, clear};
+ }
+diff --git a/js/trackb/snapshot-compiler.mjs b/js/trackb/snapshot-compiler.mjs
+index cbfdde3..f66b577 100644
+--- a/js/trackb/snapshot-compiler.mjs
++++ b/js/trackb/snapshot-compiler.mjs
+@@ -83,7 +83,7 @@ export async function createSnapshotCompiler(module, {dispatch=false,externalMM=
+   let markers, markerCountTotal=0, markerCallbacks=0, markerBatchExpected=false, markerBatchReceived=false,
+     accessPositions, rmw, previousAccess;
+   let pc, input, count, pages, wantTailChain=false, wantMem32=mem32Table32, wantHoistFastMem=hoistFastMem,
+-    wantElideBudget=elideStraightlineBudgetCheck, wantMultiblock=multiblock, wantInlineTlb=inlineTlb, wantCompat32=compat32, wantBranchPage=branchPage, requestPC=false, busy=false, closed=false, requests=0;
++    wantElideBudget=elideStraightlineBudgetCheck, wantMultiblock=multiblock, wantInlineTlb=inlineTlb, wantCompat32=compat32, wantBranchPage=branchPage, requestPC=false, observePC=false, busy=false, closed=false, requests=0;
+   const operations = new Set();
+   assert(typeof compilerMem32 === 'boolean');
+   const memory = compilerMem32
+@@ -208,7 +208,7 @@ export async function createSnapshotCompiler(module, {dispatch=false,externalMM=
+         put(a,pc);
+         const mode = (hasMemory?2:+dispatch) | (wantTailChain?0x100:0) | (wantMem32?0x200:0) |
+           (wantHoistFastMem?0x400:0) | (wantElideBudget?0x800:0) | (wantMultiblock?0x1000:0) | (wantInlineTlb?0x2000:0) | (wantCompat32?0x4000:0) |
+-          (!trackOperations?0x8000:0) | (wantBranchPage?0x01000000:0) | (requestPC?0x02000000:0);
++          (!trackOperations?0x8000:0) | (wantBranchPage?0x01000000:0) | (requestPC?0x02000000:0) | (observePC?0x04000000:0);
+         [count,pages,input.length,mode].forEach((v,i)=>view().setUint32(a+8+4*i,v,true));
+         bytes(a+24,input.length).set(input);
+       },
+@@ -251,7 +251,7 @@ export async function createSnapshotCompiler(module, {dispatch=false,externalMM=
+   const api = {
+     compile(address, snapshot, limit, memoryPages, {tailChaining=false, coldTrial=false, coldProbe=false, coldReadOnly=false, mem32Table32: callMem32=mem32Table32,
+       hoistFastMem: callHoist=hoistFastMem, elideStraightlineBudgetCheck: callElideBudget=elideStraightlineBudgetCheck,
+-      multiblock: callMultiblock=multiblock, inlineTlb: callInlineTlb=inlineTlb, compat32: callCompat32=compat32, branchPage: callBranchPage=branchPage, linkedPC=false}={}) {
++      multiblock: callMultiblock=multiblock, inlineTlb: callInlineTlb=inlineTlb, compat32: callCompat32=compat32, branchPage: callBranchPage=branchPage, linkedPC=false, observeLinkedPC=false}={}) {
+       assert(!closed && !busy);
+       assert(typeof coldProbe === 'boolean');
+       assert(typeof coldReadOnly === 'boolean');
+@@ -296,7 +296,10 @@ export async function createSnapshotCompiler(module, {dispatch=false,externalMM=
+       assert(!linkedPC || (!coldTrial && !callCompat32 && !callInlineTlb && !callElideBudget &&
+         dispatch && generalExternal && callMem32 && callMultiblock && tailChaining &&
+         callHoist && callBranchPage && typeof e.WafexGetLinkedPCOffsetV1 === 'function'));
++      assert(typeof observeLinkedPC === 'boolean' && (!observeLinkedPC || (linkedPC && !coldTrial &&
++        typeof e.WafexGetLinkedPCObservationV1 === 'function')));
+       requestPC=linkedPC;
++      observePC=observeLinkedPC;
+       wantMem32=callMem32; wantHoistFastMem=callHoist; wantElideBudget=callElideBudget; wantMultiblock=callMultiblock; wantInlineTlb=callInlineTlb; wantCompat32=callCompat32; wantBranchPage=callBranchPage;
+       operations.clear();
+       markers=captureMarkers?[]:undefined;
+@@ -392,9 +395,24 @@ export async function createSnapshotCompiler(module, {dispatch=false,externalMM=
+         const block=hasMemory ? adaptMemoryBlock(result.block,pages,sharedMemory,{general:generalExternal,tailChaining:wantTailChain,mem32Table32:wantMem32})
+                            : adaptRegisterBlock(result.block,pages);
+         if (linkedPC) {
+-          const exitOffset = e.WafexGetLinkedPCOffsetV1();
+-          assert(typeof exitOffset === 'bigint' && exitOffset >= -4095n && exitOffset <= 4095n);
+-          return {block, telemetry:result.telemetry, exitOffset};
++          const get = e.WafexGetLinkedPCOffsetV1;
++          const exitOffset = get(1), minExit = get(2), maxExit = get(3);
++          assert(typeof exitOffset === 'bigint' && typeof minExit === 'bigint' && typeof maxExit === 'bigint' &&
++            minExit >= -4095n && minExit <= exitOffset && exitOffset <= maxExit && maxExit <= 4095n &&
++            (exitOffset !== 0n || (minExit === 0n && maxExit === 0n)));
++          const output = {block, telemetry:result.telemetry, exitOffset, minExit, maxExit};
++          if (observeLinkedPC) {
++            const get = e.WafexGetLinkedPCObservationV1, status = get(0);
++            const names = ['notChecked','proven','invalidExtent','notSingleBlock','unsupportedIR','unsafeExit'];
++            assert(Number.isInteger(status) && status >= 0 && status < names.length);
++            const len = get(7);
++            assert(Number.isInteger(len) && len >= 0 && len <= 63);
++            let op = '';
++            for (let i = 0; i < len; ++i) op += String.fromCharCode((get(8 + (i >> 2)) >>> (8 * (i & 3))) & 255);
++            output.linkedPCShape = {status:names[status], op:op || 'none', blocks:get(1), jumps:get(2),
++              conditionalJumps:get(3), exits:get(4), calls:get(5), returns:get(6)};
++          }
++          return output;
+         }
+         return {block,telemetry:result.telemetry};
+       } catch (err) {
+@@ -407,6 +425,7 @@ export async function createSnapshotCompiler(module, {dispatch=false,externalMM=
+         wantTailChain=false;
+         wantBranchPage=false;
+         requestPC=false;
++        observePC=false;
+         input=result=undefined;
+         markerBatchExpected=false;
+         markerBatchReceived=false;
+@@ -510,7 +529,8 @@ export function createSnapshotImports(compiler, getMemory, {traceBranches=true,
+       }
+     }
+     const compileStarted = timing ? performance.now() : 0;
+-    const result = compiler.compile(pc, bytes, count, pages, {...options, branchPage, linkedPC:!!key});
++    const result = compiler.compile(pc, bytes, count, pages, {...options, branchPage, linkedPC:!!key,
++      observeLinkedPC:!!key && !!shadow});
+     if (timing) {
+       const elapsed = performance.now() - compileStarted;
+       if (key) { ++timing.compileEligibleCalls; timing.compileEligibleMs += elapsed; }
+@@ -521,15 +541,19 @@ export function createSnapshotImports(compiler, getMemory, {traceBranches=true,
+       requested = result.needBranchPage;
+       return 5;
+     }
++    if (key && shadow) shadow.recordShape(result.linkedPCShape, result.minExit, result.maxExit);
+     if (result.block.length > offset(capacity)) return 0;
+     let consumed = 0, provenValue;
+     if (key && result.exitOffset) {
+       consumed = compiler.getLastDecodedBytes();
+-      const dest = (pc & 4095n) + result.exitOffset;
+-      if (dest < 0n || dest >= 4096n || consumed <= 0 || consumed > bytes.length)
++      const pageOffset = pc & 4095n;
++      if (typeof result.minExit !== 'bigint' || typeof result.maxExit !== 'bigint' ||
++          result.minExit > result.exitOffset || result.maxExit < result.exitOffset ||
++          pageOffset + result.minExit < 0n || pageOffset + result.maxExit >= 4096n ||
++          consumed <= 0 || consumed > bytes.length)
+         throw new Error('Invalid single-page proof returned by the compiler');
+       const value = {wasm:result.block, decoded:result.telemetry.decoded,
+-        consumed, exitOffset:result.exitOffset};
++        consumed, exitOffset:result.exitOffset, minExit:result.minExit, maxExit:result.maxExit};
+       if (shadow) shadow.compare(key, value);
+       provenValue = value;
+     } else if (replay) {
