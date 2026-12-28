@@ -85,7 +85,7 @@ jobs:
           cd consumer
           echo '{"private":true,"type":"module"}' > package.json
           if [[ "$MODE" == registry ]]; then
-            npm install --ignore-scripts --no-audit --no-fund --save-exact wasys@0.1.0
+            npm install --ignore-scripts --no-audit --no-fund --save-exact @wasys-dev/wasys@0.1.0
             node --input-type=module <<'JS'
           import fs from 'node:fs';
           import assert from 'node:assert/strict';
@@ -109,7 +109,7 @@ jobs:
         run: |
           set -euo pipefail
           ulimit -c 0
-          for spec in wasys/unkernel @wasys-dev/unkernel; do
+          for spec in @wasys-dev/wasys/unkernel @wasys-dev/unkernel; do
             for round in cold warm; do
               UNKERNEL_CACHE_DIR="$RUNNER_TEMP/cache-$spec" timeout 220 node consumer/node.mjs "$MODE" "$spec" "$round" "$PWD/runtime" | tee -a boots.jsonl
             done
