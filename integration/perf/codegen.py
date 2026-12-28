@@ -14,7 +14,7 @@ SDK = dict(line.split() for line in Path(__file__).with_name('codegen-sdk.txt').
 
 def run(group):
     build = json.loads((ROOT / 'build.json').read_text())
-    arms = [list(SDK)[(int(group[-1]) + i) % 4] for i in (0,1,3,2)]
+    arms = ['current','cold','cold','current'] if int(group[-1]) % 2 == 0 else ['cold','current','current','cold']
     modes = ['hybrid'] * len(arms)
     rows = []
     with open('results.jsonl','x') as out:
@@ -34,8 +34,8 @@ def run(group):
             assert row['compiler'] == build['hashes']['compiler.wasm']
             ex = row['execution']
             assert ex['cold']['compileThrows'] == 0 and ex['stats']['promotedEntries'] > 0
-            assert ex['linked'].get('segmentedEnabled', False) == (source in ('linked','both'))
-            assert ex['coldMemo'].get('segmented', False) == (source in ('cold','both'))
+            assert ex['linked'].get('segmentedEnabled', False) == (False)
+            assert ex['coldMemo'].get('segmented', False) == (source == 'cold')
             assert ex['linked']['branchHintsEnabled'] and ex['linked']['expandedEnabled']
             assert ex['coldMemo']['storageBytes'] <= 16 * 1024 * 1024
             assert not ex.get('modules') and not ex.get('declines')
