@@ -56,7 +56,7 @@ def run(group):
     assert pins == json.loads(PINS.read_text())
     # Each SDK revision is built once, then used from its own offline consumer.
     # All four arms see the same kernel, executables and clean filesystem.
-    assert list(pins) == ['control', 'trial', 'observe']
+    assert list(pins) == ['control', 'trial', 'trialPC']
     variants = {'base':('off','memo'), 'observe':('on','memo'),
                 'hybrid':('off','hybrid'), 'coverage':('on','hybrid')}
     arms = list(variants)
@@ -68,7 +68,7 @@ def run(group):
         for arm, mode in zip(arms, modes, strict=True):
             source, expected = variants[arm]
             assert expected == mode
-            codegen = 'observe' if source == 'on' else 'trial'
+            codegen = 'trialPC'
             rev = Path('packed',source,'unkernel.sha').read_text().strip()
             assert rev == SDK[source]
             subprocess.run(['cp','--reflink=auto','clean.ext4','fixed/test.ext4'],check=True)
@@ -94,16 +94,15 @@ def run(group):
             assert link['moduleOutputs'] > 0
             assert link['moduleOutputs'] + link['branchRequests'] <= row['execution']['calls']
             assert link['shortBlocks'] and link['shortHits'] > 0
-            coverage = row['execution'].get('pcCoverage')
+            assert [v['variant'] for v in row['linkedPair']] == ['A','B']
+            assert all(v['correct'] and v['exitStatus']==0 for v in row['linkedPair'])
+            shadow = row['execution'].get('pcShadow')
             if source == 'on':
-                assert coverage['bytes'] <= 16*1024*1024 and coverage['records'] > 0
-                assert coverage['storageDrops'] == coverage['invalid'] == 0
-                assert sum(c['records'] for c in coverage['byStatus']) == coverage['records']
-                assert coverage['records'] + coverage['stagedSkipped'] + coverage['singleStep'] + coverage['pageDeclined'] == link['moduleOutputs']
-                assert coverage['otherPC'] > 0 and row['batch']['compileCalls']['pc_otherPC'] > 0
-                assert coverage['records'] > coverage['byStatus'][0]['records']
+                assert shadow['mismatches'] == shadow['invalid'] == 0
+                assert shadow['bytes'] <= 4*1024*1024
+                assert shadow['matches'] == shadow['hits']
             else:
-                assert coverage is None
+                assert shadow is None
             assert link['bytes'] <= (32 if mode == 'hybrid' else 8)*1024*1024
             assert [r['round'] for r in row['launch']] == list('ABCD')
             assert all(r['correct'] and r['exitStatus']==0 for r in row['launch'])

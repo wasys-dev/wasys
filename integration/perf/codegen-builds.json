@@ -15,12 +15,12 @@
     "zip": "3ec202eeb5d566d9e7c5e826a51aaeb20f6cea65d1d2120ed377a97f6b3628b3",
     "sha": "a27b8fba1808fe7fd4d9b3f6bb374a6702daa899a4502ee92979645f9fcb9d69"
   },
-  "observe": {
-    "run": 52235076176,
-    "head": "2c04ee28905ebd14923e5d6a7839f43a366cc251",
-    "id": 18025094159,
-    "revision": "9b630b288536a949826edeba467e3d678c365a42",
-    "zip": "82df0c44f1850129e71951f79cd2aadd199bc077c1337e144ef8adfa52eb5d96",
-    "sha": "0646371311fa07adfdafa493d604415beacd91ad9145cfb4fade323cdbb3e34b"
+  "trialPC": {
+    "run": 52235868728,
+    "head": "ba8e72d88fb78e8d7c0c2b50eaa7cb9fe5c1f0b1",
+    "id": 18026262488,
+    "revision": "a437e1f3e84e7e51bbf0cb775da056f570731ecc",
+    "zip": "b3a7d223f650e16626204270e203eb82b21dd1fa8d39e4583d07f09d1a730394",
+    "sha": "01655d3729c29dca9161b85137c76941812f2d2eba8450e0d50d6fd3c2cb585f"
   }
 }

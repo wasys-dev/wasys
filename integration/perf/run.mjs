@@ -155,19 +155,14 @@ function noteUserlandOutput(text) {
   }
 }
 
+import {runLinkedPair} from './linked-run.mjs';
 function compileCallCounts() {
   if (mode) {
     if (stock) return {jit:vm.stats().jit.compiled};
-    const {calls, cold, linked, modules, stats, preRA, pcCoverage} = vm.executionStats;
+    const {calls, cold, linked, modules, stats, preRA, pcShadow} = vm.executionStats;
     const counts = {};
-    if (pcCoverage) {
-      for (const [key,value] of Object.entries(pcCoverage)) {
-        if (typeof value === 'number') counts['pc_'+key] = value;
-      }
-      for (const [i,row] of pcCoverage.byStatus.entries()) {
-        counts['pc_seen_'+i] = row.records;
-        counts['pc_moved_'+i] = row.otherPC;
-      }
+    if (pcShadow) {
+      for (const k of ['calls','matches','mismatches','samePCMatches']) counts['pc_'+k] = pcShadow[k];
     }
     return {...counts, jit:calls, cold:cold?.attempts ?? 0, coldCompiles:cold?.compileCalls ?? 0,
       shortHits:linked?.shortHits ?? 0, moduleOutputs:linked?.moduleOutputs ?? 0, branchRequests:linked?.branchRequests ?? 0,
@@ -486,6 +481,9 @@ vm = await createKernel({
   }
   stage = 'exec_batch';
   const batch = cirLaunch ? await runExecBatch(vm) : null;
+  stage = 'linked_pair';
+  const linkedPair = await runLinkedPair(vm, armUserlandLine, compileCallCounts, compileCallDelta);
+  const linkedHash = sha(resolve(directory, 'linked-reloc'));
   stage = 'fixed_probes';
   vm.write(programs.filter(p => p !== 'div').map(p => '/fixed-' + p).join(' && ') + ' && echo PROBES_OK; sync; poweroff -f\n');
   stage = 'shutdown';
@@ -584,6 +582,7 @@ vm = await createKernel({
   const {maxRSS, userCPUTime, systemCPUTime} = process.resourceUsage();
   console.log(JSON.stringify({name, node:process.version,
     resources:{peakKiB:maxRSS, userUs:userCPUTime, systemUs:systemCPUTime},
+    linkedPair, linkedHash,
     ...(launch ? {launch, batch} : {}),
     ...(userland ? {userland} : {}),
     ...(userlandPipeline ? {userlandPipeline} : {}),

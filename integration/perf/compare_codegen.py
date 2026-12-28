@@ -189,21 +189,22 @@ def main(root):
         ORDERS[key] = ' '.join('hybrid' if name in ('hybrid', 'coverage') else 'memo' for name in group)
         check(list(group.values()), key)
         groups.append(group)
-    for k in ('executables','node','kernel'):
+    for k in ('executables','node','kernel','linkedHash','compiler'):
         assert len({json.dumps(r[k]) for g in groups for r in g.values()}) == 1
     for name in names:
         assert len({(g[name]['compiler'], g[name]['sdk']) for g in groups}) == 1
-    print('### Twelve consecutive checksums per boot')
-    print('Diagnostics perform extra comparisons. Do not compare these times as an optimization.')
+    print('### Cross-PC comparison after independent compilation')
     data = []
     for i,g in enumerate(groups):
-        for name,r in g.items():
+        for name in ['observe','coverage']:
+            r = g[name]
             c = r['batch']['compileCalls']
-            data.append([str(i),name,*(str(c.get(k,'—')) for k in
-                ('moduleOutputs','pc_records','pc_stagedSkipped','pc_otherPC','pc_otherPCWasmEqual','pc_otherPCBoth1')),
-                ' / '.join(str(c.get(f'pc_moved_{k}','—')) for k in range(6))])
-    print(table(['Runner','Arm','Outputs','Observed','Page 2','Other PC','Equal output','Both proven',
-                 'Unobserved / proven / extent / multiblock / IR / exit'],data))
+            s = r['execution']['pcShadow']
+            data.append([str(i),name,s['calls'],s['matches'],s['mismatches'],
+                         c['pc_calls'],c['pc_matches'],r['linkedPair'][1]['compileCalls']['pc_matches']])
+    print(table(['Runner','Mode','Eligible','Matched','Diverged','Batch eligible','Batch matched','Process B matched'],data))
+    if not all(g['observe']['execution']['pcShadow']['matches'] > 0 for g in groups):
+        raise ValueError('No real alternate-PC comparison proved in one or more JIT runs')
 
 
 if __name__ == '__main__':
