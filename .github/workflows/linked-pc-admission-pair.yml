@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
-name: Exact branch hints repeated exec
+name: Linked PC admission repeated exec
 on:
   push:
-    branches: [codex/branch-hints-pair]
+    branches: [codex/linked-pc-admission-pair]
 permissions:
   contents: read
   actions: read
@@ -24,7 +24,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: wasys-dev/unkernel
-          ref: 18b1a90127be942f61f8a294ca351d9ac9efce9a
+          ref: dbb56a84640e1361b88e093c9f31b3a7087ea09a
           persist-credentials: false
           path: sdk-source
       - uses: actions/setup-node@v4
@@ -52,16 +52,16 @@ jobs:
           done
           bash integration/perf/build.sh runtime fixed
           bash integration/perf/install-linked-reloc.sh fixed
-          bash integration/perf/install-python-version.sh fixed
+          bash integration/perf/install-python315-version.sh fixed
           cp --reflink=auto fixed/test.ext4 clean.ext4
       - name: Run real true and Python processes
         run: |
           ulimit -c 0
-          python3 integration/perf/branch-hints-pair.py run "${{ matrix.round }}"
+          python3 integration/perf/linked-pc-admission-pair.py run "${{ matrix.round }}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: branch-hints-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.round }}
+          name: linked-pc-admission-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.round }}
           path: |
             results.jsonl
             development/build.json
@@ -78,7 +78,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          pattern: branch-hints-${{ github.run_id }}-${{ github.run_attempt }}-*
+          pattern: linked-pc-admission-${{ github.run_id }}-${{ github.run_attempt }}-*
           path: results
       - name: Compare same-runner rounds
-        run: python3 integration/perf/branch-hints-pair.py report results >> "$GITHUB_STEP_SUMMARY"
+        run: python3 integration/perf/linked-pc-admission-pair.py report results >> "$GITHUB_STEP_SUMMARY"

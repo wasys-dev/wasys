@@ -187,6 +187,7 @@ function compileCallCounts() {
       shortHits:linked?.shortHits ?? 0, moduleOutputs:linked?.moduleOutputs ?? 0, branchRequests:linked?.branchRequests ?? 0,
       shortOutputs:linked?.shortOutputs ?? 0, stepOutputs:linked?.stepOutputs ?? 0,
       linkedHits:linked?.hits ?? 0, evictions:linked?.capacityEvictions ?? 0,
+      admissionRejects:linked?.admissionRejects ?? 0,
       hints:linked?.branchHintHits ?? 0, twoPage:linked?.twoPageHits ?? 0,
       moduleHits:modules?.hits ?? 0, moduleMisses:modules?.misses ?? 0,
       promotions:stats.promotedEntries, irEvictions:stats.evictions,
@@ -394,7 +395,7 @@ printf 'CIR_LAUNCH_%s\n' READY`;
 async function runShortExec(vm) {
   shortProgress = 'setup';
   const version = readFileSync(resolve(directory, 'python-version.txt'), 'utf8').trim();
-  assert(/^Python 3[.]12[.][0-9]+$/.test(version), 'unexpected Python version');
+  assert(/^Python 3[.]15[.][0-9]+$/.test(version), 'unexpected Python version');
   const setup = [
     '__short_exec() {',
     '  for n in 1 2 3 4 5 6 7 8 9 10 11 12; do',
@@ -471,7 +472,7 @@ async function pairedOptions() {
   assert(['off','shadow','replay','replay-fast','replay-fast-hints','replay-indexed-hints','replay-offset-observe'].includes(linkedPC), 'unknown linked PC experiment');
   const linkedPCTiming = process.env.WAFEX_LINKED_TIMING === '1';
   const memoPolicy = process.env.WAFEX_MEMO_POLICY || undefined;
-  assert(memoPolicy === undefined || (mode === 'memo' && ['large','reuse'].includes(memoPolicy)));
+  assert(memoPolicy === undefined || (mode === 'memo' && ['large','reuse','reuse-pc75','reuse-pc50'].includes(memoPolicy)));
   assert(!linkedPCTiming || ['replay','replay-fast','replay-fast-hints','replay-indexed-hints','replay-offset-observe'].includes(linkedPC));
   assert(!stock || linkedPC === 'off', 'stock has no linked PC compiler');
   return {initrd, cpus:1, cmdline:'console=hvc0 rdinit=/init', jit:true,
