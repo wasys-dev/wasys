@@ -8,19 +8,19 @@ import statistics
 import subprocess
 import sys
 
-BUDGETS = {'base8': 8, 'base16': 16, 'base32': 32, 'adaptive': 32}
-ORDERS = {'first': ('base8', 'base16', 'base32', 'adaptive'),
-          'second': ('adaptive', 'base32', 'base16', 'base8'),
-          'third': ('base32', 'adaptive', 'base8', 'base16'),
-          'fourth': ('base16', 'base8', 'adaptive', 'base32')}
-SDK = 'fbadc69fc18a5b3188db79ee8609498551364195'
+BUDGETS = {'baseline': 8, 'large': 32, 'reuse': 32, 'hybrid': 32}
+ORDERS = {'first': ('baseline', 'large', 'reuse', 'hybrid'),
+          'second': ('hybrid', 'reuse', 'large', 'baseline'),
+          'third': ('reuse', 'hybrid', 'baseline', 'large'),
+          'fourth': ('large', 'baseline', 'hybrid', 'reuse')}
+SDK = '18b1a90127be942f61f8a294ca351d9ac9efce9a'
 
 def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
 def check(row, arm, build):
-    assert row['mode'] == 'memo' and row['node'] == 'v25.9.0'
+    assert row['mode'] == ('hybrid' if arm == 'hybrid' else 'memo') and row['node'] == 'v25.9.0'
     assert row['closed'] and row['exit'] == 0 and row['active'] == 0
     assert row['installed'] == row['released'] > 0
     assert row['kernel'] == build['hashes']['kernel32.wasm']
@@ -37,15 +37,13 @@ def check(row, arm, build):
     link = ex['linked']
     assert ex['calls'] > 0 and link['moduleOutputs'] > 0
     assert link['moduleOutputs'] + link['branchRequests'] <= ex['calls']
-    if arm == 'adaptive':
-        assert link['growths'] in range(3)
-        assert link['maxPayloadBytes'] == (8 << link['growths']) * 1024**2
-        assert link['historyKeys'] <= 4096
-    else:
-        assert link['maxPayloadBytes'] == BUDGETS[arm] * 1024**2
-        assert link['growths'] == link['historyKeys'] == 0
+    assert link['maxPayloadBytes'] == BUDGETS[arm] * 1024**2
     assert 0 < link['bytes'] <= link['maxPayloadBytes']
-    assert not link['branchHintsEnabled'] and not ex.get('pcReplay')
+    assert not ex.get('pcReplay')
+    hinting = arm in ('hybrid','reuse')
+    assert link['branchHintsEnabled'] == hinting
+    assert (link['branchHintHits'] > 0) == hinting
+    assert (ex['stats']['insnsExecuted'] > 0) == (arm == 'hybrid')
     assert all(x['compileCalls']['moduleOutputs'] >= 0 for x in row['launch'])
     assert row['batch']['compileCalls']['jit'] >= row['batch']['compileCalls']['moduleOutputs']
 
@@ -60,15 +58,15 @@ def run(group):
             print('Booting linked PC', group, arm, flush=True)
             raw = subprocess.check_output(
                 ['timeout', '160', 'node', 'consumer/run.mjs', 'runtime', 'fixed', 'candidate'],
-                env=dict(os.environ, PAIR_MODE='memo', PAIR_COMPILER='control',
-                         RESIDENCY='adaptive' if arm == 'adaptive' else str(BUDGETS[arm])),
+                env=dict(os.environ, PAIR_MODE='hybrid' if arm == 'hybrid' else 'memo', PAIR_COMPILER='control',
+                         MEMO_POLICY=arm if arm in ('large','reuse') else ''),
                 text=True)
             row = json.loads(raw)
             check(row, arm, build)
             row.update(arm=arm, sdk=SDK)
             print(json.dumps(row, separators=(',', ':')), file=out, flush=True)
             print('Completed', arm, 'actual JIT calls', row['execution']['calls'],
-                  'growths', row['execution']['linked']['growths'], flush=True)
+                  'hints', row['execution']['linked']['branchHintHits'], flush=True)
 
 
 def report(root):

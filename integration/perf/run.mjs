@@ -422,8 +422,7 @@ async function pairedOptions() {
   assert(!stock || linkedPC === 'off', 'stock has no linked PC compiler');
   return {initrd, cpus:1, cmdline:'console=hvc0 rdinit=/init', jit:true,
     ...(stock ? {kernel} : {wafexRuntime:{kernel,compiler,mode,
-      residency: process.env.RESIDENCY === 'adaptive' ? 'adaptive' :
-        process.env.RESIDENCY ? Number(process.env.RESIDENCY) : undefined,
+      memoPolicy: process.env.MEMO_POLICY || undefined,
       ...(linkedPC === 'off' ? {} : {linkedPC}),
       ...(linkedPCTiming ? {linkedPCTiming:true} : {})}})};
 }
@@ -449,6 +448,21 @@ vm = await createKernel({
   vm.exited.then(result => {
     if (!firstPrompt) exitBeforePrompt = true;
     const code = result?.code;
+    if (code === 254) {
+      // Never print exception text. Keep the first numeric Wasm frame and
+      // a closed set of diagnostic categories for unexpected Linux exits.
+      const text = String(result.error ?? result.reason);
+      const frame = /wasm-function\[(\d+)\]:0x([a-f0-9]+)/i.exec(String(result.error?.stack));
+      const kinds = ['unreachable', 'out of bounds', 'call stack', 'null function',
+        'signature mismatch', 'table index', 'memory access', 'divide by zero',
+        'detached', 'Cannot convert', 'invalid', 'assertion', 'exhausted', 'not a function'];
+      const kind = kinds.find(k => text.toLowerCase().includes(k.toLowerCase())) ?? 'other';
+      const category = ['RuntimeError','TypeError','RangeError','Error','AssertionError']
+        .find(k => result.error?.name === k) ?? 'other';
+      writeSync(2, 'Linux trap ' + JSON.stringify({stage,kind,category,
+        frame:frame ? [frame[1],frame[2]] : null}) + '\n');
+      userlandWaiter?.fail(new Error('Linux trapped with a pending marker'));
+    }
     linuxExit = {state:'exited', code:Number.isInteger(code) && code >= 0 && code <= 255 ? code : null};
   }, () => {
     if (!firstPrompt) exitBeforePrompt = true;
