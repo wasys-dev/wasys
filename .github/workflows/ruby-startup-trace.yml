@@ -16,7 +16,7 @@ jobs:
       matrix:
         arm: [default64, all1, nocache, noaslr]
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     env:
       C3_DIAG_ARM: ${{ matrix.arm }}
       C3_LAUNCHES: '24'

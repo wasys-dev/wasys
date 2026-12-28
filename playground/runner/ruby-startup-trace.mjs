@@ -37,6 +37,7 @@ function instrumentWorker(source, arm) {
   const declaration = `let vm;
 let c3TraceInvocation = null;
 let c3TraceTotal = 0;
+let c3TraceStored = 0;
 let c3TraceRecords = [];
 let c3TraceLimitCounts = {};
 let c3RubyBase = null;
@@ -102,14 +103,17 @@ const send = (type, value) => postMessage({ type, value });`;
             let captureFullBlock = false;
             let page2Hash = null, page2Head = null, page2Hex = null;
             if (tracing) {
+              const keepTraceData = c3FullTrace || c3TraceTotal < 512 || c3RubyBase === null;
               pc = typeof args[0] === 'bigint' ? args[0].toString(16) : Number(args[0]).toString(16);
-              try {
-                const input = new Uint8Array(imports.env.memory.buffer, inputPtr, inputLength);
-                inputHash = c3Hash(input);
-                inputHead = Array.from(input.subarray(0, 32), b => b.toString(16).padStart(2, '0')).join('');
-                if (c3TraceTotal < 256 || c3ExactHashes.has(inputHash))
-                  inputHex = Array.from(input, b => b.toString(16).padStart(2, '0')).join('');
-              } catch {}
+              if (keepTraceData) {
+                try {
+                  const input = new Uint8Array(imports.env.memory.buffer, inputPtr, inputLength);
+                  inputHash = c3Hash(input);
+                  inputHead = Array.from(input.subarray(0, 32), b => b.toString(16).padStart(2, '0')).join('');
+                  if (c3TraceTotal < 256 || c3ExactHashes.has(inputHash))
+                    inputHex = Array.from(input, b => b.toString(16).padStart(2, '0')).join('');
+                } catch {}
+              }
               const pcValue = BigInt('0x' + pc);
               if (c3RubyBase === null && inputLength === 960 && inputHash === '5e0dcae0eede4f8a' && (pcValue & 0xfffn) === 0n) {
                 c3RubyBase = pcValue - 0x66000n;
@@ -175,10 +179,11 @@ const send = (type, value) => postMessage({ type, value });`;
             const result = compile(...args);
             if (tracing) {
               const status = c3Number(result);
+              const keepRecord = c3FullTrace || c3TraceTotal < 512;
               let decoded = null, moduleHash = null, moduleHead = null, moduleHex = null, moduleLength = 0;
               try {
                 const memory = imports.env.memory.buffer;
-                if (status >= 8) {
+                if (status >= 8 && keepRecord) {
                   moduleLength = status;
                   const moduleBytes = new Uint8Array(memory, outputPtr, moduleLength);
                   moduleHash = c3Hash(moduleBytes);
@@ -195,39 +200,43 @@ const send = (type, value) => postMessage({ type, value });`;
                   ? '0x' + value.toString(16)
                   : typeof value === 'number' ? '0x' + Math.trunc(value).toString(16) : String(value))
                 : null;
-              c3TraceRecords.push([
-                name === 'compile_snapshot_2page' ? 2 : 1,
-                pc,
-                inputLength,
-                inputHash,
-                inputHead,
-                c3Number(args[twoPage ? 9 : 6]),
-                twoPage ? c3Number(args[10]) : null,
-                status,
-                decoded,
-                moduleLength,
-                moduleHash,
-                moduleHead,
-                c3RawCalls === rawBefore,
-                inputHex,
-                moduleHex,
-                scalarArgs,
-                moduleClass,
-                requestedLimit,
-                effectiveLimit,
-                limitOverridden,
-                twoPage,
-                twoPage ? (typeof args[3] === 'bigint' ? args[3].toString(16) : Number(args[3]).toString(16)) : null,
-                page2Length,
-                page2Hash,
-                page2Head,
-                page2Hex,
-              ]);
-              if (captureFullBlock || (c3DiagArm !== 'default64' && c3TraceRecords.length >= 16)) {
+              if (keepRecord) {
+                c3TraceRecords.push([
+                  name === 'compile_snapshot_2page' ? 2 : 1,
+                  pc,
+                  inputLength,
+                  inputHash,
+                  inputHead,
+                  c3Number(args[twoPage ? 9 : 6]),
+                  twoPage ? c3Number(args[10]) : null,
+                  status,
+                  decoded,
+                  moduleLength,
+                  moduleHash,
+                  moduleHead,
+                  c3RawCalls === rawBefore,
+                  inputHex,
+                  moduleHex,
+                  scalarArgs,
+                  moduleClass,
+                  requestedLimit,
+                  effectiveLimit,
+                  limitOverridden,
+                  twoPage,
+                  twoPage ? (typeof args[3] === 'bigint' ? args[3].toString(16) : Number(args[3]).toString(16)) : null,
+                  page2Length,
+                  page2Hash,
+                  page2Head,
+                  page2Hex,
+                ]);
+                c3TraceStored++;
+              }
+              if (captureFullBlock) {
                 send('diagnostic-batch', {
                   invocation: c3TraceInvocation,
                   total: c3TraceTotal,
                   records: c3TraceRecords,
+                  recordsComplete: c3TraceTotal === c3TraceStored,
                   arm: c3DiagArm,
                   rubyAnchorPc: c3RubyAnchorPc,
                   rubyBase: c3RubyBase === null ? null : c3RubyBase.toString(16),
@@ -247,6 +256,7 @@ const send = (type, value) => postMessage({ type, value });`;
       if (begin) {
         c3TraceInvocation = Number(begin[1]);
         c3TraceTotal = 0;
+        c3TraceStored = 0;
         c3TraceRecords = [];
         c3TraceLimitCounts = {};
         c3RubyBase = null;
@@ -256,6 +266,7 @@ const send = (type, value) => postMessage({ type, value });`;
       const end = part.match(/C3TRACE_END_(\\d+)/);
       if (end && c3TraceInvocation === Number(end[1])) {
         send('diagnostic', {invocation: c3TraceInvocation, total: c3TraceTotal, records: c3TraceRecords,
+          recordsComplete: c3TraceTotal === c3TraceStored,
           arm: c3DiagArm, rubyAnchorPc: c3RubyAnchorPc,
           rubyBase: c3RubyBase === null ? null : c3RubyBase.toString(16), limitCounts: c3TraceLimitCounts});
         c3TraceInvocation = null;
@@ -272,14 +283,14 @@ const results = [];
 const diagnostics = [];
 const diagnosticsForReport = () => launchCount === 1
   ? diagnostics
-  : diagnostics.map(({ invocation, total, arm, rubyAnchorPc, rubyBase, limitCounts, records }) => ({
-      invocation, total, arm, rubyAnchorPc, rubyBase, limitCounts, recordCount: records.length,
+  : diagnostics.map(({ invocation, total, arm, rubyAnchorPc, rubyBase, limitCounts, records, recordsComplete }) => ({
+      invocation, total, arm, rubyAnchorPc, rubyBase, limitCounts, recordCount: records.length, recordsComplete,
     }));
 const partialsForReport = (rows) => launchCount === 1
   ? rows
-  : rows.map(({ invocation, total, arm, rubyAnchorPc, rubyBase, limitCounts, records, preCompile }) => ({
+  : rows.map(({ invocation, total, arm, rubyAnchorPc, rubyBase, limitCounts, records, preCompile, recordsComplete }) => ({
       invocation, total, arm, rubyAnchorPc, rubyBase, limitCounts,
-      recordCount: records.length, preCompileCount: preCompile.length,
+      recordCount: records.length, recordsComplete, preCompileCount: preCompile.length,
       tailRecords: records.slice(-2).map((record) => record.slice(0, 13)),
     }));
 const assetChecks = [];
@@ -365,7 +376,7 @@ try {
   const started = await page.evaluate(() => performance.now());
   await page.click('#run');
 
-  async function marker(needle, timeout = 180000) {
+  async function marker(needle, timeout = diagnosticArm === 'all1' ? 900000 : 180000) {
     await page.waitForFunction(
       (value) => window.serial.includes(value) || document.querySelector('#stage[data-mode=error]'),
       needle,
@@ -431,16 +442,21 @@ try {
   }
 
   const compareTraces = (failed, good) => {
-    const left = failed.trace.records;
-    const right = good.trace.records;
+    const left = failed.trace.records
+      .map((record, allIndex) => ({record, allIndex}))
+      .filter(({record}) => record[16] === 'libruby');
+    const right = good.trace.records
+      .map((record, allIndex) => ({record, allIndex}))
+      .filter(({record}) => record[16] === 'libruby');
     const fields = [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 22, 23, 24];
-    const same = (a, b) => fields.every((field) => a[field] === b[field]);
+    const same = (a, b) => fields.every((field) => a.record[field] === b.record[field]);
     const count = Math.min(left.length, right.length);
     let index = 0;
     while (index < count && same(left[index], right[index])) index++;
-    if (index < count) return { failedInvocation: failed.invocation, successfulInvocation: good.invocation, index, failed: left[index], successful: right[index] };
-    if (left.length !== right.length) return { failedInvocation: failed.invocation, successfulInvocation: good.invocation, index, failedRecords: left.length, successfulRecords: right.length };
-    return { failedInvocation: failed.invocation, successfulInvocation: good.invocation, identical: true, records: left.length };
+    if (index < count) return { failedInvocation: failed.invocation, successfulInvocation: good.invocation, recordClass: 'libruby', index, failedTraceIndex: left[index].allIndex, successfulTraceIndex: right[index].allIndex, failed: left[index].record, successful: right[index].record, recordsComplete: failed.trace.recordsComplete && good.trace.recordsComplete };
+    if (left.length !== right.length || !failed.trace.recordsComplete || !good.trace.recordsComplete)
+      return { failedInvocation: failed.invocation, successfulInvocation: good.invocation, recordClass: 'libruby', index, failedRecords: left.length, successfulRecords: right.length, failedTotal: failed.trace.total, successfulTotal: good.trace.total, recordsComplete: false };
+    return { failedInvocation: failed.invocation, successfulInvocation: good.invocation, recordClass: 'libruby', identical: true, records: left.length, recordsComplete: true };
   };
   const successful = results.find((row) => row.pass);
   firstDifferences = successful
@@ -449,7 +465,9 @@ try {
   console.log('RUBY_TRACE_FIRST_DIFFERENCES', JSON.stringify(firstDifferences.map((row) => ({
     failedInvocation: row.failedInvocation,
     successfulInvocation: row.successfulInvocation,
+    recordClass: row.recordClass,
     index: row.index,
+    recordsComplete: row.recordsComplete,
     failed: row.failed ? { pc: row.failed[1], inputHash: row.failed[3], decoded: row.failed[8], moduleHash: row.failed[10], rawCompile: !row.failed[12] } : null,
     successful: row.successful ? { pc: row.successful[1], inputHash: row.successful[3], decoded: row.successful[8], moduleHash: row.successful[10], rawCompile: !row.successful[12] } : null,
   }))));
