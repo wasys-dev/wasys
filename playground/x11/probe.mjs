@@ -19,8 +19,6 @@ const vm = await createKernel({
   display: { width: 640, height: 400 },
   log: (line) => console.error(String(line).slice(0, 300)),
   extraImports({ unkernel, wafex }) {
-    // Diagnostic only. A rejected multi-instruction translation installs
-    // nothing. Report the request and try a smaller block on the same PC.
     if (app === 'gimp')
       for (const key of ['compile_snapshot', 'compile_snapshot_2page']) {
         const compile = wafex[key];
@@ -30,9 +28,7 @@ const vm = await createKernel({
           } catch (error) {
             const n = key === 'compile_snapshot' ? 6 : 9;
             console.error(key, 'pc', args[0].toString(16), 'limit', args[n], error.message);
-            if (error.message !== 'Expected 3 === 0' || args[n] <= 1) throw error;
-            args[n] = 1;
-            return compile(...args);
+            throw error;
           }
         };
       }
@@ -103,7 +99,7 @@ try {
     );
   const { code } = await vm.exited;
   await vm.close();
-  const expected = { x11: /^X_CLIENTS$/m, blender: /^BLENDER_SCENE .+Cube/m, gimp: /GIMP_IMAGE=64/ };
+  const expected = { x11: /^X_CLIENTS$/m, blender: /^BLENDER_SCENE .+Cube/m, gimp: /GIMP_IMAGE=64x48/ };
   console.log({ code, ...vm.slotStats, compilerClosed: vm.compilerClosedClean });
   if (
     code !== 0 ||

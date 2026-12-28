@@ -11,8 +11,14 @@ echo X_SERVER
 if [ "$1" = gimp ]; then
   export GEGL_THREADS=1 GEGL_USE_OPENCL=no
   gimp --version
-  gimp --no-interface --no-data --no-fonts --no-splash --batch-interpreter=plug-in-script-fu-eval \
-    -b '(let* ((img (car (gimp-image-new 64 48 RGB)))) (gimp-message (string-append "GIMP_IMAGE=" (number->string (car (gimp-image-width img))))) (gimp-image-delete img))' \
+  script=$(find /usr/lib/gimp -name script-fu -type f | head -1)
+  test -x "$script"
+  mkdir -p /tmp/plugins/script-fu
+  cp "$script" /tmp/plugins/script-fu/
+  echo '(plug-in-path "/tmp/plugins")' > /tmp/minimal.gimprc
+  gimp --verbose --console-messages --no-shm --gimprc /tmp/minimal.gimprc \
+    --no-interface --no-data --no-fonts --no-splash --batch-interpreter=plug-in-script-fu-eval \
+    -b '(let* ((img (car (gimp-image-new 64 48 RGB)))) (gimp-message (string-append "GIMP_IMAGE=" (number->string (car (gimp-image-width img))) "x" (number->string (car (gimp-image-height img))))) (gimp-image-delete img))' \
     -b '(gimp-quit 0)'
   exit
 fi
