@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: [x11, blender, oci, gimp]
+        app: [x11, blender, oci, gimp, gimp-script, gimp-main]
     runs-on: ubuntu-24.04
     timeout-minutes: 22
     defaults:
@@ -34,9 +34,15 @@ jobs:
           fi
         env:
           APP: '${{ matrix.app }}'
-      - if: matrix.app == 'gimp'
-        run: timeout 1080 node x11/probe.mjs gimp
-      - if: matrix.app != 'gimp'
+      - if: matrix.app == 'gimp-main'
+        run: python3 x11/candidate.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - if: startsWith(matrix.app, 'gimp')
+        run: timeout 1080 node x11/probe.mjs "$APP"
+        env:
+          APP: '${{ matrix.app }}'
+      - if: "!startsWith(matrix.app, 'gimp')"
         run: timeout 780 node x11/browser.mjs "$APP"
         env:
           APP: '${{ matrix.app }}'

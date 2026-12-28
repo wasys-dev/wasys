@@ -1,17 +1,40 @@
 // SPDX-License-Identifier: MIT
 import { inspectFrame } from './assert-frame.mjs';
 import { createKernel } from '@wasys-dev/wasys/unkernel';
-import { writeFileSync } from 'node:fs';
+import { writeFileSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 
-const app = process.argv[2];
+const script = process.argv[2] === 'gimp-script';
+const main = process.argv[2] === 'gimp-main';
+const app = script || main ? 'gimp' : process.argv[2];
 if (!['x11', 'gimp', 'blender'].includes(app)) throw Error('Choose an application');
 const start = Date.now();
+const samples = new Map();
+let compiles = 0;
 let serial = '',
   installs = 0;
 const decoder = new TextDecoder();
 const vm = await createKernel({
+  ...(main
+    ? {
+        assets: {
+          baseUrl: 'https://fixture.invalid/v0.1.0/',
+          fetch: async (url) => {
+            const path = new URL(url).pathname;
+            if (
+              ![
+                '/v0.1.0/x86_64/wafex/compiler.wasm',
+                '/v0.1.0/x86_64/hybrid/kernel32.wasm',
+                '/v0.1.0/x86_64/initramfs-alpine-rc.cpio',
+              ].includes(path)
+            )
+              throw Error(path);
+            return new Response(readFileSync('dist' + path));
+          },
+        },
+      }
+    : {}),
   distro: resolve('dist/lab/apps.ext4'),
   memoryMiB: app === 'x11' ? 512 : 1536,
   net: false,
@@ -23,6 +46,10 @@ const vm = await createKernel({
       for (const key of ['compile_snapshot', 'compile_snapshot_2page']) {
         const compile = wafex[key];
         wafex[key] = (...args) => {
+          if ((compiles++ & 63) === 0 && samples.size < 16384) {
+            const pc = args[0].toString(16);
+            samples.set(pc, 1 + (samples.get(pc) || 0));
+          }
           try {
             return compile(...args);
           } catch (error) {
@@ -46,10 +73,15 @@ const vm = await createKernel({
     process.stdout.write(line);
   },
 });
-const timer = setInterval(
-  () => console.error({ seconds: Math.round((Date.now() - start) / 1000), installs }),
-  15000,
-);
+const timer = setInterval(() => {
+  console.error({
+    seconds: Math.round((Date.now() - start) / 1000),
+    installs,
+    compiles,
+    topPCs: [...samples].sort((a, b) => b[1] - a[1]).slice(0, 3),
+  });
+  samples.clear();
+}, 15000);
 try {
   while (!/^\/ # /m.test(serial)) {
     if (Date.now() - start > 90000) throw Error('Shell startup timed out');
@@ -99,7 +131,11 @@ try {
     );
   const { code } = await vm.exited;
   await vm.close();
-  const expected = { x11: /^X_CLIENTS$/m, blender: /^BLENDER_SCENE .+Cube/m, gimp: /GIMP_IMAGE=64x48/ };
+  const expected = {
+    x11: /^X_CLIENTS$/m,
+    blender: /^BLENDER_SCENE .+Cube/m,
+    gimp: script ? /GIMP_IMAGE=64x48/ : /GIMP_IMAGE=64x48 RGB=19,117,209 DELETED/,
+  };
   console.log({ code, ...vm.slotStats, compilerClosed: vm.compilerClosedClean });
   if (
     code !== 0 ||

@@ -11,15 +11,25 @@ echo X_SERVER
 if [ "$1" = gimp ]; then
   export GEGL_THREADS=1 GEGL_USE_OPENCL=no
   gimp --version
-  script=$(find /usr/lib/gimp -name script-fu -type f | head -1)
-  test -x "$script"
-  mkdir -p /tmp/plugins/script-fu
-  cp "$script" /tmp/plugins/script-fu/
-  echo '(plug-in-path "/tmp/plugins")' > /tmp/minimal.gimprc
-  gimp --verbose --console-messages --no-shm --gimprc /tmp/minimal.gimprc \
-    --no-interface --no-data --no-fonts --no-splash --batch-interpreter=plug-in-script-fu-eval \
-    -b '(let* ((img (car (gimp-image-new 64 48 RGB)))) (gimp-message (string-append "GIMP_IMAGE=" (number->string (car (gimp-image-width img))) "x" (number->string (car (gimp-image-height img))))) (gimp-image-delete img))' \
-    -b '(gimp-quit 0)'
+  mkdir -p /tmp/plugins /tmp/scripts
+  printf '%s\n' '(plug-in-path "/tmp/plugins")' '(script-fu-path "/tmp/scripts")' > /tmp/minimal.gimprc
+  set -- --verbose --console-messages --no-shm --gimprc /tmp/minimal.gimprc \
+    --no-interface --no-data --no-fonts --no-splash
+  if [ -e /usr/local/bin/use-script-fu ]; then
+    script=$(find /usr/lib/gimp -name script-fu -type f | head -1)
+    test -x "$script"
+    mkdir -p /tmp/plugins/script-fu
+    cp "$script" /tmp/plugins/script-fu/
+    cp /usr/share/gimp/2.0/scripts/*.init /tmp/scripts/
+    test -s /tmp/scripts/script-fu.init
+    gimp "$@" --batch-interpreter=plug-in-script-fu-eval \
+      -b '(let* ((img (car (gimp-image-new 64 48 RGB)))) (gimp-message (string-append "GIMP_IMAGE=" (number->string (car (gimp-image-width img))) "x" (number->string (car (gimp-image-height img))))) (gimp-image-delete img))' \
+      -b '(gimp-quit 0)'
+  else
+    mkdir -p /tmp/plugins/image-batch
+    cp /usr/local/bin/image-batch /tmp/plugins/image-batch/
+    gimp "$@" --batch-interpreter=plug-in-wasys-image -b image -b quit
+  fi
   exit
 fi
 xsetroot -solid '#24508a'
