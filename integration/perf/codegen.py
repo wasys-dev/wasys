@@ -56,17 +56,8 @@ def run(group):
     assert pins == json.loads(PINS.read_text())
     # Each SDK revision is built once, then used from its own offline consumer.
     # All four arms see the same kernel, executables and clean filesystem.
-    if list(pins) == ['control', 'proof']:
-        variants = {'base':('current','control'), 'unfiltered':('unfiltered','proof'),
-                    'shadow':('shadow','proof'), 'reuse':('reuse','proof')}
-    elif list(pins) == ['control', 'prera']:
-        variants = {'base':('current','control'), 'off':('off','prera'),
-                    'early':('early','prera'), 'session':('session','prera')}
-    elif list(pins) == ['control', 'factorial']:
-        # Every arm uses the same compiler, including the off/off baseline.
-        variants = {a:(a,'factorial') for a in ('base','early','reloc','combined')}
-    else:
-        variants = {arm:('current',arm) for arm in pins}
+    assert list(pins) == ['control', 'factorial']
+    variants = {a:(a,'factorial') for a in ('base','early','reloc','combined')}
     assert len(variants) == 4
     arms = [list(variants)[(int(group[-1]) + i) % 4] for i in (0,1,3,2)]
     modes = ['hybrid'] * len(arms)
@@ -108,62 +99,36 @@ def run(group):
                     else:
                         assert m is None and c['relocationHits'] == 0
                     print(arm, s, c['relocationHits'], flush=True)
-                if source in ('shadow','reuse','unfiltered'):
-                    m, cold = ex['relocationMemo'], ex['cold']
-                    assert m['bytes'] <= 4 * 1024 * 1024 and m['entries'] <= 4096
-                    assert cold['relocationShadowFailures'] == 0
-                    assert cold['relocationShadowChecks'] == (m['hits'] if source == 'shadow' else 0)
-                    print(arm, m, cold['relocationHits'], flush=True)
-                if codegen == 'prera':
-                    stats = ex['preRA']
-                    assert stats['mode'] == {'off':0, 'early':1, 'session':3}[source]
-                    assert stats['totalFrontendDecodes'] > 0
-                    if source == 'off':
-                        assert stats['exportHits'] == stats['exportDeclines'] == 0
-                    if source != 'session':
-                        assert stats['reuseHits'] == stats['reuseStores'] == 0
-                    print(arm, stats, flush=True)
+                # This compiler must never export relocation metadata after RA.
+                if arm == 'reloc':
+                    assert c['relocationHits'] == 0 and m['entries'] == 0
+                if arm == 'combined':
+                    assert c['relocationHits'] > 0
             row.update(arm=arm,sdk=rev)
             print(json.dumps(row,separators=(',',':')),file=out,flush=True)
             rows.append(row)
     ORDERS[group] = ' '.join(modes)
     check(rows,group)
-    if group == 'codegen0' and 'trace' in SDK and 'prera' in pins:
-        # A separate boot keeps timing probes and byte comparisons outside
-        # every performance sample, including the session treatment.
-        assert Path('packed/trace/unkernel.sha').read_text().strip() == SDK['trace']
+    if group == 'codegen0':
+        # No shadow checks in timed samples. Require a separate fresh VM to
+        # independently compile both sides of each relocation before execution.
         subprocess.run(['cp','--reflink=auto','clean.ext4','fixed/test.ext4'],check=True)
-        trace = json.loads(subprocess.check_output([
-            'timeout','160','node','consumer/trace/run.mjs','runtime','fixed','candidate'],
-            env=dict(os.environ, PAIR_MODE='hybrid', PAIR_COMPILER='prera',
-                     WAFEX_CI_COLD_PAIRING='1', WAFEX_CI_WASM_COMPILE_TIMING='1'),text=True))
-        assert trace['compiler'] == pins['prera']['sha'] and trace['kernel']==rows[0]['kernel']
-        assert trace['executables']==rows[0]['executables'] and trace['closed'] and trace['exit']==0
-        ex = trace['execution']
-        assert ex['preRA']['mode']==3 and ex['cold']['compileThrows']==0
-        pairs, timing = ex['pairing'], ex['wasmCompileTiming']
-        print('Outside timing: immediate fallback pairs',pairs,flush=True)
-        print('Compiler attribution',timing,flush=True)
-        Path('attribution.json').write_text(json.dumps({
-            'preRA':ex['preRA'], 'pairing':pairs, 'timing':timing,
-            'sdk':SDK['trace'], 'compiler':trace['compiler'], 'kernel':trace['kernel']
-        },indent=2)+'\n')
-        assert pairs['pairs'] > 0 and timing['preRAShortCircuit']['timedCalls'] > 0
-    for row in rows:
-        if row['arm'] == 'shadow':
-            fork = row['execution']['cold']['forkPC']
-            print('Parent/child mapping observations', fork, flush=True)
-            dest = fork['destination']
-            if not (fork['source']['stored'] and fork['sourceToDestinationStaged'] == 1
-                    and dest['lookupHits'] == 1 and dest['lookupMisses'] >= 1
-                    and dest['relocationStaged'] == 1 and dest['stageSucceeded'] >= 2):
-                raise ValueError('Missing or unexpected relocated parent-to-child stage')
-        if row['arm'] in ('shadow','reuse','unfiltered','reloc','combined') and not row['execution']['cold']['relocationHits']:
-            raise ValueError('No relocated draft staged: ' + row['arm'])
-        if row['arm'] in ('early','session') and not row['execution']['preRA']['exportHits']:
-            raise ValueError('Pre-RA was enabled but never executed')
-        if row['arm'] == 'session' and not row['execution']['preRA']['reuseHits']:
-            raise ValueError('Front-end session had no matching JIT consumer')
+        row = json.loads(subprocess.check_output([
+            'timeout','180','node','consumer/combined/run.mjs','runtime','fixed','candidate'],
+            env=dict(os.environ,PAIR_MODE='hybrid',PAIR_COMPILER='factorial',
+                     WAFEX_CI_PRE_ONLY_SHADOW='1'),text=True))
+        ORDERS['verify'] = 'hybrid'
+        check([row],'verify')
+        assert row['executables'] == rows[0]['executables']
+        assert row['compiler'] == pins['factorial']['sha'] and row['kernel'] == rows[0]['kernel']
+        ex = row['execution']
+        c, m = ex['cold'], ex['relocationMemo']
+        Path('attribution.json').write_text(json.dumps(row,indent=2))
+        assert ex['preRA']['ciMode'] == 3 and ex['preRA']['mode'] == 1
+        assert c['relocationShadowFailures'] == c['compileThrows'] == 0
+        assert c['preRAProducers'] > 0 and c['relocationHits'] > 0
+        assert c['preRAComparisons'] == c['relocationShadowChecks'] == m['hits'] > 0
+        print('Verified independent Pre-RA recompilations', c['preRAComparisons'], flush=True)
 
 
 if __name__ == '__main__':
