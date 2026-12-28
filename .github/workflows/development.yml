@@ -113,7 +113,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: wasys-dev/unkernel
-          ref: 8772284b0059db384084eca505514ab361438cad
+          ref: 07b7c19a133fab8c9f530e4b171a2a1589bab22b
           fetch-depth: 5
           persist-credentials: false
           path: sdk-source
@@ -168,3 +168,19 @@ jobs:
             fixed/*.asm
             fixed/hashes.txt
           if-no-files-found: warn
+
+  comparison:
+    needs: paired
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: linux-${{ github.run_id }}-codegen*
+          path: rounds
+      - name: Verify all sixteen boots and compare within-runner ratios
+        run: python3 integration/perf/compare_codegen.py rounds >> "$GITHUB_STEP_SUMMARY"

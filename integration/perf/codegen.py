@@ -57,7 +57,7 @@ def run(group):
     # Each SDK revision is built once, then used from its own offline consumer.
     # All four arms see the same kernel, executables and clean filesystem.
     if list(pins) == ['control', 'proof']:
-        variants = {'base':('current','control'), 'metadata':('current','proof'),
+        variants = {'base':('current','control'), 'unfiltered':('unfiltered','proof'),
                     'shadow':('shadow','proof'), 'reuse':('reuse','proof')}
     elif list(pins) == ['control', 'prera']:
         variants = {'base':('current','control'), 'off':('off','prera'),
@@ -77,7 +77,8 @@ def run(group):
             print('Booting',arm,mode,rev,flush=True)
             raw = subprocess.check_output(['timeout','160','node',f'consumer/{source}/run.mjs',
                                            'runtime','fixed','candidate'],
-                                          env=dict(os.environ,PAIR_MODE=mode,PAIR_COMPILER=codegen),text=True)
+                                          env=dict(os.environ,PAIR_MODE=mode,PAIR_COMPILER=codegen,
+                                                   WAFEX_CI_FORK_PC='1' if arm=='shadow' else '0'),text=True)
             row = json.loads(raw)
             assert row['mode'] == mode
             assert row['kernel'] == build['hashes']['upstream32.wasm' if mode=='upstream' else 'kernel32.wasm']
@@ -89,7 +90,7 @@ def run(group):
                 assert ex['linked']['branchHintsEnabled'] and ex['linked']['expandedEnabled']
                 assert ex['coldMemo']['storageBytes'] <= 16 * 1024 * 1024
                 assert not ex.get('modules') and not ex.get('declines')
-                if source in ('shadow','reuse'):
+                if source in ('shadow','reuse','unfiltered'):
                     m, cold = ex['relocationMemo'], ex['cold']
                     assert m['bytes'] <= 4 * 1024 * 1024 and m['entries'] <= 4096
                     assert cold['relocationShadowFailures'] == 0
@@ -110,7 +111,12 @@ def run(group):
     ORDERS[group] = ' '.join(modes)
     check(rows,group)
     for row in rows:
-        if row['arm'] in ('shadow','reuse') and not row['execution']['cold']['relocationHits']:
+        if row['arm'] == 'shadow':
+            fork = row['execution']['cold']['forkPC']
+            print('Parent/child mapping observations', fork, flush=True)
+            if not (fork['source']['stored'] and fork['sourceToDestinationStaged'] == 1):
+                raise ValueError('Missing or unexpected relocated parent-to-child stage')
+        if row['arm'] in ('shadow','reuse','unfiltered') and not row['execution']['cold']['relocationHits']:
             raise ValueError('No relocated draft staged: ' + row['arm'])
         if row['arm'] in ('early','session') and not row['execution']['preRA']['exportHits']:
             raise ValueError('Pre-RA was enabled but never executed')
