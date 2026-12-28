@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Run a Docker image · Wasys Playground</title>
+    <link rel="icon" href="/mark.svg" />
+    <link rel="stylesheet" href="/xterm.css" />
+    <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/run/run.css" />
+    <script type="module" src="/run/app.mjs"></script>
+  </head>
+  <body>
+    <header>
+      <nav>
+        <a href="/" class="brand"><img width="35" height="28" alt="" src="/mark.svg" />Wasys</a>
+        <span class="slash">/</span><strong>Image runner</strong> <a class="home" href="/">Terminal</a
+        ><a href="/desktop/">App lab</a>
+      </nav>
+    </header>
+    <main>
+      <div class="intro">
+        <div>
+          <h1>Run a Docker image <span>linux/amd64</span></h1>
+          <p>Start a public Docker Hub image inside Linux in this browser.</p>
+        </div>
+      </div>
+      <form id="launch">
+        <label for="name">Image</label>
+        <input
+          id="name"
+          value="hello-world"
+          required
+          autocomplete="off"
+          autocapitalize="off"
+          spellcheck="false"
+        />
+        <button id="run" type="submit">Run image</button>
+        <button id="stop" type="button" disabled>Stop</button>
+      </form>
+      <div class="choices">
+        Try <button>hello-world</button><button>alpine:3.21</button><button>busybox:1.37</button
+        ><button>python:3.12-alpine</button>
+      </div>
+      <details>
+        <summary>Override CMD</summary>
+        <label for="args"
+          >Optional JSON array. Preserves ENTRYPOINT. Leave empty for the image default.</label
+        >
+        <input id="args" placeholder='["sh","-c","uname -m"]' spellcheck="false" />
+      </details>
+      <div class="workspace">
+        <section class="console" aria-label="Image terminal">
+          <div class="bar">
+            <b>Terminal</b><span role="status" class="status" id="stage" data-mode="off">Ready</span>
+          </div>
+          <div class="screen"><div id="tty"></div></div>
+          <div class="meter"><span>512 MiB</span><span>1 vCPU</span><span id="reads">0 disk reads</span></div>
+        </section>
+        <aside>
+          <h2>Local disk</h2>
+          <dl>
+            <dt>Manifest</dt>
+            <dd id="digest">—</dd>
+            <dt>Layer download</dt>
+            <dd id="download">—</dd>
+            <dt>Image cache</dt>
+            <dd id="cache">—</dd>
+            <dt>Disk size</dt>
+            <dd id="size">—</dd>
+            <dt>Bytes read</dt>
+            <dd id="bytes">—</dd>
+          </dl>
+          <button id="clear">Clear image cache</button>
+          <p>
+            First run downloads all layers. Linux reads the converted disk on demand. Identical images reuse
+            the local copy.
+          </p>
+          <p>
+            Use trusted CLI images only. The program runs as root with no network, a read-only image and
+            temporary <code>/tmp</code>.
+          </p>
+          <p>
+            Tar or gzip layers, up to 96 MiB each, 128 MiB total and 512 MiB unpacked. Some apps need
+            unsupported Linux features.
+          </p>
+        </aside>
+      </div>
+      <footer><span>Wasys v0.1.0 · Experimental</span><a href="/licenses.txt">Licenses</a></footer>
+    </main>
+  </body>
+</html>

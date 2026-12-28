@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: MIT
+name: Docker image runner
+on:
+  pull_request:
+    paths: ['playground/runner/**', 'playground/public/run/**', 'playground/registry.mjs', 'playground/build.mjs', '.github/workflows/images.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  chrome:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: playground
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '25.9.0'
+          cache: npm
+          cache-dependency-path: playground/package-lock.json
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - run: node runner/browser.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: runner-chrome
+          path: playground/*run.png

@@ -71,3 +71,4 @@ for (const pkg of [...packages, '@wasys-dev/core', '@wasys-dev/unkernel']) {
   notices += '\n\n' + pkg + '\n' + (await readFile(join('node_modules', pkg, file), 'utf8'));
 }
 await writeFile('dist/licenses.txt', notices);
+await import('./runner/build.mjs');
