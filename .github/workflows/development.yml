@@ -92,14 +92,14 @@ jobs:
           if-no-files-found: warn
 
   paired:
-    if: github.repository == 'wasys-dev/wasys' && github.ref == 'refs/heads/codex/paired-prera-observation'
+    if: github.repository == 'wasys-dev/wasys' && github.ref == 'refs/heads/codex/prera-boot-bisect'
     permissions:
       contents: read
       actions: read
     strategy:
       fail-fast: false
       matrix:
-        group: [codegen0, codegen1, codegen2, codegen3]
+        group: [codegen0]
     runs-on: ubuntu-24.04
     timeout-minutes: 28
     env:
@@ -114,7 +114,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: wasys-dev/unkernel
-          ref: 7f4086fee48cce9d730fcdefe3f01b60c1815e31
+          ref: 207bdcce62c9340b21881c8c0ebc2534a8c62855
           fetch-depth: 5
           persist-credentials: false
           path: sdk-source
@@ -156,13 +156,13 @@ jobs:
         run: |
           echo 'Diagnostic only. The compiler PR host test failed to build.' >> "$GITHUB_STEP_SUMMARY"
           ulimit -c 0
-          python3 integration/perf/codegen.py "$GROUP"
+          python3 integration/perf/bisect-boot.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: linux-${{ github.run_id }}-${{ matrix.group }}
           path: |
-            results.jsonl
+            bisect.jsonl
             development/build.json
             packed/*/*.sha
             packed/*/SHA256SUMS
@@ -170,19 +170,3 @@ jobs:
             fixed/*.asm
             fixed/hashes.txt
           if-no-files-found: warn
-
-  comparison:
-    needs: paired
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: linux-${{ github.run_id }}-codegen*
-          path: rounds
-      - name: Verify all sixteen boots and compare within-runner ratios
-        run: python3 integration/perf/compare_codegen.py rounds >> "$GITHUB_STEP_SUMMARY"

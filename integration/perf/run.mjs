@@ -352,151 +352,20 @@ const vm = await createKernel({
     }
   },
 });
-try {
-  while (!firstPrompt && !serial.includes('ALPINE_READY')) {
-    if (performance.now()-start > 60000) throw Error('no Alpine shell');
-    await pause(50);
-  }
-  for (let i = 0; !firstPrompt && i < 100; ++i) await pause(50);
-  if (observer) assert(counters?.singlePage.calls > 0, "compiler hook did not run");
-  assert(firstPrompt, 'shell did not reach interactive prompt');
-  const shellCompiles = compileCallCounts();
-  const launch = cirLaunch ? await runCirLaunch(vm) : null;
-  if (launch) {
-    assert.deepEqual(launch.map(result => result.round), ['A', 'B', 'C', 'D']);
-    assert(launch.every(result => result.exitStatus === 0 && result.correct &&
-      result.checksum === USERLAND_CHECKSUM));
-  }
-  if (cirDiv) {
-    const waiter = armUserlandLine('CIR_DIV_DONE', 'CIR_DIV_FAIL');
-    const before = performance.now();
-    vm.write("/fixed-div && printf 'CIR_DIV_%s\\n' DONE || printf 'CIR_DIV_%s\\n' FAIL\n");
-    await waiter.promise;
-    assert(serial.replaceAll('\r', '').split('\n').includes('CIR_DIV_OK'));
-    console.error('DIV and four wait statuses verified in', Math.round(performance.now()-before), 'ms');
-  }
-  const userland = cirUserland ? await runCirUserland(vm) : null;
-  if (userland) {
-    assert.deepEqual(userland.map(result => result.round), ['A', 'B']);
-    assert(userland.every(result => result.exitStatus === 0 && result.correct &&
-      result.checksum === USERLAND_CHECKSUM));
-  }
-  const userlandPipeline = cirUserlandPipeline ? await runCirUserlandPipeline(vm) : null;
-  if (userlandPipeline) {
-    assert.deepEqual(userlandPipeline.map(result => result.round), ['A', 'B']);
-    assert(userlandPipeline.every(result => result.exitStatus === 0 && result.correct &&
-      result.output === USERLAND_PIPELINE_RESULT));
-  }
-  vm.write(programs.filter(p => p !== 'div').map(p => '/fixed-' + p).join(' && ') + ' && echo PROBES_OK; sync; poweroff -f\n');
-  const result = await vm.exited;
-  const stockStats = stock ? vm.stats().jit : undefined;
-  assert.equal(result.code, 0);
-  if (stock) assert.equal((await vm.stop()).code,0);
-  else await vm.close();
-  const lines = serial.replaceAll('\r','').split('\n');
-  assert(lines.includes('PROBES_OK') && serial.includes('reboot: Power down'));
-  const actual = lines.filter(line => (isa && /^(GO|DONE) /.test(line)) || line.startsWith('FIXED_') || line.startsWith(fpLabel) ||
-    (cirRemap && line.startsWith('CIR_REMAP_')) ||
-    (cirAlign && line.startsWith('CIR_ALIGN_')) ||
-    (cirDiv && line === 'CIR_DIV_OK') ||
-    (cirSimd && line.startsWith('SSE2_LINUX '))
-    || line.startsWith('DIV64 ') || line === 'DIV64_OK'
-    || line.startsWith('BMI2 ') || line === 'BMI2_OK');
-  assert.deepEqual(actual.map(normalize), baseline.map(normalize));
-  const simdProbe = cirSimd ? actual.filter(line => line.startsWith('SSE2_LINUX ')) : [];
-  if (cirSimd) {
-    assert.equal(simdProbe.length, 2);
-    assert.match(simdProbe[0], /^SSE2_LINUX phase=low iters=8 cycles=0x[0-9a-f]{16} checksum=0x0000000000001000 PASS$/);
-    assert.match(simdProbe[1], /^SSE2_LINUX phase=steady iters=200001 cycles=0x[0-9a-f]{16} checksum=0x0000000000000ff8 PASS$/);
-    // RDTSC is diagnostic only. The performance rows use Linux CLOCK_MONOTONIC.
-  }
-  const measurements = actual.filter(line => / ns=/.test(line)).map(line => {
-    const [kind, ...fields] = line.split(' ');
-    const entry = Object.fromEntries(fields.map(field => field.split('=')));
-    assert(BigInt(entry.ns) > 0n);
-    return {kind, ...entry};
-  });
-  const floats = measurements.filter(m => m.kind === fpLabel);
-  const divisions = measurements.filter(m => m.kind === 'DIV64');
-  const bmi = measurements.filter(m => m.kind === 'BMI2');
-  assert.equal(measurements.length, bmi2 ? 52 : div64 ? 45 : fp ? 30 : 24);
-  assert.equal(floats.length, fp ? 6 : 0);
-  assert.equal(divisions.length, div64 ? 21 : 0);
-  assert.equal(bmi.length, bmi2 ? 28 : 0);
-  if (div64) {
-    const expected = [
-      ['0', '0x445c184cbca2ffa0', '0x0000000051455be0'],
-      ['1', '0x156819ce261f34e0', '0xfffffffffff46740'],
-      ['2', '0xbd85684bda12cb00', '0x0000000000004e20'],
-    ];
-    assert.deepEqual(divisions.map(m => [m.case, m.qsum, m.rsum]),
-      expected.flatMap(([which, qsum, rsum]) =>
-        ['warmup', '1', '2', '3', '4', '5', '6'].map(() => [which, qsum, rsum])));
-    assert.deepEqual(divisions.map(m => [m.case, m.sample]),
-      expected.flatMap(([which]) => ['warmup', '1', '2', '3', '4', '5', '6']
-        .map(sample => [which, sample])));
-  }
-  if (bmi2) {
-    const expected = [
-      ['32-contig', '0x00000000dc2bec88', '0x00000000625788f4'],
-      ['32-sparse', '0x00000000bd4e37f4', '0x000000000023c344'],
-      ['64-contig', '0x03cdfc8d1b005e38', '0x00000001e8464adc'],
-      ['64-sparse', '0x0df91a38f1973170', '0x0000000001e65fdc'],
-    ];
-    assert.deepEqual(bmi.map(m => [m.case, m.pdep, m.pext]),
-      expected.flatMap(([which, pdep, pext]) =>
-        ['warmup', '1', '2', '3', '4', '5', '6'].map(() => [which, pdep, pext])));
-    assert.deepEqual(bmi.map(m => [m.case, m.sample]),
-      expected.flatMap(([which]) => ['warmup', '1', '2', '3', '4', '5', '6']
-        .map(sample => [which, sample])));
-  }
-  let isaSamples;
-  if (isa) {
-    isaSamples = {};
-    const log = actual.filter(l=>/^(GO|DONE) /.test(l));
-    assert.equal(log.length, 442);
-    for(let i=0;i<log.length;i+=2) {
-      const [,label,index] = log[i].split(' ');
-      const [,ns] = log[i+1].split(' ');
-      const seq = isaSamples[label] ??= [];
-      assert.equal(Number(index),seq.length);
-      assert(Number(ns)>0);
-      seq.push(Number(ns));
-    }
-    assert.equal(Object.keys(isaSamples).length,13);
-  }
-  const execution = stock ? stockStats : vm.executionStats;
-  if (stock) assert(execution.enabled && execution.compiled > 0 && execution.failed === 0);
-  if (mode && !stock) {
-    assert.equal(execution.mode, mode);
-    assert(execution.calls > 0);
-    assert.equal(execution.stats.rollbackFailed,0);
-    assert.equal(execution.stats.registerWhileBusyViolations,0);
-    assert.equal(execution.stats.fixtureCirExports,0);
-    assert.equal(execution.stats.insnsExecuted > 0, mode === 'hybrid');
-    if (mode === 'hybrid') assert(execution.stats.realFexCirExports > 0 && execution.stats.promotedEntries > 0);
-  }
-  const {active, installed, released} = stock ? {} : vm.slotStats;
-  if (!stock) assert(active === 0 && installed > 0 && installed === released && vm.compilerClosedClean);
-  // Each Linux boot runs in a fresh Node process on the same Ubuntu runner.
-  const {maxRSS, userCPUTime, systemCPUTime} = process.resourceUsage();
-  console.log(JSON.stringify({name, node:process.version,
-    resources:{peakKiB:maxRSS, userUs:userCPUTime, systemUs:systemCPUTime},
-    ...(launch ? {launch} : {}),
-    ...(userland ? {userland} : {}),
-    ...(userlandPipeline ? {userlandPipeline} : {}),
-    ...(cirSimd ? {simdProbe} : {}),
-    ...(cirAlign ? {alignment:actual.find(line => line.startsWith('CIR_ALIGN_'))} : {}),
-    ...(cirDiv ? {division:actual.find(line => line.startsWith('CIR_DIV_'))} : {}),
-    ...(cirRemap ? {remap:actual.find(line => line.startsWith('CIR_REMAP_OK '))} : {}),
-    mode, execution, shellCompiles, isaSamples, kernel:sha(kernelPath), compiler:stock ? null : sha(compilerPath),
-    executables:programs.map(p=>sha(resolve(directory,p))), promptMs:firstPrompt-start,
-    counters, measurements:measurements.filter(m => m.kind !== fpLabel), floats,
-    active, installed, released, exit:result.code, closed:true}));
-} catch (err) {
-  const end = vm.executionStats;
-  console.error('failure context', {elapsedMs:performance.now()-start, calls:end?.calls,
-    attempts:end?.cold?.attempts, cpu:process.cpuUsage()});
-  console.error(serial.slice(-1700));
-  throw err;
+// This isolated diagnostic stops at the first prompt. Never emit acceptance rows.
+const end = vm.exited.then(r=>({exit:r.code}),err=>({error:String(err).slice(0,200)}));
+let terminal;
+while (!firstPrompt && performance.now()-start < 6000) {
+  terminal = await Promise.race([end,pause(40)]);
+  if (terminal) break;
 }
+const e = vm.executionStats;
+const record = {prompt:!!firstPrompt, ready:serial.includes('ALPINE_READY'),
+  stats:e.preRA, terminal, attempted:e.cold.attempts, failures:e.cold.failureReasons,
+  executed:e.stats.insnsExecuted};
+if (firstPrompt) {
+  vm.write("poweroff -f\n");
+  record.shutdown = await Promise.race([end,pause(3500)]);
+  if (record.shutdown) await vm.close();
+}
+process.stdout.write(JSON.stringify(record)+'\n',()=>process.exit(0));
