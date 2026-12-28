@@ -158,8 +158,13 @@ function noteUserlandOutput(text) {
 function compileCallCounts() {
   if (mode) {
     if (stock) return {jit:vm.stats().jit.compiled};
-    const {calls, cold, linked, modules, stats, preRA, jitCauses} = vm.executionStats;
-    return {jit:calls, ...(jitCauses ? Object.fromEntries([
+    const {calls, cold, linked, modules, stats, preRA, jitCauses, cirKernelReasons} = vm.executionStats;
+    return {jit:calls, ...(cirKernelReasons ? Object.fromEntries([
+      ...Object.entries(cirKernelReasons).filter(([,v]) => typeof v === 'number')
+        .map(([k,v]) => ['kernel:' + k,v]),
+      ...Object.entries(cirKernelReasons.statuses).map(([k,v]) => ['kernelStatus:' + k,v]),
+      ...Object.entries(cirKernelReasons.auth).map(([k,v]) => ['kernelAuth:' + k,v]),
+    ]) : {}), ...(jitCauses ? Object.fromEntries([
       ...Object.entries(cold?.fallbackReasons ?? {}).map(([k,v]) => ['coldReason:' + k,v]),
       ...Object.entries(cold?.declineKinds ?? {}).map(([k,v]) => ['declineKind:' + k,v]),
     ]) : {}), ...(jitCauses ? Object.fromEntries(Object.entries(jitCauses).flatMap(

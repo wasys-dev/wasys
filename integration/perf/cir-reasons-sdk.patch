@@ -1,0 +1,44 @@
+diff --git a/js/trackb/execution.mjs b/js/trackb/execution.mjs
+index cb9fcee..09aeca3 100644
+--- a/js/trackb/execution.mjs
++++ b/js/trackb/execution.mjs
+@@ -21,0 +22,26 @@ export function checkRuntime(kernel, compiler, mode) {
++// CI only: read the kernel's diagnostic ABI after each sampled phase.
++function readKernelCirReasons(kernelExports, memory) {
++  const ex = kernelExports();
++  if (typeof ex.kwfex_abi10_cir_reason_stats !== 'function' ||
++      typeof ex.kwfex_abi10_cir_preexec_auth_reject_stats !== 'function')
++    throw Error('Missing CIR reason diagnostics');
++  const p = Number(ex.kwfex_abi10_cir_reason_stats());
++  const a = Number(ex.kwfex_abi10_cir_preexec_auth_reject_stats());
++  const buffer = memory().buffer;
++  const read = (ptr, n) => {
++    if (!Number.isSafeInteger(ptr) || ptr <= 0 || ptr % 8 || ptr + n * 8 > buffer.byteLength)
++      throw Error('Invalid CIR diagnostic view');
++    return Array.from(new BigUint64Array(buffer, ptr, n), v => {
++      if (v > BigInt(Number.MAX_SAFE_INTEGER)) throw Error('CIR counter overflow');
++      return Number(v);
++    });
++  };
++  const r = read(p, 72), auth = read(a, 11);
++  if (r[0] !== 1 || r[1] !== 1 || r[6] !== 0) throw Error('Invalid CIR reason schema or invariant');
++  const names = ['none','asid','codeGen','linkEpoch','invalidPfn','snapshotMissing',
++    'snapshotShort','guestBytesChanged','pteAuthFailed','pfnMismatch','other'];
++  return {budgetPrecheck:r[2], promotions:r[3], execRetries:r[4], execFatal:r[5],
++    anomalies:r[6], statuses:Object.fromEntries(r.slice(8).map((v,i) => [i,v]).filter(([,v]) => v)),
++    auth:Object.fromEntries(auth.map((v,i) => [names[i],v]).filter(([,v]) => v))};
++}
++
+@@ -130 +156,4 @@ export function createExecution(mode, compiler, createImports, memory, kernelExp
+-      return {mode, calls, promotionThreshold:threshold,
++      return {mode, calls,
++        ...(env.WAFEX_CI_KERNEL_CIR_REASONS === '1' ?
++          {cirKernelReasons:readKernelCirReasons(kernelExports, memory)} : {}),
++        promotionThreshold:threshold,
+diff --git a/js/trackb/snapshot-compiler.mjs b/js/trackb/snapshot-compiler.mjs
+index fa289c9..1628f57 100644
+--- a/js/trackb/snapshot-compiler.mjs
++++ b/js/trackb/snapshot-compiler.mjs
+@@ -21 +21 @@ import {adaptRegisterBlock, adaptMemoryBlock} from './snapshot-block.mjs';
+-const PRE_RA_CI_MODE = 3;
++const PRE_RA_CI_MODE = 1;

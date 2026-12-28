@@ -92,14 +92,14 @@ jobs:
           if-no-files-found: warn
 
   paired:
-    if: github.repository == 'wasys-dev/wasys' && github.ref == 'refs/heads/codex/paired-cir-promotion'
+    if: github.repository == 'wasys-dev/wasys' && github.ref == 'refs/heads/codex/paired-cir-reasons'
     permissions:
       contents: read
       actions: read
     strategy:
       fail-fast: false
       matrix:
-        group: [promote0, promote1, promote2, promote3]
+        group: [reasons0, reasons1]
     runs-on: ubuntu-24.04
     timeout-minutes: 28
     env:
@@ -127,8 +127,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          python3 integration/perf/pair-fetch.py
-          python3 integration/perf/codegen.py fetch
+          python3 integration/perf/cir-reasons-fetch.py
       - name: Install SDK tarballs and prepare real x86-64 executables
         run: |
           set -euo pipefail
@@ -143,8 +142,10 @@ jobs:
             test "$(git -C sdk-source rev-parse HEAD)" = "$rev"
             git -C sdk-source apply --unidiff-zero --check "$PWD/integration/perf/cir-promotion-sdk.patch"
             git -C sdk-source apply --unidiff-zero "$PWD/integration/perf/cir-promotion-sdk.patch"
+            git -C sdk-source apply --unidiff-zero --check "$PWD/integration/perf/cir-reasons-sdk.patch"
+            git -C sdk-source apply --unidiff-zero "$PWD/integration/perf/cir-reasons-sdk.patch"
             git -C sdk-source diff --check
-            test "$(git -C sdk-source diff --name-only | sort)" = "$(printf '%s\n' js/trackb/cir-bridge.mjs js/trackb/execution.mjs)"
+            test "$(git -C sdk-source diff --name-only | sort)" = "$(printf '%s\n' js/trackb/cir-bridge.mjs js/trackb/execution.mjs js/trackb/snapshot-compiler.mjs)"
             bash integration/check-packages.sh "$PWD/sdk-source" "$PWD/packed/$arm"
             mkdir "consumer/$arm"
             cp integration/perf/{run,observed-compiler}.mjs "consumer/$arm/"
@@ -162,7 +163,7 @@ jobs:
       - name: Boot matched compiler variants with the same kernel and programs
         run: |
           ulimit -c 0
-          python3 integration/perf/promotion-compare.py run "${GROUP#promote}"
+          python3 integration/perf/kernel-reasons.py run "${GROUP#reasons}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -191,7 +192,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          pattern: linux-${{ github.run_id }}-promote*
+          pattern: linux-${{ github.run_id }}-reasons*
           path: rounds
-      - name: Verify paired promotion samples and diagnostic boots
-        run: python3 integration/perf/promotion-compare.py report rounds >> "$GITHUB_STEP_SUMMARY"
+      - name: Verify Linux CIR diagnostic rounds
+        run: python3 integration/perf/kernel-reasons.py report rounds >> "$GITHUB_STEP_SUMMARY"
