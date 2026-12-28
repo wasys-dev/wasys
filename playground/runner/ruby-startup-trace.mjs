@@ -30,7 +30,7 @@ await once(server, 'listening');
 
 const diagnosticArm = process.env.C3_DIAG_ARM ?? 'default64';
 const launchCount = Number(process.env.C3_LAUNCHES ?? 30);
-assert.ok(['default64', 'all1', 'nocache', 'noaslr', 'fixedseed', 'nostage16a4d6'].includes(diagnosticArm), 'known diagnostic arm');
+assert.ok(['default64', 'all1', 'nocache', 'noaslr', 'fixedseed', 'nostage16a4d6', 'pc1_16a4d6'].includes(diagnosticArm), 'known diagnostic arm');
 assert.ok(Number.isInteger(launchCount) && launchCount >= 1 && launchCount <= 30, 'launch count is between 1 and 30');
 
 function instrumentWorker(source, arm) {
@@ -148,7 +148,8 @@ const send = (type, value) => postMessage({ type, value });`;
                   } catch {}
                 }
               }
-              const cap = c3DiagArm === 'all1';
+              const cap = c3DiagArm === 'all1' || (c3DiagArm === 'pc1_16a4d6' &&
+                moduleClass === 'libruby' && c3RubyBase !== null && pcValue - c3RubyBase === 0x16a4d6n);
               // Keep an existing one-instruction request at one; never inflate it.
               if (cap && requestedLimit > 1) {
                 args[limitIndex] = typeof args[limitIndex] === 'bigint' ? 1n : 1;
@@ -538,7 +539,7 @@ try {
     image,
     shellMs,
     armConfig: {
-      instructionLimit: diagnosticArm === 'all1' ? 1 : 64,
+      instructionLimit: diagnosticArm === 'all1' ? 1 : diagnosticArm === 'pc1_16a4d6' ? '1 at libruby+0x16a4d6' : 64,
       tailChaining: diagnosticArm !== 'all1',
       linkedMemo: diagnosticArm === 'nocache' ? 'bypassed' : diagnosticArm === 'all1' ? 'enabled but limit=1 bypasses entries' : 'enabled',
       aslr: diagnosticArm === 'noaslr' ? aslrPreflight : 'unchanged',
@@ -590,7 +591,7 @@ try {
       compilerSha256: compiler,
       image,
       armConfig: {
-        instructionLimit: diagnosticArm === 'all1' ? 1 : 64,
+        instructionLimit: diagnosticArm === 'all1' ? 1 : diagnosticArm === 'pc1_16a4d6' ? '1 at libruby+0x16a4d6' : 64,
         tailChaining: diagnosticArm !== 'all1',
         linkedMemo: diagnosticArm === 'nocache' ? 'bypassed' : diagnosticArm === 'all1' ? 'enabled but limit=1 bypasses entries' : 'enabled',
         aslr: diagnosticArm === 'noaslr' ? aslrPreflight : 'unchanged',
