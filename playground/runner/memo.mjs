@@ -2,7 +2,7 @@
 // Use the standalone SDK adapter until it ships in the published runtime.
 import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
-const sha = '6498ff3084a8b6d904704e96082aad53d0b95bd3';
+const sha = 'ed37ea84078866e84ff34a4268d93c7846756754';
 async function download(path, hash) {
   const sources = [
     'https://raw.githubusercontent.com/wasys-dev/unkernel/' + sha + '/' + path,
@@ -26,7 +26,7 @@ async function download(path, hash) {
   throw Error('Cannot download verified SDK source: ' + path);
 }
 for (const [name, hash] of [
-  ['linked-memo', 'add7c2064f853b6e46ce1a7cfee6b7b04c2e0548d63652c9bb64128bac106adb'],
+  ['linked-memo', 'e9db31e4db03de984d82d77ebe3e3dbeb404f784b7860a642a6fb2ae888036de'],
   ['same-bytes', '55c021deda9bf924624e512d6d154b38fcb7413cbdfe367e9645e74880ab9327'],
 ]) {
   const path = 'js/trackb/' + name + '.mjs';

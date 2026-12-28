@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Run the same standalone Node eval in two fresh guests, with and without V8 JIT.
+// Run the same standalone Node eval in fresh guests across the memo A/B and jitless diagnostic.
 import { strict as assert } from 'node:assert';
 import { once } from 'node:events';
 import { Readable } from 'node:stream';
@@ -52,8 +52,8 @@ await once(server, 'listening');
 const browser = await chromium.launch({ channel: 'chrome' });
 const context = await browser.newContext({ viewport: { width: 1440, height: 950 } });
 
-async function run(jitless) {
-  const mode = jitless ? 'jitless' : 'normal';
+async function run({jitless = false, singleStepExactBytes = false} = {}) {
+  const mode = jitless ? 'jitless' : singleStepExactBytes ? 'normal-exact-single-step' : 'normal-default';
   const page = await context.newPage();
   const row = { mode, steps: [], correct: false };
   let shutdown;
@@ -62,7 +62,7 @@ async function run(jitless) {
     if (msg.type() === 'error') console.error('NODE_STEP_BROWSER', mode, msg.text().slice(0, 200));
   });
   page.on('pageerror', err => console.error('NODE_STEP_PAGE', mode, err.message));
-  await page.addInitScript(() => {
+  await page.addInitScript((enableSingleStepExactBytes) => {
     window.serial = '';
     window.events = [];
     const Native = Worker;
@@ -70,6 +70,7 @@ async function run(jitless) {
       constructor(script, ...args) {
         const url = new URL(script, location.href);
         url.searchParams.set('nodeReadyProfile', '1');
+        if (enableSingleStepExactBytes) url.searchParams.set('singleStepExactBytes', '1');
         super(url, ...args);
         this.addEventListener('message', ({ data }) => {
           if (data.type === 'output') {
@@ -79,7 +80,7 @@ async function run(jitless) {
         });
       }
     };
-  });
+  }, singleStepExactBytes);
   async function marker(pattern, offset, timeout) {
     await page.waitForFunction(
       ({ pattern, offset }) => new RegExp(pattern, 'm').test(window.serial.slice(offset)) ||
@@ -127,7 +128,7 @@ async function run(jitless) {
       const [, count, sum, ns] = hit.match.split(' ');
       assert.equal(Number(count), n);
       assert.equal(Number(sum), (n - 1) * n * (2 * n - 1) / 6);
-      const step = { n, sum, ns, wallMs: Math.round(hit.ms - begin.ms) };
+      const step = { n, sum, ns, wallMs: Number((hit.ms - begin.ms).toFixed(3)) };
       row.steps.push(step);
       console.log('NODE_STEP_END', mode, JSON.stringify(step));
     }
@@ -141,11 +142,21 @@ async function run(jitless) {
     assert.ok(serial.includes('x86_64'));
     assert.match(serial, /reboot: Power down/);
     assert.equal(await page.locator('#stage').innerText(), 'Exited 0');
+    row.shutdown = shutdown && {
+      installed: shutdown.installed,
+      released: shutdown.released,
+      active: shutdown.active,
+      compilerClosed: shutdown.compilerClosed,
+    };
     assert.ok(shutdown?.compilerClosed && !shutdown.active && shutdown.installed > 0 &&
       shutdown.installed === shutdown.released);
     row.profile = shutdown.nodeReadyProfile;
     assert.ok(row.profile?.sum100000 && row.profile.points.sum100000Start &&
       row.profile.points.sum100000End, 'missing 100000-step compiler profile');
+    if (singleStepExactBytes) {
+      assert.equal(row.profile.singleStepExactBytesEnabled, true);
+      assert.ok(row.profile.windowDelta.memoHits > 0, 'opt-in arm did not hit linkedMemo');
+    }
     console.log('NODE_STEP_PROFILE', mode, JSON.stringify(row.profile));
     row.correct = true;
   } catch (err) {
@@ -162,7 +173,11 @@ async function run(jitless) {
 try {
   console.log('NODE_STEP_BROWSER_VERSION', browser.version());
   const results = [];
-  for (const jitless of [false, true]) results.push(await run(jitless));
+  for (const options of [
+    {singleStepExactBytes:false},
+    {singleStepExactBytes:true},
+    {jitless:true},
+  ]) results.push(await run(options));
   assert.ok(results.every(r => r.correct), 'one or more node arms failed');
 } finally {
   await context.close();

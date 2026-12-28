@@ -23,7 +23,15 @@ async function boot({ name, command, cols, rows }) {
     let memo;
     let calls = 0,
       emitted = 0;
-    const profileEnabled = new URL(self.location.href).searchParams.get('nodeReadyProfile') === '1';
+    let linkedMemoCallbackCalls = 0,
+      linkedMemoCallbackTimeMs = 0,
+      rawCompilerCallbackTimeMs = 0,
+      observedMemoMisses = 0,
+      observedMemoBypasses = 0;
+    const workerParams = new URL(self.location.href).searchParams;
+    const profileEnabled = workerParams.get('nodeReadyProfile') === '1';
+    const singleStepExactBytesEnabled = profileEnabled &&
+      workerParams.get('singleStepExactBytes') === '1';
     // compile_snapshot has no ASID parameter, so PC/page counts are aggregate
     // churn indicators and do not identify an invalidation or owning process.
     const profile = profileEnabled
@@ -106,9 +114,15 @@ async function boot({ name, command, cols, rows }) {
       const cache = memo?.snapshot;
       return {
         atMs: performance.now(),
+        singleStepExactBytesEnabled,
         translationCalls: calls,
         translationEmitted: emitted,
         translation: {calls, emitted},
+        callbackTiming: singleStepExactBytesEnabled ? {
+          linkedMemoCallbackCalls,
+          linkedMemoCallbackTimeMs,
+          rawCompilerCallbackTimeMs,
+        } : null,
         memo: cache ? {
           hits: cache.hits,
           branchHintHits: cache.branchHintHits,
@@ -117,6 +131,12 @@ async function boot({ name, command, cols, rows }) {
           branchHintMisses: cache.branchHintMisses,
           branchHintBypasses: cache.branchHintBypasses,
           capacityEvictions: cache.capacityEvictions,
+          jitMissKeyAbsent: cache.jitMissKeyAbsent,
+          jitMissInputChanged: cache.jitMissInputChanged,
+          jitMissContextChanged: cache.jitMissContextChanged,
+          jitMissTwoPageContentChanged: cache.jitMissTwoPageContentChanged,
+          jitMissOutputCapacity: cache.jitMissOutputCapacity,
+          jitMissOutputUnavailable: cache.jitMissOutputUnavailable,
           bytes: cache.bytes,
         } : null,
         wafex: readWafexDiagnostics(),
@@ -197,6 +217,7 @@ async function boot({ name, command, cols, rows }) {
         : null;
       return {
         schema: 'node-ready-profile-v2',
+        singleStepExactBytesEnabled,
         points: profile.points,
         hotPageDiscovery: {
           step: 10000,
@@ -207,7 +228,18 @@ async function boot({ name, command, cols, rows }) {
         },
         windowDelta: {
           webAssemblyCompileMs: delta('jit', 'compileMs'),
-          webAssemblyBlocksCompiled: delta('jit', 'blocksCompiled'),
+          webAssemblyModulesCompiled: delta('jit', 'compiled'),
+          webAssemblyModulesFreed: delta('jit', 'freed'),
+          webAssemblyCompileFailures: delta('jit', 'failed'),
+          webAssemblyModuleBytes: delta('jit', 'bytes'),
+          linkedMemoCallbackCalls: delta('callbackTiming', 'linkedMemoCallbackCalls'),
+          linkedMemoCallbackTimeMs: delta('callbackTiming', 'linkedMemoCallbackTimeMs'),
+          rawCompilerCallbackTimeMs: delta('callbackTiming', 'rawCompilerCallbackTimeMs'),
+          linkedMemoNonCompilerCallbackTimeMs: (() => {
+            const linked = delta('callbackTiming', 'linkedMemoCallbackTimeMs');
+            const raw = delta('callbackTiming', 'rawCompilerCallbackTimeMs');
+            return Number.isFinite(linked) && Number.isFinite(raw) ? linked - raw : null;
+          })(),
           memoHits: delta('memo', 'hits'),
           memoBranchHintHits: delta('memo', 'branchHintHits'),
           memoMisses: delta('memo', 'misses'),
@@ -215,6 +247,12 @@ async function boot({ name, command, cols, rows }) {
           memoBranchHintMisses: delta('memo', 'branchHintMisses'),
           memoBranchHintBypasses: delta('memo', 'branchHintBypasses'),
           memoCapacityEvictions: delta('memo', 'capacityEvictions'),
+          memoMissKeyAbsent: delta('memo', 'jitMissKeyAbsent'),
+          memoMissInputChanged: delta('memo', 'jitMissInputChanged'),
+          memoMissContextChanged: delta('memo', 'jitMissContextChanged'),
+          memoMissTwoPageContentChanged: delta('memo', 'jitMissTwoPageContentChanged'),
+          memoMissOutputCapacity: delta('memo', 'jitMissOutputCapacity'),
+          memoMissOutputUnavailable: delta('memo', 'jitMissOutputUnavailable'),
           slotInstalls: delta('slots', 'installed'),
           slotReleases: delta('slots', 'released'),
           wafexAdapter: deltaObject(start?.wafex?.adapter, end?.wafex?.adapter, [
@@ -245,7 +283,8 @@ async function boot({ name, command, cols, rows }) {
             return [hits, misses, bypasses].every(Number.isFinite) ? hits + misses + bypasses : null;
           })(),
           emitted: delta('translation', 'emitted'),
-          translationCallbackTimeMs: null,
+          translationCallbackTimeMs: singleStepExactBytesEnabled
+            ? delta('callbackTiming', 'rawCompilerCallbackTimeMs') : null,
           hotPageEvidence: {
             hotPage,
             discoveryCandidatePage: profile.discoveryPage,
@@ -285,6 +324,16 @@ async function boot({ name, command, cols, rows }) {
             calls++;
             const scope = profile?.active;
             let sample = null;
+            let memoDisposition = null;
+            if (singleStepExactBytesEnabled) {
+              const cache = memo?.snapshot;
+              if (cache) {
+                memoDisposition = cache.misses > observedMemoMisses ? 'miss'
+                  : cache.bypasses > observedMemoBypasses ? 'bypass' : 'unclassified';
+                observedMemoMisses = cache.misses;
+                observedMemoBypasses = cache.bypasses;
+              }
+            }
             if (scope) {
               if (scope.discoverPage) {
                 const pc = typeof args[0] === 'bigint' ? args[0] : BigInt(args[0]);
@@ -310,19 +359,32 @@ async function boot({ name, command, cols, rows }) {
                   page2Fnv1a32: name === 'compile_snapshot_2page'
                     ? hashInput(imports.env.memory, args[4], args[5]) : null,
                   rawCallbackOrdinal: calls - scope.sampleStartCall,
+                  memoDisposition,
                 };
               }
             }
-            const result = compile(...args);
+            let result;
+            if (singleStepExactBytesEnabled && profile?.active) {
+              const rawStartedAt = performance.now();
+              try {
+                result = compile(...args);
+              } finally {
+                rawCompilerCallbackTimeMs += performance.now() - rawStartedAt;
+              }
+            } else {
+              result = compile(...args);
+            }
             if (result >= 8) emitted++;
             if (scope && sample) {
               scope.samples.push({
                 ...sample,
-                linkedMemo: name === 'compile_snapshot_2page' && !(sample.flags & 0x01000000)
+                linkedMemo: sample.memoDisposition ?? (name === 'compile_snapshot_2page' && !(sample.flags & 0x01000000)
                   ? 'bypass:branch-flag-off'
-                  : sample.max_insns <= 1
+                  : sample.max_insns <= 1 && !singleStepExactBytesEnabled
                     ? 'bypass:single-instruction-limit'
-                    : 'raw-compiler-callback; dispatch miss/bypass detail unavailable at this boundary',
+                    : sample.max_insns <= 1
+                      ? 'raw-compiler-callback; exact-byte mode miss/bypass'
+                      : 'raw-compiler-callback; dispatch miss/bypass detail unavailable at this boundary'),
                 effectiveWritable: readWafexDiagnostics()?.adapter?.effectiveWritable ?? null,
               });
               }
@@ -334,7 +396,23 @@ async function boot({ name, command, cols, rows }) {
           branchHints: true,
           expanded: true,
           shortBlocks: true,
+          singleStepExactBytes: singleStepExactBytesEnabled,
         });
+        if (singleStepExactBytesEnabled) {
+          for (const name of ['compile_snapshot', 'compile_snapshot_2page']) {
+            const linked = memo.imports[name];
+            if (typeof linked !== 'function') continue;
+            memo.imports[name] = (...args) => {
+              ++linkedMemoCallbackCalls;
+              const startedAt = performance.now();
+              try {
+                return linked(...args);
+              } finally {
+                linkedMemoCallbackTimeMs += performance.now() - startedAt;
+              }
+            };
+          }
+        }
         imports.wafex = memo.imports;
       },
       onOutput(data) {
