@@ -7,20 +7,12 @@ const mode = process.argv[2] || "all";
 const browser = await chromium.launch({ channel: "chrome" });
 
 const PROBES = {
-  repro: {
-    cmd: "redis-server --daemonize yes && sleep 0.2 && redis-cli ping && redis-server --version",
+  repro_intercept: {
+    cmd: "ip addr 2>&1 || ifconfig -a 2>&1; redis-server --daemonize yes && sleep 0.2 && redis-cli ping && redis-server --version",
     timeoutMs: 45000,
   },
-  fg_debug: {
-    cmd: "redis-server --save '' --appendonly no --loglevel debug --logfile /tmp/r.log & P=$!; sleep 2; echo \"===PID=$P===\"; kill -0 $P 2>&1; echo K0=$?; ps w; echo \"===PING===\"; redis-cli ping; echo P=$?; echo \"===SHUT===\"; redis-cli shutdown nosave; sleep 0.3; echo \"===LOG===\"; cat /tmp/r.log",
-    timeoutMs: 45000,
-  },
-  daemon_log: {
-    cmd: "free -m; cat /proc/sys/vm/overcommit_memory; ls -la /data; redis-server --daemonize yes --save '' --appendonly no --loglevel debug --logfile /tmp/r.log; echo D=$?; sleep 1; echo \"===LOG===\"; cat /tmp/r.log; echo \"===PS===\"; ps w; echo \"===PING===\"; redis-cli ping; echo P=$?; redis-cli shutdown nosave",
-    timeoutMs: 45000,
-  },
-  bind_v4_no_threads: {
-    cmd: "redis-server --daemonize yes --bind 127.0.0.1 --protected-mode no --save '' --appendonly no --io-threads 1 --loglevel debug --logfile /tmp/r.log; echo D=$?; sleep 1; echo \"===LOG===\"; cat /tmp/r.log; echo \"===PING===\"; redis-cli -h 127.0.0.1 ping; echo P=$?; redis-cli -h 127.0.0.1 shutdown nosave",
+  daemon_wait5: {
+    cmd: "ip addr 2>&1 || ifconfig -a 2>&1; redis-server --daemonize yes --save '' --appendonly no --loglevel verbose --logfile /tmp/r.log; echo D=$?; sleep 4; echo '===LOG==='; cat /tmp/r.log; echo '===PS==='; ps w; echo '===PING==='; redis-cli ping; echo P=$?; redis-cli shutdown nosave",
     timeoutMs: 45000,
   },
 };
@@ -35,6 +27,41 @@ async function runProbe(name) {
   const klogs = [];
   const werrors = [];
   const workerMsgs = [];
+
+  await probeCtx.route("**/snapshot-compiler.mjs", async (route) => {
+    const res = await route.fetch();
+    let body = await res.text();
+    body = body.replace(
+      "assert.equal(status,0);",
+      `if (status !== 0) {
+         const hex = (u) => Array.from(u, b => b.toString(16).padStart(2,'0')).join('');
+         console.error('H3SNAP_FAIL ' + JSON.stringify({
+           status, pc: address.toString(16), limit, count,
+           inputLen: input.length, remaining,
+           wantMultiblock, wantTailChain, wantBranchPage,
+           markersLen: markers.length, opsCount: operations.size,
+           headHex: hex(input.slice(0, 128)),
+         }));
+       }
+       assert.equal(status,0);`,
+    );
+    body = body.replace(
+      "compiler.stageBranchPage(pageBase, new Uint8Array(mem.buffer, offset(pagePtr), Number(pageLen)).slice());",
+      `const _p2 = new Uint8Array(mem.buffer, offset(pagePtr), Number(pageLen)).slice();
+       globalThis.__h3_last_p2 = { base: pageBase.toString(16), len: _p2.length };
+       compiler.stageBranchPage(pageBase, _p2);`,
+    );
+    body = body.replace(
+      "return compile(mem, pc, ptr, length, countPtr, output, capacity, limit, true);",
+      `try { return compile(mem, pc, ptr, length, countPtr, output, capacity, limit, true); }
+       catch (e) { console.error('H3SNAP_2P ' + JSON.stringify({ pc: pc.toString(16), limit: offset(limit), len: offset(length), p2: globalThis.__h3_last_p2 })); throw e; }`,
+    );
+    const headers = { ...res.headers() };
+    delete headers["content-length"];
+    delete headers["content-encoding"];
+    console.log("[ROUTE] patched snapshot-compiler.mjs patchCheck=" + body.includes("H3SNAP_FAIL"));
+    await route.fulfill({ status: res.status(), headers, body });
+  });
 
   await probeCtx.route("**/run/worker.mjs", async (route) => {
     const res = await route.fetch();
