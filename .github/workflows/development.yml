@@ -92,14 +92,14 @@ jobs:
           if-no-files-found: warn
 
   paired:
-    if: github.repository == 'wasys-dev/wasys' && github.ref == 'refs/heads/codex/paired-x86-linux'
+    if: github.repository == 'wasys-dev/wasys' && startsWith(github.ref, 'refs/heads/codex/paired-')
     permissions:
       contents: read
       actions: read
     strategy:
       fail-fast: false
       matrix:
-        group: [first, second, exceptions, chrome]
+        group: [reuse0, reuse1, reuse2, reuse3, exceptions, chrome]
     runs-on: ubuntu-24.04
     timeout-minutes: 28
     env:
@@ -113,7 +113,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: wasys-dev/unkernel
-          ref: 4c0c1bd18a0b7e25cf9fd4bfcdbcdf2d407df688
+          ref: 9796854f026e34ba17cc3478ce3b431847cd2c4d
+          fetch-depth: 5
           persist-credentials: false
           path: sdk-source
       - uses: actions/setup-node@v4
@@ -128,15 +129,22 @@ jobs:
         run: |
           set -euo pipefail
           npm ci --ignore-scripts --no-audit --no-fund
-          bash integration/check-packages.sh "$PWD/sdk-source" "$PWD/packed"
-          mkdir runtime consumer
+          mkdir runtime consumer packed
+          # Each revision is built into a separate offline consumer. Never patch
+          # installed modules or expose benchmark-only switches to applications.
+          while read -r arm rev; do
+            if [[ $GROUP != reuse* && $arm != modules ]]; then continue; fi
+            git -C sdk-source checkout --quiet --detach "$rev"
+            bash integration/check-packages.sh "$PWD/sdk-source" "$PWD/packed/$arm"
+            mkdir "consumer/$arm"
+            cp integration/perf/{run,observed-compiler}.mjs "consumer/$arm/"
+            (cd "consumer/$arm" && echo '{"private":true,"type":"module"}' >package.json &&
+              npm install --offline --ignore-scripts --no-fund --no-audit "../../packed/$arm/"*.tgz)
+          done < integration/perf/reuse-revisions.txt
           for file in alpine.ext4 initramfs-alpine-rc.cpio; do
             curl --fail -L --retry 3 "https://github.com/wasys-dev/wasys/releases/download/v0.1.0/$file" -o "runtime/$file"
             grep -F "  $file" integration/runtime.sha256 | (cd runtime && sha256sum -c -)
           done
-          cp integration/perf/{run,observed-compiler}.mjs consumer/
-          (cd consumer && echo '{"private":true,"type":"module"}' >package.json &&
-            npm install --offline --ignore-scripts --no-fund --no-audit ../packed/*.tgz)
           if [[ $GROUP == chrome ]]; then
             npm ci --ignore-scripts --no-audit --no-fund --prefix integration/acceptance
             cp development/{compiler,kernel32}.wasm runtime/
@@ -153,13 +161,13 @@ jobs:
         if: matrix.group == 'chrome'
         run: |
           set -euo pipefail
-          PAIR_CHROME=1 timeout 430 node integration/acceptance/chrome.mjs "$PWD/consumer" "$PWD/runtime" | tee results.jsonl
+          PAIR_CHROME=1 timeout 430 node integration/acceptance/chrome.mjs "$PWD/consumer/modules" "$PWD/runtime" | tee results.jsonl
           jq -es 'length == 4 and all(.[]; .stats.insnsExecuted>0 and .compilerClosed and .code==0)' results.jsonl
       - name: Boot each engine in its own Node process
         if: matrix.group != 'chrome'
         run: |
           ulimit -c 0
-          python3 integration/perf/paired.py "$GROUP"
+          python3 integration/perf/reuse.py "$GROUP"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -167,8 +175,8 @@ jobs:
           path: |
             results.jsonl
             development/build.json
-            packed/*.sha
-            packed/SHA256SUMS
+            packed/*/*.sha
+            packed/*/SHA256SUMS
             fixed/*.log
             fixed/*.asm
             fixed/hashes.txt

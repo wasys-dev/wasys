@@ -119,8 +119,11 @@ function noteUserlandOutput(text) {
 function compileCallCounts() {
   if (mode) {
     if (stock) return {jit:vm.stats().jit.compiled};
-    const {calls, cold} = vm.executionStats;
-    return {jit:calls, cold:cold?.attempts ?? 0};
+    const {calls, cold, linked, modules, stats} = vm.executionStats;
+    return {jit:calls, cold:cold?.attempts ?? 0, coldCompiles:cold?.compileCalls ?? 0,
+      hints:linked?.branchHintHits ?? 0, twoPage:linked?.twoPageHits ?? 0,
+      moduleHits:modules?.hits ?? 0, moduleMisses:modules?.misses ?? 0,
+      promotions:stats.promotedEntries, irEvictions:stats.evictions};
   }
   return {};
 }
@@ -289,6 +292,7 @@ try {
   for (let i = 0; !firstPrompt && i < 100; ++i) await pause(50);
   if (observer) assert(counters?.singlePage.calls > 0, "compiler hook did not run");
   assert(firstPrompt, 'shell did not reach interactive prompt');
+  const shellCompiles = compileCallCounts();
   if (cirDiv) {
     const waiter = armUserlandLine('CIR_DIV_DONE', 'CIR_DIV_FAIL');
     const before = performance.now();
@@ -410,7 +414,7 @@ try {
     ...(cirAlign ? {alignment:actual.find(line => line.startsWith('CIR_ALIGN_'))} : {}),
     ...(cirDiv ? {division:actual.find(line => line.startsWith('CIR_DIV_'))} : {}),
     ...(cirRemap ? {remap:actual.find(line => line.startsWith('CIR_REMAP_OK '))} : {}),
-    mode, execution, isaSamples, kernel:sha(kernelPath), compiler:stock ? null : sha(compilerPath),
+    mode, execution, shellCompiles, isaSamples, kernel:sha(kernelPath), compiler:stock ? null : sha(compilerPath),
     executables:programs.map(p=>sha(resolve(directory,p))), promptMs:firstPrompt-start,
     counters, measurements:measurements.filter(m => m.kind !== fpLabel), floats,
     active, installed, released, exit:result.code, closed:true}));
