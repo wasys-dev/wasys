@@ -14,5 +14,13 @@
     "revision": "2a05cf8a52334e16270c37fa24b8939c21af1850",
     "zip": "8feb4980ce663d847c7d6f2a467bf18baee174b25e74aa12406492fa746489cf",
     "sha": "86caca21cdd140b33bacd0286ef5d18de86d377e7fbaf88a35f4accc06f9448b"
+  },
+  "cost": {
+    "run": 52252230737,
+    "head": "84ce3831fbdb1f7bbf74966ba6deb6078932f2d6",
+    "id": 18032027866,
+    "revision": "9625146ba98b32508bf2d5cc7f1073e0c6c77fd8",
+    "zip": "817df5e921e765a20112eb59cbfaa6bd92823a5b99b74f049772ee12145b0724",
+    "sha": "2749ab9d0b028434a2a7881e47c5deb6440cc5ca719d3f365fcd6e3aa47eaca6"
   }
 }

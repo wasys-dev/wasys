@@ -182,6 +182,10 @@ function compileCallCounts() {
       promotions:stats.promotedEntries, irEvictions:stats.evictions,
       relocations:cold?.relocationHits ?? 0, shadowChecks:cold?.relocationShadowChecks ?? 0,
       ...(preRA ? {
+        ...(preRA.wasmEmissions === undefined ? {} : {
+          wasmEmissions:preRA.wasmEmissions, preRAGenerations:preRA.cirGenerations,
+          cirCacheHits:preRA.cirCacheHits, repeatableHits:preRA.repeatableHits,
+        }),
         frontendDecodes:preRA.totalFrontendDecodes, raRuns:preRA.totalRARuns,
         preRAExportHits:preRA.exportHits, preRAExportDeclines:preRA.exportDeclines,
         sessionReuseStores:preRA.reuseStores, sessionReuseHits:preRA.reuseHits,
@@ -422,6 +426,7 @@ async function pairedOptions() {
   assert(!stock || linkedPC === 'off', 'stock has no linked PC compiler');
   return {initrd, cpus:1, cmdline:'console=hvc0 rdinit=/init', jit:true,
     ...(stock ? {kernel} : {wafexRuntime:{kernel,compiler,mode,
+      costStats: process.env.PAIR_COMPILER === 'cost',
       preRAExperiment: process.env.PRE_RA_MODE ? Number(process.env.PRE_RA_MODE) : undefined,
       ...(linkedPC === 'off' ? {} : {linkedPC}),
       ...(linkedPCTiming ? {linkedPCTiming:true} : {})}})};

@@ -8,12 +8,12 @@ import statistics
 import subprocess
 import sys
 
-MODES = {'reference':None, 'off':0, 'early':1, 'session':3}
+MODES = {'reference':3, 'off':0, 'early':1, 'session':3}
 ORDERS = {'first': ('reference', 'off', 'early', 'session'),
           'second': ('session', 'early', 'off', 'reference'),
           'third': ('early', 'session', 'reference', 'off'),
           'fourth': ('off', 'reference', 'session', 'early')}
-SDK = '5cfa42fae26dceccdb8721424d9f9d6b5e77dd4e'
+SDK = '82c56b09dc8bea170fe90a32195ef8a8467259cf'
 
 def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
@@ -24,7 +24,7 @@ def check(row, arm, build):
     assert row['closed'] and row['exit'] == 0 and row['active'] == 0
     assert row['installed'] == row['released'] > 0
     assert row['kernel'] == build['hashes']['kernel32.wasm']
-    assert row['compiler'] == build['codegen']['control' if arm == 'reference' else 'preRA']['sha']
+    assert row['compiler'] == build['codegen']['preRA' if arm == 'reference' else 'cost']['sha']
     assert row['batch']['count'] == 12 and row['batch']['elapsedMs'] > 0
     for name in ('userland', 'userlandPipeline'):
         assert len(row[name]) == 2
@@ -41,11 +41,13 @@ def check(row, arm, build):
     assert link['branchHintsEnabled'] and link['branchHintHits'] > 0
     assert ex['stats']['insnsExecuted'] > 0 and ex['cold']['compileThrows'] == 0
     if arm == 'reference':
-        assert ex['preRA'] is None
+        assert ex['preRA']['mode'] == 3
     else:
         pre = ex['preRA']
         assert pre['mode'] == MODES[arm]
         assert pre['totalFrontendDecodes'] > 0 and pre['totalRARuns'] > 0
+        assert pre['wasmEmissions'] == link['moduleOutputs'] > 0
+        assert row['batch']['compileCalls']['wasmEmissions'] == row['batch']['compileCalls']['moduleOutputs']
         if MODES[arm] & 1:
             assert pre['exportHits'] > 0
         if arm != 'session':
@@ -64,8 +66,8 @@ def run(group):
             print('Booting linked PC', group, arm, flush=True)
             raw = subprocess.check_output(
                 ['timeout', '160', 'node', 'consumer/run.mjs', 'runtime', 'fixed', 'candidate'],
-                env=dict(os.environ, PAIR_MODE='hybrid', PAIR_COMPILER='control' if arm == 'reference' else 'preRA',
-                         PRE_RA_MODE='' if arm == 'reference' else str(MODES[arm])),
+                env=dict(os.environ, PAIR_MODE='hybrid', PAIR_COMPILER='preRA' if arm == 'reference' else 'cost',
+                         PRE_RA_MODE=str(MODES[arm])),
                 text=True)
             row = json.loads(raw)
             check(row, arm, build)
@@ -98,16 +100,16 @@ def report(root):
     for key in ('kernel', 'executables', 'linkedHash', 'node'):
         assert len({json.dumps(r[key], sort_keys=True) for r in rows}) == 1, key
     print('## Actual Pre-RA compiler work on Alpine x86-64')
-    print('Fresh Node process per boot. W509 modes 0/1/3 and reference compiler. Same kernel, disk and x86 programs per pair.')
-    print('| Order | Policy | Shell ms | First ms | B-D ms | Batch ms | Batch JIT calls | Batch modules | Cold calls | Decode | RA | Restores | VM modules | Peak RSS MiB |')
-    print('|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|')
+    print('Fresh Node process per boot. W510 modes 0/1/3 and W509 mode 3. Same kernel, disk and x86 programs per pair.')
+    print('| Order | Policy | Shell ms | First ms | B-D ms | Batch ms | Batch JIT calls | Batch modules | Cold calls | CIR3 hits | Pre-RA generations | Decode | RA | Restores | VM modules | Peak RSS MiB |')
+    print('|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|')
     for order, group in zip(ORDERS, groups, strict=True):
         for arm, r in group.items():
             b = r['batch']
             c = b['compileCalls']
             print(f"| {order} | {arm} | {r['promptMs']:.1f} | {r['launch'][0]['elapsedMs']:.1f} | "
                   f"{sum(x['elapsedMs'] for x in r['launch'][1:]):.1f} | {b['elapsedMs']:.1f} | "
-                  f"{c['jit']} | {c['moduleOutputs']} | {c['coldCompiles']} | {c.get('frontendDecodes','-')} | {c.get('raRuns','-')} | {c.get('sessionReuseHits','-')} | "
+                  f"{c['jit']} | {c['moduleOutputs']} | {c['coldCompiles']} | {c.get('cirCacheHits','-')} | {c.get('preRAGenerations','-')} | {c.get('frontendDecodes','-')} | {c.get('raRuns','-')} | {c.get('sessionReuseHits','-')} | "
                   f"{r['execution']['linked']['moduleOutputs']} | {r['resources']['peakKiB']/1024:.1f} |")
 
 
