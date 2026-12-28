@@ -9,6 +9,8 @@ const manifest = name => JSON.parse(readFileSync(`node_modules/${name}/package.j
 const root = manifest("@wasys-dev/wasys");
 assert.equal(root.name, "@wasys-dev/wasys");
 assert.equal(root.version, "0.1.0");
+assert.equal(root.publishConfig.access, "public");
+assert.equal(root.publishConfig.registry, "https://registry.npmjs.org/");
 assert.deepEqual(Object.keys(compat).sort(), ["createKernel", "fetchDistro"]);
 for (const key of Object.keys(compat)) {
   assert.equal(typeof compat[key], "function");

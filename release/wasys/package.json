@@ -1,6 +1,10 @@
 {
   "name": "@wasys-dev/wasys",
   "version": "0.1.0",
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
   "license": "MIT",
   "repository": {
     "type": "git",
