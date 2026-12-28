@@ -1,0 +1,146 @@
+.home {
+  margin-left: auto;
+}
+#launch,
+.choices {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+#launch {
+  float: none;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 12px 14px;
+}
+#launch label {
+  font-weight: 600;
+  padding: 0 6px;
+}
+input {
+  min-width: 0;
+  font:
+    15px Plex,
+    monospace;
+  color: var(--ink);
+  border: 1px solid #ccd6ea;
+  border-radius: 8px;
+  background: #f6f9ff;
+  padding: 12px;
+}
+#name {
+  flex: 1 1 200px;
+}
+#args {
+  width: 100%;
+  margin-top: 10px;
+}
+#launch button {
+  width: auto;
+  height: 45px;
+  padding: 0 22px;
+  font-weight: 600;
+  color: var(--blue);
+  background: #edf2ff;
+}
+#launch #run {
+  background: var(--blue);
+  color: white;
+}
+#launch :disabled,
+.choices :disabled,
+#clear:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.choices {
+  margin: 14px 4px;
+  color: var(--muted);
+  font-size: 14px;
+}
+.choices button,
+#clear {
+  color: var(--blue);
+  font-size: 14px;
+  font-weight: 550;
+  padding: 4px 6px;
+}
+.choices button:hover,
+#clear:hover {
+  text-decoration: underline;
+}
+details {
+  font-size: 14px;
+  color: var(--muted);
+  margin: 12px 4px 20px;
+}
+summary {
+  cursor: pointer;
+}
+details[open] summary {
+  margin-bottom: 10px;
+}
+.console {
+  min-height: 465px;
+}
+#stage {
+  overflow-wrap: anywhere;
+}
+aside {
+  padding: 22px;
+  display: block;
+}
+aside p {
+  font-size: 14px;
+  margin-top: 15px;
+  line-height: 1.5;
+}
+dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 12px;
+  color: var(--muted);
+  font-size: 14px;
+}
+dd {
+  margin: 0;
+  text-align: right;
+  font:
+    13px Plex,
+    monospace;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+#clear {
+  padding-left: 0;
+}
+@media (max-width: 570px) {
+  nav {
+    gap: 10px;
+    font-size: 14px;
+  }
+  nav .slash,
+  nav strong {
+    display: none;
+  }
+  #name {
+    flex-basis: 65%;
+  }
+  #launch button {
+    flex: 1;
+  }
+  .intro h1 span {
+    display: block;
+    font-size: 21px;
+  }
+  .intro {
+    padding: 20px 0;
+  }
+  .bar {
+    padding: 6px 12px;
+    height: auto;
+    min-height: 52px;
+  }
+}
