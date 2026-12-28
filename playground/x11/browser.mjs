@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: MIT
+import { strict as assert } from 'node:assert';
+import { once } from 'node:events';
+import { chromium } from 'playwright-core';
+import { serve } from '../server.mjs';
+import { inspectFrame } from './assert-frame.mjs';
+const app = process.argv[2];
+assert.ok(['x11', 'blender', 'oci'].includes(app));
+const server = serve();
+await once(server, 'listening');
+const browser = await chromium.launch({ channel: 'chrome' });
+const page = await browser.newPage({ viewport: { width: 1440, height: 980 } });
+const errors = [],
+  shutdowns = [];
+page.on('console', (msg) => {
+  if (msg.type() === 'error') errors.push(msg.text());
+  if (msg.text().startsWith('Lab shutdown ')) shutdowns.push(JSON.parse(msg.text().slice(13)));
+});
+page.on('pageerror', (e) => errors.push(e.message));
+try {
+  await page.goto('http://127.0.0.1:' + server.address().port + '/desktop/');
+  await page.locator('#' + app).click();
+  await page.locator('#file').setInputFiles('dist/lab/apps.ext4');
+  await page.locator('#run').click();
+  if (app === 'x11') {
+    await page.waitForSelector('[data-mode=running],[data-mode=error]', { timeout: 270000 });
+    assert.equal(await page.locator('#status').textContent(), 'Live');
+    const canvas = page.locator('canvas');
+    const box = await canvas.boundingBox();
+    const scale = Math.min(box.width / 640, box.height / 400);
+    const point = (x, y) => [
+      box.x + box.width / 2 + (x - 320) * scale,
+      box.y + box.height / 2 + (y - 200) * scale,
+    ];
+    const state = async () =>
+      page.evaluate(
+        '(' +
+          inspectFrame.toString() +
+          ')(document.querySelector("canvas").getContext("2d").getImageData(0,0,640,400).data)',
+      );
+    async function until(check) {
+      const deadline = Date.now() + 180000;
+      let result;
+      do {
+        result = await state();
+        if (result.ready && check(result)) return result;
+        await page.waitForTimeout(350);
+      } while (Date.now() < deadline);
+      throw Error('No matching frame ' + JSON.stringify(result));
+    }
+    await until(() => true);
+    await page.mouse.move(...point(25, 175));
+    const left = await until((s) => s.x < 391);
+    await page.mouse.move(...point(618, 175));
+    const right = await until((s) => s.x > 419);
+    await page.mouse.click(...point(107, 278), { delay: 200 });
+    await until((s) => s.digit !== left.digit);
+    console.log({ left: left.x, right: right.x, calculatorUpdated: true });
+    await page.screenshot({ path: 'app.png' });
+    await page.locator('#stop').click();
+  }
+  await page.waitForSelector('[data-mode=off],[data-mode=error]', {
+    timeout: app === 'x11' ? 90000 : 660000,
+  });
+  assert.equal(await page.locator('#status').textContent(), 'Closed');
+  const output = await page.locator('#output').textContent();
+  if (app === 'blender') {
+    assert.match(output, /BLENDER_SCENE 4\.3\.0 .+Camera.+Cube.+Light/);
+    await page.screenshot({ path: 'app.png' });
+  }
+  if (app === 'oci') {
+    assert.match(output, /^CPython 3\.12\.\d+ x86_64$/m);
+    assert.match(output, /^SQLite answer 42$/m);
+    await page.screenshot({ path: 'app.png' });
+  }
+  assert.match(output, /reboot: Power down/);
+  assert.equal(shutdowns.length, 1);
+  const s = shutdowns[0];
+  assert.ok(
+    s.code === 0 && s.active === 0 && s.compilerClosed && s.installed > 0 && s.installed === s.released,
+  );
+  assert.deepEqual(errors, []);
+  console.log(browser.version(), app, s, output.slice(-360));
+} catch (e) {
+  console.log(errors.slice(-4), (await page.locator('body').textContent()).slice(0, 410));
+  console.log((await page.locator('#output').textContent()).slice(-850));
+  await page.screenshot({ path: 'app.png' });
+  throw e;
+} finally {
+  await browser.close();
+  server.close();
+}

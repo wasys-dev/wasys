@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: MIT
+name: Desktop experiments
+on:
+  pull_request:
+    paths: ['playground/oci/**', 'playground/x11/**', 'playground/public/desktop/**', '.github/workflows/desktop.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  lab:
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [x11, blender, oci]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    defaults:
+      run:
+        working-directory: playground
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '25.9.0'
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - run: |
+          if [ "$APP" = oci ]; then
+            sh oci/python.sh
+          else
+            bash x11/build.sh "$APP"
+          fi
+        env:
+          APP: '${{ matrix.app }}'
+      - run: timeout 780 node x11/browser.mjs "$APP"
+        env:
+          APP: '${{ matrix.app }}'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: chrome-${{ matrix.app }}
+          path: |
+            playground/app.png
+            playground/dist/lab/installed
