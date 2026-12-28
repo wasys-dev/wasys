@@ -68,19 +68,21 @@ const send = (type, value) => postMessage({ type, value });`;
             const inputLength = c3Number(args[2]);
             const countPtr = c3Number(args[twoPage ? 6 : 3]);
             const outputPtr = c3Number(args[twoPage ? 7 : 4]);
-            let inputHash = null, inputHead = null, pc = null;
+            let inputHash = null, inputHead = null, inputHex = null, pc = null;
             if (tracing) {
               pc = typeof args[0] === 'bigint' ? args[0].toString(16) : Number(args[0]).toString(16);
               try {
                 const input = new Uint8Array(imports.env.memory.buffer, inputPtr, inputLength);
                 inputHash = c3Hash(input);
                 inputHead = Array.from(input.subarray(0, 32), b => b.toString(16).padStart(2, '0')).join('');
+                if (c3TraceTotal < 16)
+                  inputHex = Array.from(input, b => b.toString(16).padStart(2, '0')).join('');
               } catch {}
             }
             const result = compile(...args);
             if (tracing) {
               const status = c3Number(result);
-              let decoded = null, moduleHash = null, moduleHead = null, moduleLength = 0;
+              let decoded = null, moduleHash = null, moduleHead = null, moduleHex = null, moduleLength = 0;
               try {
                 const memory = imports.env.memory.buffer;
                 if (status >= 8) {
@@ -88,6 +90,8 @@ const send = (type, value) => postMessage({ type, value });`;
                   const moduleBytes = new Uint8Array(memory, outputPtr, moduleLength);
                   moduleHash = c3Hash(moduleBytes);
                   moduleHead = Array.from(moduleBytes.subarray(0, 24), b => b.toString(16).padStart(2, '0')).join('');
+                  if (c3TraceTotal < 16)
+                    moduleHex = Array.from(moduleBytes, b => b.toString(16).padStart(2, '0')).join('');
                   if (countPtr >= 0 && countPtr <= memory.byteLength - 4)
                     decoded = new DataView(memory).getUint32(countPtr, true);
                 }
@@ -107,6 +111,8 @@ const send = (type, value) => postMessage({ type, value });`;
                 moduleHash,
                 moduleHead,
                 c3RawCalls === rawBefore,
+                inputHex,
+                moduleHex,
               ]);
             }
             return result;
@@ -270,7 +276,7 @@ try {
     compilerSha256: compiler,
     image,
     shellMs,
-    outcomes: results.map(({ invocation, pass, rc, bug, text, trace }) => ({ invocation, pass, rc, bug, outputTail: text.slice(-220), compilerCalls: trace.total })),
+    outcomes: results.map(({ invocation, pass, rc, bug, text, trace }) => ({ invocation, pass, rc, bug, outputTail: text.slice(-6000), compilerCalls: trace.total })),
     firstDifferences,
     shutdown,
     diagnostics,
@@ -292,7 +298,7 @@ try {
       compilerSource: process.env.PREVIEW_SOURCE,
       compilerSha256: compiler,
       image,
-      outcomes: results.map(({ invocation, pass, rc, bug, trace }) => ({ invocation, pass, rc, bug, compilerCalls: trace?.total ?? 0 })),
+      outcomes: results.map(({ invocation, pass, rc, bug, text, trace }) => ({ invocation, pass, rc, bug, outputTail: text.slice(-6000), compilerCalls: trace?.total ?? 0 })),
       firstDifferences: [],
       diagnostics,
       shutdown,
