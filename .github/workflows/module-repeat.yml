@@ -1,0 +1,91 @@
+# SPDX-License-Identifier: MIT
+name: Repeated Linux exec module construction
+on:
+  push:
+    branches: [codex/paired-module-repeat]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  linux:
+    if: github.repository == 'wasys-dev/wasys' && github.ref == 'refs/heads/codex/paired-module-repeat'
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [group0, group1]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      BUILD_RUN: '52188340861'
+      GROUP: ${{ matrix.group }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: wasys-dev/unkernel
+          ref: 22ea74f4f4c80f0a4acc10fa5d6ab58d03a97769
+          path: sdk-source
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '25.9.0'
+          cache: npm
+      - name: Fetch pinned Linux kernel and compiler
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 integration/perf/pair-fetch.py
+          python3 integration/perf/codegen.py fetch
+      - name: Build SDK and prepare Linux probes
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-audit --no-fund
+          node --test sdk-source/test/slot-module-repeat.test.mjs
+          bash integration/check-packages.sh "$PWD/sdk-source" "$PWD/packed"
+          mkdir runtime consumer
+          cp integration/perf/{run,observed-compiler}.mjs consumer/
+          (
+            cd consumer
+            echo '{"private":true,"type":"module"}' > package.json
+            npm install --offline --ignore-scripts --no-fund --no-audit ../packed/*.tgz
+          )
+          for file in alpine.ext4 initramfs-alpine-rc.cpio; do
+            curl --fail -L --retry 3 "https://github.com/wasys-dev/wasys/releases/download/v0.1.0/$file" -o "runtime/$file"
+            grep -F "  $file" integration/runtime.sha256 | (cd runtime && sha256sum -c -)
+          done
+          CIR_REMAP=1 bash integration/perf/build.sh runtime fixed
+          cp --reflink=auto fixed/test.ext4 clean.ext4
+      - name: Run paired Linux boots
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          python3 integration/perf/module-repeat-paired.py run "$GROUP"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: module-repeat-${{ github.run_id }}-${{ matrix.group }}
+          path: |
+            module-repeat-*.jsonl
+            development/build.json
+            packed/SHA256SUMS
+          if-no-files-found: warn
+  report:
+    needs: linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: module-repeat-${{ github.run_id }}-*
+          path: results
+      - name: Check and summarize paired results
+        run: |
+          set -euo pipefail
+          python3 integration/perf/module-repeat-paired.py report results/*/*.jsonl | tee -a "$GITHUB_STEP_SUMMARY"
