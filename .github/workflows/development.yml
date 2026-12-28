@@ -92,14 +92,14 @@ jobs:
           if-no-files-found: warn
 
   paired:
-    if: github.repository == 'wasys-dev/wasys' && github.ref == 'refs/heads/codex/paired-cir-pc'
+    if: github.repository == 'wasys-dev/wasys' && github.ref == 'refs/heads/codex/paired-linked-policy'
     permissions:
       contents: read
       actions: read
     strategy:
       fail-fast: false
       matrix:
-        group: [codegen0, codegen1, codegen2, codegen3]
+        group: [linked0, linked1, linked2, linked3, linked4, linked5]
     runs-on: ubuntu-24.04
     timeout-minutes: 28
     env:
@@ -110,6 +110,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
@@ -131,13 +132,19 @@ jobs:
       - name: Install SDK tarballs and prepare real x86-64 executables
         run: |
           set -euo pipefail
-          npm ci --ignore-scripts --no-audit --no-fund
+          npm ci --offline --ignore-scripts --no-audit --no-fund
           mkdir runtime consumer packed
           # Each revision is built into a separate offline consumer. Never patch
           # installed modules or expose benchmark-only switches to applications.
           while read -r arm rev; do
-            if [[ $GROUP != codegen* && $arm != current ]]; then continue; fi
+            case "$arm" in trace|sharing|segment) ;; *) continue ;; esac
+            # Fetch each immutable public revision, even if it is not in the
+            # initial shallow checkout. Only the intended policy files may differ.
+            git -C sdk-source fetch --quiet --no-tags --depth=1 origin "$rev"
             git -C sdk-source checkout --quiet --detach "$rev"
+            test "$(git -C sdk-source rev-parse HEAD)" = "$rev"
+            git -C sdk-source diff --exit-code e84cf5f8b14578216a02278934975d557386a111 "$rev" -- . \
+              ':(exclude)js/trackb/linked-memo.mjs' ':(exclude)js/trackb/execution.mjs' ':(exclude)test/**'
             bash integration/check-packages.sh "$PWD/sdk-source" "$PWD/packed/$arm"
             mkdir "consumer/$arm"
             cp integration/perf/{run,observed-compiler}.mjs "consumer/$arm/"
@@ -155,7 +162,7 @@ jobs:
       - name: Boot matched compiler variants with the same kernel and programs
         run: |
           ulimit -c 0
-          python3 integration/perf/codegen.py "$GROUP"
+          python3 integration/perf/linked-compare.py run "${GROUP#linked}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -179,10 +186,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          pattern: linux-${{ github.run_id }}-codegen*
+          pattern: linux-${{ github.run_id }}-linked*
           path: rounds
-      - name: Verify all sixteen boots and compare within-runner ratios
-        run: python3 integration/perf/compare_codegen.py rounds >> "$GITHUB_STEP_SUMMARY"
+      - name: Verify all thirty-six boots and compare within-runner ratios
+        run: python3 integration/perf/linked-compare.py report rounds >> "$GITHUB_STEP_SUMMARY"
