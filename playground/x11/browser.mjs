@@ -5,7 +5,7 @@ import { chromium } from 'playwright-core';
 import { serve } from '../server.mjs';
 import { inspectFrame } from './assert-frame.mjs';
 const app = process.argv[2];
-assert.ok(app === 'x11' || app === 'blender');
+assert.ok(['x11', 'blender', 'oci'].includes(app));
 const server = serve();
 await once(server, 'listening');
 const browser = await chromium.launch({ channel: 'chrome' });
@@ -66,6 +66,11 @@ try {
   const output = await page.locator('#output').textContent();
   if (app === 'blender') {
     assert.match(output, /BLENDER_SCENE 4\.3\.0 .+Camera.+Cube.+Light/);
+    await page.screenshot({ path: 'app.png' });
+  }
+  if (app === 'oci') {
+    assert.match(output, /^CPython 3\.12\.\d+ x86_64$/m);
+    assert.match(output, /^SQLite answer 42$/m);
     await page.screenshot({ path: 'app.png' });
   }
   assert.match(output, /reboot: Power down/);

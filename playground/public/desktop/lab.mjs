@@ -16,21 +16,28 @@ function pick(name) {
   $('run').disabled = true;
   $('x11').setAttribute('aria-pressed', app === 'x11');
   $('blender').setAttribute('aria-pressed', app === 'blender');
+  const oci = app === 'oci';
+  $('oci').setAttribute('aria-pressed', oci);
   const x = app === 'x11',
-    label = x ? 'X11' : 'Blender';
-  $('title').textContent = x ? 'X11 display' : 'Blender CLI';
-  $('mem').textContent = x ? '512 MiB' : '1536 MiB';
+    label = x ? 'X11' : oci ? 'OCI' : 'Blender';
+  $('title').textContent = x ? 'X11 display' : oci ? 'OCI console' : 'Blender CLI';
+  $('mem').textContent = x || oci ? '512 MiB' : '1536 MiB';
   $('run').textContent = 'Start ' + label;
   $('note').textContent =
     'Choose the ' + label + ' image built with the script below. It stays on this device.';
   $('recipe').textContent =
-    'git clone --depth 1 --branch codex/playground-x11 https://github.com/wasys-dev/wasys.git\ncd wasys/playground\nbash x11/build.sh ' +
-    app +
+    'git clone --depth 1 --branch codex/playground-x11 https://github.com/wasys-dev/wasys.git\ncd wasys/playground\n' +
+    (oci ? 'sh oci/python.sh' : 'bash x11/build.sh ' + app) +
     '\n# Open dist/lab/apps.ext4 in this page.';
   $('phase').textContent = x ? 'X.Org on Linux' : 'Blender in background mode';
   $('hint').textContent = x
     ? 'Move the pointer to steer xeyes. Click the calculator to try an expression.'
     : 'Read Camera, Cube and Light from a factory scene using Blender’s Python API. No graphical window opens.';
+  if (oci) {
+    $('phase').textContent = 'Run an image command';
+    $('hint').textContent =
+      'The example pulls the official amd64 Python image from Docker Hub and runs an in-memory SQLite query. Only trusted, root, shell-based images are supported.';
+  }
   $('preview').hidden = !x;
   $('status').textContent = 'Idle';
   $('status').dataset.mode = 'off';
@@ -52,7 +59,7 @@ function stop(ok, title, message) {
   $('loader').hidden = canvas.hidden = true;
   $('intro').hidden = false;
   $('run').disabled = !files.files.length;
-  $('blender').disabled = $('x11').disabled = files.disabled = false;
+  $('oci').disabled = $('blender').disabled = $('x11').disabled = files.disabled = false;
   if (!ok) $('trace').open = true;
 }
 function frame(time) {
@@ -81,10 +88,16 @@ function update() {
     setTimeout(() => {
       if (current !== worker) return;
       const command =
-        'mount -t proc proc /proc && mount -t tmpfs tmpfs /tmp && /usr/local/bin/probe.sh ' + app;
+        'mount -t proc proc /proc && mount -t tmpfs tmpfs /tmp && ' +
+        (app === 'oci' ? 'sh /wasys-start' : '/usr/local/bin/probe.sh ' + app);
       post('input', command + (app === 'x11' ? ' &\n' : '; echo STATUS=$?; sync; poweroff -f\n'));
     }, 350);
-    $('phase').textContent = app === 'x11' ? 'Starting X.Org' : 'Opening the Blender scene';
+    $('phase').textContent =
+      app === 'x11'
+        ? 'Starting X.Org'
+        : app === 'oci'
+          ? 'Starting the image command'
+          : 'Opening the Blender scene';
   }
   if (app === 'x11' && !displayOpen && /^X_DISPLAY$/m.test(serial)) {
     displayOpen = true;
@@ -105,7 +118,12 @@ function launch() {
   $('output').textContent = serial = '';
   $('trace').open = app !== 'x11';
   $('jit').textContent = '0 JIT installs';
-  $('run').disabled = files.disabled = $('blender').disabled = $('x11').disabled = true;
+  $('run').disabled =
+    files.disabled =
+    $('oci').disabled =
+    $('blender').disabled =
+    $('x11').disabled =
+      true;
   $('preview').hidden = true;
   $('stop').disabled = $('loader').hidden = false;
   $('status').textContent = 'Starting';
@@ -144,18 +162,27 @@ function launch() {
       const ok =
         /^STATUS=0$/m.test(serial) &&
         serial.includes('reboot: Power down') &&
-        (app === 'x11' ? displayOpen : scene?.includes('Cube'));
+        (app === 'x11' ? displayOpen : app === 'oci' || scene?.includes('Cube'));
       stop(
         ok,
-        ok ? (scene ? 'Scene loaded' : 'Linux powered off') : 'Incomplete run',
         ok
-          ? scene || 'The X server exited and Linux shut down.'
+          ? app === 'oci'
+            ? 'Command exited successfully'
+            : scene
+              ? 'Scene loaded'
+              : 'Linux powered off'
+          : 'Incomplete run',
+        ok
+          ? app === 'oci'
+            ? 'See the Linux console below for output.'
+            : scene || 'The X server exited and Linux shut down.'
           : 'Check the Linux console and the selected image.',
       );
     }
   };
   post('boot', { app, file: files.files[0], cols: 100, rows: 30 });
 }
+$('oci').onclick = () => pick('oci');
 $('x11').onclick = () => pick('x11');
 $('blender').onclick = () => pick('blender');
 files.onchange = () => {

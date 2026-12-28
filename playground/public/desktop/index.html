@@ -21,7 +21,7 @@
       <div class="intro">
         <div>
           <h1>Linux apps <span>x86-64</span></h1>
-          <p>Boot a separate Alpine disk in your browser. The first run can take several minutes.</p>
+          <p>Boot a separate Linux disk in your browser. The first run can take several minutes.</p>
         </div>
       </div>
       <div class="workspace">
@@ -64,6 +64,9 @@
           <button class="app" id="blender" aria-pressed="false">
             Blender <small>Background scene inspection</small>
           </button>
+          <button class="app" id="oci" aria-pressed="false">
+            OCI command <small>Linux/amd64 · Python + SQLite</small>
+          </button>
           <div id="disk">
             <label for="file">Local lab disk</label>
             <input type="file" id="file" accept=".ext4" />
@@ -81,7 +84,8 @@
         <h2>Build a disk</h2>
         <p>
           Use a trusted machine with Bash and Docker for Linux x86-64 containers. Run these commands in a
-          new directory. Select the resulting file above. The X11 and Blender images are separate.
+          new directory. Select the resulting file above. Each application uses a separate image. The OCI
+          example also needs Python 3 on the build machine.
         </p>
         <pre id="recipe"></pre>
         <p>
