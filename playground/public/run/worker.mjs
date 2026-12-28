@@ -537,6 +537,7 @@ async function boot({ name, command, cols, rows }) {
           shortBlocks: true,
           singleStepExactBytes: singleStepExactBytesEnabled,
           trackMissBreakdown: profileEnabled,
+          maxTrackedPcs: profileEnabled ? 1048576 : 65536,
         });
         if (profileEnabled) {
           for (const name of ['compile_snapshot', 'compile_snapshot_2page']) {
