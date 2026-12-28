@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: MIT
+name: Ruby startup offset symbolization (diagnostic)
+on:
+  push:
+    branches: [codex/ruby-startup-trace]
+    paths: [.github/workflows/ruby-startup-symbols.yml]
+permissions:
+  contents: read
+jobs:
+  symbolize:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Symbolize Ruby lookup divergence offsets
+        env:
+          RUBY_IMAGE: 'ruby@sha256:116b27bdc5453ebb6f185d635b64cda3ab95415035b9467f8f21622762fbfe2f'
+        run: |
+          set -euo pipefail
+          docker pull "$RUBY_IMAGE"
+          docker run --rm --entrypoint ruby "$RUBY_IMAGE" -v
+          library=$(docker run --rm --entrypoint sh "$RUBY_IMAGE" -lc "find /usr -type f -name 'libruby*.so*' -print -quit")
+          test -n "$library"
+          container=$(docker create "$RUBY_IMAGE")
+          trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
+          docker cp "$container:$library" "$RUNNER_TEMP/libruby.so"
+          {
+            echo "image=$RUBY_IMAGE"
+            echo "library=$library"
+            file "$RUNNER_TEMP/libruby.so"
+            for pc in 0x18e158 0x32c866; do
+              start=$(printf '0x%x' "$((pc - 0x40))")
+              stop=$(printf '0x%x' "$((pc + 0x80))")
+              echo "=== ELF virtual address $pc ==="
+              addr2line -f -C -e "$RUNNER_TEMP/libruby.so" "$pc" || true
+              objdump -d -C --start-address="$start" --stop-address="$stop" "$RUNNER_TEMP/libruby.so" || true
+            done
+          } | tee "$RUNNER_TEMP/ruby-startup-symbols.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ruby-startup-symbols
+          path: ${{ runner.temp }}/ruby-startup-symbols.txt
+          if-no-files-found: warn
+          retention-days: 14
