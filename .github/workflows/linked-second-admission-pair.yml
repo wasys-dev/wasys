@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
-name: Linked PC admission repeated exec
+name: Linked second admission repeated exec
 on:
   push:
-    branches: [codex/linked-pc-admission-pair]
+    branches: [codex/linked-second-admission-pair]
 permissions:
   contents: read
   actions: read
@@ -24,7 +24,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: wasys-dev/unkernel
-          ref: dbb56a84640e1361b88e093c9f31b3a7087ea09a
+          ref: e4791670eab2cf9bc4629fff4262fdefaa09865d
           persist-credentials: false
           path: sdk-source
       - uses: actions/setup-node@v4
@@ -57,11 +57,11 @@ jobs:
       - name: Run real true and Python processes
         run: |
           ulimit -c 0
-          python3 integration/perf/linked-pc-admission-pair.py run "${{ matrix.round }}"
+          python3 integration/perf/linked-second-admission-pair.py run "${{ matrix.round }}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: linked-pc-admission-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.round }}
+          name: linked-second-admission-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.round }}
           path: |
             results.jsonl
             development/build.json
@@ -78,7 +78,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          pattern: linked-pc-admission-${{ github.run_id }}-${{ github.run_attempt }}-*
+          pattern: linked-second-admission-${{ github.run_id }}-${{ github.run_attempt }}-*
           path: results
       - name: Compare same-runner rounds
-        run: python3 integration/perf/linked-pc-admission-pair.py report results >> "$GITHUB_STEP_SUMMARY"
+        run: python3 integration/perf/linked-second-admission-pair.py report results >> "$GITHUB_STEP_SUMMARY"

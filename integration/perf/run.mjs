@@ -187,7 +187,7 @@ function compileCallCounts() {
       shortHits:linked?.shortHits ?? 0, moduleOutputs:linked?.moduleOutputs ?? 0, branchRequests:linked?.branchRequests ?? 0,
       shortOutputs:linked?.shortOutputs ?? 0, stepOutputs:linked?.stepOutputs ?? 0,
       linkedHits:linked?.hits ?? 0, evictions:linked?.capacityEvictions ?? 0,
-      admissionRejects:linked?.admissionRejects ?? 0,
+      admissionRejects:linked?.admissionRejects ?? 0, admissionRepeats:linked?.admissionRepeats ?? 0,
       hints:linked?.branchHintHits ?? 0, twoPage:linked?.twoPageHits ?? 0,
       moduleHits:modules?.hits ?? 0, moduleMisses:modules?.misses ?? 0,
       promotions:stats.promotedEntries, irEvictions:stats.evictions,
@@ -472,7 +472,7 @@ async function pairedOptions() {
   assert(['off','shadow','replay','replay-fast','replay-fast-hints','replay-indexed-hints','replay-offset-observe'].includes(linkedPC), 'unknown linked PC experiment');
   const linkedPCTiming = process.env.WAFEX_LINKED_TIMING === '1';
   const memoPolicy = process.env.WAFEX_MEMO_POLICY || undefined;
-  assert(memoPolicy === undefined || (mode === 'memo' && ['large','reuse','reuse-pc75','reuse-pc50'].includes(memoPolicy)));
+  assert(memoPolicy === undefined || (mode === 'memo' && ['large','reuse','reuse-second'].includes(memoPolicy)));
   assert(!linkedPCTiming || ['replay','replay-fast','replay-fast-hints','replay-indexed-hints','replay-offset-observe'].includes(linkedPC));
   assert(!stock || linkedPC === 'off', 'stock has no linked PC compiler');
   return {initrd, cpus:1, cmdline:'console=hvc0 rdinit=/init', jit:true,
