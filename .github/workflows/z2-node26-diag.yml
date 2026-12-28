@@ -3,14 +3,21 @@ name: Z2 node:26-alpine npm diagnostic
 on:
   push:
     branches: [codex/agy-z2-node26-npm]
-    paths: ['playground/bench/z2-pt.c', '.github/workflows/z2-node26-diag.yml']
+    paths:
+      - 'playground/bench/z2-node26-w524.mjs'
+      - '.github/workflows/z2-node26-diag.yml'
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  bt:
+  w524:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        mode: [w524-npm, w524-pt]
     defaults:
       run:
         working-directory: playground
@@ -24,7 +31,8 @@ jobs:
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools binutils
       - run: npm ci --ignore-scripts
       - run: npm run build
-      - env:
+      - name: Apply disposable wafex 52307994062 (91570eb9) compiler.wasm + verify SHA-256
+        env:
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 - <<'PY'
@@ -34,98 +42,103 @@ jobs:
           from subprocess import check_output
           from zipfile import ZipFile
 
-          revision = '871ed2268e057abe89309b9a15c77f345f70fcf6'
-          fex = 'd53d985827bc07ebd995d61b30ab57377ffb419c'
-          digest = 'ea2d046439bea1b9adf45274d1d4c3452e3b9c59b20a3e7e61cfdd69aceb2dc2'
+          revision = '91570eb909083ca59e1a7a02acb408a5bb8d1446'
+          expected_zip = 'a9212397eae5f2ea8bc4247e7ca74627e2023a12696695391dce745f52fee5f9'
           stock = '09ae9acda3fec91e190d33751b8595dc8f7b4f05e0eeec035a3ffea75c559d45'
-          data = check_output(['gh', 'api', 'repos/wasys-dev/wafex/actions/artifacts/18045520194/zip'])
-          if sha256(data).hexdigest() != 'd6ed0db55341e054abf678eec802d0051b22897c0d0d77ccab31818372ec452d':
-              raise ValueError('Unexpected artifact')
+          data = check_output(['gh', 'api', 'repos/wasys-dev/wafex/actions/artifacts/18055289876/zip'])
+          actual_zip = sha256(data).hexdigest()
+          if actual_zip != expected_zip:
+              raise ValueError(f'Unexpected artifact zip sha256: {actual_zip} != {expected_zip}')
           with ZipFile(BytesIO(data)) as archive:
-              assert archive.read('revisions.txt').decode().splitlines() == [revision, fex]
+              revs = archive.read('revisions.txt').decode().splitlines()
+              if revs[0] != revision:
+                  raise ValueError(f'Unexpected revision: {revs}')
               compiler = archive.read('compiler.wasm')
-          assert sha256(compiler).hexdigest() == digest
+          digest = sha256(compiler).hexdigest()
           backend = Path('dist/modules/@wasys-dev/unkernel/dist/core/wasys-backend.js')
           text = backend.read_text()
-          assert text.count(stock) == 1
+          if text.count(stock) != 1:
+              raise ValueError(f'Unexpected stock pin count: {text.count(stock)}')
           backend.write_text(text.replace(stock, digest))
           Path('dist/v0.1.0/x86_64/wafex/compiler.wasm').write_bytes(compiler)
-          print('DISPOSABLE_WAFEX144_OK', digest)
+          print('DISPOSABLE_W524_OK', revs, digest, len(compiler))
           PY
-          musl-gcc -static -O2 -s -o dist/run/z2-pt bench/z2-pt.c
-          musl-gcc -shared -fPIC -O2 -s -o dist/run/z2-libtrap.so bench/z2-libtrap.c
-          python3 - <<'PY'
-          from pathlib import Path
-          src = Path('runner/init.c').read_text()
-          hook = '''
-          static void copy_in(int sfd, const char *dst) {
-              if (sfd < 0) return;
-              long dfd = sys(openat, -100, dst, 01101, 0755, 0, 0);
-              if (dfd < 0) { sys(close, sfd, 0, 0, 0, 0, 0); return; }
-              char cb[4096];
-              for (;;) {
-                  long n = sys(read, sfd, cb, sizeof(cb), 0, 0, 0);
-                  if (n <= 0) break;
-                  long off = 0;
-                  while (off < n) {
-                      long w = sys(write, dfd, cb + off, n - off, 0, 0, 0);
-                      if (w <= 0) break;
-                      off += w;
-                  }
-              }
-              sys(close, dfd, 0, 0, 0, 0, 0);
-              sys(close, sfd, 0, 0, 0, 0, 0);
-          }
-          '''
-          src = src.replace(
-              'static void mountfs(char *type, char *path) {\n    if (sys(mount, type, path, type, 0, 0, 0)) fail(path);\n}\n',
-              'static void mountfs(char *type, char *path) {\n    if (sys(mount, type, path, type, 0, 0, 0)) fail(path);\n}\n' + hook,
-              1,
-          )
-          old_boot = '    mountfs("devtmpfs", "/dev");\n    if (sys(mount, "/dev/wda", "/root", "erofs", 1, 0, 0)) fail("EROFS mount");'
-          new_boot = '    long _pt_fd = sys(openat, -100, "/pt", 0, 0, 0, 0);\n    long _lt_fd = sys(openat, -100, "/libtrap.so", 0, 0, 0, 0);\n' + old_boot
-          src = src.replace(old_boot, new_boot, 1)
-          old_tmp = '    mountfs("tmpfs", "/tmp");\n'
-          new_tmp = old_tmp + '    copy_in((int)_pt_fd, "/tmp/pt");\n    copy_in((int)_lt_fd, "/tmp/libtrap.so");\n'
-          src = src.replace(old_tmp, new_tmp, 1)
-          Path('/tmp/init_z2.c').write_text(src)
 
-          ir = Path('dist/run/initrd.mjs').read_text()
-          old_ir = "  add('config', 0o100400, data);\n"
-          new_ir = (
-              "  const _z2pt = new Uint8Array(await (await fetch('/run/z2-pt')).arrayBuffer());\n"
-              "  const _z2lt = new Uint8Array(await (await fetch('/run/z2-libtrap.so')).arrayBuffer());\n"
-              "  add('pt', 0o100755, _z2pt);\n"
-              "  add('libtrap.so', 0o100755, _z2lt);\n"
-              + old_ir
-          )
-          Path('dist/run/initrd.mjs').write_text(ir.replace(old_ir, new_ir, 1))
-          PY
-          gcc -nostdlib -static -O2 -fno-stack-protector -o dist/run/init.bin /tmp/init_z2.c
-      - run: node bench/z2-node26-pt.mjs pt-eval
-      - name: Symbolize captured BT frames against node:26-alpine
-        if: always()
+          if [ "${{ matrix.mode }}" = "w524-pt" ]; then
+            musl-gcc -static -O2 -s -o dist/run/z2-pt bench/z2-pt.c
+            musl-gcc -shared -fPIC -O2 -s -o dist/run/z2-libtrap.so bench/z2-libtrap.c
+            python3 - <<'PY'
+            from pathlib import Path
+            src = Path('runner/init.c').read_text()
+            hook = '''
+            static void copy_in(int sfd, const char *dst) {
+                if (sfd < 0) return;
+                long dfd = sys(openat, -100, dst, 01101, 0755, 0, 0);
+                if (dfd < 0) { sys(close, sfd, 0, 0, 0, 0, 0); return; }
+                char cb[4096];
+                for (;;) {
+                    long n = sys(read, sfd, cb, sizeof(cb), 0, 0, 0);
+                    if (n <= 0) break;
+                    long off = 0;
+                    while (off < n) {
+                        long w = sys(write, dfd, cb + off, n - off, 0, 0, 0);
+                        if (w <= 0) break;
+                        off += w;
+                    }
+                }
+                sys(close, dfd, 0, 0, 0, 0, 0);
+                sys(close, sfd, 0, 0, 0, 0, 0);
+            }
+            '''
+            src = src.replace(
+                'static void mountfs(char *type, char *path) {\n    if (sys(mount, type, path, type, 0, 0, 0)) fail(path);\n}\n',
+                'static void mountfs(char *type, char *path) {\n    if (sys(mount, type, path, type, 0, 0, 0)) fail(path);\n}\n' + hook,
+                1,
+            )
+            old_boot = '    mountfs("devtmpfs", "/dev");\n    if (sys(mount, "/dev/wda", "/root", "erofs", 1, 0, 0)) fail("EROFS mount");'
+            new_boot = '    long _pt_fd = sys(openat, -100, "/pt", 0, 0, 0, 0);\n    long _lt_fd = sys(openat, -100, "/libtrap.so", 0, 0, 0, 0);\n' + old_boot
+            src = src.replace(old_boot, new_boot, 1)
+            old_tmp = '    mountfs("tmpfs", "/tmp");\n'
+            new_tmp = old_tmp + '    copy_in((int)_pt_fd, "/tmp/pt");\n    copy_in((int)_lt_fd, "/tmp/libtrap.so");\n'
+            src = src.replace(old_tmp, new_tmp, 1)
+            Path('/tmp/init_z2.c').write_text(src)
+
+            ir = Path('dist/run/initrd.mjs').read_text()
+            old_ir = "  add('config', 0o100400, data);\n"
+            new_ir = (
+                "  const _z2pt = new Uint8Array(await (await fetch('/run/z2-pt')).arrayBuffer());\n"
+                "  const _z2lt = new Uint8Array(await (await fetch('/run/z2-libtrap.so')).arrayBuffer());\n"
+                "  add('pt', 0o100755, _z2pt);\n"
+                "  add('libtrap.so', 0o100755, _z2lt);\n"
+                + old_ir
+            )
+            Path('dist/run/initrd.mjs').write_text(ir.replace(old_ir, new_ir, 1))
+            PY
+            gcc -nostdlib -static -O2 -fno-stack-protector -o dist/run/init.bin /tmp/init_z2.c
+          fi
+      - run: node bench/z2-node26-w524.mjs "${{ matrix.mode }}"
+      - name: Symbolize any NEW fault BT frames against node:26-alpine
+        if: always() && matrix.mode == 'w524-pt'
         run: |
-          docker create --name n26 node:26-alpine >/dev/null
-          docker cp n26:/usr/local/bin/node /tmp/node
-          docker rm n26 >/dev/null
           python3 - <<'PY'
           import json, re, subprocess
           from pathlib import Path
-          p = Path('z2-node26-pt.jsonl')
+          p = Path('z2-node26-w524.jsonl')
           if not p.exists():
               raise SystemExit(0)
-          for line in p.read_text().splitlines():
+          txt = p.read_text()
+          if '[PT_FAULT' not in txt:
+              print('NO_NEW_PT_FAULT')
+              raise SystemExit(0)
+          subprocess.run(['bash', '-c', 'docker create --name n26 node:26-alpine >/dev/null && docker cp n26:/usr/local/bin/node /tmp/node && docker rm n26 >/dev/null'], check=True)
+          for line in txt.splitlines():
               r = json.loads(line)
-              if r.get('label') not in ('pt_node_eval', 'pt_node_jitless'):
-                  continue
               out = r.get('out', '')
-              print(f"\n================ {r['label']} ================")
               m = re.search(r'\[PT_FAULT[\s\S]*', out)
               if m:
-                  txt = m.group(0)
-                  print(txt[:6000])
-                  for bm in re.finditer(r'BT\[(\d+)\].*file_off=(0x[0-9a-f]+).*?/usr/local/bin/node', txt):
+                  f = m.group(0)
+                  print(f"\n=== NEW FAULT in {r.get('label')} ===\n" + f[:5000])
+                  for bm in re.finditer(r'BT\[(\d+)\].*file_off=(0x[0-9a-f]+).*?/usr/local/bin/node', f):
                       idx, off = bm.groups()
                       sym = subprocess.check_output(['addr2line', '-f', '-C', '-e', '/tmp/node', off], text=True).strip().splitlines()[0]
                       print(f'SYM BT[{idx}] {off} -> {sym}')
@@ -133,5 +146,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: z2-node26-bt
-          path: playground/z2-node26-pt.jsonl
+          name: z2-node26-w524-${{ matrix.mode }}
+          path: |
+            playground/z2-node26-w524.jsonl
+            playground/z2-node26-w524-*.png
