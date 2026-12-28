@@ -8,10 +8,12 @@ import statistics
 import subprocess
 import sys
 
-BUDGETS = {'small': 8, 'medium': 32, 'large': 64}
-ORDERS = {'first': ('small', 'medium', 'large'), 'second': ('medium', 'large', 'small'),
-          'third': ('large', 'small', 'medium')}
-SDK = 'aab6b719ef469c9a7eb3fb51efc46028c883635b'
+BUDGETS = {'base8': 8, 'share8': 8, 'base32': 32, 'share32': 32}
+ORDERS = {'first': ('base8', 'share8', 'base32', 'share32'),
+          'second': ('share32', 'base32', 'share8', 'base8'),
+          'third': ('base32', 'share32', 'base8', 'share8'),
+          'fourth': ('share8', 'base8', 'share32', 'base32')}
+SDK = 'b00b1b8184a97bee43904a26aea5fd19418bbcf1'
 
 def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
@@ -37,6 +39,9 @@ def check(row, arm, build):
     assert link['moduleOutputs'] + link['branchRequests'] <= ex['calls']
     assert link['maxPayloadBytes'] == BUDGETS[arm] * 1024**2
     assert 0 < link['bytes'] <= link['maxPayloadBytes']
+    assert (link['sharedViews'] > 0) == arm.startswith('share')
+    assert (link['savedCopyBytes'] > 0) == arm.startswith('share')
+    assert 0 <= link['backingBytes'] <= link['bytes']
     assert ex['pcShadow'] is None and ex['pcTiming'] is None
     assert ex['pcReplay']['hits'] == link['replayedOutputs'] > 0
     assert row['linkedPair'][1]['compileCalls']['pcReplay_hits'] > 0
@@ -56,7 +61,8 @@ def run(group):
             raw = subprocess.check_output(
                 ['timeout', '160', 'node', 'consumer/run.mjs', 'runtime', 'fixed', 'candidate'],
                 env=dict(os.environ, PAIR_MODE='memo', PAIR_COMPILER='trialPC',
-                         WAFEX_LINKED_PC='replay-fast-hints', RESIDENT_MIB=str(BUDGETS[arm])),
+                         WAFEX_LINKED_PC='replay-fast-hints', RESIDENT_MIB=str(BUDGETS[arm]),
+                         SHARE_BACKING='1' if arm.startswith('share') else '0'),
                 text=True)
             row = json.loads(raw)
             check(row, arm, build)
@@ -90,13 +96,13 @@ def report(root):
         assert len({json.dumps(r[key], sort_keys=True) for r in rows}) == 1, key
     print('## Translation payload budgets on Alpine x86-64')
     print('Fresh Node process per boot. Same compiler, kernel, disk and x86 programs per pair.')
-    print('| Order | MiB | Shell ms | First ms | B-D ms | Batch ms | Batch JIT calls | Batch modules | Branch requests | Evictions | VM modules | Peak RSS MiB |')
+    print('| Order | Policy | Shell ms | First ms | B-D ms | Batch ms | Batch JIT calls | Batch modules | Branch requests | Evictions | VM modules | Peak RSS MiB |')
     print('|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|')
     for order, group in zip(ORDERS, groups, strict=True):
         for arm, r in group.items():
             b = r['batch']
             c = b['compileCalls']
-            print(f"| {order} | {BUDGETS[arm]} | {r['promptMs']:.1f} | {r['launch'][0]['elapsedMs']:.1f} | "
+            print(f"| {order} | {arm} | {r['promptMs']:.1f} | {r['launch'][0]['elapsedMs']:.1f} | "
                   f"{sum(x['elapsedMs'] for x in r['launch'][1:]):.1f} | {b['elapsedMs']:.1f} | "
                   f"{c['jit']} | {c['moduleOutputs']} | {c['branchRequests']} | {c['evictions']} | "
                   f"{r['execution']['linked']['moduleOutputs']} | {r['resources']['peakKiB']/1024:.1f} |")

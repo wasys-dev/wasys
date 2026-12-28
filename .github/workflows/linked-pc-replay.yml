@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
-name: Linked translation residency Linux comparison
+name: Shared translation backing Linux comparison
 on:
   push:
-    branches: [codex/linked-residency]
+    branches: [codex/linked-backing]
 permissions:
   contents: read
   actions: read
@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [first, second, third]
+        group: [first, second, third, fourth]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -29,7 +29,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: wasys-dev/unkernel
-          ref: aab6b719ef469c9a7eb3fb51efc46028c883635b
+          ref: b00b1b8184a97bee43904a26aea5fd19418bbcf1
           persist-credentials: false
           path: sdk-source
       - uses: actions/setup-node@v4
@@ -58,7 +58,7 @@ jobs:
           bash integration/perf/build.sh runtime fixed
           bash integration/perf/install-linked-reloc.sh fixed
           cp --reflink=auto fixed/test.ext4 clean.ext4
-      - name: Rotate three linked memo payload budgets
+      - name: Compare shared and independent copies at two byte budgets
         run: |
           ulimit -c 0
           python3 integration/perf/linked-replay-paired.py '${{ matrix.group }}'
