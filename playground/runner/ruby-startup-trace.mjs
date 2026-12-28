@@ -104,7 +104,7 @@ const send = (type, value) => postMessage({ type, value });`;
             let page2Hash = null, page2Head = null, page2Hex = null;
             if (tracing) {
               const keepTraceData = c3FullTrace || c3TraceTotal < 512 || c3RubyBase === null ||
-                (c3RubyBase !== null && c3PostAnchorCalls < 512);
+                (c3RubyBase !== null && c3PostAnchorCalls < 16000);
               pc = typeof args[0] === 'bigint' ? args[0].toString(16) : Number(args[0]).toString(16);
               if (keepTraceData) {
                 try {
@@ -123,7 +123,8 @@ const send = (type, value) => postMessage({ type, value });`;
               if (c3RubyBase !== null)
                 moduleClass = pcValue >= c3RubyBase + 0x66000n && pcValue < c3RubyBase + 0x648000n ? 'libruby' : 'non-libruby';
               if (c3RubyBase !== null) {
-                captureFullBlock = c3PostAnchorCalls < 512;
+                captureFullBlock = c3PostAnchorCalls < 512 ||
+                  (c3PostAnchorCalls >= 14000 && c3PostAnchorCalls < 16000);
                 c3PostAnchorCalls++;
                 if (captureFullBlock && inputHex === null) {
                   try {
@@ -180,7 +181,8 @@ const send = (type, value) => postMessage({ type, value });`;
             const result = compile(...args);
             if (tracing) {
               const status = c3Number(result);
-              const keepRecord = c3FullTrace || c3TraceTotal < 512 || captureFullBlock;
+              const keepRecord = c3FullTrace || c3TraceTotal < 512 || captureFullBlock ||
+                (c3RubyBase !== null && c3PostAnchorCalls <= 16000);
               let decoded = null, moduleHash = null, moduleHead = null, moduleHex = null, moduleLength = 0;
               try {
                 const memory = imports.env.memory.buffer;
