@@ -209,7 +209,7 @@ const send = (type, value) => postMessage({ type, value });`;
                   inputHash,
                   inputHead,
                   c3Number(args[twoPage ? 9 : 6]),
-                  twoPage ? c3Number(args[10]) : null,
+                  c3Number(args[twoPage ? 10 : 7]),
                   status,
                   decoded,
                   moduleLength,
