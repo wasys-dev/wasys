@@ -29,71 +29,16 @@ async function boot({ name, command, cols, rows }) {
     const profile = profileEnabled
       ? { active: null, points: {}, lineBuffer: '', scopes: {}, nodePid: null, maps: [] }
       : null;
-    const newProfileScope = ({sampleEnabled = false, samplePage = null} = {}) => ({
-      calls: 0,
-      requests: 0,
-      emitted: 0,
-      inputBytes: 0,
-      compileMs: 0,
-      maxCompileMs: 0,
-      uniquePages: new Set(),
-      pageCalls: new Map(),
-      pcPageCalls: new Map(),
-      entries: new Set(),
-      repeatedPcCompiles: 0,
+    const newProfileScope = ({discoverPage = false, samplePage = null} = {}) => ({
+      discoverPage,
+      pcPageCalls: discoverPage ? new Map() : null,
       samplePage,
-      samplePageKey: samplePage === null ? null : samplePage.toString(16),
-      sampleEnabled,
+      samplePageNumber: samplePage === null ? null : samplePage >> 12n,
       samplePageCalls: 0,
-      singleInstructionRawCalls: 0,
+      samplePageInputBytes: 0,
+      samplePageSingleStepCalls: 0,
       samples: [],
     });
-    const pcValue = (value) => {
-      try {
-        return BigInt.asUintN(64, typeof value === 'bigint' ? value : BigInt(value));
-      } catch {
-        return 0n;
-      }
-    };
-    const profileInput = (name, args) => {
-      const segments = [{ pc: pcValue(args[0]), length: args[2] }];
-      if (name === 'compile_snapshot_2page' && Number(args[5]) > 0)
-        segments.push({ pc: pcValue(args[3]), length: args[5] });
-      let total = 0;
-      const pages = new Set();
-      for (const segment of segments) {
-        const length = Number(segment.length);
-        if (!Number.isSafeInteger(length) || length <= 0) continue;
-        const first = segment.pc >> 12n;
-        const last = (segment.pc + BigInt(length - 1)) >> 12n;
-        for (let page = first; page <= last && page - first < 16n; page++) {
-          pages.add(page.toString(16));
-        }
-        total += length;
-      }
-      const limitArg = name === 'compile_snapshot_2page' ? args[9] : args[6];
-      return {
-        pc: segments[0].pc,
-        pcPage: (segments[0].pc >> 12n).toString(16),
-        maxInsns: Number(limitArg),
-        flags: name === 'compile_snapshot_2page' ? Number(args[10]) >>> 0 : null,
-        length: Number(args[2]),
-        bytes: total,
-        pages: [...pages],
-      };
-    };
-    const recordProfileInput = (scope, input) => {
-      scope.inputBytes += input.bytes;
-      for (const page of input.pages) {
-        scope.uniquePages.add(page);
-        scope.pageCalls.set(page, (scope.pageCalls.get(page) ?? 0) + 1);
-      }
-      scope.pcPageCalls.set(input.pcPage, (scope.pcPageCalls.get(input.pcPage) ?? 0) + 1);
-      if (input.maxInsns === 1) scope.singleInstructionRawCalls++;
-      const key = input.pc.toString(16);
-      if (scope.entries.has(key)) scope.repeatedPcCompiles++;
-      else scope.entries.add(key);
-    };
     const readU64Export = (name, fields) => {
       try {
         const exports = vm?.kernel?.exports;
@@ -164,6 +109,7 @@ async function boot({ name, command, cols, rows }) {
         atMs: performance.now(),
         translationCalls: calls,
         translationEmitted: emitted,
+        translation: {calls, emitted},
         memo: cache ? {
           hits: cache.hits,
           branchHintHits: cache.branchHintHits,
@@ -187,7 +133,7 @@ async function boot({ name, command, cols, rows }) {
       } else if (clean.startsWith('WASYS_NODE_MAP ')) {
         profile.maps.push(clean.slice('WASYS_NODE_MAP '.length));
       } else if (clean === 'WASYS_NODE_STEP_BEGIN 10000') {
-        profile.active = newProfileScope();
+        profile.active = newProfileScope({discoverPage: true});
       } else if (clean.startsWith('WASYS_NODE_STEP_END 10000 ')) {
         const scope = profile.active;
         profile.scopes.sum10000 = scope;
@@ -204,7 +150,6 @@ async function boot({ name, command, cols, rows }) {
       } else if (clean === 'WASYS_NODE_STEP_BEGIN 100000') {
         profile.points.sum100000Start = profilePoint();
         profile.active = newProfileScope({
-          sampleEnabled: true,
           samplePage: profile.discoveryPage ? BigInt(profile.discoveryPage) : null,
         });
       } else if (clean.startsWith('WASYS_NODE_STEP_END 100000 ')) {
@@ -233,12 +178,9 @@ async function boot({ name, command, cols, rows }) {
         const b = end?.[group]?.[key];
         return Number.isFinite(a) && Number.isFinite(b) ? b - a : null;
       };
-      const pageHotspots = scope ? [...scope.pageCalls.entries()]
-        .map(([page, pageCalls]) => ({ page: '0x' + page + '000', compileCalls: pageCalls }))
-        .sort((a, b) => b.compileCalls - a.compileCalls)
-        .slice(0, 12) : [];
-      const hotPage = pageHotspots[0]?.page ?? null;
-      const hotPageAddress = hotPage ? BigInt(hotPage) : null;
+      const hotPage = scope?.samplePage === null || !scope ? null
+        : '0x' + scope.samplePage.toString(16);
+      const hotPageAddress = hotPage ? scope.samplePage : null;
       const hotPageMap = hotPageAddress === null ? null : profile.maps.find(line => {
         const match = line.match(/^([0-9a-f]+)-([0-9a-f]+)\s+(\S+)/i);
         if (!match) return false;
@@ -291,27 +233,27 @@ async function boot({ name, command, cols, rows }) {
           ]),
         },
         sum100000: scope ? {
-          compileCalls: scope.calls,
+          compileCalls: delta('translation', 'calls'),
           linkedMemoRequests: (() => {
             const hits = delta('memo', 'hits');
             const misses = delta('memo', 'misses');
             const bypasses = delta('memo', 'bypasses');
             return [hits, misses, bypasses].every(Number.isFinite) ? hits + misses + bypasses : null;
           })(),
-          emitted: scope.emitted,
-          inputBytes: scope.inputBytes,
-          translateMs: scope.compileMs,
-          maxTranslateMs: scope.maxCompileMs,
-          uniqueGuestPages: scope.uniquePages.size,
-          uniqueGuestEntries: scope.entries.size,
-          repeatedPcCompiles: scope.repeatedPcCompiles,
-          singleInstructionRawCalls: scope.singleInstructionRawCalls,
-          pageHotspots,
+          emitted: delta('translation', 'emitted'),
+          translationCallbackTimeMs: null,
           hotPageEvidence: {
             hotPage,
-            sampledPage: scope.samplePage === null ? null : '0x' + scope.samplePage.toString(16),
-            samplePageMatchesHotPage: scope.samplePage !== null &&
-              ('0x' + scope.samplePage.toString(16)) === hotPage,
+            sampledPage: hotPage,
+            hotPageRawCallbacks: scope.samplePageCalls,
+            sampledPageShareOfRawCallbacks: Number.isFinite(delta('translation', 'calls')) &&
+              delta('translation', 'calls') > 0
+              ? scope.samplePageCalls / delta('translation', 'calls') : null,
+            samplePageMatchesHotPage: Number.isFinite(delta('translation', 'calls')) &&
+              delta('translation', 'calls') > 0 &&
+              scope.samplePageCalls > delta('translation', 'calls') / 2,
+            sampledPageInputBytes: scope.samplePageInputBytes,
+            singleInstructionRawCallbacksOnSampledPage: scope.samplePageSingleStepCalls,
             nodePid: profile.nodePid,
             procMapsEntry: hotPageMap,
             samples: scope.samples,
@@ -338,20 +280,27 @@ async function boot({ name, command, cols, rows }) {
           raw[name] = (...args) => {
             calls++;
             const scope = profile?.active;
-            const input = scope ? profileInput(name, args) : null;
             let sample = null;
             if (scope) {
-              scope.calls++;
-              recordProfileInput(scope, input);
-              if (scope.sampleEnabled && scope.samplePageKey === input.pcPage) {
+              const pc = typeof args[0] === 'bigint' ? args[0] : BigInt(args[0]);
+              const pcPage = pc >> 12n;
+              if (scope.discoverPage) {
+                const key = pcPage.toString(16);
+                scope.pcPageCalls.set(key, (scope.pcPageCalls.get(key) ?? 0) + 1);
+              }
+              if (scope.samplePageNumber !== null && pcPage === scope.samplePageNumber) {
                 scope.samplePageCalls++;
+                const length = Number(args[2]);
+                scope.samplePageInputBytes += Number.isSafeInteger(length) && length > 0 ? length : 0;
+                const limit = Number(name === 'compile_snapshot_2page' ? args[9] : args[6]);
+                if (limit <= 1) scope.samplePageSingleStepCalls++;
                 if (scope.samplePageCalls <= 50 || scope.samplePageCalls % 10000 === 0) {
                   sample = {
-                    pc: '0x' + input.pc.toString(16),
-                    page: '0x' + input.pcPage,
-                    flags: input.flags,
-                    max_insns: input.maxInsns,
-                    len: input.length,
+                    pc: '0x' + pc.toString(16),
+                    page: '0x' + pcPage.toString(16) + '000',
+                    flags: name === 'compile_snapshot_2page' ? Number(args[10]) >>> 0 : null,
+                    max_insns: limit,
+                    len: length,
                     fnv1a32: hashInput(imports.env.memory, args[1], args[2]),
                     page2Fnv1a32: name === 'compile_snapshot_2page'
                       ? hashInput(imports.env.memory, args[4], args[5]) : null,
@@ -360,30 +309,22 @@ async function boot({ name, command, cols, rows }) {
                 }
               }
             }
-            const started = scope ? performance.now() : 0;
-            try {
-              const result = compile(...args);
-              if (result >= 8) {
-                emitted++;
-                if (scope) scope.emitted++;
+            const result = compile(...args);
+            if (result >= 8) emitted++;
+            if (scope && sample) {
+              const branchHintFlag = 0x01000000;
+              const limit = sample.max_insns;
+              scope.samples.push({
+                ...sample,
+                linkedMemo: name === 'compile_snapshot_2page' && !(sample.flags & branchHintFlag)
+                  ? 'bypass:branch-flag-off'
+                  : limit <= 1
+                    ? 'bypass:single-instruction-limit'
+                    : 'raw-compiler-callback; dispatch miss/bypass detail unavailable at this boundary',
+                effectiveWritable: readWafexDiagnostics()?.adapter?.effectiveWritable ?? null,
+              });
               }
-              return result;
-            } finally {
-              if (scope) {
-                const ms = performance.now() - started;
-                scope.compileMs += ms;
-                if (ms > scope.maxCompileMs) scope.maxCompileMs = ms;
-                if (sample) {
-                  scope.samples.push({
-                    ...sample,
-                    linkedMemo: input.maxInsns <= 1
-                      ? 'bypass:single-instruction-limit'
-                      : 'raw-compiler-callback; dispatch miss/bypass detail unavailable at this boundary',
-                    effectiveWritable: readWafexDiagnostics()?.adapter?.effectiveWritable ?? null,
-                  });
-                }
-              }
-            }
+            return result;
           };
         }
         memo = createLinkedMemo(raw, () => imports.env.memory, {
