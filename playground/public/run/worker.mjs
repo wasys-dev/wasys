@@ -24,6 +24,8 @@ async function boot({ name, command, cols, rows }) {
     let calls = 0,
       emitted = 0;
     const profileEnabled = new URL(self.location.href).searchParams.get('nodeReadyProfile') === '1';
+    // compile_snapshot has no ASID parameter, so PC/page counts are aggregate
+    // churn indicators and do not identify an invalidation or owning process.
     const profile = profileEnabled ? { active: null, points: {}, lineBuffer: '', scopes: {} } : null;
     const newProfileScope = () => ({
       calls: 0,
@@ -33,10 +35,8 @@ async function boot({ name, command, cols, rows }) {
       maxCompileMs: 0,
       uniquePages: new Set(),
       pageCalls: new Map(),
-      entries: new Map(),
+      entries: new Set(),
       repeatedPcCompiles: 0,
-      identicalSourceRepeats: 0,
-      changedSourceRecompiles: 0,
     });
     const pcValue = (value) => {
       try {
@@ -45,37 +45,26 @@ async function boot({ name, command, cols, rows }) {
         return 0n;
       }
     };
-    const profileInput = (name, args, memory) => {
-      const segments = [{ pc: pcValue(args[0]), ptr: args[1], length: args[2] }];
+    const profileInput = (name, args) => {
+      const segments = [{ pc: pcValue(args[0]), length: args[2] }];
       if (name === 'compile_snapshot_2page' && Number(args[5]) > 0)
-        segments.push({ pc: pcValue(args[3]), ptr: args[4], length: args[5] });
-      let h1 = 0x811c9dc5,
-        h2 = 0x9e3779b9,
-        total = 0,
-        readable = true;
+        segments.push({ pc: pcValue(args[3]), length: args[5] });
+      let total = 0;
+      const pages = new Set();
       for (const segment of segments) {
         const length = Number(segment.length);
-        const ptr = Number(segment.ptr);
-        if (!Number.isSafeInteger(length) || length < 0 || !Number.isSafeInteger(ptr) || ptr < 0 ||
-            ptr + length > memory.buffer.byteLength) {
-          readable = false;
-          continue;
-        }
-        h1 = Math.imul(h1 ^ Number(segment.pc & 0xffffffffn), 0x01000193);
-        h2 = Math.imul(h2 ^ Number((segment.pc >> 32n) & 0xffffffffn), 0x85ebca6b);
-        const bytes = new Uint8Array(memory.buffer, ptr, length);
-        for (const byte of bytes) {
-          h1 = Math.imul(h1 ^ byte, 0x01000193);
-          h2 = Math.imul(h2 ^ (byte + 1), 0xc2b2ae35);
+        if (!Number.isSafeInteger(length) || length <= 0) continue;
+        const first = segment.pc >> 12n;
+        const last = (segment.pc + BigInt(length - 1)) >> 12n;
+        for (let page = first; page <= last && page - first < 16n; page++) {
+          pages.add(page.toString(16));
         }
         total += length;
       }
       return {
         pc: segments[0].pc,
         bytes: total,
-        fingerprint: readable ? `${h1 >>> 0}:${h2 >>> 0}:${total}` : null,
-        pages: segments.filter((segment) => Number(segment.length) > 0)
-          .map((segment) => (segment.pc >> 12n).toString(16)),
+        pages: [...pages],
       };
     };
     const recordProfileInput = (scope, input) => {
@@ -86,14 +75,10 @@ async function boot({ name, command, cols, rows }) {
         scope.pageCalls.set(page, (scope.pageCalls.get(page) ?? 0) + 1);
       }
       const key = input.pc.toString(16);
-      const prior = scope.entries.get(key);
-      if (prior) {
+      if (scope.entries.has(key)) {
         scope.repeatedPcCompiles++;
-        if (input.fingerprint && prior.fingerprints.has(input.fingerprint)) scope.identicalSourceRepeats++;
-        else if (input.fingerprint) scope.changedSourceRecompiles++;
-        if (input.fingerprint) prior.fingerprints.add(input.fingerprint);
       } else {
-        scope.entries.set(key, { fingerprints: new Set(input.fingerprint ? [input.fingerprint] : []) });
+        scope.entries.add(key);
       }
     };
     const profilePoint = () => {
@@ -175,8 +160,6 @@ async function boot({ name, command, cols, rows }) {
           uniqueGuestPages: scope.uniquePages.size,
           uniqueGuestEntries: scope.entries.size,
           repeatedPcCompiles: scope.repeatedPcCompiles,
-          identicalSourceRepeats: scope.identicalSourceRepeats,
-          changedSourceRecompiles: scope.changedSourceRecompiles,
           pageHotspots,
         } : null,
       };
@@ -198,7 +181,7 @@ async function boot({ name, command, cols, rows }) {
           raw[name] = (...args) => {
             calls++;
             const scope = profile?.active;
-            const input = scope ? profileInput(name, args, imports.env.memory) : null;
+            const input = scope ? profileInput(name, args) : null;
             if (scope) recordProfileInput(scope, input);
             const started = scope ? performance.now() : 0;
             try {
