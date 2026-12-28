@@ -26,7 +26,7 @@ has separate X11 and Blender experiments. No Docker daemon is required.
   to the [unoci](https://github.com/taeold/unoci) EROFS encoder from MIT-licensed
   `@unoci/cli@0.1.1`. Only the pinned Wasm encoder ships, without the CLI.
 * The first conversion downloads all layers. Limits are 40 tar or gzip layers,
-  96 MiB per layer, 128 MiB compressed total and 512 MiB unpacked. The browser
+  128 MiB compressed total and 512 MiB unpacked. The browser
   writes EROFS parts directly to origin-private storage and marks the disk ready
   only after conversion and flush. A retry overwrites an interrupted conversion.
 * Subsequent starts resolve the image version and reuse the disk by manifest digest.
@@ -34,6 +34,16 @@ has separate X11 and Blender experiments. No Docker daemon is required.
   **Clear image cache** deletes the converted disks on this origin. Browser HTTP
   caching of immutable assets is separate. **Stop** terminates the worker immediately.
   For clean shutdown exit the image command.
+* Within a single Linux boot the runner also reuses compiled x86 blocks at the
+  same program counter after checking the current code bytes and compilation
+  context. This cache holds up to 32 MiB of payload and is discarded on shutdown.
+  The build verifies the two adapter files from the
+  [pinned SDK source](https://github.com/wasys-dev/unkernel/tree/6498ff3084a8b6d904704e96082aad53d0b95bd3/js/trackb).
+  The compiler and kernel are the published 0.1.0 assets.
+
+To check a large layer, run `postgres:17-alpine` with **Override CMD**
+set to `["postgres","--version"]`. This checks the executable without
+initializing a database.
 
 ## Run locally
 

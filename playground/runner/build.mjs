@@ -38,3 +38,4 @@ execFileSync(process.env.X86_64_CC || 'cc', [
   'dist/run/init.bin',
   'runner/init.c',
 ]);
+await import('./memo.mjs');
