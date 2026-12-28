@@ -35,7 +35,7 @@ try {
   }
   await wait(350);
   if (app === 'x11') {
-    vm.write('mount -t proc proc /proc && mount -t tmpfs tmpfs /tmp && /usr/local/bin/probe.sh x11 &\\n');
+    vm.write('mount -t proc proc /proc && mount -t tmpfs tmpfs /tmp && /usr/local/bin/probe.sh x11 &\n');
     const limit = Date.now()+250000;
     const until = async test => {
       while(!test()) {
@@ -70,7 +70,7 @@ try {
     });
     console.log({eyePixelsChanged:changed});
     writeFileSync('frame.rgba',snapshot().frame.data);
-    vm.write('touch /tmp/stop-x11; wait $!; echo STATUS=$?; sync; poweroff -f\\n');
+    vm.write('touch /tmp/stop-x11; wait $!; echo STATUS=$?; sync; poweroff -f\n');
   } else vm.write('mount -t proc proc /proc && mount -t tmpfs tmpfs /tmp && /usr/local/bin/probe.sh '+app+'; echo STATUS=$?; sync; poweroff -f\n');
   const {code} = await vm.exited;
   await vm.close();
