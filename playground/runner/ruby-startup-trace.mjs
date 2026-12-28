@@ -44,6 +44,7 @@ let c3RubyAnchorPc = null;
 let c3PostAnchorCalls = 0;
 let c3RawCalls = 0;
 const c3DiagArm = ${JSON.stringify(arm)};
+const c3FullTrace = ${launchCount === 1};
 const c3ExactHashes = new Set([
   '456d0292e4334202', '7f8b59cb7a6eafdb', '92143def186f053f',
   '5a1f130917b136a7', '236d23a71a2e6079', 'fe95a7de19b42583',
@@ -99,7 +100,7 @@ const send = (type, value) => postMessage({ type, value });`;
                 const input = new Uint8Array(imports.env.memory.buffer, inputPtr, inputLength);
                 inputHash = c3Hash(input);
                 inputHead = Array.from(input.subarray(0, 32), b => b.toString(16).padStart(2, '0')).join('');
-                if (c3TraceTotal < 2048 || c3ExactHashes.has(inputHash))
+                if (c3TraceTotal < 256 || c3ExactHashes.has(inputHash))
                   inputHex = Array.from(input, b => b.toString(16).padStart(2, '0')).join('');
               } catch {}
               const pcValue = BigInt('0x' + pc);
@@ -110,7 +111,7 @@ const send = (type, value) => postMessage({ type, value });`;
               if (c3RubyBase !== null)
                 moduleClass = pcValue >= c3RubyBase + 0x66000n && pcValue < c3RubyBase + 0x648000n ? 'libruby' : 'non-libruby';
               if (c3RubyBase !== null) {
-                captureFullBlock = c3DiagArm !== 'default64' && c3PostAnchorCalls < 256;
+                captureFullBlock = c3FullTrace && c3PostAnchorCalls < 256;
                 c3PostAnchorCalls++;
                 if (captureFullBlock && inputHex === null) {
                   try {
@@ -130,7 +131,8 @@ const send = (type, value) => postMessage({ type, value });`;
               const cap = c3DiagArm === 'all6'
                 || (c3DiagArm === 'libruby6' && moduleClass === 'libruby')
                 || (c3DiagArm === 'nonlibruby6' && moduleClass !== 'libruby');
-              if (cap) {
+              // A diagnostic cap may reduce a request, never raise a smaller one.
+              if (cap && requestedLimit > 6) {
                 args[limitIndex] = typeof args[limitIndex] === 'bigint' ? 6n : 6;
                 effectiveLimit = 6;
                 limitOverridden = requestedLimit !== effectiveLimit;
@@ -263,6 +265,18 @@ const ctx = await chrome.newContext();
 const page = await ctx.newPage();
 const results = [];
 const diagnostics = [];
+const diagnosticsForReport = () => launchCount === 1
+  ? diagnostics
+  : diagnostics.map(({ invocation, total, arm, rubyAnchorPc, rubyBase, limitCounts, records }) => ({
+      invocation, total, arm, rubyAnchorPc, rubyBase, limitCounts, recordCount: records.length,
+    }));
+const partialsForReport = (rows) => launchCount === 1
+  ? rows
+  : rows.map(({ invocation, total, arm, rubyAnchorPc, rubyBase, limitCounts, records, preCompile }) => ({
+      invocation, total, arm, rubyAnchorPc, rubyBase, limitCounts,
+      recordCount: records.length, preCompileCount: preCompile.length,
+      tailRecords: records.slice(-2).map((record) => record.slice(0, 13)),
+    }));
 const assetChecks = [];
 const startedAt = new Date().toISOString();
 let shutdown = null;
@@ -435,7 +449,7 @@ try {
     outcomes: results.map(({ invocation, pass, rc, bug, text, processMap, trace }) => ({ invocation, pass, rc, bug, outputTail: pass ? '' : text.slice(-6000), processMap, compilerCalls: trace.total })),
     firstDifferences,
     shutdown,
-    diagnostics,
+    diagnostics: diagnosticsForReport(),
     guestCleanExit,
   };
   console.log('RUBY_TRACE_SUMMARY', JSON.stringify({
@@ -467,7 +481,7 @@ try {
       image,
       outcomes: results.map(({ invocation, pass, rc, bug, text, processMap, trace }) => ({ invocation, pass, rc, bug, outputTail: pass ? '' : text.slice(-6000), processMap, compilerCalls: trace?.total ?? 0 })),
       firstDifferences: [],
-      diagnostics: [...diagnostics, ...(failureSnapshot?.partialDiagnostics ?? [])],
+      diagnostics: [...diagnosticsForReport(), ...partialsForReport(failureSnapshot?.partialDiagnostics ?? [])],
       shutdown,
       guestCleanExit,
       guestSerialTail: failureSnapshot?.guestSerialTail ?? null,
