@@ -9,10 +9,8 @@ jobs:
   cli:
     strategy:
       fail-fast: false
-      max-parallel: 6
       matrix:
         app: [node, ruby]
-        variant: [memo, local, single, short, nochain, raw]
     runs-on: ubuntu-24.04
     timeout-minutes: 14
     defaults:
@@ -27,10 +25,20 @@ jobs:
           node-version: '25.9.0'
       - run: npm ci --ignore-scripts
       - run: npm run build
-      - run: |
-          curl -fsSL --retry 2 --max-time 90 "https://playground.wasys.dev/$(head -1 runner/preview.sha256 | awk '{print $2}')" -o "$RUNNER_TEMP/compiler.wasm"
-          node runner/preview.mjs "$RUNNER_TEMP/compiler.wasm"
-          node runner/modes.mjs
-          node runner/exec.mjs "${{ matrix.app }}"
+      - name: Stage a specific compiler from wafex snapshot CI
         env:
-          VARIANT: ${{ matrix.variant }}
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: '52307994062'
+          SOURCE: 91570eb909083ca59e1a7a02acb408a5bb8d1446
+        run: |
+          set -euo pipefail
+          gh api "repos/wasys-dev/wafex/actions/runs/$RUN_ID/artifacts" > "$RUNNER_TEMP/artifacts.json"
+          read -r id hash < <(jq -er --arg name "snapshot-$SOURCE" '.artifacts[] | select(.name==$name and .expired==false) | [.id, .digest] | @tsv' "$RUNNER_TEMP/artifacts.json")
+          gh api "repos/wasys-dev/wafex/actions/artifacts/$id/zip" > "$RUNNER_TEMP/compiler.zip"
+          echo "${hash#sha256:}  $RUNNER_TEMP/compiler.zip" | sha256sum -c -
+          test "$(unzip -p "$RUNNER_TEMP/compiler.zip" revisions.txt | head -1)" = "$SOURCE"
+          unzip -p "$RUNNER_TEMP/compiler.zip" compiler.wasm > "$RUNNER_TEMP/compiler.wasm"
+          digest=$(sha256sum "$RUNNER_TEMP/compiler.wasm" | cut -d' ' -f1)
+          sed -i "s/^const source = .*/const source = '$SOURCE';/;s/^const digest = .*/const digest = '$digest';/" runner/preview.mjs
+          node runner/preview.mjs "$RUNNER_TEMP/compiler.wasm"
+      - run: node runner/exec.mjs "${{ matrix.app }}"

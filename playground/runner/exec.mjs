@@ -108,7 +108,7 @@ async function run(mode) {
       return t;
     }
     const times = [], outcomes = [];
-    const count = app === 'ruby' ? 12 : 1;
+    const count = app === 'ruby' ? 12 : 2;
     const cmd = app === 'ruby'
       ? "ruby -e 'p (0...100000).sum{|i|i*i}'"
       : "node -e 'console.log(6*7)'";
@@ -117,7 +117,7 @@ async function run(mode) {
       const t = await send(cmd + "; echo RC=$? EN''D_" + i + "_DONE");
       const elapsed = Math.round((await marker('END_' + i + '_DONE', 180000)) - t);
       const text = await page.evaluate(n => window.serial.slice(n), off);
-      const good = text.includes('RC=0 END_') && text.includes(app === 'ruby' ? '\n333328333350000\n' : '\n42\n');
+      const good = text.includes('RC=0 END_' + i + '_DONE') && text.includes(app === 'ruby' ? '\n333328333350000\n' : '\n42\n');
       console.log('CASE', app, i, good, elapsed, good ? '' : text.slice(0,330));
       times.push(elapsed);
       outcomes.push(good);
