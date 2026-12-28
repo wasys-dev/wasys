@@ -12,8 +12,9 @@ The launcher passes argument strings directly to execve without shell interpolat
 
 Use trusted linux/amd64 CLI images. The app runs as root in a browser-hosted Linux
 instance with 512 MiB RAM, a read-only root and writable temporary /tmp.
-Images that rely on non-root users, writable installs, services, external volumes,
-GUI forwarding or networking are outside this runner's scope. The [app lab](https://playground.wasys.dev/desktop/)
+Processes inside one VM can communicate on localhost. No ports are published.
+Images that rely on non-root users, writable installs, external volumes,
+GUI forwarding or external networking are outside this runner's scope. The [app lab](https://playground.wasys.dev/desktop/)
 has separate X11 and Blender experiments. No Docker daemon is required.
 
 ### What is cached

@@ -2,6 +2,9 @@
 // Freestanding Linux x86-64 PID 1. No shell (or libc) required in the image.
 #include <asm/unistd.h>
 #include <linux/reboot.h>
+#include <linux/sockios.h>
+#include <net/if.h>
+#include <sys/socket.h>
 #define sys(n,a,b,c,d,e,f) call(__NR_##n,(long)(a),(long)(b),(long)(c),(long)(d),(long)(e),(long)(f))
 static long call(long n, long a, long b, long c, long d, long e, long f) {
     register long r10 asm("r10") = d;
@@ -32,6 +35,19 @@ static void fail(const char *s) {
 }
 static void mountfs(char *type, char *path) {
     if (sys(mount, type, path, type, 0, 0, 0)) fail(path);
+}
+
+// Only the VM's loopback device. No host-facing interface or route.
+static void loopback(void) {
+    struct ifreq req = {.ifr_name = "lo"};
+    long fd = sys(socket, AF_INET, SOCK_DGRAM, 0, 0, 0, 0);
+    if (fd < 0 || sys(ioctl, fd, SIOCGIFFLAGS, &req, 0, 0, 0) ||
+        !(req.ifr_flags & IFF_LOOPBACK)) fail("loopback status");
+    if (!(req.ifr_flags & IFF_UP)) {
+        req.ifr_flags |= IFF_UP;
+        if (sys(ioctl, fd, SIOCSIFFLAGS, &req, 0, 0, 0)) fail("loopback setup");
+    }
+    sys(close, fd, 0, 0, 0, 0, 0);
 }
 
 static char buf[65536], *argv[256], *envp[256], filename[4096];
@@ -86,6 +102,7 @@ __attribute__((force_align_arg_pointer)) void _start(void) {
     mountfs("proc", "/proc");
     mountfs("sysfs", "/sys");
     mountfs("tmpfs", "/tmp");
+    loopback();
     if (sys(chdir, cwd, 0, 0, 0, 0, 0)) fail("working directory");
     put("WASYS_READY\n");
     long child = sys(fork, 0, 0, 0, 0, 0, 0);
