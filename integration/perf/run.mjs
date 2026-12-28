@@ -166,6 +166,11 @@ function compileCallCounts() {
       moduleHits:modules?.hits ?? 0, moduleMisses:modules?.misses ?? 0,
       moduleLookups:modules?.lookups ?? 0, moduleRepeats:modules?.exactRepeats ?? 0,
       moduleConstructs:modules?.constructs ?? 0, moduleConstructMs:modules?.constructMs ?? 0,
+      moduleLookupMs:modules?.lookupMs ?? 0, moduleInstantiateMs:modules?.instantiateMs ?? 0,
+      moduleInstantiations:modules?.instantiations ?? 0,
+      moduleByteComparisons:modules?.byteComparisons ?? 0,
+      moduleComparisonCandidateBytes:modules?.comparisonCandidateBytes ?? 0,
+      moduleSmallBypasses:modules?.smallBypasses ?? 0, moduleCheapBypasses:modules?.cheapBypasses ?? 0,
       moduleWitnessEvictions:modules?.witnessEvictions ?? 0,
       moduleEvictions:modules?.moduleEvictions ?? 0,
       moduleEvictedHashCandidates:modules?.recentEvictionHashCandidates ?? 0,
@@ -385,7 +390,7 @@ async function pairedOptions() {
   assert.equal(WebAssembly.Module.imports(kernel).some(i=>i.module==='wafex'), !stock);
   const initrd = readFileSync(asset('initramfs-alpine-rc.cpio'));
   const moduleReuse = process.env.MODULE_REUSE;
-  assert(moduleReuse === undefined || ['observe','repeat'].includes(moduleReuse));
+  assert(moduleReuse === undefined || ['observe','repeat','tiered'].includes(moduleReuse));
   return {initrd, cpus:1, cmdline:'console=hvc0 rdinit=/init', jit:true,
     ...(stock ? {kernel} : {wafexRuntime:{kernel,compiler,mode,
       ...(moduleReuse ? {moduleReuse} : {})}})};

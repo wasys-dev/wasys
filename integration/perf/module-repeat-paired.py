@@ -10,8 +10,8 @@ import sys
 # Counterbalance off/repeat timing. The observe arm measures construction
 # without retaining modules; timings include instrumentation in both on arms.
 ORDERS = {
-    "group0": ("observe", "repeat", "off", "repeat", "repeat", "off"),
-    "group1": ("repeat", "observe", "repeat", "off", "off", "repeat"),
+    "group0": ("off", "observe", "repeat", "tiered", "tiered", "off"),
+    "group1": ("tiered", "repeat", "observe", "off", "off", "tiered"),
 }
 CHECKSUM = "3186295498 19"
 
@@ -46,6 +46,8 @@ def run(group):
                 assert modules["mode"] == arm
                 assert modules["constructFailures"] == modules["lookupFailures"] == 0
                 assert modules["constructs"] + modules["hits"] == modules["lookups"] > 0
+                assert modules["instantiations"] == modules["lookups"]
+                assert modules["instantiateFailures"] == 0
                 assert modules["bytes"] <= 8 * 1024 * 1024
                 assert modules["entries"] <= 8192
                 assert modules["retainedBytes"] <= 4 * 1024 * 1024
@@ -72,38 +74,46 @@ def report(paths):
         assert [r["arm"] for r in rs] == list(ORDERS[group])
     fixed = [(r["kernel"], r["compiler"], tuple(r["executables"])) for r in rows]
     assert len(set(fixed)) == 1, "kernel, compiler or guest executable mismatch"
-    print("## Module reuse on repeated Linux execs")
+    print("## Tiered Module reuse on repeated Linux execs")
     print()
     print("Each boot runs the same BusyBox checksum four times (A–D) and checks a rewritten mapping. "
-          "Observe and repeat include diagnostic overhead. Module hits still instantiate and install afresh.")
+          "Observe, repeat and tiered include timing instrumentation. Each installation creates a fresh instance.")
     print()
-    print("| Arm | A ms | B–D ms | Peak MiB | Wasm emits | Module builds | Module hits | Compiler ms | Module build ms |")
-    print("|---|---:|---:|---:|---:|---:|---:|---:|---:|")
-    for arm in ("off", "observe", "repeat"):
+    print("| Arm | A total ms | B–D total ms | B–D build ms | B–D instance ms | B–D lookup ms | Peak MiB |")
+    print("|---|---:|---:|---:|---:|---:|---:|")
+    for arm in ("off", "observe", "repeat", "tiered"):
         rs = [r for r in rows if r["arm"] == arm]
         first = median([r["launch"][0]["elapsedMs"] for r in rs])
-        later = median([x["elapsedMs"] for r in rs for x in r["launch"][1:]])
+        later = [x for r in rs for x in r["launch"][1:]]
+        total = median([x["elapsedMs"] for x in later])
         peak = median([r["resources"]["peakKiB"] / 1024 for r in rs])
-        if arm == "off":
-            fields = ["—"] * 5
-        else:
-            ms = [r["execution"]["modules"] for r in rs]
-            fields = [str(round(median([m["compiler"]["wasmEmits"] for m in ms]))),
-                      str(round(median([m["constructs"] for m in ms]))),
-                      str(round(median([m["hits"] for m in ms]))),
-                      f'{median([m["compiler"]["compileCallMs"] for m in ms]):.1f}',
-                      f'{median([m["constructMs"] for m in ms]):.1f}']
-        print(f"| {arm} | {first:.1f} | {later:.1f} | {peak:.1f} | " + " | ".join(fields) + " |")
+        times = ["—"] * 3 if arm == "off" else [
+            f'{median([x["compileCalls"][key] for x in later]):.2f}'
+            for key in ("moduleConstructMs", "moduleInstantiateMs", "moduleLookupMs")]
+        print(f"| {arm} | {first:.1f} | {total:.1f} | " + " | ".join(times) + f" | {peak:.1f} |")
     print()
-    print("Paired off/repeat ratios use median B–D per boot, then median within each group:")
+    print("| Arm | Wasm emits | Builds | Hits | Lookup ms | Instance ms | Build ms | Compiler ms |")
+    print("|---|---:|---:|---:|---:|---:|---:|---:|")
+    for arm in ("observe", "repeat", "tiered"):
+        ms = [r["execution"]["modules"] for r in rows if r["arm"] == arm]
+        vals = [str(round(median([m["compiler"]["wasmEmits"] for m in ms])))]
+        vals += [str(round(median([m[key] for m in ms]))) for key in ("constructs", "hits")]
+        vals += [f'{median([m[key] for m in ms]):.1f}'
+                 for key in ("lookupMs", "instantiateMs", "constructMs")]
+        vals += [f'{median([m["compiler"]["compileCallMs"] for m in ms]):.1f}']
+        print(f"| {arm} | " + " | ".join(vals) + " |")
+    print()
+    print("Paired off/tiered ratios use median B–D per boot, then median within each group:")
     for group in groups:
         rs = [r for r in rows if r["group"] == group]
         times = {arm: median([median([x["elapsedMs"] for x in r["launch"][1:]])
-                              for r in rs if r["arm"] == arm]) for arm in ("off", "repeat")}
-        print(f'- {group}: {times["off"] / times["repeat"]:.3f}×')
+                              for r in rs if r["arm"] == arm]) for arm in ("off", "tiered")}
+        print(f'- {group}: {times["off"] / times["tiered"]:.3f}×')
     print()
-    print("Exact repeat counts, witness/module evictions and per-round compiler/build deltas are in the JSONL artifacts. "
-          "Hash-only eviction candidates are diagnostic, not verified repeats.")
+    print("Size classes, full comparison counts and per-round deltas are in JSONL. "
+          "Lookup includes hashing, copying and comparison; candidate bytes are an upper bound. "
+          "Build and instance times do not include lazy compilation on first execution. "
+          "Tiered requires at least 2 KiB and two builds of at least 0.1 ms each.")
 
 
 if __name__ == "__main__":

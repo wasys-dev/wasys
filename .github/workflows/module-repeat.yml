@@ -1,15 +1,15 @@
 # SPDX-License-Identifier: MIT
-name: Repeated Linux exec module construction
+name: Tiered Linux exec module reuse
 on:
   push:
-    branches: [codex/paired-module-repeat]
+    branches: [codex/paired-module-tiered]
   workflow_dispatch:
 permissions:
   contents: read
   actions: read
 jobs:
   linux:
-    if: github.repository == 'wasys-dev/wasys' && github.ref == 'refs/heads/codex/paired-module-repeat'
+    if: github.repository == 'wasys-dev/wasys' && github.ref == 'refs/heads/codex/paired-module-tiered'
     strategy:
       fail-fast: false
       matrix:
@@ -26,7 +26,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: wasys-dev/unkernel
-          ref: e3f6b0864d90aabff2254333181a68854e4a273b
+          ref: 2e5a8d04a6ae12a2b798c1b56c98f27ceca5a577
           path: sdk-source
           persist-credentials: false
       - uses: actions/setup-node@v4
