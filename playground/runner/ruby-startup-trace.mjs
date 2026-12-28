@@ -30,7 +30,7 @@ await once(server, 'listening');
 
 const diagnosticArm = process.env.C3_DIAG_ARM ?? 'default64';
 const launchCount = Number(process.env.C3_LAUNCHES ?? 30);
-assert.ok(['default64', 'all1', 'nocache', 'noaslr', 'fixedseed'].includes(diagnosticArm), 'known diagnostic arm');
+assert.ok(['default64', 'all1', 'nocache', 'noaslr', 'fixedseed', 'nostage16a4d6'].includes(diagnosticArm), 'known diagnostic arm');
 assert.ok(Number.isInteger(launchCount) && launchCount >= 1 && launchCount <= 30, 'launch count is between 1 and 30');
 
 function instrumentWorker(source, arm) {
@@ -40,6 +40,7 @@ let c3TraceTotal = 0;
 let c3TraceStored = 0;
 let c3TraceRecords = [];
 let c3TraceLimitCounts = {};
+let c3BranchStageOverrideCount = 0;
 let c3RubyBase = null;
 let c3RubyAnchorPc = null;
 let c3PostAnchorCalls = 0;
@@ -122,6 +123,12 @@ const send = (type, value) => postMessage({ type, value });`;
               }
               if (c3RubyBase !== null)
                 moduleClass = pcValue >= c3RubyBase + 0x66000n && pcValue < c3RubyBase + 0x648000n ? 'libruby' : 'non-libruby';
+              if (c3DiagArm === 'nostage16a4d6' && twoPage && moduleClass === 'libruby' &&
+                  c3RubyBase !== null && pcValue - c3RubyBase === 0x16a4d6n &&
+                  (c3Number(args[10]) & 0x01000000) !== 0) {
+                args[10] = typeof args[10] === 'bigint' ? 0n : 0;
+                c3BranchStageOverrideCount++;
+              }
               if (c3RubyBase !== null) {
                 captureFullBlock = c3PostAnchorCalls < 512 ||
                   (c3PostAnchorCalls >= 14000 && c3PostAnchorCalls < 16000);
@@ -247,6 +254,7 @@ const send = (type, value) => postMessage({ type, value });`;
                   rubyAnchorPc: c3RubyAnchorPc,
                   rubyBase: c3RubyBase === null ? null : c3RubyBase.toString(16),
                   limitCounts: c3TraceLimitCounts,
+                  branchStageOverrideCount: c3BranchStageOverrideCount,
                 });
                 c3TraceRecords = [];
               }
@@ -265,6 +273,7 @@ const send = (type, value) => postMessage({ type, value });`;
         c3TraceStored = 0;
         c3TraceRecords = [];
         c3TraceLimitCounts = {};
+        c3BranchStageOverrideCount = 0;
         c3RubyBase = null;
         c3RubyAnchorPc = null;
         c3PostAnchorCalls = 0;
@@ -274,7 +283,8 @@ const send = (type, value) => postMessage({ type, value });`;
         send('diagnostic', {invocation: c3TraceInvocation, total: c3TraceTotal, records: c3TraceRecords,
           recordsComplete: c3TraceTotal === c3TraceStored,
           arm: c3DiagArm, rubyAnchorPc: c3RubyAnchorPc,
-          rubyBase: c3RubyBase === null ? null : c3RubyBase.toString(16), limitCounts: c3TraceLimitCounts});
+          rubyBase: c3RubyBase === null ? null : c3RubyBase.toString(16), limitCounts: c3TraceLimitCounts,
+          branchStageOverrideCount: c3BranchStageOverrideCount});
         c3TraceInvocation = null;
         c3TraceRecords = [];
       }
@@ -289,13 +299,14 @@ const results = [];
 const diagnostics = [];
 const diagnosticsForReport = () => launchCount === 1
   ? diagnostics
-  : diagnostics.map(({ invocation, total, arm, rubyAnchorPc, rubyBase, limitCounts, records, recordsComplete }) => ({
-      invocation, total, arm, rubyAnchorPc, rubyBase, limitCounts, recordCount: records.length, recordsComplete,
+  : diagnostics.map(({ invocation, total, arm, rubyAnchorPc, rubyBase, limitCounts, branchStageOverrideCount, records, recordsComplete }) => ({
+      invocation, total, arm, rubyAnchorPc, rubyBase, limitCounts, branchStageOverrideCount, recordCount: records.length, recordsComplete,
     }));
 const partialsForReport = (rows) => launchCount === 1
   ? rows
-  : rows.map(({ invocation, total, arm, rubyAnchorPc, rubyBase, limitCounts, records, preCompile, recordsComplete }) => ({
+  : rows.map(({ invocation, total, arm, rubyAnchorPc, rubyBase, limitCounts, branchStageOverrideCount, records, preCompile, recordsComplete }) => ({
       invocation, total, arm, rubyAnchorPc, rubyBase, limitCounts,
+      branchStageOverrideCount,
       recordCount: records.length, recordsComplete, preCompileCount: preCompile.length,
       tailRecords: records.slice(-2).map((record) => record.slice(0, 13)),
     }));
@@ -466,6 +477,7 @@ try {
         hashWitness: entry.hashWitness,
         rubyBase: entry.trace.rubyBase,
         compilerCalls: entry.trace.total,
+        branchStageOverrideCount: entry.trace.branchStageOverrideCount ?? 0,
         limitCounts: entry.trace.limitCounts,
       })),
     }, null, 2) + '\n');
@@ -531,6 +543,7 @@ try {
       linkedMemo: diagnosticArm === 'nocache' ? 'bypassed' : diagnosticArm === 'all1' ? 'enabled but limit=1 bypasses entries' : 'enabled',
       aslr: diagnosticArm === 'noaslr' ? aslrPreflight : 'unchanged',
       rubyHashSeed: diagnosticArm === 'fixedseed' ? '1' : 'uncontrolled',
+      branchStage: diagnosticArm === 'nostage16a4d6' ? 'forced off at libruby+0x16a4d6' : 'unchanged',
     },
     addressEvidence: {
       distinctRubyBases: [...new Set(results.map((row) => row.trace.rubyBase).filter(Boolean))],
@@ -582,6 +595,7 @@ try {
         linkedMemo: diagnosticArm === 'nocache' ? 'bypassed' : diagnosticArm === 'all1' ? 'enabled but limit=1 bypasses entries' : 'enabled',
         aslr: diagnosticArm === 'noaslr' ? aslrPreflight : 'unchanged',
         rubyHashSeed: diagnosticArm === 'fixedseed' ? '1' : 'uncontrolled',
+        branchStage: diagnosticArm === 'nostage16a4d6' ? 'forced off at libruby+0x16a4d6' : 'unchanged',
       },
       addressEvidence: {
         distinctRubyBases: [...new Set(results.map((row) => row.trace.rubyBase).filter(Boolean))],
