@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import { inspectFrame } from './assert-frame.mjs';
 import { createKernel } from '@wasys-dev/wasys/unkernel';
 import {writeFileSync} from 'node:fs';
 import { resolve } from 'node:path';
@@ -13,7 +14,23 @@ const vm = await createKernel({
   distro: resolve('dist/lab/apps.ext4'), memoryMiB: app === 'x11' ? 512 : 1536,
   net: false, vsock: false, display: {width:640, height:400},
   log: line => console.error(String(line).slice(0,300)),
-  extraImports({unkernel}) {
+  extraImports({unkernel,wafex}) {
+    // Diagnostic only. A rejected multi-instruction translation installs
+    // nothing. Report the request and try a smaller block on the same PC.
+    if (app==='gimp') for (const key of ['compile_snapshot','compile_snapshot_2page']) {
+      const compile=wafex[key];
+      wafex[key]=(...args)=>{
+        try { return compile(...args); }
+        catch(error) {
+          const n=key==='compile_snapshot'?6:9;
+          console.error(key, 'pc',args[0].toString(16),'limit',args[n],error.message);
+          if(error.message!=='Expected 3 === 0' || args[n]<=1) throw error;
+          args[n]=1;
+          return compile(...args);
+        }
+      };
+    }
+
     const install = unkernel.kw_host_jit_compile;
     unkernel.kw_host_jit_compile = (...args) => {
       const result = install(...args);
@@ -44,32 +61,26 @@ try {
       }
     };
     await until(()=>/^X_DISPLAY$/m.test(serial));
-    const snapshot = () => {
-      const frame = vm.frame();
-      if (!frame) return null;
-      const eyes = [], calc = [];
-      for (let y=0;y<400;y++) for(let x=0;x<640;x++) {
-        const r=frame.data[(y*640+x)*4];
-        if(x>=340 && x<610 && y>=100 && y<270) eyes.push(r);
-        if(x>=25 && x<295 && y>=25 && y<375) calc.push(r);
-      }
-      if (!eyes.some(r=>r>200) || !eyes.some(r=>r<10) || !calc.some(r=>r>200) || !calc.some(r=>r<10)) return null;
-      return { eyes, frame };
+    const state = () => {
+      const frame=vm.frame();
+      if (!frame) return {};
+      const snapshot=inspectFrame(frame.data);
+      return snapshot.ready ? snapshot : {};
     };
-    await until(snapshot);
-    vm.evdev.moveTo(1000,1000);
-    await wait(2000);
-    const before = snapshot();
-    vm.evdev.moveTo(31500,31500);
-    let changed=0;
-    await until(()=>{
-      const after=snapshot();
-      if (!after) return false;
-      changed=after.eyes.filter((r,i)=>r!==before.eyes[i]).length;
-      return changed > 80;
-    });
-    console.log({eyePixelsChanged:changed});
-    writeFileSync('frame.rgba',snapshot().frame.data);
+    await until(()=>state().ready);
+    vm.evdev.moveTo(0.05,0.45);
+    await until(()=>state().x<391);
+    const left = state();
+    vm.evdev.moveTo(0.98,0.45);
+    await until(()=>state().x>419);
+    console.log({left:left.x,right:state().x});
+    vm.evdev.moveTo(107/640,278/400);
+    vm.evdev.tabletButton(272,true);
+    await wait(200);
+    vm.evdev.tabletButton(272,false);
+    await until(()=>state().ready && state().digit!==left.digit);
+    console.log('X_CALCULATOR_UPDATED');
+    writeFileSync('frame.rgba',vm.frame().data);
     vm.write('touch /tmp/stop-x11; wait $!; echo STATUS=$?; sync; poweroff -f\n');
   } else vm.write('mount -t proc proc /proc && mount -t tmpfs tmpfs /tmp && /usr/local/bin/probe.sh '+app+'; echo STATUS=$?; sync; poweroff -f\n');
   const {code} = await vm.exited;

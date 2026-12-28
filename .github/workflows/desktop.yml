@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: [x11]
+        app: [x11, gimp]
     runs-on: ubuntu-24.04
     timeout-minutes: 14
     defaults:
