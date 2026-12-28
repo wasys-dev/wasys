@@ -20,7 +20,9 @@ const adapter = 'modules/@wasys-dev/unkernel/dist/core/wasys-backend.js';
 await replace(adapter, 'x86_64/wafex/compiler.wasm', '../' + path);
 await replace(adapter, '09ae9acda3fec91e190d33751b8595dc8f7b4f05e0eeec035a3ffea75c559d45', digest);
 const link = '<a href="https://github.com/wasys-dev/wafex/commit/' + source + '">JIT preview</a>';
-await replace('index.html', 'v0.1.0</a>', 'v0.1.0</a> ' + link);
-await replace('desktop/index.html', 'v0.1.0</span>', 'v0.1.0</span> ' + link);
+for (const page of ['index.html', 'desktop/index.html']) {
+  await replace(page, '>v0.1.0<', '>Preview<');
+  await replace(page, '>Runtime sources</a>', '>v0.1.0 sources</a> ' + link);
+}
 await replace('run/index.html', 'v0.1.0 · Experimental', 'v0.1.0 · ' + link);
 console.log('Site compiler', source, digest);
