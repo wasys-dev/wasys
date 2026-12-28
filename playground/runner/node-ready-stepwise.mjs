@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import { Readable } from 'node:stream';
 import { stripVTControlCharacters } from 'node:util';
 import { chromium } from 'playwright-core';
-import registry from '../registry.mjs';
+import registry from './paired-registry.mjs';
 import { serve } from '../server.mjs';
 
 const counts = [100, 10000, 100000];

@@ -77,6 +77,7 @@ jobs:
           node --test test/{bounded-module-reuse,linked-memo,same-bytes,module-ghost}.test.mjs
           cd "$GITHUB_WORKSPACE/playground"
           test "$(git -C ../_ci/candidate rev-parse HEAD^)" = a0aed22286f5bc23ba3c239ed5f2a4b93cb1c348
+          export PAIRED_OCI="$RUNNER_TEMP/paired-node-image"
           for variant in baseline candidate candidate baseline; do
             if [[ "$variant" == baseline ]]; then
               MEMO_SOURCE=../_ci/unkernel node runner/memo.mjs
@@ -85,6 +86,7 @@ jobs:
             fi
             sha256sum dist/run/{same-bytes,linked-memo}.mjs
             LOOKUP_ARM="$variant" node runner/node-ready-stepwise.mjs | tee -a "$RUNNER_TEMP/lookup.log"
+            export PAIRED_OFFLINE=1
           done
       - uses: actions/upload-artifact@v4
         if: always() && github.ref_name == 'codex/replay-linux-ab'
