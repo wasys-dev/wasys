@@ -34,9 +34,10 @@ async function boot({ name, command, cols, rows }) {
       pcPageCalls: discoverPage ? new Map() : null,
       samplePage,
       samplePageNumber: samplePage === null ? null : samplePage >> 12n,
-      samplePageCalls: 0,
-      samplePageInputBytes: 0,
-      samplePageSingleStepCalls: 0,
+      rawCallbackOrdinal: 0,
+      sampledCandidateCallbacks: 0,
+      sampledCandidateInputBytes: 0,
+      sampledCandidateSingleSteps: 0,
       samples: [],
     });
     const readU64Export = (name, fields) => {
@@ -245,15 +246,12 @@ async function boot({ name, command, cols, rows }) {
           hotPageEvidence: {
             hotPage,
             sampledPage: hotPage,
-            hotPageRawCallbacks: scope.samplePageCalls,
-            sampledPageShareOfRawCallbacks: Number.isFinite(delta('translation', 'calls')) &&
-              delta('translation', 'calls') > 0
-              ? scope.samplePageCalls / delta('translation', 'calls') : null,
-            samplePageMatchesHotPage: Number.isFinite(delta('translation', 'calls')) &&
-              delta('translation', 'calls') > 0 &&
-              scope.samplePageCalls > delta('translation', 'calls') / 2,
-            sampledPageInputBytes: scope.samplePageInputBytes,
-            singleInstructionRawCallbacksOnSampledPage: scope.samplePageSingleStepCalls,
+            sampleCadence: 'first 50 raw callbacks, then every 10000th raw callback; retain candidate-page samples only',
+            sampledCandidateCallbacks: scope.sampledCandidateCallbacks,
+            sampledCandidateInputBytes: scope.sampledCandidateInputBytes,
+            sampledCandidateSingleSteps: scope.sampledCandidateSingleSteps,
+            candidatePageMatchesAllSamples: scope.samples.length > 0 &&
+              scope.samples.every(sample => sample.page === hotPage),
             nodePid: profile.nodePid,
             procMapsEntry: hotPageMap,
             samples: scope.samples,
@@ -282,19 +280,23 @@ async function boot({ name, command, cols, rows }) {
             const scope = profile?.active;
             let sample = null;
             if (scope) {
-              const pc = typeof args[0] === 'bigint' ? args[0] : BigInt(args[0]);
-              const pcPage = pc >> 12n;
               if (scope.discoverPage) {
+                const pc = typeof args[0] === 'bigint' ? args[0] : BigInt(args[0]);
+                const pcPage = pc >> 12n;
                 const key = pcPage.toString(16);
                 scope.pcPageCalls.set(key, (scope.pcPageCalls.get(key) ?? 0) + 1);
               }
-              if (scope.samplePageNumber !== null && pcPage === scope.samplePageNumber) {
-                scope.samplePageCalls++;
-                const length = Number(args[2]);
-                scope.samplePageInputBytes += Number.isSafeInteger(length) && length > 0 ? length : 0;
-                const limit = Number(name === 'compile_snapshot_2page' ? args[9] : args[6]);
-                if (limit <= 1) scope.samplePageSingleStepCalls++;
-                if (scope.samplePageCalls <= 50 || scope.samplePageCalls % 10000 === 0) {
+              scope.rawCallbackOrdinal++;
+              if (scope.samplePageNumber !== null &&
+                  (scope.rawCallbackOrdinal <= 50 || scope.rawCallbackOrdinal % 10000 === 0)) {
+                const pc = typeof args[0] === 'bigint' ? args[0] : BigInt(args[0]);
+                const pcPage = pc >> 12n;
+                if (pcPage === scope.samplePageNumber) {
+                  scope.sampledCandidateCallbacks++;
+                  const length = Number(args[2]);
+                  scope.sampledCandidateInputBytes += Number.isSafeInteger(length) && length > 0 ? length : 0;
+                  const limit = Number(name === 'compile_snapshot_2page' ? args[9] : args[6]);
+                  if (limit <= 1) scope.sampledCandidateSingleSteps++;
                   sample = {
                     pc: '0x' + pc.toString(16),
                     page: '0x' + pcPage.toString(16) + '000',
@@ -304,7 +306,7 @@ async function boot({ name, command, cols, rows }) {
                     fnv1a32: hashInput(imports.env.memory, args[1], args[2]),
                     page2Fnv1a32: name === 'compile_snapshot_2page'
                       ? hashInput(imports.env.memory, args[4], args[5]) : null,
-                    pageCall: scope.samplePageCalls,
+                    rawCallbackOrdinal: scope.rawCallbackOrdinal,
                   };
                 }
               }
