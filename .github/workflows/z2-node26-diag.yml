@@ -4,20 +4,22 @@ on:
   push:
     branches: [codex/agy-z2-node26-npm]
     paths:
-      - 'playground/bench/z2-node26-w524.mjs'
+      - 'playground/bench/z2-trace-npm.cjs'
+      - 'playground/bench/z2-sample-npm.sh'
+      - 'playground/bench/z2-node26-w525.mjs'
       - '.github/workflows/z2-node26-diag.yml'
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  w524:
+  w525:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 12
     strategy:
       fail-fast: false
       max-parallel: 2
       matrix:
-        mode: [w524-npm, w524-pt]
+        mode: [w525-trace, w525-diag-ab]
     defaults:
       run:
         working-directory: playground
@@ -28,10 +30,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '25.9.0'
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools binutils
       - run: npm ci --ignore-scripts
       - run: npm run build
-      - name: Apply disposable wafex 52307994062 (91570eb9) compiler.wasm + verify SHA-256
+      - name: Apply disposable wafex 52307994062 (91570eb9) compiler.wasm + inject trace-npm.cjs via initrd
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -46,9 +47,8 @@ jobs:
           expected_zip = 'a9212397eae5f2ea8bc4247e7ca74627e2023a12696695391dce745f52fee5f9'
           stock = '09ae9acda3fec91e190d33751b8595dc8f7b4f05e0eeec035a3ffea75c559d45'
           data = check_output(['gh', 'api', 'repos/wasys-dev/wafex/actions/artifacts/18055289876/zip'])
-          actual_zip = sha256(data).hexdigest()
-          if actual_zip != expected_zip:
-              raise ValueError(f'Unexpected artifact zip sha256: {actual_zip} != {expected_zip}')
+          if sha256(data).hexdigest() != expected_zip:
+              raise ValueError('Unexpected artifact zip sha256')
           with ZipFile(BytesIO(data)) as archive:
               revs = archive.read('revisions.txt').decode().splitlines()
               if revs[0] != revision:
@@ -61,13 +61,11 @@ jobs:
               raise ValueError(f'Unexpected stock pin count: {text.count(stock)}')
           backend.write_text(text.replace(stock, digest))
           Path('dist/v0.1.0/x86_64/wafex/compiler.wasm').write_bytes(compiler)
-          print('DISPOSABLE_W524_OK', revs, digest, len(compiler))
+          print('DISPOSABLE_W525_OK', revs, digest, len(compiler))
           PY
-      - name: Inject static ptrace catcher & libtrap.so for w524-pt
-        if: matrix.mode == 'w524-pt'
-        run: |
-          musl-gcc -static -O2 -s -o dist/run/z2-pt bench/z2-pt.c
-          musl-gcc -shared -fPIC -O2 -s -o dist/run/z2-libtrap.so bench/z2-libtrap.c
+
+          cp bench/z2-trace-npm.cjs dist/run/z2-trace-npm.cjs
+          cp bench/z2-sample-npm.sh dist/run/z2-sample-npm.sh
           python3 - <<'PY'
           from pathlib import Path
           src = Path('runner/init.c').read_text()
@@ -97,56 +95,30 @@ jobs:
               1,
           )
           old_boot = '    mountfs("devtmpfs", "/dev");\n    if (sys(mount, "/dev/wda", "/root", "erofs", 1, 0, 0)) fail("EROFS mount");'
-          new_boot = '    long _pt_fd = sys(openat, -100, "/pt", 0, 0, 0, 0);\n    long _lt_fd = sys(openat, -100, "/libtrap.so", 0, 0, 0, 0);\n' + old_boot
+          new_boot = '    long _tr_fd = sys(openat, -100, "/trace-npm.cjs", 0, 0, 0, 0);\n    long _sp_fd = sys(openat, -100, "/sample-npm.sh", 0, 0, 0, 0);\n' + old_boot
           src = src.replace(old_boot, new_boot, 1)
           old_tmp = '    mountfs("tmpfs", "/tmp");\n'
-          new_tmp = old_tmp + '    copy_in((int)_pt_fd, "/tmp/pt");\n    copy_in((int)_lt_fd, "/tmp/libtrap.so");\n'
+          new_tmp = old_tmp + '    copy_in((int)_tr_fd, "/tmp/trace-npm.cjs");\n    copy_in((int)_sp_fd, "/tmp/sample-npm.sh");\n'
           src = src.replace(old_tmp, new_tmp, 1)
           Path('/tmp/init_z2.c').write_text(src)
 
           ir = Path('dist/run/initrd.mjs').read_text()
           old_ir = "  add('config', 0o100400, data);\n"
           new_ir = (
-              "  const _z2pt = new Uint8Array(await (await fetch('/run/z2-pt')).arrayBuffer());\n"
-              "  const _z2lt = new Uint8Array(await (await fetch('/run/z2-libtrap.so')).arrayBuffer());\n"
-              "  add('pt', 0o100755, _z2pt);\n"
-              "  add('libtrap.so', 0o100755, _z2lt);\n"
+              "  const _z2tr = new Uint8Array(await (await fetch('/run/z2-trace-npm.cjs')).arrayBuffer());\n"
+              "  const _z2sp = new Uint8Array(await (await fetch('/run/z2-sample-npm.sh')).arrayBuffer());\n"
+              "  add('trace-npm.cjs', 0o100644, _z2tr);\n"
+              "  add('sample-npm.sh', 0o100755, _z2sp);\n"
               + old_ir
           )
           Path('dist/run/initrd.mjs').write_text(ir.replace(old_ir, new_ir, 1))
           PY
           gcc -nostdlib -static -O2 -fno-stack-protector -o dist/run/init.bin /tmp/init_z2.c
-      - run: node bench/z2-node26-w524.mjs "${{ matrix.mode }}"
-      - name: Symbolize any NEW fault BT frames against node:26-alpine
-        if: always() && matrix.mode == 'w524-pt'
-        run: |
-          python3 - <<'PY'
-          import json, re, subprocess
-          from pathlib import Path
-          p = Path('z2-node26-w524.jsonl')
-          if not p.exists():
-              raise SystemExit(0)
-          txt = p.read_text()
-          if '[PT_FAULT' not in txt:
-              print('NO_NEW_PT_FAULT')
-              raise SystemExit(0)
-          subprocess.run(['bash', '-c', 'docker create --name n26 node:26-alpine >/dev/null && docker cp n26:/usr/local/bin/node /tmp/node && docker rm n26 >/dev/null'], check=True)
-          for line in txt.splitlines():
-              r = json.loads(line)
-              out = r.get('out', '')
-              m = re.search(r'\[PT_FAULT[\s\S]*', out)
-              if m:
-                  f = m.group(0)
-                  print(f"\n=== NEW FAULT in {r.get('label')} ===\n" + f[:5000])
-                  for bm in re.finditer(r'BT\[(\d+)\].*file_off=(0x[0-9a-f]+).*?/usr/local/bin/node', f):
-                      idx, off = bm.groups()
-                      sym = subprocess.check_output(['addr2line', '-f', '-C', '-e', '/tmp/node', off], text=True).strip().splitlines()[0]
-                      print(f'SYM BT[{idx}] {off} -> {sym}')
-          PY
+      - run: node bench/z2-node26-w525.mjs "${{ matrix.mode }}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: z2-node26-w524-${{ matrix.mode }}
+          name: z2-node26-w525-${{ matrix.mode }}
           path: |
-            playground/z2-node26-w524.jsonl
-            playground/z2-node26-w524-*.png
+            playground/z2-node26-w525.jsonl
+            playground/z2-node26-w525-*.png
