@@ -92,7 +92,7 @@ jobs:
           if-no-files-found: warn
 
   paired:
-    if: github.repository == 'wasys-dev/wasys' && github.ref == 'refs/heads/codex/paired-segments'
+    if: github.repository == 'wasys-dev/wasys' && github.ref == 'refs/heads/codex/paired-cir-pc'
     permissions:
       contents: read
       actions: read
@@ -126,6 +126,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 integration/perf/pair-fetch.py
+          python3 integration/perf/codegen.py fetch
       - name: Install SDK tarballs and prepare real x86-64 executables
         run: |
           set -euo pipefail
@@ -150,7 +151,7 @@ jobs:
           printf '%s\n' "${flags[@]}" >> "$GITHUB_ENV"
           env "${flags[@]}" bash integration/perf/build.sh runtime fixed
           cp --reflink=auto fixed/test.ext4 clean.ext4
-      - name: Repeat the two selected SDKs in opposite orders on the same kernel
+      - name: Boot matched compiler variants with the same kernel and programs
         run: |
           ulimit -c 0
           python3 integration/perf/codegen.py "$GROUP"
