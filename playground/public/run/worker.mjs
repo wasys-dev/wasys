@@ -36,6 +36,8 @@ async function boot({ name, command, cols, rows }) {
     const profileEnabled = workerParams.get('nodeReadyProfile') === '1';
     const singleStepExactBytesEnabled = profileEnabled &&
       workerParams.get('singleStepExactBytes') === '1';
+    const boundedModuleReuseEnabled = singleStepExactBytesEnabled &&
+      workerParams.get('boundedModuleReuse') === '1';
     // compile_snapshot has no ASID parameter, so PC/page counts are aggregate
     // churn indicators and do not identify an invalidation or owning process.
     const profile = profileEnabled
@@ -119,10 +121,11 @@ async function boot({ name, command, cols, rows }) {
       return {
         atMs: performance.now(),
         singleStepExactBytesEnabled,
+        boundedModuleReuseEnabled,
         translationCalls: calls,
         translationEmitted: emitted,
         translation: {calls, emitted},
-        callbackTiming: singleStepExactBytesEnabled ? {
+        callbackTiming: profileEnabled ? {
           linkedMemoCallbackCalls,
           linkedMemoCallbackTimeMs,
           rawCompilerCallbackTimeMs,
@@ -150,6 +153,7 @@ async function boot({ name, command, cols, rows }) {
         wafex: readWafexDiagnostics(),
         jit: runtimeStats?.jit ?? null,
         slots: vm?.slotStats ?? null,
+        boundedModuleReuse: vm?.boundedModuleReuseStats ?? null,
       };
     };
     const profileLine = (line) => {
@@ -159,6 +163,10 @@ async function boot({ name, command, cols, rows }) {
         profile.nodePid = clean.slice('WASYS_NODE_MAP_PID '.length);
       } else if (clean.startsWith('WASYS_NODE_MAP ')) {
         profile.maps.push(clean.slice('WASYS_NODE_MAP '.length));
+      } else if (clean === 'WASYS_NPM_BEGIN') {
+        profile.npmStart = profilePoint();
+      } else if (clean.startsWith('WASYS_NPM_RC ')) {
+        profile.npmEnd = profilePoint();
       } else if (clean === 'WASYS_NODE_STEP_BEGIN 10000') {
         profile.active = newProfileScope({discoverPage: true});
       } else if (clean.startsWith('WASYS_NODE_STEP_END 10000 ')) {
@@ -224,9 +232,25 @@ async function boot({ name, command, cols, rows }) {
       const deltaObject = (before, after, keys) => before && after
         ? Object.fromEntries(keys.map(key => [key, after[key] - before[key]]))
         : null;
+      const moduleReuseWindow = (before, after) => before && after ? {
+        lookups: after.lookups - before.lookups,
+        hits: after.hits - before.hits,
+        misses: after.misses - before.misses,
+        constructs: after.constructs - before.constructs,
+        evictions: after.evictions - before.evictions,
+        entriesAtEnd: after.entries,
+        retainedBytesAtEnd: after.bytes,
+        peakEntries: after.peakEntries,
+        peakBytes: after.peakBytes,
+        maxEntries: after.maxEntries,
+        maxBytes: after.maxBytes,
+      } : null;
+      const npmStart = profile.npmStart;
+      const npmEnd = profile.npmEnd;
       return {
         schema: 'node-ready-profile-v2',
         singleStepExactBytesEnabled,
+        boundedModuleReuseEnabled,
         points: profile.points,
         hotPageDiscovery: {
           step: 10000,
@@ -253,6 +277,7 @@ async function boot({ name, command, cols, rows }) {
             const raw = delta('callbackTiming', 'rawCompilerCallbackTimeMs');
             return Number.isFinite(linked) && Number.isFinite(raw) ? linked - raw : null;
           })(),
+          boundedModuleReuse: moduleReuseWindow(start?.boundedModuleReuse, end?.boundedModuleReuse),
           memoHits: delta('memo', 'hits'),
           memoBranchHintHits: delta('memo', 'branchHintHits'),
           memoMisses: delta('memo', 'misses'),
@@ -296,7 +321,7 @@ async function boot({ name, command, cols, rows }) {
             return [hits, misses, bypasses].every(Number.isFinite) ? hits + misses + bypasses : null;
           })(),
           emitted: delta('translation', 'emitted'),
-          translationCallbackTimeMs: singleStepExactBytesEnabled
+          translationCallbackTimeMs: profileEnabled
             ? delta('callbackTiming', 'rawCompilerCallbackTimeMs') : null,
           hotPageEvidence: {
             hotPage,
@@ -317,9 +342,32 @@ async function boot({ name, command, cols, rows }) {
             exactSingleStepBypassNote: 'The pinned ABI exposes install, writable, invalidation, and eviction diagnostics but not WafexExtCacheStats.single_step_bypasses; sampled max_insns and writable metadata are reported instead.',
           },
         } : null,
+        npm: npmStart && npmEnd ? {
+          translationCallbacks: npmEnd.translationCalls - npmStart.translationCalls,
+          linkedMemoCallbackCalls: npmEnd.callbackTiming.linkedMemoCallbackCalls -
+            npmStart.callbackTiming.linkedMemoCallbackCalls,
+          linkedMemoCallbackTimeMs: npmEnd.callbackTiming.linkedMemoCallbackTimeMs -
+            npmStart.callbackTiming.linkedMemoCallbackTimeMs,
+          rawCompilerCallbackTimeMs: npmEnd.callbackTiming.rawCompilerCallbackTimeMs -
+            npmStart.callbackTiming.rawCompilerCallbackTimeMs,
+          webAssemblyModuleConstructs: npmEnd.callbackTiming.webAssemblyModuleConstructs -
+            npmStart.callbackTiming.webAssemblyModuleConstructs,
+          webAssemblyModuleConstructTimeMs: npmEnd.callbackTiming.webAssemblyModuleConstructTimeMs -
+            npmStart.callbackTiming.webAssemblyModuleConstructTimeMs,
+          webAssemblyInstanceConstructs: npmEnd.callbackTiming.webAssemblyInstanceConstructs -
+            npmStart.callbackTiming.webAssemblyInstanceConstructs,
+          webAssemblyInstanceConstructTimeMs: npmEnd.callbackTiming.webAssemblyInstanceConstructTimeMs -
+            npmStart.callbackTiming.webAssemblyInstanceConstructTimeMs,
+          linkedMemo: {
+            hits: npmEnd.memo.hits - npmStart.memo.hits,
+            misses: npmEnd.memo.misses - npmStart.memo.misses,
+            bypasses: npmEnd.memo.bypasses - npmStart.memo.bypasses,
+          },
+          boundedModuleReuse: moduleReuseWindow(npmStart.boundedModuleReuse, npmEnd.boundedModuleReuse),
+        } : null,
       };
     };
-    if (singleStepExactBytesEnabled) {
+    if (profileEnabled) {
       const nativeModule = WebAssembly.Module;
       const nativeInstance = WebAssembly.Instance;
       WebAssembly.Module = new Proxy(nativeModule, {
@@ -357,6 +405,7 @@ async function boot({ name, command, cols, rows }) {
       memoryMiB: 512,
       net: false,
       vsock: false,
+      allowModuleReuse: boundedModuleReuseEnabled,
       log: () => {},
       extraImports(imports) {
         const raw = { ...imports.wafex };
@@ -406,7 +455,7 @@ async function boot({ name, command, cols, rows }) {
               }
             }
             let result;
-            if (singleStepExactBytesEnabled && profile?.active) {
+            if (profile?.active) {
               const rawStartedAt = performance.now();
               try {
                 result = compile(...args);
@@ -440,7 +489,7 @@ async function boot({ name, command, cols, rows }) {
           shortBlocks: true,
           singleStepExactBytes: singleStepExactBytesEnabled,
         });
-        if (singleStepExactBytesEnabled) {
+        if (profileEnabled) {
           for (const name of ['compile_snapshot', 'compile_snapshot_2page']) {
             const linked = memo.imports[name];
             if (typeof linked !== 'function') continue;
@@ -499,6 +548,7 @@ async function boot({ name, command, cols, rows }) {
       released,
       active,
       compilerClosed: true,
+      boundedModuleReuse: vm.boundedModuleReuseStats ?? null,
       ...(profile ? { nodeReadyProfile: profileSummary() } : {}),
     };
   });

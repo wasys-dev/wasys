@@ -21,6 +21,26 @@ jobs:
         with:
           node-version: '25.9.0'
       - run: npm ci --ignore-scripts
+      - uses: actions/checkout@v4
+        with:
+          repository: wasys-dev/unkernel
+          ref: 44b83bab1226c34d42272c9489685c9d7512b079
+          path: _ci/unkernel
+          persist-credentials: false
+      - name: Build and install the pinned Unkernel source
+        env:
+          UNKERNEL_SOURCE: 44b83bab1226c34d42272c9489685c9d7512b079
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/_ci/unkernel"
+          test "$(git rev-parse HEAD)" = "$UNKERNEL_SOURCE"
+          corepack enable
+          pnpm install --frozen-lockfile
+          pnpm build
+          mkdir -p "$RUNNER_TEMP/unkernel-package"
+          package=$(npm pack --pack-destination "$RUNNER_TEMP/unkernel-package" --silent)
+          npm install --prefix "$GITHUB_WORKSPACE/playground" --no-save --package-lock=false --ignore-scripts \
+            "$RUNNER_TEMP/unkernel-package/$package"
       - run: npm run build
       - name: Stage a specific compiler from wafex snapshot CI
         env:
@@ -38,5 +58,5 @@ jobs:
           digest=$(sha256sum "$RUNNER_TEMP/compiler.wasm" | cut -d' ' -f1)
           sed -i "s/^const source = .*/const source = '$SOURCE';/;s/^const digest = .*/const digest = '$digest';/" runner/preview.mjs
           node runner/preview.mjs "$RUNNER_TEMP/compiler.wasm"
-      - name: Run normal and jitless standalone Node eval
+      - name: Run paired Node eval and real npm -v workloads
         run: node runner/node-ready-stepwise.mjs

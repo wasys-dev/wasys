@@ -45,11 +45,13 @@ const summarizeProfile = profile => {
   const hot = sum.hotPageEvidence ?? {};
   return {
     singleStepExactBytesEnabled: profile.singleStepExactBytesEnabled,
+    boundedModuleReuseEnabled: profile.boundedModuleReuseEnabled,
     points: {
       sum100000Start: Boolean(profile.points?.sum100000Start),
       sum100000End: Boolean(profile.points?.sum100000End),
     },
     windowDelta: profile.windowDelta,
+    npm: profile.npm ?? null,
     sum100000: {
       compileCalls: sum.compileCalls,
       linkedMemoRequests: sum.linkedMemoRequests,
@@ -80,8 +82,10 @@ await once(server, 'listening');
 const browser = await chromium.launch({ channel: 'chrome' });
 const context = await browser.newContext({ viewport: { width: 1440, height: 950 } });
 
-async function run({jitless = false, singleStepExactBytes = false} = {}) {
-  const mode = jitless ? 'jitless' : singleStepExactBytes ? 'normal-exact-single-step' : 'normal-default';
+async function run({jitless = false, singleStepExactBytes = false,
+  boundedModuleReuse = false, runNpm = false} = {}) {
+  const mode = jitless ? 'jitless' : boundedModuleReuse ? 'normal-exact-plus-module-lru'
+    : singleStepExactBytes ? 'normal-exact-single-step' : 'normal-default';
   const page = await context.newPage();
   const row = { mode, steps: [], correct: false };
   let shutdown;
@@ -90,7 +94,7 @@ async function run({jitless = false, singleStepExactBytes = false} = {}) {
     if (msg.type() === 'error') console.error('NODE_STEP_BROWSER', mode, msg.text().slice(0, 200));
   });
   page.on('pageerror', err => console.error('NODE_STEP_PAGE', mode, err.message));
-  await page.addInitScript((enableSingleStepExactBytes) => {
+  await page.addInitScript(({enableSingleStepExactBytes, enableBoundedModuleReuse}) => {
     window.serial = '';
     window.events = [];
     window.nodeReadyProfiles = [];
@@ -100,6 +104,7 @@ async function run({jitless = false, singleStepExactBytes = false} = {}) {
         const url = new URL(script, location.href);
         url.searchParams.set('nodeReadyProfile', '1');
         if (enableSingleStepExactBytes) url.searchParams.set('singleStepExactBytes', '1');
+        if (enableBoundedModuleReuse) url.searchParams.set('boundedModuleReuse', '1');
         super(url, ...args);
         this.addEventListener('message', ({ data }) => {
           if (data.type === 'output') {
@@ -111,7 +116,8 @@ async function run({jitless = false, singleStepExactBytes = false} = {}) {
         });
       }
     };
-  }, singleStepExactBytes);
+  }, {enableSingleStepExactBytes:singleStepExactBytes,
+    enableBoundedModuleReuse:boundedModuleReuse});
   async function marker(pattern, offset, timeout) {
     await page.waitForFunction(
       ({ pattern, offset }) => new RegExp(pattern, 'm').test(window.serial.slice(offset)) ||
@@ -172,6 +178,18 @@ async function run({jitless = false, singleStepExactBytes = false} = {}) {
     hit = await wait('^WASYS_NODE_EXIT [0-9]+$', hit.end);
     assert.equal(hit.match, 'WASYS_NODE_EXIT 0');
     row.totalMs = Math.round(hit.ms - start.ms);
+    if (runNpm) {
+      const npmStart = await send('printf "\\nWASYS_NPM_BEGIN\\n"; timeout 180 npm -v; npm_rc=$?; printf "\\nWASYS_NPM_""RC %s\\n" "$npm_rc"');
+      const npmHit = await wait('^WASYS_NPM_RC ([0-9]+)$', npmStart.offset);
+      const npmText = stripVTControlCharacters(await page.evaluate(
+        offset => window.serial.slice(offset), npmStart.offset)).replaceAll('\r', '');
+      const npmRc = Number(npmHit.match.split(' ')[1]);
+      const npmVersion = npmText.split('\n').map(line => line.trim())
+        .find(line => /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(line)) ?? null;
+      row.npm = {rc:npmRc, version:npmVersion, wallMs:Number((npmHit.ms - npmStart.ms).toFixed(3)),
+        timedOut:npmRc === 124, output:npmText.slice(-500)};
+      console.log('NODE_STEP_NPM', mode, JSON.stringify(row.npm));
+    }
     await send('uname -m; exit');
     await page.waitForSelector('#stage[data-mode=off],#stage[data-mode=error]', { timeout: 90000 });
     const serial = stripVTControlCharacters(await page.evaluate(() => window.serial));
@@ -183,15 +201,35 @@ async function run({jitless = false, singleStepExactBytes = false} = {}) {
       released: shutdown.released,
       active: shutdown.active,
       compilerClosed: shutdown.compilerClosed,
+      boundedModuleReuse: shutdown.boundedModuleReuse ?? null,
     };
     assert.ok(shutdown?.compilerClosed && !shutdown.active && shutdown.installed > 0 &&
       shutdown.installed === shutdown.released);
-    row.profile ??= summarizeProfile(shutdown.nodeReadyProfile);
+    if (boundedModuleReuse) {
+      assert.equal(shutdown.boundedModuleReuse?.entries, 0, 'module cache was not cleared on shutdown');
+      assert.equal(shutdown.boundedModuleReuse?.bytes, 0, 'module byte snapshots were not cleared on shutdown');
+      assert.equal(shutdown.boundedModuleReuse?.maxEntries, 256);
+      assert.ok(shutdown.boundedModuleReuse.peakEntries <= shutdown.boundedModuleReuse.maxEntries);
+    }
+    row.profile = summarizeProfile(shutdown.nodeReadyProfile) ?? row.profile;
     assert.ok(row.profile?.sum100000 && row.profile.points.sum100000Start &&
       row.profile.points.sum100000End, 'missing 100000-step compiler profile');
     if (singleStepExactBytes) {
       assert.equal(row.profile.singleStepExactBytesEnabled, true);
       assert.ok(row.profile.windowDelta.memoHits > 0, 'opt-in arm did not hit linkedMemo');
+    }
+    if (boundedModuleReuse) {
+      assert.equal(row.profile.boundedModuleReuseEnabled, true);
+      assert.ok(row.profile.windowDelta.boundedModuleReuse?.hits > 0,
+        'bounded module LRU did not reuse a Module during the sum');
+      assert.ok(row.profile.windowDelta.boundedModuleReuse.peakEntries <=
+        row.profile.windowDelta.boundedModuleReuse.maxEntries, 'module LRU exceeded its hard entry cap');
+    }
+    if (row.npm) {
+      assert.ok(row.npm.rc === 0 || row.npm.rc === 124, 'npm -v failed outside its bounded timeout');
+      if (row.npm.rc === 0) assert.match(row.npm.version ?? '', /^\d+\.\d+\.\d+/);
+      assert.ok(row.profile.npm, 'missing npm -v callback/cache profile');
+      console.log('NODE_STEP_NPM_PROFILE', mode, JSON.stringify(row.profile.npm));
     }
     console.log('NODE_STEP_SHUTDOWN', mode, JSON.stringify(row.shutdown));
     row.correct = true;
@@ -210,8 +248,9 @@ try {
   console.log('NODE_STEP_BROWSER_VERSION', browser.version());
   const results = [];
   for (const options of [
-    {singleStepExactBytes:false},
+    {singleStepExactBytes:false, runNpm:true},
     {singleStepExactBytes:true},
+    {singleStepExactBytes:true, boundedModuleReuse:true, runNpm:true},
     {jitless:true},
   ]) results.push(await run(options));
   assert.ok(results.every(r => r.correct), 'one or more node arms failed');
