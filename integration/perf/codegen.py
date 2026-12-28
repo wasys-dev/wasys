@@ -1,0 +1,92 @@
+# SPDX-License-Identifier: MIT
+"""Compare separately built compiler PRs against one pinned Linux runtime."""
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import zipfile
+
+from paired import ORDERS, check
+from reuse import order
+
+ROOT = Path('development')
+PINS = Path(__file__).with_name('codegen-builds.json')
+SDK = '80d1c2264aadb62103dccfc6280c6099b526e8e8'
+PREVIOUS = '4b2116241f5f6e9cb31e777536e4c5fc24f3ccc2'
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def fetch():
+    pins = json.loads(PINS.read_text())
+    build = json.loads((ROOT / 'build.json').read_text())
+    api = 'repos/wasys-dev/wafex/actions/'
+    for name, pin in pins.items():
+        run = json.loads(subprocess.check_output(['gh', 'api', api + 'runs/' + str(pin['run'])]))
+        if not (run['event'] == 'pull_request' and run['conclusion'] == 'success'
+                and run['head_repository']['full_name'] == 'wasys-dev/wafex'
+                and run['path'] == '.github/workflows/ci.yml' and run['head_sha'] == pin['head']):
+            raise ValueError('unexpected compiler build: ' + name)
+        archive = subprocess.check_output(['gh', 'api', api + 'artifacts/' + str(pin['id']) + '/zip'])
+        if sha(archive) != pin['zip']:
+            raise ValueError('compiler archive digest mismatch')
+        with zipfile.ZipFile(io.BytesIO(archive)) as z:
+            compiler = z.read('cir-compiler.wasm')
+            assert sha(compiler) == pin['sha']
+            assert z.read('cir-linux/revision.txt').decode().strip() == pin['revision']
+            objects = {k:sha(z.read(k)) for k in sorted(z.namelist()) if k.endswith('.o')}
+            if name == 'control':
+                assert pin['revision'] == build['wafex']
+                assert pin['sha'] == build['hashes']['compiler.wasm']
+                control = objects
+                assert set(control) == {'cir-linux/' + k + '.o' for k in ('cold','dispatch','codecache_adapter')}
+            elif objects != control:
+                raise ValueError('compiler needs a different embedded runtime: ' + name)
+            (ROOT / (name+'.wasm')).write_bytes(compiler)
+    build['codegen'] = pins
+    (ROOT / 'build.json').write_text(json.dumps(build,indent=2)+'\n')
+
+
+def run(group):
+    build = json.loads((ROOT / 'build.json').read_text())
+    pins = build['codegen']
+    assert pins == json.loads(PINS.read_text())
+    arms = order(group, ['upstream','previous','control',*list(pins)[1:]])
+    rows = []
+    with open('results.jsonl','x') as out:
+        for arm in arms:
+            source = 'previous' if arm == 'previous' else 'current'
+            rev = Path('packed',source,'unkernel.sha').read_text().strip()
+            assert rev == (PREVIOUS if source == 'previous' else SDK)
+            mode = 'upstream' if arm == 'upstream' else 'hybrid'
+            codegen = 'control' if arm in ('previous','upstream') else arm
+            subprocess.run(['cp','--reflink=auto','clean.ext4','fixed/test.ext4'],check=True)
+            print('Booting',arm,mode,rev,flush=True)
+            raw = subprocess.check_output(['timeout','160','node',f'consumer/{source}/run.mjs',
+                                           'runtime','fixed','candidate'],
+                                          env=dict(os.environ,PAIR_MODE=mode,PAIR_COMPILER=codegen),text=True)
+            row = json.loads(raw)
+            assert row['mode'] == mode
+            assert row['kernel'] == build['hashes']['upstream32.wasm' if mode=='upstream' else 'kernel32.wasm']
+            if mode == 'hybrid':
+                assert row['compiler'] == pins[codegen]['sha']
+                ex = row['execution']
+                assert ex['cold']['compileThrows'] == 0 and ex['stats']['promotedEntries'] > 0
+                assert ex['linked'].get('sharedTwoPageSnapshotsEnabled',False) == (source == 'current')
+            row.update(arm=arm,sdk=rev)
+            print(json.dumps(row,separators=(',',':')),file=out,flush=True)
+            rows.append(row)
+    ORDERS[group] = ' '.join('upstream' if a=='upstream' else 'hybrid' for a in arms)
+    check(rows,group)
+
+
+if __name__ == '__main__':
+    if sys.argv[1] == 'fetch':
+        fetch()
+    else:
+        run(sys.argv[1])

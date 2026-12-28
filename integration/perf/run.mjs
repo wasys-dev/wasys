@@ -258,7 +258,7 @@ printf 'CIR_USERLAND_PIPE_%s\n' READY`;
 
 const kernelPath = mode ? resolve('development', stock ? 'upstream32.wasm' : 'kernel32.wasm')
   : resolve(runtime,'kernel32.wasm');
-const compilerPath = mode ? resolve('development','compiler.wasm') : asset('compiler.wasm');
+const compilerPath = mode ? resolve('development', (process.env.PAIR_COMPILER || 'compiler') + '.wasm') : asset('compiler.wasm');
 async function pairedOptions() {
   if (!mode) return {};
   assert(['upstream','jit','memo','hybrid'].includes(mode));
