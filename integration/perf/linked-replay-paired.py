@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Matched Linux boots for ordinary and fast replay, with separate phase profiles."""
+"""Compare fixed-size translation pools on identical Linux binaries."""
 import hashlib
 import json
 import os
@@ -8,12 +8,10 @@ import statistics
 import subprocess
 import sys
 
-ORDERS = {
-    'forward': ('off', 'fast', 'hints', 'profile-fast', 'profile-hints'),
-    'reverse': ('hints', 'fast', 'off'),
-}
-SDK = '695edf25ab87a2f1ff61b36b54865c4b01433396'
-
+BUDGETS = {'small': 8, 'medium': 32, 'large': 64}
+ORDERS = {'first': ('small', 'medium', 'large'), 'second': ('medium', 'large', 'small'),
+          'third': ('large', 'small', 'medium')}
+SDK = 'aab6b719ef469c9a7eb3fb51efc46028c883635b'
 
 def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
@@ -37,30 +35,14 @@ def check(row, arm, build):
     link = ex['linked']
     assert ex['calls'] > 0 and link['moduleOutputs'] > 0
     assert link['moduleOutputs'] + link['branchRequests'] <= ex['calls']
-    assert link['bytes'] <= 8 * 1024 * 1024
-    replay_arm = arm != 'off'
-    profiled = arm.startswith('profile-')
-    assert ex['pcShadow'] is None
-    assert (ex['pcReplay'] is not None) == replay_arm
-    assert (ex['pcTiming'] is not None) == profiled
-    if replay_arm:
-        replay = ex['pcReplay']
-        assert replay['hits'] > 0 and replay['hits'] == link['replayedOutputs']
-        assert replay['bytes'] <= 4 * 1024 * 1024 and replay['entries'] <= 2048
-        assert row['linkedPair'][1]['compileCalls']['pcReplay_hits'] > 0
-        assert replay['offsetMisses'] > 0
-        hints = arm in ('hints', 'profile-hints')
-        assert link['branchHintsEnabled'] == hints
-        if hints:
-            assert link['branchHintHits'] > 0
-        if profiled:
-            t = ex['pcTiming']
-            assert t['memoInputCopies'] > 0 and t['lookupCalls'] == replay['lookups']
-            assert t['compileEligibleCalls'] > 0 and t['publishCalls'] > 0
-            assert t['inputReuses'] > 0 and t['compileBranchCalls'] > 0
-            assert t['compileBranchCalls'] == link['branchRequests']
-    else:
-        assert link['replayedOutputs'] == 0
+    assert link['maxPayloadBytes'] == BUDGETS[arm] * 1024**2
+    assert 0 < link['bytes'] <= link['maxPayloadBytes']
+    assert ex['pcShadow'] is None and ex['pcTiming'] is None
+    assert ex['pcReplay']['hits'] == link['replayedOutputs'] > 0
+    assert row['linkedPair'][1]['compileCalls']['pcReplay_hits'] > 0
+    assert link['branchHintsEnabled'] and link['branchHintHits'] > 0
+    assert all(x['compileCalls']['moduleOutputs'] >= 0 for x in row['launch'])
+    assert row['batch']['compileCalls']['jit'] >= row['batch']['compileCalls']['moduleOutputs']
 
 
 def run(group):
@@ -74,9 +56,7 @@ def run(group):
             raw = subprocess.check_output(
                 ['timeout', '160', 'node', 'consumer/run.mjs', 'runtime', 'fixed', 'candidate'],
                 env=dict(os.environ, PAIR_MODE='memo', PAIR_COMPILER='trialPC',
-                         WAFEX_LINKED_PC={'off':'off','fast':'replay-fast','hints':'replay-fast-hints',
-                                          'profile-fast':'replay-fast','profile-hints':'replay-fast-hints'}[arm],
-                         WAFEX_LINKED_TIMING='1' if arm.startswith('profile-') else '0'),
+                         WAFEX_LINKED_PC='replay-fast-hints', RESIDENT_MIB=str(BUDGETS[arm])),
                 text=True)
             row = json.loads(raw)
             check(row, arm, build)
@@ -108,41 +88,18 @@ def report(root):
     rows = [r for g in groups for r in g.values()]
     for key in ('kernel', 'compiler', 'executables', 'linkedHash', 'node'):
         assert len({json.dumps(r[key], sort_keys=True) for r in rows}) == 1, key
-    print('## Linked PC branch hints: matched Linux boots')
-    print()
-    print('Profile boots are excluded from paired ratios. Their clocks add overhead; '
-          'phase times cover the full VM. Other rows use fresh Node processes and clean disks.')
-    print()
-    print('| Round | Arm | Userland ms | Pipeline ms | Batch ms | Shell ms | Peak MiB | Actual JIT calls | Replayed | Page hint hits | Offset rejects |')
-    print('|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|')
-    for group, values in zip(ORDERS, groups, strict=True):
-        for arm in ORDERS[group]:
-            r = values[arm]; ex = r['execution']
-            u = sum(x['elapsedMs'] for x in r['userland'])
-            p = sum(x['elapsedMs'] for x in r['userlandPipeline'])
-            print(f"| {group} | {arm} | {u:.1f} | {p:.1f} | {r['batch']['elapsedMs']:.1f} | "
-                  f"{r['promptMs']:.1f} | {r['resources']['peakKiB']/1024:.1f} | {ex['calls']} | "
-                  f"{ex['linked']['replayedOutputs']} | {ex['linked']['branchHintHits']} | "
-                  f"{(ex['pcReplay'] or {}).get('offsetMisses', 0)} |")
-    def total(r):
-        return sum(v['elapsedMs'] for k in ('userland', 'userlandPipeline') for v in r[k])
-    print()
-    for numerator, denominator in [('hints','fast'), ('hints','off'), ('fast','off')]:
-        ratios = [total(g[numerator]) / total(g[denominator]) for g in groups]
-        print(f"Median paired {numerator}/{denominator} userland + pipeline: "
-              f"**{statistics.median(ratios):.3f}×** (lower is better).")
-    print()
-    print('### Separate phase profiles')
-    print()
-    print('| Arm | Memo input copies | Memo copy ms | Import copies | Reused inputs | Import copy ms | Lookup ms | Eligible compile ms | Other compile ms | Page request calls | Page request ms | Remember ms | Publish ms |')
-    print('|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|')
-    for arm in ('profile-fast','profile-hints'):
-        t = groups[0][arm]['execution']['pcTiming']
-        print(f"| {arm} | {t['memoInputCopies']} | {t['memoInputCopyMs']:.1f} | "
-              f"{t['inputCopies']} | {t['inputReuses']} | {t['inputCopyMs']:.1f} | "
-              f"{t['lookupMs']:.1f} | {t['compileEligibleMs']:.1f} | {t['compileOtherMs']:.1f} | "
-              f"{t['compileBranchCalls']} | {t['compileBranchMs']:.1f} | "
-              f"{t['rememberMs']:.1f} | {t['publishMs']:.1f} |")
+    print('## Translation payload budgets on Alpine x86-64')
+    print('Fresh Node process per boot. Same compiler, kernel, disk and x86 programs per pair.')
+    print('| Order | MiB | Shell ms | First ms | B-D ms | Batch ms | Batch JIT calls | Batch modules | Branch requests | Evictions | VM modules | Peak RSS MiB |')
+    print('|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|')
+    for order, group in zip(ORDERS, groups, strict=True):
+        for arm, r in group.items():
+            b = r['batch']
+            c = b['compileCalls']
+            print(f"| {order} | {BUDGETS[arm]} | {r['promptMs']:.1f} | {r['launch'][0]['elapsedMs']:.1f} | "
+                  f"{sum(x['elapsedMs'] for x in r['launch'][1:]):.1f} | {b['elapsedMs']:.1f} | "
+                  f"{c['jit']} | {c['moduleOutputs']} | {c['branchRequests']} | {c['evictions']} | "
+                  f"{r['execution']['linked']['moduleOutputs']} | {r['resources']['peakKiB']/1024:.1f} |")
 
 
 if __name__ == '__main__':
