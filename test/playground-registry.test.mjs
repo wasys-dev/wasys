@@ -65,7 +65,7 @@ test('bounds attempts when both endpoints stay unavailable', async (t) => {
   assert.equal(calls.filter(c => c.host === 'mirror.gcr.io').length, 2);
 });
 
-for (const status of [401, 403, 404, 501]) {
+for (const status of [401, 404, 501]) {
   test('does not retry permanent HTTP ' + status, async (t) => {
     const calls = mockFetch(t, (url) =>
       url.hostname === 'auth.docker.io' ? token() : response(status));
@@ -74,14 +74,47 @@ for (const status of [401, 403, 404, 501]) {
   });
 }
 
-test('preserves rate limiting without retrying or switching hosts', async (t) => {
-  const calls = mockFetch(t, (url) => url.hostname === 'auth.docker.io' ? token() :
-    response(429, {'retry-after':'120','ratelimit-remaining':'0'}));
+for (const status of [403, 429]) {
+  test('falls back to the mirror after primary HTTP ' + status + ' without retrying it', async (t) => {
+    const calls = mockFetch(t, (url) => {
+      if (url.hostname === 'auth.docker.io') return token();
+      if (url.hostname === 'registry-1.docker.io') return response(status, {'retry-after':'120'});
+      assert.equal(url.hostname, 'mirror.gcr.io');
+      return new Response('mirror');
+    });
+    const result = await serve(manifest);
+    assert.equal(result.status, 200);
+    assert.equal(await result.text(), 'mirror');
+    assert.deepEqual(calls.map(c => c.host),
+      ['auth.docker.io','registry-1.docker.io','mirror.gcr.io']);
+  });
+}
+
+test('preserves the primary rate limit when the mirror is exhausted', async (t) => {
+  const calls = mockFetch(t, (url) => {
+    if (url.hostname === 'auth.docker.io') return token();
+    if (url.hostname === 'registry-1.docker.io')
+      return response(429, {'retry-after':'120','ratelimit-remaining':'0'});
+    return response(503);
+  });
   const result = await serve(manifest);
   assert.equal(result.status, 429);
   assert.equal(result.headers.get('retry-after'), '120');
   assert.equal(result.headers.get('ratelimit-remaining'), '0');
-  assert.equal(calls.length, 2);
+  assert.deepEqual(calls.map(c => c.host),
+    ['auth.docker.io','registry-1.docker.io','mirror.gcr.io','mirror.gcr.io']);
+});
+
+test('preserves the primary rate limit after a permanent mirror failure', async (t) => {
+  const calls = mockFetch(t, (url) => {
+    if (url.hostname === 'auth.docker.io') return token();
+    if (url.hostname === 'registry-1.docker.io') return response(429, {'retry-after':'60'});
+    return response(404);
+  });
+  const result = await serve(manifest);
+  assert.equal(result.status, 429);
+  assert.equal(result.headers.get('retry-after'), '60');
+  assert.equal(calls.length, 3);
 });
 
 test('rejects an unapproved redirect without retry or following it', async (t) => {

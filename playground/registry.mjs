@@ -93,20 +93,36 @@ async function pull(path, repo, mirror) {
 }
 
 async function pullWithRecovery(path, repo) {
-  // At most two attempts per endpoint. A permanent response, including 429,
-  // is returned immediately. No recovery occurs after a body is handed out.
+  // At most two attempts per endpoint. A primary 403/429 goes straight to
+  // the mirror; if it fails, preserve the primary rate limit. No recovery
+  // occurs after a body is handed out.
+  let primaryRateLimit = null;
   for (const mirror of [false, true]) {
     for (let attempt = 0; attempt < 2; ++attempt) {
       let result;
       try {
         result = await pull(path, repo, mirror);
       } catch (err) {
-        if (!(err instanceof RegistryConnectionError)) throw err;
+        if (!(err instanceof RegistryConnectionError)) {
+          if (mirror && primaryRateLimit) return primaryRateLimit;
+          throw err;
+        }
         result = { response: error(502, 'Registry connection failed'), transient: true };
       }
       const { response, transient } = result;
-      if (response.ok || !transient) return response;
-      if (attempt === 1 && mirror) return response;
+      if (response.ok) return response;
+      if (!mirror && (response.status === 403 || response.status === 429)) {
+        if (response.status === 429) primaryRateLimit = response;
+        discard(response);
+        break;
+      }
+      if (!transient || (attempt === 1 && mirror)) {
+        if (mirror && primaryRateLimit) {
+          discard(response);
+          return primaryRateLimit;
+        }
+        return response;
+      }
       discard(response);
       if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
     }
