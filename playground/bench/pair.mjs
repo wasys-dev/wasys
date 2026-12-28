@@ -50,7 +50,7 @@ const tasks = {
   ],
   redis: [
     "redis:8.0-alpine",
-    "redis-server --daemonize yes && sleep 0.2 && redis-cli ping && redis-server --version",
+    "redis-server --daemonize yes && (for n in 1 2 3 4 5; do redis-cli ping && exit 0; sleep 1; done; exit 1) && redis-server --version",
     /PONG[\s\S]*Redis server v=8\.0\./,
     "redis-cli ping",
     /PONG/,
@@ -90,6 +90,7 @@ async function run(arm, round) {
     console.log("PAGE", site, e.message.slice(0, 200)),
   );
   page.on("response", (r) => {
+    if (!arm && r.ok() && r.url().includes("/preview/")) row.compiler = r.url();
     if (arm && r.request().method() === "HEAD" && r.url().includes("/v0/"))
       row.digest = r.headers()["x-unoci-digest"];
   });
@@ -308,6 +309,7 @@ async function run(arm, round) {
         received: shutdown.received,
         read: shutdown.read,
         slots: shutdown.installed,
+        reuse: shutdown.reuse,
         closed: true,
       });
     }

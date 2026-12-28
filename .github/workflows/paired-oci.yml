@@ -2,13 +2,13 @@
 name: Paired OCI browsers
 on:
   push:
-    branches: [codex/paired-oci-chrome]
+    branches: [codex/paired-oci-redis-preview]
     paths: ['playground/bench/**', '.github/workflows/paired-oci.yml']
   workflow_dispatch:
     inputs:
       suite:
         type: choice
-        options: [applications, split, batch]
+        options: [applications, split, batch, preview]
         default: applications
 permissions:
   contents: read
@@ -20,7 +20,7 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        app: ${{ fromJSON((inputs.suite == 'batch' || contains(github.event.head_commit.message, '[batch]')) && '["batch-alpine","batch-debian"]' || (inputs.suite == 'split' || contains(github.event.head_commit.message, '[split]')) && '["split-alpine","split-debian","split-python","split-redis","split-node","split-ruby"]' || '["alpine","python","ruby","debian","redis","postgres","node"]') }}
+        app: ${{ fromJSON((inputs.suite == 'preview' || contains(github.event.head_commit.message, '[preview]')) && '["redis","postgres","batch-alpine","batch-debian"]' || (inputs.suite == 'batch' || contains(github.event.head_commit.message, '[batch]')) && '["batch-alpine","batch-debian"]' || (inputs.suite == 'split' || contains(github.event.head_commit.message, '[split]')) && '["split-alpine","split-debian","split-python","split-redis","split-node","split-ruby"]' || '["alpine","python","ruby","debian","redis","postgres","node"]') }}
     defaults:
       run:
         working-directory: playground
