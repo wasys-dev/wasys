@@ -216,11 +216,11 @@ try {
     const begin = 'C3TRACE_BEGIN_' + i;
     // Split each marker in the shell command so terminal echo cannot satisfy
     // marker() before printf has actually run.
-    await send("printf 'C3TRACE_BEG%sIN_%s\\n' 'IN' " + i);
+    await send("printf 'C3TRACE_BEG%s_%s\\n' 'IN' " + i);
     await marker(begin);
     const offset = await page.evaluate(() => window.serial.length);
     const command = "ruby -e 'p (0...100000).sum{|i|i*i}'";
-    await send(command + "; rc=$?; printf 'RC=%s C3RES%sULT_%s\\n' \"$rc\" 'ULT' " + i);
+    await send(command + "; rc=$?; printf 'RC=%s C3RES%s_%s\\n' \"$rc\" 'ULT' " + i);
     await marker('C3RESULT_' + i);
     const text = await page.evaluate((start) => window.serial.slice(start), offset);
     const rc = text.match(new RegExp('RC=(\\d+) C3RESULT_' + i));
