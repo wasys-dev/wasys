@@ -38,11 +38,14 @@ async function boot({ name, command, cols, rows }) {
       maxCompileMs: 0,
       uniquePages: new Set(),
       pageCalls: new Map(),
-      requestPageCalls: new Map(),
-      pcPageCalls: new Map(),
-      rawEntries: new Set(),
+      entries: new Set(),
       repeatedPcCompiles: 0,
       samplePage: null,
+      samplePageCalls: 0,
+      preferWritableExecutable: profile.maps.some(line => {
+        const match = line.match(/^[0-9a-f]+-[0-9a-f]+\s+(\S+)/i);
+        return match?.[1].includes('w') && match[1].includes('x');
+      }),
       singleInstructionRequests: 0,
       singleInstructionRawCalls: 0,
       samples: [],
@@ -82,29 +85,15 @@ async function boot({ name, command, cols, rows }) {
       };
     };
     const recordProfileInput = (scope, input) => {
-      scope.requests++;
-      for (const page of input.pages) {
-        scope.requestPageCalls.set(page, (scope.requestPageCalls.get(page) ?? 0) + 1);
-      }
-      const pageCalls = (scope.pcPageCalls.get(input.pcPage) ?? 0) + 1;
-      scope.pcPageCalls.set(input.pcPage, pageCalls);
-      if (input.maxInsns === 1) scope.singleInstructionRequests++;
-      if (scope.samplePage === null && input.maxInsns === 1) scope.samplePage = input.pcPage;
-      return {
-        pageCalls,
-        sample: input.pcPage === scope.samplePage && (pageCalls <= 50 || pageCalls % 10000 === 0),
-      };
-    };
-    const recordRawProfileInput = (scope, input) => {
       scope.inputBytes += input.bytes;
-      if (input.maxInsns === 1) scope.singleInstructionRawCalls++;
       for (const page of input.pages) {
         scope.uniquePages.add(page);
         scope.pageCalls.set(page, (scope.pageCalls.get(page) ?? 0) + 1);
       }
+      if (input.maxInsns === 1) scope.singleInstructionRawCalls++;
       const key = input.pc.toString(16);
-      if (scope.rawEntries.has(key)) scope.repeatedPcCompiles++;
-      else scope.rawEntries.add(key);
+      if (scope.entries.has(key)) scope.repeatedPcCompiles++;
+      else scope.entries.add(key);
     };
     const readU64Export = (name, fields) => {
       try {
@@ -194,6 +183,13 @@ async function boot({ name, command, cols, rows }) {
         return null;
       }
     };
+    const mapEntryForPage = (pageBase) => profile?.maps.find(line => {
+      const match = line.match(/^([0-9a-f]+)-([0-9a-f]+)\s+(\S+)/i);
+      if (!match) return false;
+      const startAddress = BigInt('0x' + match[1]);
+      const endAddress = BigInt('0x' + match[2]);
+      return startAddress <= pageBase && pageBase < endAddress;
+    }) ?? null;
     const profilePoint = () => {
       let runtimeStats;
       try {
@@ -270,8 +266,8 @@ async function boot({ name, command, cols, rows }) {
         const endAddress = BigInt('0x' + match[2]);
         return startAddress <= hotPageAddress && hotPageAddress < endAddress;
       }) ?? null;
-      const deltaObject = (before, after) => before && after
-        ? Object.fromEntries(Object.keys(after).map(key => [key, after[key] - before[key]]))
+      const deltaObject = (before, after, keys) => before && after
+        ? Object.fromEntries(keys.map(key => [key, after[key] - before[key]]))
         : null;
       return {
         schema: 'node-ready-profile-v2',
@@ -288,9 +284,24 @@ async function boot({ name, command, cols, rows }) {
           memoCapacityEvictions: delta('memo', 'capacityEvictions'),
           slotInstalls: delta('slots', 'installed'),
           slotReleases: delta('slots', 'released'),
-          wafexAdapter: deltaObject(start?.wafex?.adapter, end?.wafex?.adapter),
-          wafexPhase: deltaObject(start?.wafex?.phase, end?.wafex?.phase),
-          wafexFlush: deltaObject(start?.wafex?.flush, end?.wafex?.flush),
+          wafexAdapter: deltaObject(start?.wafex?.adapter, end?.wafex?.adapter, [
+            'blockCalls', 'moduleInstallCalls', 'metadataFailures', 'compileErrors',
+            'installRetries', 'installRollbacks',
+          ]),
+          wafexPhase: deltaObject(start?.wafex?.phase, end?.wafex?.phase, [
+            'hits', 'misses', 'physicalInvalidatorCalls', 'directEvictions',
+            'otherInvalidationEvictions', 'totalInvalidations', 'installedSlots', 'releasedSlots',
+          ]),
+          wafexFlush: deltaObject(start?.wafex?.flush, end?.wafex?.flush, [
+            'flushAllEvictions', 'rangeInvalidationEvictions', 'physicalInvalidationEvictions',
+            'orderBFlushes', 'invalidations', 'staleReplaces', 'pfnRebindHits',
+            'physicalFastSkips', 'vaFastSkips', 'aliasFastSkips', 'asSwitches', 'flushAllCalls',
+            'flushRangeCalls', 'writableAliases', 'kernelWrites', 'filteredSyscalls',
+            'signalRedirects', 'dataCacheFlushes', 'invalidationPollCalls',
+            'invalidationPollOverflows', 'invalidationEvents', 'asSwitchEvents',
+            'kernelWriteEvents', 'unbindAllCalls', 'unbindMappingEvents', 'rebindHashMismatches',
+            'rebindPermissionRejects',
+          ]),
         },
         sum100000: scope ? {
           compileCalls: scope.calls,
@@ -300,15 +311,16 @@ async function boot({ name, command, cols, rows }) {
           translateMs: scope.compileMs,
           maxTranslateMs: scope.maxCompileMs,
           uniqueGuestPages: scope.uniquePages.size,
-          uniqueGuestEntries: scope.rawEntries.size,
+          uniqueGuestEntries: scope.entries.size,
           repeatedPcCompiles: scope.repeatedPcCompiles,
           singleInstructionRequests: scope.singleInstructionRequests,
           singleInstructionRawCalls: scope.singleInstructionRawCalls,
           pageHotspots,
           hotPageEvidence: {
             hotPage,
-            sampledPage: scope.samplePage ? '0x' + scope.samplePage + '000' : null,
-            samplePageMatchesHotPage: !!scope.samplePage && ('0x' + scope.samplePage + '000') === hotPage,
+            sampledPage: scope.samplePage === null ? null : '0x' + scope.samplePage.toString(16),
+            samplePageMatchesHotPage: scope.samplePage !== null &&
+              ('0x' + scope.samplePage.toString(16)) === hotPage,
             nodePid: profile.nodePid,
             procMapsEntry: hotPageMap,
             samples: scope.samples,
@@ -335,7 +347,11 @@ async function boot({ name, command, cols, rows }) {
           raw[name] = (...args) => {
             calls++;
             const scope = profile?.active;
-            if (scope) scope.calls++;
+            const input = scope ? profileInput(name, args) : null;
+            if (scope) {
+              scope.calls++;
+              recordProfileInput(scope, input);
+            }
             const started = scope ? performance.now() : 0;
             try {
               const result = compile(...args);
@@ -366,29 +382,55 @@ async function boot({ name, command, cols, rows }) {
           if (typeof dispatch !== 'function') continue;
           imports.wafex[name] = (...args) => {
             const scope = profile?.active;
-            const input = scope ? profileInput(name, args) : null;
-            const samplePlan = scope && input ? recordProfileInput(scope, input) : null;
-            const beforeRawCalls = calls;
-            const before = samplePlan?.sample ? readMemoCounters() : null;
-            const sample = samplePlan?.sample ? {
-              pc: '0x' + input.pc.toString(16),
-              page: '0x' + input.pcPage + '000',
-              flags: input.flags,
-              max_insns: input.maxInsns,
-              len: input.length,
-              fnv1a32: hashInput(imports.env.memory, args[1], args[2]),
-              page2Fnv1a32: name === 'compile_snapshot_2page'
-                ? hashInput(imports.env.memory, args[4], args[5]) : null,
-              pageCall: samplePlan.pageCalls,
-            } : null;
+            let sample = null;
+            let before = null;
+            let pc = 0n;
+            let page = '';
+            let limit = 0;
+            if (scope) {
+              scope.requests++;
+              limit = Number(name === 'compile_snapshot_2page' ? args[9] : args[6]);
+              if (limit === 1) {
+                scope.singleInstructionRequests++;
+              }
+              if (scope.samplePage === null && limit === 1) {
+                pc = pcValue(args[0]);
+                const pageBase = (pc >> 12n) << 12n;
+                const mapEntry = scope.preferWritableExecutable ? mapEntryForPage(pageBase) : null;
+                const permissions = mapEntry?.match(/^[0-9a-f]+-[0-9a-f]+\s+(\S+)/i)?.[1];
+                const writableExecutable = permissions?.includes('w') && permissions.includes('x');
+                if (!scope.preferWritableExecutable || writableExecutable) scope.samplePage = pageBase;
+              }
+              if (scope.samplePage !== null) {
+                if (pc === 0n) pc = pcValue(args[0]);
+                const pageBase = (pc >> 12n) << 12n;
+                if (pageBase === scope.samplePage) {
+                  scope.samplePageCalls++;
+                  if (scope.samplePageCalls <= 50 || scope.samplePageCalls % 10000 === 0) {
+                    before = readMemoCounters();
+                    page = pageBase.toString(16);
+                    sample = {
+                      pc: '0x' + pc.toString(16),
+                      page: '0x' + page,
+                      flags: name === 'compile_snapshot_2page' ? Number(args[10]) >>> 0 : null,
+                      max_insns: limit,
+                      len: Number(args[2]),
+                      fnv1a32: hashInput(imports.env.memory, args[1], args[2]),
+                      page2Fnv1a32: name === 'compile_snapshot_2page'
+                        ? hashInput(imports.env.memory, args[4], args[5]) : null,
+                      pageCall: scope.samplePageCalls,
+                    };
+                  }
+                }
+              }
+            }
             const status = dispatch(...args);
-            if (scope && input && calls > beforeRawCalls) recordRawProfileInput(scope, input);
             if (sample) {
-            scope.samples.push({
-              ...sample,
-              linkedMemo: memoDecision(before, readMemoCounters(), status, name, args),
-              effectiveWritable: readWafexDiagnostics()?.adapter?.effectiveWritable ?? null,
-            });
+              scope.samples.push({
+                ...sample,
+                linkedMemo: memoDecision(before, readMemoCounters(), status, name, args),
+                effectiveWritable: readWafexDiagnostics()?.adapter?.effectiveWritable ?? null,
+              });
             }
             return status;
           };
