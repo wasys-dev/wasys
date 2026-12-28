@@ -19,6 +19,7 @@ const programs = ['copy', 'search'];
 const fp = process.env.WASYS_FP === '1';
 const cirUserland = process.env.CIR_USERLAND === '1';
 const cirUserlandPipeline = process.env.CIR_USERLAND_PIPELINE === '1';
+const cirLaunch = process.env.CIR_LAUNCH === '1';
 const cirRemap = process.env.CIR_REMAP === '1';
 const cirSimd = process.env.CIR_SIMD === '1';
 const cirAlign = process.env.CIR_ALIGN === '1';
@@ -263,6 +264,66 @@ printf 'CIR_USERLAND_PIPE_%s\n' READY`;
   return results;
 }
 
+// Run the same external BusyBox applet in one shell loop. The shell waits
+// for an acknowledgement between rounds so each counter delta has a boundary.
+async function runCirLaunch(vm) {
+  const setup = String.raw`__codex_cir_launch() {
+  for __cir_round in A B C D; do
+    __cir_result=$(printf 'ACACIA\nCEDAR\nMAPLE\n' | /bin/busybox cksum)
+    __cir_status=$?
+    if [ "$__cir_status" -eq 0 ] && [ "$__cir_result" = '${USERLAND_CHECKSUM}' ]; then
+      printf 'CIR_LAUNCH_%s_OK %s\n' "$__cir_round" "$__cir_result"
+    else
+      printf 'CIR_LAUNCH_%s_FAIL status=%s result=%s\n' "$__cir_round" "$__cir_status" "$__cir_result"
+      return 1
+    fi
+    if [ "$__cir_round" != D ]; then
+      IFS= read -r __cir_ack && [ "$__cir_ack" = CIR_LAUNCH_NEXT ] || return 1
+    fi
+  done
+}
+printf 'CIR_LAUNCH_%s\n' READY`;
+  for (const round of ['A', 'B', 'C', 'D'])
+    assert(!setup.includes(`CIR_LAUNCH_${round}_OK ${USERLAND_CHECKSUM}`),
+      'setup echo must not contain completion line');
+  assert(!setup.includes('CIR_LAUNCH_READY'), 'setup echo must not contain ready line');
+  const readyWaiter = armUserlandLine('CIR_LAUNCH_READY', 'CIR_LAUNCH_SETUP_FAIL', 10000);
+  try {
+    vm.write(`${setup}\n`);
+  } catch (error) {
+    readyWaiter.cancel();
+    throw error;
+  }
+  await readyWaiter.promise;
+
+  const results = [];
+  for (const round of ['A', 'B', 'C', 'D']) {
+    const marker = `CIR_LAUNCH_${round}_OK ${USERLAND_CHECKSUM}`;
+    const failurePrefix = `CIR_LAUNCH_${round}_FAIL `;
+    // Only the first write invokes the loop. Later writes release its read.
+    const command = round === 'A' ? '__codex_cir_launch\n' : 'CIR_LAUNCH_NEXT\n';
+    assert(!command.includes(marker), 'command echo must not contain completion line');
+    const before = compileCallCounts();
+    const waiter = armUserlandLine(marker, failurePrefix);
+    const started = performance.now();
+    try {
+      vm.write(command);
+    } catch (error) {
+      waiter.cancel();
+      throw error;
+    }
+    const completion = await waiter.promise;
+    const after = compileCallCounts();
+    results.push({
+      round, phase:round === 'A' ? 'first' : 'repeat',
+      elapsedMs:Number((completion.receivedAt - started).toFixed(3)),
+      checksum:USERLAND_CHECKSUM, exitStatus:0, correct:true,
+      compileCalls:compileCallDelta(before, after),
+    });
+  }
+  return results;
+}
+
 const kernelPath = mode ? resolve('development', stock ? 'upstream32.wasm' : 'kernel32.wasm')
   : resolve(runtime,'kernel32.wasm');
 const compilerPath = mode ? resolve('development', (process.env.PAIR_COMPILER || 'compiler') + '.wasm') : asset('compiler.wasm');
@@ -284,7 +345,7 @@ const vm = await createKernel({
   onOutput(data) {
     const text = typeof data === 'string' ? data : decoder.decode(data, {stream: true});
     serial += text;
-    if (cirUserland || cirUserlandPipeline || cirDiv) noteUserlandOutput(text);
+    if (cirUserland || cirUserlandPipeline || cirDiv || cirLaunch) noteUserlandOutput(text);
     if (!firstPrompt && /^\/ # /m.test(serial)) {
       firstPrompt = performance.now();
       counters = observer?.snapshot();
@@ -300,6 +361,12 @@ try {
   if (observer) assert(counters?.singlePage.calls > 0, "compiler hook did not run");
   assert(firstPrompt, 'shell did not reach interactive prompt');
   const shellCompiles = compileCallCounts();
+  const launch = cirLaunch ? await runCirLaunch(vm) : null;
+  if (launch) {
+    assert.deepEqual(launch.map(result => result.round), ['A', 'B', 'C', 'D']);
+    assert(launch.every(result => result.exitStatus === 0 && result.correct &&
+      result.checksum === USERLAND_CHECKSUM));
+  }
   if (cirDiv) {
     const waiter = armUserlandLine('CIR_DIV_DONE', 'CIR_DIV_FAIL');
     const before = performance.now();
@@ -415,6 +482,7 @@ try {
   const {maxRSS, userCPUTime, systemCPUTime} = process.resourceUsage();
   console.log(JSON.stringify({name, node:process.version,
     resources:{peakKiB:maxRSS, userUs:userCPUTime, systemUs:systemCPUTime},
+    ...(launch ? {launch} : {}),
     ...(userland ? {userland} : {}),
     ...(userlandPipeline ? {userlandPipeline} : {}),
     ...(cirSimd ? {simdProbe} : {}),
