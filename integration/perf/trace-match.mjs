@@ -82,7 +82,7 @@ function sameContent(a, b) {
     (!a.page ? !b.page : !!b.page && Buffer.compare(a.page.bytes, b.page.bytes) === 0);
 }
 
-export function compareTraces(training, actual) {
+export function compareTraces(training, actual, onMovedCold) {
   if (!Array.isArray(training) || !Array.isArray(actual))
     throw new TypeError('training and actual must be trace arrays');
   const groups = new Map();
@@ -96,7 +96,7 @@ export function compareTraces(training, actual) {
     let bucket = groups.get(item.group);
     if (!bucket) groups.set(item.group, bucket = []);
     let match = bucket.find(group => sameContent(group.item, item));
-    if (!match) bucket.push(match = {item, addresses:new Set()});
+    if (!match) bucket.push(match = {item, record, addresses:new Set()});
     match.addresses.add(item.address);
   }
   const empty = () => ({total:0, exact:0, relocated:0, unmatched:0, samePc:0, invalid:0});
@@ -112,7 +112,11 @@ export function compareTraces(training, actual) {
     const match = bucket?.find(group => sameContent(group.item, item));
     if (!match) counts.unmatched++;
     else if (match.addresses.has(item.address)) counts.exact++;
-    else counts.relocated++;
+    else {
+      counts.relocated++;
+      if (item.kind === 'cold' && !record.page && !match.record.page)
+        onMovedCold?.(match.record, record);
+    }
   }
   return result;
 }

@@ -7,6 +7,7 @@ import {resolve} from 'node:path';
 import {serialize, deserialize} from 'node:v8';
 import {setTimeout as delay} from 'node:timers/promises';
 import {createKernel} from 'wasys/unkernel';
+import {createAudit} from './cir-audit.mjs';
 import {compareTraces} from './trace-match.mjs';
 import {wrapCompiler} from './warm-compiler.mjs';
 
@@ -116,7 +117,12 @@ try {
       writeFileSync('training-'+size+'.bin',serialize(wrapped.trace.slice(0,size)),{flag:'wx'});
     }
   } else if (arm==='diagnose') {
-    matches=compareTraces(deserialize(readFileSync('training.bin')),wrapped.trace.slice(0,traceLength));
+    const audit=process.env.CIR_OUTPUT_AUDIT ? createAudit() : null;
+    matches=compareTraces(deserialize(readFileSync('training.bin')),wrapped.trace.slice(0,traceLength),audit?.compare);
+    if (audit) {
+      assert(audit.counts.pairs>0);
+      matches.outputs=audit.counts;
+    }
     assert.equal(matches.cold.total + matches.jit.total,traceLength);
     assert.equal(matches.invalidTraining + matches.cold.invalid + matches.jit.invalid,0);
   }

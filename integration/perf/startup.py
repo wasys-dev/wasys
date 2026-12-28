@@ -2,6 +2,7 @@
 """Counterbalanced fresh Node processes. Training bytes never leave a runner."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -42,7 +43,7 @@ def run(index):
     disk = 'runtime/alpine.ext4'
     training = Path('training.bin')
     with open('results.jsonl','x') as out:
-        for arm in ['record', 'diagnose', *sequence(index)]:
+        for arm in ['record', 'diagnose', *([] if os.environ.get('CIR_OUTPUT_AUDIT') else sequence(index))]:
             subprocess.run(['cp','--reflink=auto',disk,'disk.ext4'], check=True)
             r = json.loads(subprocess.check_output(['timeout','100','node','consumer/current/startup.mjs',arm]))
             assert r['arm'] == arm
