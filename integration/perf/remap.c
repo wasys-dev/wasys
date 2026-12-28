@@ -110,12 +110,23 @@ static void write_jump_code(void *page, u32 value) {
   write_return_code((u8 *)page + 20, value); // mov eax, imm32; ret
 }
 
+// The first execution of a newly populated mapping can require a forced
+// one-instruction retry. Revisit the *unchanged* bytes in a fresh RX epoch
+// before fork or modification, without bypassing the dispatcher's policy.
+static void revisit_original(void *page) {
+  protect_jump_page(page, PROT_READ, 52);
+  protect_jump_page(page, PROT_READ | PROT_EXEC, 53);
+  u32 value = run_page(page);
+  if (value != 0x51515151u) emit_failure(54, value);
+}
+
 static void child_jump_probe(void) {
   void *page = map_jump_page(jump_b, 43);
   write_jump_code(page, 0x51515151u);
   protect_jump_page(page, PROT_READ | PROT_EXEC, 44);
   u32 value = run_page(page);
   if (value != 0x51515151u) emit_failure(45, value);
+  revisit_original(page);
   protect_jump_page(page, PROT_READ | PROT_WRITE, 46);
   write_jump_code(page, 0x62626262u);
   protect_jump_page(page, PROT_READ | PROT_EXEC, 47);
@@ -167,6 +178,7 @@ static __attribute__((noreturn)) void start(void) {
   protect_jump_page(probe_a, PROT_READ | PROT_EXEC, 41);
   u32 probe_value = run_page(probe_a);
   if (probe_value != 0x51515151u) emit_failure(42, probe_value);
+  revisit_original(probe_a);
 
   long child = syscall6(SYS_fork, 0, 0, 0, 0, 0, 0);
   if (child < 0) emit_failure(7, (u64)child);
