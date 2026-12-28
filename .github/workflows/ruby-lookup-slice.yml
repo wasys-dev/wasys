@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: MIT
+name: Extract Ruby lookup slice
+on:
+  push:
+    branches: [codex/ruby-lookup-slice]
+    paths:
+      - playground/runner/ruby-lookup/**
+      - .github/workflows/ruby-lookup-slice.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  extract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Extract from the pinned amd64 image
+        run: |
+          set -euo pipefail
+          cid=$(docker create --platform linux/amd64 ruby@sha256:116b27bdc5453ebb6f185d635b64cda3ab95415035b9467f8f21622762fbfe2f)
+          trap 'docker rm "$cid" >/dev/null' EXIT
+          docker cp "$cid:/usr/local/lib/libruby.so.4.0.10" /tmp/libruby.so
+          python3 playground/runner/ruby-lookup/extract.py /tmp/libruby.so /tmp/ruby-lookup
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ruby-lookup-slice
+          path: /tmp/ruby-lookup/
+          if-no-files-found: error
+          retention-days: 7
