@@ -5,23 +5,17 @@ on:
     branches: [codex/ruby-startup-trace]
     paths:
       - .github/workflows/ruby-startup-trace.yml
-      - playground/runner/preview.mjs
       - playground/runner/ruby-startup-trace.mjs
-  workflow_dispatch:
 permissions:
   contents: read
 jobs:
   ruby-startup-trace:
-    strategy:
-      fail-fast: false
-      max-parallel: 4
-      matrix:
-        arm: [default64, all6, libruby6, nonlibruby6]
+    name: ruby-startup-trace (libruby6 partial trace)
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      C3_DIAG_ARM: ${{ matrix.arm }}
-      C3_LAUNCHES: '30'
+      C3_DIAG_ARM: libruby6
+      C3_LAUNCHES: '1'
     defaults:
       run:
         working-directory: playground
@@ -58,7 +52,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ruby-startup-trace-${{ matrix.arm }}
+          name: ruby-startup-trace-libruby6-partial
           path: playground/ruby-startup-trace-results/
           if-no-files-found: warn
           retention-days: 14

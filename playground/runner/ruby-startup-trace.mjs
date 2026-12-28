@@ -31,7 +31,7 @@ await once(server, 'listening');
 const diagnosticArm = process.env.C3_DIAG_ARM ?? 'default64';
 const launchCount = Number(process.env.C3_LAUNCHES ?? 30);
 assert.ok(['default64', 'all6', 'libruby6', 'nonlibruby6'].includes(diagnosticArm), 'known diagnostic arm');
-assert.equal(launchCount, 30, 'matrix uses exactly 30 independent launches');
+assert.ok(Number.isInteger(launchCount) && launchCount >= 1 && launchCount <= 30, 'launch count is between 1 and 30');
 
 function instrumentWorker(source, arm) {
   const declaration = `let vm;
@@ -117,6 +117,22 @@ const send = (type, value) => postMessage({ type, value });`;
               counts.requested[requestedLimit] = (counts.requested[requestedLimit] ?? 0) + 1;
               counts.effective[effectiveLimit] = (counts.effective[effectiveLimit] ?? 0) + 1;
               if (limitOverridden) counts.overridden++;
+              if (c3DiagArm !== 'default64' && c3TraceTotal < 256) {
+                send('diagnostic-before', {
+                  invocation: c3TraceInvocation,
+                  index: c3TraceTotal,
+                  arm: c3DiagArm,
+                  pc,
+                  inputLength,
+                  inputHash,
+                  inputHead,
+                  inputHex,
+                  moduleClass,
+                  requestedLimit,
+                  effectiveLimit,
+                  limitOverridden,
+                });
+              }
             }
             const result = compile(...args);
             if (tracing) {
@@ -129,7 +145,7 @@ const send = (type, value) => postMessage({ type, value });`;
                   const moduleBytes = new Uint8Array(memory, outputPtr, moduleLength);
                   moduleHash = c3Hash(moduleBytes);
                   moduleHead = Array.from(moduleBytes.subarray(0, 24), b => b.toString(16).padStart(2, '0')).join('');
-                  if (c3TraceTotal < 16 || c3ExactHashes.has(inputHash))
+                  if (c3TraceTotal < 256 || c3ExactHashes.has(inputHash))
                     moduleHex = Array.from(moduleBytes, b => b.toString(16).padStart(2, '0')).join('');
                   if (countPtr >= 0 && countPtr <= memory.byteLength - 4)
                     decoded = new DataView(memory).getUint32(countPtr, true);
@@ -163,6 +179,18 @@ const send = (type, value) => postMessage({ type, value });`;
                 effectiveLimit,
                 limitOverridden,
               ]);
+              if (c3DiagArm !== 'default64' && c3TraceRecords.length >= 16) {
+                send('diagnostic-batch', {
+                  invocation: c3TraceInvocation,
+                  total: c3TraceTotal,
+                  records: c3TraceRecords,
+                  arm: c3DiagArm,
+                  rubyAnchorPc: c3RubyAnchorPc,
+                  rubyBase: c3RubyBase === null ? null : c3RubyBase.toString(16),
+                  limitCounts: c3TraceLimitCounts,
+                });
+                c3TraceRecords = [];
+              }
             }
             return result;
           };
@@ -203,6 +231,7 @@ let shutdown = null;
 let guestCleanExit = false;
 let cleanupComplete = false;
 let report = null;
+let failureSnapshot = null;
 
 ctx.on('response', (response) => {
   if (new URL(response.url()).pathname !== '/preview/' + compiler + '.wasm') return;
@@ -220,6 +249,7 @@ await page.addInitScript(() => {
   window.serial = '';
   window.events = [];
   window.diagnostics = [];
+  window.c3PartialDiagnostics = [];
   const NativeWorker = Worker;
   window.Worker = class extends NativeWorker {
     constructor(...args) {
@@ -229,7 +259,33 @@ await page.addInitScript(() => {
           window.serial += data.value.replaceAll('\r', '');
           window.events.push([window.serial.length, performance.now()]);
         }
-        if (data.type === 'diagnostic') window.diagnostics.push(data.value);
+        if (data.type === 'diagnostic-before' || data.type === 'diagnostic-batch') {
+          let partial = window.c3PartialDiagnostics.find((row) => row.invocation === data.value.invocation);
+          if (!partial) {
+            partial = { invocation: data.value.invocation, total: 0, records: [], preCompile: [], arm: data.value.arm };
+            window.c3PartialDiagnostics.push(partial);
+          }
+          if (data.type === 'diagnostic-before') partial.preCompile.push(data.value);
+          else {
+            partial.total = data.value.total;
+            partial.records.push(...data.value.records);
+            partial.rubyAnchorPc = data.value.rubyAnchorPc;
+            partial.rubyBase = data.value.rubyBase;
+            partial.limitCounts = data.value.limitCounts;
+          }
+        }
+        if (data.type === 'diagnostic') {
+          const index = window.c3PartialDiagnostics.findIndex((row) => row.invocation === data.value.invocation);
+          if (index >= 0) {
+            const partial = window.c3PartialDiagnostics.splice(index, 1)[0];
+            data.value.records = partial.records.concat(data.value.records);
+            data.value.preCompile = partial.preCompile;
+            data.value.rubyAnchorPc ??= partial.rubyAnchorPc;
+            data.value.rubyBase ??= partial.rubyBase;
+            data.value.limitCounts ??= partial.limitCounts;
+          }
+          window.diagnostics.push(data.value);
+        }
       });
     }
   };
@@ -357,6 +413,13 @@ try {
   assert.equal(results.length, launchCount, 'all startup launches were observed');
 } catch (error) {
   exitError = error;
+  try {
+    failureSnapshot = await page.evaluate(() => ({
+      partialDiagnostics: window.c3PartialDiagnostics,
+      guestSerialTail: window.serial.slice(-12000),
+      stageText: document.querySelector('#stage')?.innerText ?? null,
+    }));
+  } catch {}
   report ??= {
       startedAt,
       diagnosticArm,
@@ -366,9 +429,11 @@ try {
       image,
       outcomes: results.map(({ invocation, pass, rc, bug, text, processMap, trace }) => ({ invocation, pass, rc, bug, outputTail: pass ? '' : text.slice(-6000), processMap, compilerCalls: trace?.total ?? 0 })),
       firstDifferences: [],
-      diagnostics,
+      diagnostics: [...diagnostics, ...(failureSnapshot?.partialDiagnostics ?? [])],
       shutdown,
       guestCleanExit,
+      guestSerialTail: failureSnapshot?.guestSerialTail ?? null,
+      stageText: failureSnapshot?.stageText ?? null,
     };
   report.error = error?.stack ?? String(error);
   console.error('RUBY_TRACE_FAILURE', error?.stack ?? String(error));
