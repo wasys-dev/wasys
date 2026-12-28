@@ -142,6 +142,100 @@ static void dump_regs(pid_t pid, const char *tag) {
     printf("\n");
 }
 
+static void dump_qwords(pid_t pid, const char *tag, uint64_t addr, int count) {
+    printf("%s base=0x%llx\n", tag, (unsigned long long)addr);
+    for (int i = 0; i < count; i++) {
+        uint64_t a = addr + (uint64_t)i * 8ULL;
+        errno = 0;
+        long w = ptrace(PTRACE_PEEKDATA, pid, (void *)(uintptr_t)a, 0);
+        if (w == -1 && errno != 0) {
+            printf("  [%02x] ERR(%d)\n", i * 8, errno);
+            break;
+        }
+        printf("  [+0x%02x @ 0x%llx] = 0x%016llx\n", i * 8, (unsigned long long)a, (unsigned long long)(uint64_t)w);
+    }
+}
+
+static void dump_v8_ascii(pid_t pid, const char *tag, uint64_t tagged) {
+    if ((tagged & 1ULL) == 0 || tagged < 0x10000ULL) {
+        printf("%s tagged=0x%llx (not heap obj)\n", tag, (unsigned long long)tagged);
+        return;
+    }
+    uint64_t obj = tagged - 1ULL;
+    printf("%s tagged=0x%llx ", tag, (unsigned long long)tagged);
+    dump_qwords(pid, "OBJ", obj, 5);
+    printf("%s_ASCII=", tag);
+    for (int i = 0; i < 48; i++) {
+        uint8_t b = 0;
+        if (read_mem_byte(pid, obj + (uint64_t)i, &b) != 0) break;
+        putchar((b >= 32 && b < 127) ? (int)b : '.');
+    }
+    printf("\n");
+}
+
+static uint64_t peek_u64(pid_t pid, uint64_t addr, int *ok) {
+    errno = 0;
+    long w = ptrace(PTRACE_PEEKDATA, pid, (void *)(uintptr_t)addr, 0);
+    if (w == -1 && errno != 0) { *ok = 0; return 0; }
+    *ok = 1;
+    return (uint64_t)w;
+}
+
+static void dump_insert_helper_ctx(pid_t tid, pid_t main_pid) {
+    struct user_regs_struct r;
+    memset(&r, 0, sizeof(r));
+    if (ptrace(PTRACE_GETREGS, tid, 0, &r) != 0) return;
+
+    // 1. Frame-pointer backtrace
+    uint64_t fp = (uint64_t)r.rbp;
+    printf("=== BT_START ===\n");
+    for (int i = 0; i < 20 && fp > 0x1000ULL; i++) {
+        int ok1 = 0, ok2 = 0;
+        uint64_t next_fp = peek_u64(tid, fp, &ok1);
+        uint64_t ret = peek_u64(tid, fp + 8ULL, &ok2);
+        if (!ok1 || !ok2) break;
+        printf("BT[%d] fp=0x%llx ret=0x%llx ", i, (unsigned long long)fp, (unsigned long long)ret);
+        dump_maps_match(main_pid, ret);
+        if (next_fp <= fp || next_fp - fp > 0x100000ULL) break;
+        fp = next_fp;
+    }
+    printf("=== BT_END ===\n");
+
+    // 2. InsertHelper locals (from disassembly of 0x122d550..0x122dc5b):
+    //    [rbp-0x58] = DirectHandle<Name> name
+    //    [rbp-0x60] = DirectHandle<Map> map
+    //    [rbp-0x68] = DirectHandle<Map> target
+    int ok = 0;
+    uint64_t h_name = peek_u64(tid, (uint64_t)r.rbp - 0x58ULL, &ok);
+    uint64_t name = ok ? peek_u64(tid, h_name, &ok) : 0;
+    if (ok) dump_v8_ascii(tid, "NAME", name);
+
+    uint64_t h_map = peek_u64(tid, (uint64_t)r.rbp - 0x60ULL, &ok);
+    uint64_t map = ok ? peek_u64(tid, h_map, &ok) : 0;
+    if (ok && (map & 1ULL)) {
+        printf("MAP tagged=0x%llx\n", (unsigned long long)map);
+        uint64_t desc = peek_u64(tid, map - 1ULL + 0x28ULL, &ok);
+        if (ok && (desc & 1ULL)) {
+            printf("MAP_DESC tagged=0x%llx\n", (unsigned long long)desc);
+            dump_qwords(tid, "MAP_DESC_DATA", desc - 1ULL, 24);
+        }
+    }
+
+    uint64_t h_tgt = peek_u64(tid, (uint64_t)r.rbp - 0x68ULL, &ok);
+    uint64_t tgt = ok ? peek_u64(tid, h_tgt, &ok) : 0;
+    if (ok && (tgt & 1ULL)) {
+        printf("TGT tagged=0x%llx\n", (unsigned long long)tgt);
+        uint64_t desc = peek_u64(tid, tgt - 1ULL + 0x28ULL, &ok);
+        if (ok && (desc & 1ULL)) {
+            printf("TGT_DESC tagged=0x%llx\n", (unsigned long long)desc);
+            dump_qwords(tid, "TGT_DESC_DATA", desc - 1ULL, 24);
+        }
+    }
+
+    // Also inspect rsi (the Name* compared against rdi at 122dc58)
+    dump_v8_ascii(tid, "RSI_NAME", (uint64_t)r.rsi);
+}
+
 static void dump_fault(pid_t tid, pid_t main_pid, int sig) {
     printf("[PT_FAULT tid=%d sig=%d name=%s]\n", (int)tid, sig, sig_name(sig));
     siginfo_t si;
@@ -155,6 +249,7 @@ static void dump_fault(pid_t tid, pid_t main_pid, int sig) {
         printf("SIGINFO_ERR errno=%d\n", errno);
     }
     dump_regs(tid, "FAULT_REGS");
+    dump_insert_helper_ctx(tid, main_pid);
     fflush(stdout);
 }
 
