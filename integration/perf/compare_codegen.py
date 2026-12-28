@@ -184,11 +184,11 @@ def main(root):
         key = f'codegen{i}'
         path, = root.glob(f'*-{key}/results.jsonl')
         group = load(path)
-        modes = {'upstream':'upstream', 'jit':'jit', 'post':'hybrid', 'pre':'hybrid'}
+        modes = {'upstream':'upstream', 'control':'hybrid', 'jump':'hybrid', 'compact':'hybrid'}
         assert set(group) == set(modes)
         ORDERS[key] = ' '.join(modes[arm] for arm in group)
-        assert len({group[k]['compiler'] for k in ('jit','post','pre')}) == 1
-        assert len({group[k]['kernel'] for k in ('jit','post','pre')}) == 1
+        assert len({group[k]['compiler'] for k in ('control','jump','compact')}) == 3
+        assert len({group[k]['kernel'] for k in ('control','jump','compact')}) == 1
         check(list(group.values()), key)
         groups.append(group)
     check_rotation([list(group.values()) for group in groups])
@@ -198,15 +198,15 @@ def main(root):
     for arm in groups[0]:
         if len({(g[arm]['compiler'], g[arm]['sdk'], g[arm]['kernel']) for g in groups}) != 1:
             raise ValueError('Compiler or SDK changed between rounds')
-    for arm in ('upstream', 'jit', 'post'):
+    for arm in ('upstream', 'control', 'jump'):
         print(render(groups, arm))
     print('### Steady state, median paired elapsed ratio to upstream (lower is faster)')
     def stable(g, arm, label):
         return statistics.median(g[arm]['isaSamples'][label][8:])
     labels = sorted(groups[0]['upstream']['isaSamples'])
-    print(table(['Benchmark', 'JIT', 'Post-RA', 'Pre-RA + reuse'],
+    print(table(['Benchmark', 'Control', 'Two-way LRU', 'Shared epoch'],
                 [[name, *(f'{statistics.median(stable(g,a,name)/stable(g,"upstream",name) for g in groups):.3f}'
-                          for a in ('jit','post','pre'))] for name in labels]))
+                          for a in ('control','jump','compact'))] for name in labels]))
 
 
 if __name__ == '__main__':

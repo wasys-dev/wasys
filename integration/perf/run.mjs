@@ -38,6 +38,8 @@ if (fp) programs.push('fp');
 if (div64) programs.push('div64');
 if (bmi2) programs.push('bmi2');
 if (isa) programs.push('isa');
+const mic = process.env.CIR_MIC === '1';
+if (mic) programs.push('mic', 'mic-fault');
 const baseline = programs.flatMap(p => readFileSync(resolve(directory, p + '.log'), 'utf8').trim().split('\n'));
 const normalize = line => line.replace(/^DONE \d+ /, 'DONE ').replace(/ ns=(?:\d+|0x[\da-f]+) /, ' ')
   .replace(/ cycles=0x[0-9a-f]+ /, ' cycles=RDTSC_DIAGNOSTIC ');
@@ -447,7 +449,10 @@ vm = await createKernel({
       result.output === USERLAND_PIPELINE_RESULT));
   }
   stage = 'fixed_probes';
-  vm.write(programs.filter(p => p !== 'div').map(p => '/fixed-' + p).join(' && ') + ' && echo PROBES_OK; sync; poweroff -f\n');
+  const commands = programs.filter(p => p !== 'div').map(p => p === 'mic-fault'
+    ? '{ /fixed-mic-fault; rc=$?; test "$rc" = 139 && echo MIC_SIGSEGV; }'
+    : '/fixed-' + p);
+  vm.write(commands.join(' && ') + ' && echo PROBES_OK; sync; poweroff -f\n');
   stage = 'shutdown';
   const result = await vm.exited;
   stage = 'validate';
@@ -459,6 +464,7 @@ vm = await createKernel({
   assert(lines.includes('PROBES_OK') && serial.includes('reboot: Power down'));
   const actual = lines.filter(line => (isa && /^(GO|DONE) /.test(line)) || line.startsWith('FIXED_') || line.startsWith(fpLabel) ||
     (cirRemap && line.startsWith('CIR_REMAP_')) ||
+    (mic && line.startsWith('MIC_')) ||
     (cirAlign && line.startsWith('CIR_ALIGN_')) ||
     (cirDiv && line === 'CIR_DIV_OK') ||
     (cirSimd && line.startsWith('SSE2_LINUX '))
@@ -551,6 +557,7 @@ vm = await createKernel({
     ...(cirAlign ? {alignment:actual.find(line => line.startsWith('CIR_ALIGN_'))} : {}),
     ...(cirDiv ? {division:actual.find(line => line.startsWith('CIR_DIV_'))} : {}),
     ...(cirRemap ? {remap:actual.find(line => line.startsWith('CIR_REMAP_OK '))} : {}),
+    ...(mic ? {mic:actual.filter(line => line.startsWith('MIC_'))} : {}),
     mode, execution, shellCompiles, isaSamples, kernel:sha(kernelPath), compiler:stock ? null : sha(compilerPath),
     executables:programs.map(p=>sha(resolve(directory,p))), promptMs:firstPrompt-start,
     counters, measurements:measurements.filter(m => m.kind !== fpLabel), floats,

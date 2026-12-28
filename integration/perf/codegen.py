@@ -56,18 +56,18 @@ def run(group):
     assert pins == json.loads(PINS.read_text())
     # Each SDK revision is built once, then used from its own offline consumer.
     # All four arms see the same kernel, executables and clean filesystem.
-    assert list(pins) == ['control', 'trial']
-    variants = {'upstream':('off','upstream'), 'jit':('off','jit'),
-                'post':('off','hybrid'), 'pre':('session','hybrid')}
+    assert list(pins) == ['control', 'jump', 'compact']
+    variants = {'upstream': 'upstream', 'control': 'hybrid',
+                'jump': 'hybrid', 'compact': 'hybrid'}
     assert len(variants) == 4
     arms = [list(variants)[(int(group[-1]) + i) % 4] for i in (0,1,3,2)]
-    modes = [variants[a][1] for a in arms]
+    modes = [variants[a] for a in arms]
     rows = []
     with open('results.jsonl','x') as out:
         for arm, mode in zip(arms, modes, strict=True):
-            source, expected = variants[arm]
+            source, expected = 'current', variants[arm]
             assert expected == mode
-            codegen = 'trial'
+            codegen = arm
             rev = Path('packed',source,'unkernel.sha').read_text().strip()
             assert rev == SDK[source]
             subprocess.run(['cp','--reflink=auto','clean.ext4','fixed/test.ext4'],check=True)
@@ -87,12 +87,7 @@ def run(group):
                 assert ex['linked']['branchHintsEnabled'] and ex['linked']['expandedEnabled']
                 assert ex['coldMemo']['storageBytes'] <= 16 * 1024 * 1024
                 assert not ex.get('modules') and not ex.get('declines')
-                pre = ex['preRA']
-                assert pre['mode'] == (3 if arm == 'pre' else 0)
-                if arm == 'pre':
-                    assert pre['exportHits'] > 0 and pre['reuseHits'] > 0
-                else:
-                    assert pre['exportHits'] == pre['reuseHits'] == 0
+            assert row['mic'] == ['MIC_OK!', 'MIC_ARMED', 'MIC_SIGSEGV']
             row.update(arm=arm,sdk=rev)
             print(json.dumps(row,separators=(',',':')),file=out,flush=True)
             rows.append(row)

@@ -11,7 +11,7 @@ permissions:
   actions: read
   contents: write # read the runtime before publication
 concurrency:
-  group: engine-modes-${{ inputs.build_run }}
+  group: jump-mic-${{ inputs.build_run }}
   cancel-in-progress: false
 jobs:
   linux:
@@ -92,7 +92,7 @@ jobs:
           if-no-files-found: warn
 
   paired:
-    if: github.repository == 'wasys-dev/wasys' && github.ref == 'refs/heads/codex/paired-engine-modes'
+    if: github.repository == 'wasys-dev/wasys' && github.ref == 'refs/heads/codex/paired-jump-mic'
     permissions:
       contents: read
       actions: read
@@ -106,7 +106,7 @@ jobs:
       BUILD_RUN: ${{ inputs.build_run }}
       GROUP: ${{ matrix.group }}
       CIR_REMAP: '1'
-      CIR_LAUNCH: '1'
+      CIR_MIC: '1'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -114,7 +114,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: wasys-dev/unkernel
-          ref: 7f4086fee48cce9d730fcdefe3f01b60c1815e31
+          ref: 9542a22a08fa4d2279ab06a74c214642ffa45961
           fetch-depth: 8
           persist-credentials: false
           path: sdk-source

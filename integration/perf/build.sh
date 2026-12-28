@@ -29,8 +29,11 @@ if [[ ${WASYS_BMI2:-0} == 1 ]]; then
   programs+=(bmi2)
 fi
 if [[ ${PAIR_ISA:-0} == 1 ]]; then programs+=(isa); fi
+if [[ ${CIR_MIC:-0} == 1 ]]; then programs+=(mic mic-fault); fi
 for program in "${programs[@]}"; do
-  if [[ $program == fp ]]; then
+  if [[ $program == mic || $program == mic-fault ]]; then
+    clang -nostdlib -static -Wl,--build-id=none -s "$here/$program.S" -o "$program"
+  elif [[ $program == fp ]]; then
     fp_flags=()
     label=FP_ONLY
     if [[ ${WASYS_FP64:-0} == 1 ]]; then
@@ -106,10 +109,21 @@ for program in "${programs[@]}"; do
   objdump -d "$program" > "$program.asm"
   if [[ $program == bmi2 ]]; then
     python3 "$here/validate-bmi2.py" "./bmi2" --emit-output > bmi2.log
+  elif [[ $program == mic-fault ]]; then
+    python3 - <<'PY'
+from pathlib import Path
+import signal, subprocess
+r = subprocess.run(['./mic-fault'], stdout=subprocess.PIPE, timeout=10)
+assert r.returncode == -signal.SIGSEGV and r.stdout == b'MIC_ARMED\n', (r.returncode, r.stdout)
+Path('mic-fault.log').write_bytes(r.stdout + b'MIC_SIGSEGV\n')
+PY
   else
     "./$program" > "$program.log"
   fi
-  if [[ $program == fp ]]; then
+  if [[ $program == mic || $program == mic-fault ]]; then
+    grep -Eq '[[:space:]]jmp[q]?[[:space:]]+\*%r8' "$program.asm"
+    if [[ $program == mic ]]; then test "$(cat mic.log)" = 'MIC_OK!'; fi
+  elif [[ $program == fp ]]; then
     grep -Fx "${label}_OK" fp.log
     test "$(grep -c "^${label} sample=" fp.log)" = 6
   elif [[ $program == isa ]]; then
