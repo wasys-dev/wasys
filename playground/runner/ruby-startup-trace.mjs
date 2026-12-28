@@ -170,7 +170,7 @@ const send = (type, value) => postMessage({ type, value });`;
                   page2Hash,
                   page2Head,
                   page2Hex,
-                  flags: c3Number(args[twoPage ? 10 : 7]),
+                  flags: args[twoPage ? 10 : 7] === undefined ? null : c3Number(args[twoPage ? 10 : 7]),
                   requestedLimit,
                   effectiveLimit,
                   limitOverridden,
@@ -209,7 +209,7 @@ const send = (type, value) => postMessage({ type, value });`;
                   inputHash,
                   inputHead,
                   c3Number(args[twoPage ? 9 : 6]),
-                  c3Number(args[twoPage ? 10 : 7]),
+                  twoPage ? c3Number(args[10]) : null,
                   status,
                   decoded,
                   moduleLength,
@@ -452,8 +452,8 @@ try {
     const right = good.trace.records
       .map((record, allIndex) => ({record, allIndex}))
       .filter(({record}) => record[16] === 'libruby');
-    const fields = [0, 2, 3, 4, 5, 6, 13, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25, 26];
-    const same = (a, b) => fields.every((field) => a.record[field] === b.record[field]);
+    const fields = [0, 2, 3, 4, 5, 6, 13, 16, 17, 18, 19, 20, 22, 23, 24, 25, 26];
+    const same = (a, b) => fields.every((field) => Object.is(a.record[field], b.record[field]));
     const count = Math.min(left.length, right.length);
     let index = 0;
     while (index < count && same(left[index], right[index])) index++;
