@@ -195,6 +195,16 @@ def main(root):
         if len({(g[arm]['compiler'], g[arm]['sdk']) for g in groups}) != 1:
             raise ValueError('Compiler or SDK changed between rounds')
     print(render(groups, 'base'))
+    if 'moved' in groups[0] or 'filtered' in groups[0]:
+        early, cached = ('onepass','moved') if 'moved' in groups[0] else ('refresh','filtered')
+        for g in groups:
+            for candidate, ref in [(early, 'base'), (cached, 'session')]:
+                assert g[candidate]['sdk'] == g[ref]['sdk']
+                assert g[candidate]['compiler'] != g[ref]['compiler']
+            assert g['session']['compiler'] == g['base']['compiler']
+            if cached == 'filtered':
+                assert g[early]['compiler'] == g[cached]['compiler']
+        print(render(groups, 'session'))
     if all('launch' in row for group in groups for row in group.values()):
         print('### Repeated BusyBox exec (median ms by invocation)')
         print(table(['Arm','A','B','C','D'], [

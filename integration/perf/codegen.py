@@ -59,6 +59,13 @@ def run(group):
     if list(pins) == ['control', 'proof']:
         variants = {'base':('current','control'), 'unfiltered':('unfiltered','proof'),
                     'shadow':('shadow','proof'), 'reuse':('reuse','proof')}
+    elif list(pins) == ['control', 'prera', 'refresh']:
+        variants = {'base':('early','prera'), 'refresh':('early','refresh'),
+                    'session':('session','prera'), 'filtered':('session','refresh')}
+    elif list(pins) == ['control', 'prera', 'onepass', 'moved']:
+        # Compare each change to its parent with the same SDK and flags.
+        variants = {'base':('early','prera'), 'onepass':('early','onepass'),
+                    'session':('session','prera'), 'moved':('session','moved')}
     elif list(pins) == ['control', 'prera']:
         variants = {'base':('current','control'), 'off':('off','prera'),
                     'early':('early','prera'), 'session':('session','prera')}
@@ -114,7 +121,7 @@ def run(group):
                     assert cold['relocationShadowFailures'] == 0
                     assert cold['relocationShadowChecks'] == (m['hits'] if source == 'shadow' else 0)
                     print(arm, m, cold['relocationHits'], flush=True)
-                if codegen == 'prera':
+                if codegen in ('prera','onepass','moved','refresh'):
                     stats = ex['preRA']
                     assert stats['mode'] == {'off':0, 'early':1, 'session':3}[source]
                     assert stats['totalFrontendDecodes'] > 0
@@ -133,15 +140,20 @@ def run(group):
         # every performance sample, including the session treatment.
         assert Path('packed/trace/unkernel.sha').read_text().strip() == SDK['trace']
         subprocess.run(['cp','--reflink=auto','clean.ext4','fixed/test.ext4'],check=True)
+        trace_pin = 'refresh' if 'refresh' in pins else 'prera'
         trace = json.loads(subprocess.check_output([
             'timeout','160','node','consumer/trace/run.mjs','runtime','fixed','candidate'],
-            env=dict(os.environ, PAIR_MODE='hybrid', PAIR_COMPILER='prera',
+            env=dict(os.environ, PAIR_MODE='hybrid', PAIR_COMPILER=trace_pin,
                      WAFEX_CI_COLD_PAIRING='1', WAFEX_CI_WASM_COMPILE_TIMING='1'),text=True))
-        assert trace['compiler'] == pins['prera']['sha'] and trace['kernel']==rows[0]['kernel']
+        assert trace['compiler'] == pins[trace_pin]['sha'] and trace['kernel']==rows[0]['kernel']
         assert trace['executables']==rows[0]['executables'] and trace['closed'] and trace['exit']==0
         ex = trace['execution']
         assert ex['preRA']['mode']==3 and ex['cold']['compileThrows']==0
         pairs, timing = ex['pairing'], ex['wasmCompileTiming']
+        jit = timing['jit']
+        for name in ('byFrontendReuse', 'byLinkConfig'):
+            for metric in ('calls','timedCalls','elapsedMs'):
+                assert abs(sum(b[metric] for b in jit[name].values()) - jit[metric]) < 1e-5
         print('Outside timing: immediate fallback pairs',pairs,flush=True)
         print('Compiler attribution',timing,flush=True)
         Path('attribution.json').write_text(json.dumps({
@@ -160,9 +172,11 @@ def run(group):
                 raise ValueError('Missing or unexpected relocated parent-to-child stage')
         if row['arm'] in ('shadow','reuse','unfiltered','reloc','combined') and not row['execution']['cold']['relocationHits']:
             raise ValueError('No relocated draft staged: ' + row['arm'])
-        if row['arm'] in ('early','session') and not row['execution']['preRA']['exportHits']:
+        needs_export = row['arm'] in ('early','session','onepass','moved','refresh','filtered') or (
+            row['arm'] == 'base' and ('onepass' in pins or 'refresh' in pins))
+        if needs_export and not row['execution']['preRA']['exportHits']:
             raise ValueError('Pre-RA was enabled but never executed')
-        if row['arm'] == 'session' and not row['execution']['preRA']['reuseHits']:
+        if row['arm'] in ('session','moved','filtered') and not row['execution']['preRA']['reuseHits']:
             raise ValueError('Front-end session had no matching JIT consumer')
 
 
