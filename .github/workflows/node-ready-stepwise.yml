@@ -36,7 +36,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$UNKERNEL_SOURCE"
           corepack enable
           pnpm install --no-frozen-lockfile --config.auto-install-peers=false
-          pnpm build
+          pnpm build:tsc
           mkdir -p "$RUNNER_TEMP/unkernel-package"
           package=$(npm pack --pack-destination "$RUNNER_TEMP/unkernel-package" --silent)
           npm install --prefix "$GITHUB_WORKSPACE/playground" --no-save --package-lock=false --ignore-scripts \
