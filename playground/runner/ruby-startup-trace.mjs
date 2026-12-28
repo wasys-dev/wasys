@@ -41,6 +41,7 @@ let c3TraceRecords = [];
 let c3TraceLimitCounts = {};
 let c3RubyBase = null;
 let c3RubyAnchorPc = null;
+let c3PostAnchorCalls = 0;
 let c3RawCalls = 0;
 const c3DiagArm = ${JSON.stringify(arm)};
 const c3ExactHashes = new Set([
@@ -88,6 +89,7 @@ const send = (type, value) => postMessage({ type, value });`;
             let effectiveLimit = requestedLimit;
             let moduleClass = 'pre-anchor';
             let limitOverridden = false;
+            let captureFullBlock = false;
             if (tracing) {
               pc = typeof args[0] === 'bigint' ? args[0].toString(16) : Number(args[0]).toString(16);
               try {
@@ -104,6 +106,16 @@ const send = (type, value) => postMessage({ type, value });`;
               }
               if (c3RubyBase !== null)
                 moduleClass = pcValue >= c3RubyBase + 0x66000n && pcValue < c3RubyBase + 0x648000n ? 'libruby' : 'non-libruby';
+              if (c3RubyBase !== null) {
+                captureFullBlock = c3DiagArm !== 'default64' && c3PostAnchorCalls < 256;
+                c3PostAnchorCalls++;
+                if (captureFullBlock && inputHex === null) {
+                  try {
+                    const input = new Uint8Array(imports.env.memory.buffer, inputPtr, inputLength);
+                    inputHex = Array.from(input, b => b.toString(16).padStart(2, '0')).join('');
+                  } catch {}
+                }
+              }
               const cap = c3DiagArm === 'all6'
                 || (c3DiagArm === 'libruby6' && moduleClass === 'libruby')
                 || (c3DiagArm === 'nonlibruby6' && moduleClass !== 'libruby');
@@ -117,10 +129,11 @@ const send = (type, value) => postMessage({ type, value });`;
               counts.requested[requestedLimit] = (counts.requested[requestedLimit] ?? 0) + 1;
               counts.effective[effectiveLimit] = (counts.effective[effectiveLimit] ?? 0) + 1;
               if (limitOverridden) counts.overridden++;
-              if (c3DiagArm !== 'default64' && c3TraceTotal < 256) {
+              if (captureFullBlock) {
                 send('diagnostic-before', {
                   invocation: c3TraceInvocation,
                   index: c3TraceTotal,
+                  afterAnchorIndex: c3PostAnchorCalls - 1,
                   arm: c3DiagArm,
                   pc,
                   inputLength,
@@ -145,7 +158,7 @@ const send = (type, value) => postMessage({ type, value });`;
                   const moduleBytes = new Uint8Array(memory, outputPtr, moduleLength);
                   moduleHash = c3Hash(moduleBytes);
                   moduleHead = Array.from(moduleBytes.subarray(0, 24), b => b.toString(16).padStart(2, '0')).join('');
-                  if (c3TraceTotal < 256 || c3ExactHashes.has(inputHash))
+                  if (c3TraceTotal < 256 || c3ExactHashes.has(inputHash) || captureFullBlock)
                     moduleHex = Array.from(moduleBytes, b => b.toString(16).padStart(2, '0')).join('');
                   if (countPtr >= 0 && countPtr <= memory.byteLength - 4)
                     decoded = new DataView(memory).getUint32(countPtr, true);
@@ -207,6 +220,7 @@ const send = (type, value) => postMessage({ type, value });`;
         c3TraceLimitCounts = {};
         c3RubyBase = null;
         c3RubyAnchorPc = null;
+        c3PostAnchorCalls = 0;
       }
       const end = part.match(/C3TRACE_END_(\\d+)/);
       if (end && c3TraceInvocation === Number(end[1])) {
