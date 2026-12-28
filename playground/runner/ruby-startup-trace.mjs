@@ -30,7 +30,7 @@ await once(server, 'listening');
 
 const diagnosticArm = process.env.C3_DIAG_ARM ?? 'default64';
 const launchCount = Number(process.env.C3_LAUNCHES ?? 30);
-assert.ok(['default64', 'all6', 'libruby6', 'nonlibruby6'].includes(diagnosticArm), 'known diagnostic arm');
+assert.ok(['default64', 'all6', 'libruby6', 'nonlibruby6', 'libruby64'].includes(diagnosticArm), 'known diagnostic arm');
 assert.ok(Number.isInteger(launchCount) && launchCount >= 1 && launchCount <= 30, 'launch count is between 1 and 30');
 
 function instrumentWorker(source, arm) {
@@ -216,7 +216,7 @@ const send = (type, value) => postMessage({ type, value });`;
                 page2Head,
                 page2Hex,
               ]);
-              if (c3DiagArm !== 'default64' && c3TraceRecords.length >= 16) {
+              if (captureFullBlock || (c3DiagArm !== 'default64' && c3TraceRecords.length >= 16)) {
                 send('diagnostic-batch', {
                   invocation: c3TraceInvocation,
                   total: c3TraceTotal,
