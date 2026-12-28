@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import {readFileSync} from 'node:fs';
+import {readFileSync, writeSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
@@ -54,6 +54,44 @@ let counters;
 const start = performance.now();
 let serial = '';
 let firstPrompt;
+let vm, linuxExit = null, exitBeforePrompt = false, stage = 'boot';
+
+const compilerFailureNames = new Set([
+  'invalid_memory','gate_throw','memo_copy_failed','invalid_cir3','invalid_source_length',
+  'invalid_decoded_count','cir_too_large','stage_missing','cold_compile_throw',
+  'jit_compile_throw','need_page','no_cold_ir','stage_throw','stage_rejected',
+]);
+function safeCounter(value) {
+  return Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+function safeTriage(error) {
+  let execution;
+  try { execution = vm?.executionStats; } catch {}
+  const cold = execution?.cold;
+  const failures = Object.fromEntries(Object.entries(cold?.failureReasons ?? {})
+    .filter(([name, value]) => compilerFailureNames.has(name) && safeCounter(value) > 0));
+  const preRA = execution?.preRA;
+  const preRACounts = preRA ? Object.fromEntries([
+    'mode','cutoff','seen','exportHits','exportDeclines','totalRARuns',
+    'totalFrontendDecodes','reuseStores','reuseHits','reuseRejects','reuseInvalidations',
+  ].map(name => [name, safeCounter(preRA[name])]).filter(([, value]) => value !== null)) : null;
+  return {
+    stage, linuxExit,
+    errorCategory:exitBeforePrompt ? 'early_exit'
+      : error instanceof WebAssembly.RuntimeError ? 'wasm_trap'
+      : error?.code === 'ERR_ASSERTION' ? 'assertion' : 'runner_error',
+    compiler:{
+      category:!cold ? 'unavailable' : safeCounter(cold.compileThrows) > 0 ? 'compile_throw'
+        : Object.keys(failures).length ? 'recorded_failure' : 'none_recorded',
+      calls:safeCounter(execution?.calls), attempts:safeCounter(cold?.attempts),
+      compiles:safeCounter(cold?.compileCalls), throws:safeCounter(cold?.compileThrows), failures,
+    },
+    preRA:preRACounts,
+  };
+}
+function checkEarlyExit() {
+  if (exitBeforePrompt) throw Error('Linux exited before the shell');
+}
 const decoder = new TextDecoder();
 let userlandLineBuffer = '';
 let userlandWaiter;
@@ -337,7 +375,8 @@ async function pairedOptions() {
   return {initrd, cpus:1, cmdline:'console=hvc0 rdinit=/init', jit:true,
     ...(stock ? {kernel} : {wafexRuntime:{kernel,compiler,mode}})};
 }
-const vm = await createKernel({
+try {
+vm = await createKernel({
   ...await pairedOptions(),
   distro: resolve(directory, 'test.ext4'), memoryMiB: 512, net: false, vsock: false,
   extraImports: observer?.extraImports,
@@ -352,15 +391,32 @@ const vm = await createKernel({
     }
   },
 });
-try {
+  stage = 'shell_wait';
+  // Observe once; polling the same pending promise with Promise.race would
+  // retain one handler per poll. Rejections are classified without their text.
+  vm.exited.then(result => {
+    if (!firstPrompt) exitBeforePrompt = true;
+    const code = result?.code;
+    linuxExit = {state:'exited', code:Number.isInteger(code) && code >= 0 && code <= 255 ? code : null};
+  }, () => {
+    if (!firstPrompt) exitBeforePrompt = true;
+    linuxExit = {state:'rejected', code:null};
+  });
   while (!firstPrompt && !serial.includes('ALPINE_READY')) {
+    checkEarlyExit();
     if (performance.now()-start > 60000) throw Error('no Alpine shell');
     await pause(50);
   }
-  for (let i = 0; !firstPrompt && i < 100; ++i) await pause(50);
+  for (let i = 0; !firstPrompt && i < 100; ++i) {
+    checkEarlyExit();
+    await pause(50);
+  }
+  checkEarlyExit();
   if (observer) assert(counters?.singlePage.calls > 0, "compiler hook did not run");
   assert(firstPrompt, 'shell did not reach interactive prompt');
+  stage = 'shell_ready';
   const shellCompiles = compileCallCounts();
+  if (cirLaunch) stage = 'launch';
   const launch = cirLaunch ? await runCirLaunch(vm) : null;
   if (launch) {
     assert.deepEqual(launch.map(result => result.round), ['A', 'B', 'C', 'D']);
@@ -368,6 +424,7 @@ try {
       result.checksum === USERLAND_CHECKSUM));
   }
   if (cirDiv) {
+    stage = 'div';
     const waiter = armUserlandLine('CIR_DIV_DONE', 'CIR_DIV_FAIL');
     const before = performance.now();
     vm.write("/fixed-div && printf 'CIR_DIV_%s\\n' DONE || printf 'CIR_DIV_%s\\n' FAIL\n");
@@ -375,20 +432,25 @@ try {
     assert(serial.replaceAll('\r', '').split('\n').includes('CIR_DIV_OK'));
     console.error('DIV and four wait statuses verified in', Math.round(performance.now()-before), 'ms');
   }
+  if (cirUserland) stage = 'userland';
   const userland = cirUserland ? await runCirUserland(vm) : null;
   if (userland) {
     assert.deepEqual(userland.map(result => result.round), ['A', 'B']);
     assert(userland.every(result => result.exitStatus === 0 && result.correct &&
       result.checksum === USERLAND_CHECKSUM));
   }
+  if (cirUserlandPipeline) stage = 'userland_pipeline';
   const userlandPipeline = cirUserlandPipeline ? await runCirUserlandPipeline(vm) : null;
   if (userlandPipeline) {
     assert.deepEqual(userlandPipeline.map(result => result.round), ['A', 'B']);
     assert(userlandPipeline.every(result => result.exitStatus === 0 && result.correct &&
       result.output === USERLAND_PIPELINE_RESULT));
   }
+  stage = 'fixed_probes';
   vm.write(programs.filter(p => p !== 'div').map(p => '/fixed-' + p).join(' && ') + ' && echo PROBES_OK; sync; poweroff -f\n');
+  stage = 'shutdown';
   const result = await vm.exited;
+  stage = 'validate';
   const stockStats = stock ? vm.stats().jit : undefined;
   assert.equal(result.code, 0);
   if (stock) assert.equal((await vm.stop()).code,0);
@@ -493,10 +555,8 @@ try {
     executables:programs.map(p=>sha(resolve(directory,p))), promptMs:firstPrompt-start,
     counters, measurements:measurements.filter(m => m.kind !== fpLabel), floats,
     active, installed, released, exit:result.code, closed:true}));
-} catch (err) {
-  const end = vm.executionStats;
-  console.error('failure context', {elapsedMs:performance.now()-start, calls:end?.calls,
-    attempts:end?.cold?.attempts, cpu:process.cpuUsage()});
-  console.error(serial.slice(-1700));
-  throw err;
+} catch (error) {
+  // No guest output, exception messages, request bytes or Pre-RA recent blocks.
+  try { writeSync(2, 'Linux benchmark failed ' + JSON.stringify(safeTriage(error)) + '\n'); } catch {}
+  process.exit(1);
 }
