@@ -81,6 +81,8 @@ const send = (type, value) => postMessage({ type, value });`;
             const twoPage = name === 'compile_snapshot_2page';
             const inputPtr = c3Number(args[1]);
             const inputLength = c3Number(args[2]);
+            const page2Ptr = twoPage ? c3Number(args[4]) : null;
+            const page2Length = twoPage ? c3Number(args[5]) : 0;
             const countPtr = c3Number(args[twoPage ? 6 : 3]);
             const outputPtr = c3Number(args[twoPage ? 7 : 4]);
             let inputHash = null, inputHead = null, inputHex = null, pc = null;
@@ -90,6 +92,7 @@ const send = (type, value) => postMessage({ type, value });`;
             let moduleClass = 'pre-anchor';
             let limitOverridden = false;
             let captureFullBlock = false;
+            let page2Hash = null, page2Head = null, page2Hex = null;
             if (tracing) {
               pc = typeof args[0] === 'bigint' ? args[0].toString(16) : Number(args[0]).toString(16);
               try {
@@ -113,6 +116,14 @@ const send = (type, value) => postMessage({ type, value });`;
                   try {
                     const input = new Uint8Array(imports.env.memory.buffer, inputPtr, inputLength);
                     inputHex = Array.from(input, b => b.toString(16).padStart(2, '0')).join('');
+                  } catch {}
+                }
+                if (captureFullBlock && twoPage) {
+                  try {
+                    const page2 = new Uint8Array(imports.env.memory.buffer, page2Ptr, page2Length);
+                    page2Hash = c3Hash(page2);
+                    page2Head = Array.from(page2.subarray(0, 32), b => b.toString(16).padStart(2, '0')).join('');
+                    page2Hex = Array.from(page2, b => b.toString(16).padStart(2, '0')).join('');
                   } catch {}
                 }
               }
@@ -141,6 +152,13 @@ const send = (type, value) => postMessage({ type, value });`;
                   inputHead,
                   inputHex,
                   moduleClass,
+                  twoPage,
+                  page2Base: twoPage ? (typeof args[3] === 'bigint' ? args[3].toString(16) : Number(args[3]).toString(16)) : null,
+                  page2Length,
+                  page2Hash,
+                  page2Head,
+                  page2Hex,
+                  flags: c3Number(args[twoPage ? 10 : 7]),
                   requestedLimit,
                   effectiveLimit,
                   limitOverridden,
@@ -191,6 +209,12 @@ const send = (type, value) => postMessage({ type, value });`;
                 requestedLimit,
                 effectiveLimit,
                 limitOverridden,
+                twoPage,
+                twoPage ? (typeof args[3] === 'bigint' ? args[3].toString(16) : Number(args[3]).toString(16)) : null,
+                page2Length,
+                page2Hash,
+                page2Head,
+                page2Hex,
               ]);
               if (c3DiagArm !== 'default64' && c3TraceRecords.length >= 16) {
                 send('diagnostic-batch', {
