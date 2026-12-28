@@ -4,7 +4,6 @@ import { strict as assert } from 'node:assert';
 import { once } from 'node:events';
 import { Readable } from 'node:stream';
 import { readFile } from 'node:fs/promises';
-import { serve } from '../server.mjs';
 import registry from '../registry.mjs';
 
 const app = process.argv[2];
@@ -19,7 +18,7 @@ const hosted = process.env.PLAYGROUND_URL;
 // Serve the actual registry worker, with an empty edge cache for local CI.
 const server = hosted
   ? null
-  : serve(0, async (req, res) => {
+  : (await import('../server.mjs')).serve(0, async (req, res) => {
       const response = await registry.fetch(
         new Request('http://127.0.0.1:' + server.address().port + req.url, { headers: req.headers }),
         {},
