@@ -115,4 +115,25 @@ xor %eax,%eax
 dec %edi
 jnz 1b
 ret
+// One indirect JMP instruction site with four round-robin target labels.
+fun indirect4
+xor %eax,%eax
+lea .Lindirect4_targets(%rip),%r8
+xor %r9d,%r9d
+1: jmp *(%r8,%r9,8)
+2: add $7,%eax
+jmp 6f
+3: xor $31,%eax
+jmp 6f
+4: add $13,%eax
+jmp 6f
+5: rol $3,%eax
+6: inc %r9d
+and $3,%r9d
+dec %edi
+jnz 1b
+ret
+.p2align 3
+.Lindirect4_targets:
+.quad 2b,3b,4b,5b
 .section .note.GNU-stack,"",@progbits

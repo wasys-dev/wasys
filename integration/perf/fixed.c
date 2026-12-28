@@ -2,7 +2,7 @@
 typedef unsigned long U;
 typedef unsigned char B;
 typedef U fn(unsigned,B*,B*);
-extern fn alu,branch,callret,indirect,mono,split,sseadd,ssecopy,repcopy,chase;
+extern fn alu,branch,callret,indirect,indirect4,mono,split,sseadd,ssecopy,repcopy,chase;
 static B a[512*4096] __attribute__((aligned(4096))),b[65536] __attribute__((aligned(4096)));
 static long sys(long nr,long x,long y,long z) {
   __asm__ volatile("syscall":"+a"(nr):"D"(x),"S"(y),"d"(z):"memory","rcx","r11","cc");
@@ -26,7 +26,8 @@ static const struct {const char *name;fn *body;unsigned count, pages;} tests[]={
  {"indirect",indirect,150001,0},{"sseadd",sseadd,1200001,0},
  {"ssecopy",ssecopy,256,0},{"repcopy",repcopy,256,0},
  {"mono",mono,150001,0},{"line",split,30001,0},{"page",split,30001,0},
- {"ring16",chase,500003,16},{"ring512",chase,500003,512}
+ {"ring16",chase,500003,16},{"ring512",chase,500003,512},
+ {"indirect4",indirect4,150001,0}
 };
 __attribute__((used)) static void run(void) {
   for(unsigned i=0;i<65536;i++)a[i]=(i*53u+i/107u+13u)&255;

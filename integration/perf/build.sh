@@ -114,7 +114,7 @@ for program in "${programs[@]}"; do
     test "$(grep -c "^${label} sample=" fp.log)" = 6
   elif [[ $program == isa ]]; then
     grep -Fx FIXED_PASS isa.log
-    test "$(grep -c '^DONE ' isa.log)" = 204
+    test "$(grep -c '^DONE ' isa.log)" = 221
   elif [[ $program == remap ]]; then
     grep -Fx 'CIR_REMAP_OK first=11111111 second=22222222 child=33333333 parent=22222222 remap=44444444' remap.log
     test "$(grep -c '^CIR_REMAP_' remap.log)" = 1

@@ -380,7 +380,7 @@ try {
   if (isa) {
     isaSamples = {};
     const log = actual.filter(l=>/^(GO|DONE) /.test(l));
-    assert.equal(log.length, 408);
+    assert.equal(log.length, 442);
     for(let i=0;i<log.length;i+=2) {
       const [,label,index] = log[i].split(' ');
       const [,ns] = log[i+1].split(' ');
@@ -389,7 +389,7 @@ try {
       assert(Number(ns)>0);
       seq.push(Number(ns));
     }
-    assert.equal(Object.keys(isaSamples).length,12);
+    assert.equal(Object.keys(isaSamples).length,13);
   }
   const execution = stock ? stockStats : vm.executionStats;
   if (stock) assert(execution.enabled && execution.compiled > 0 && execution.failed === 0);
