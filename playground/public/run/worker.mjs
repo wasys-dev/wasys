@@ -29,12 +29,14 @@ async function boot({ name, command, cols, rows }) {
     const profile = profileEnabled
       ? { active: null, points: {}, lineBuffer: '', scopes: {}, nodePid: null, maps: [] }
       : null;
-    const newProfileScope = ({discoverPage = false, samplePage = null} = {}) => ({
+    const newProfileScope = ({discoverPage = false, samplePage = null, sampleStartCall = 0} = {}) => ({
       discoverPage,
       pcPageCalls: discoverPage ? new Map() : null,
       samplePage,
       samplePageNumber: samplePage === null ? null : samplePage >> 12n,
-      rawCallbackOrdinal: 0,
+      firstSampleEndCall: sampleStartCall + 50,
+      nextSampleCall: sampleStartCall + 10000,
+      sampleStartCall,
       sampledCandidateCallbacks: 0,
       sampledCandidateInputBytes: 0,
       sampledCandidateSingleSteps: 0,
@@ -152,6 +154,7 @@ async function boot({ name, command, cols, rows }) {
         profile.points.sum100000Start = profilePoint();
         profile.active = newProfileScope({
           samplePage: profile.discoveryPage ? BigInt(profile.discoveryPage) : null,
+          sampleStartCall: calls,
         });
       } else if (clean.startsWith('WASYS_NODE_STEP_END 100000 ')) {
         profile.points.sum100000End = profilePoint();
@@ -286,9 +289,9 @@ async function boot({ name, command, cols, rows }) {
                 const key = pcPage.toString(16);
                 scope.pcPageCalls.set(key, (scope.pcPageCalls.get(key) ?? 0) + 1);
               }
-              scope.rawCallbackOrdinal++;
               if (scope.samplePageNumber !== null &&
-                  (scope.rawCallbackOrdinal <= 50 || scope.rawCallbackOrdinal % 10000 === 0)) {
+                  (calls <= scope.firstSampleEndCall || calls === scope.nextSampleCall)) {
+                if (calls === scope.nextSampleCall) scope.nextSampleCall += 10000;
                 const pc = typeof args[0] === 'bigint' ? args[0] : BigInt(args[0]);
                 const pcPage = pc >> 12n;
                 if (pcPage === scope.samplePageNumber) {
@@ -306,7 +309,7 @@ async function boot({ name, command, cols, rows }) {
                     fnv1a32: hashInput(imports.env.memory, args[1], args[2]),
                     page2Fnv1a32: name === 'compile_snapshot_2page'
                       ? hashInput(imports.env.memory, args[4], args[5]) : null,
-                    rawCallbackOrdinal: scope.rawCallbackOrdinal,
+                    rawCallbackOrdinal: calls - scope.sampleStartCall,
                   };
                 }
               }
