@@ -8,76 +8,35 @@ on:
 permissions:
   contents: read
 jobs:
-  disasm:
+  disasm2:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Pull node:26-alpine and disassemble file_off=0x122dd6e
+      - name: Pull node:26-alpine and find caller of 0x122dd6b + debug info
         run: |
           docker create --name n26 node:26-alpine >/dev/null
           docker cp n26:/usr/local/bin/node /tmp/node
           docker rm n26 >/dev/null
-          ls -lh /tmp/node
-          readelf -lW /tmp/node | head -n 20
-          file /tmp/node || true
+          echo "=== addr2line 0x122dd6e ==="
+          addr2line -f -C -i -e /tmp/node 0x122dd6e || true
+          echo "=== Full InsertHelper search for 122dd6b ==="
           python3 - <<'PY'
           import subprocess, re
-          # Convert file_off 0x122dd6e to virtual address via LOAD segment
-          out = subprocess.check_output(['readelf', '-lW', '/tmp/node'], text=True)
-          vaddr = None
-          for line in out.splitlines():
-              m = re.match(r'\s*LOAD\s+(0x[0-9a-f]+)\s+(0x[0-9a-f]+)\s+0x[0-9a-f]+\s+(0x[0-9a-f]+)', line)
-              if m:
-                  off, va, fsz = int(m.group(1), 16), int(m.group(2), 16), int(m.group(3), 16)
-                  if off <= 0x122dd6e < off + fsz:
-                      vaddr = va + (0x122dd6e - off)
-                      print(f'MAP LOAD off=0x{off:x} va=0x{va:x} fsz=0x{fsz:x} -> vaddr=0x{vaddr:x}')
-          assert vaddr is not None
-          # Verify exact bytes at 0x122dd6e
-          with open('/tmp/node', 'rb') as f:
-              f.seek(0x122dd6e - 16)
-              b = f.read(64)
-          print('NODE_BYTES:', b.hex())
-          expected = '00c745c800000000e99801000048ffcf488b070fb7400ba9a0ff00007513488b46ff0fb7400ba9a0ff00000f842bfdffff488b070fb7400b0fb7c03d80000000'
-          print('EXACT_MATCH:', b.hex() == expected)
-          # Disassemble surrounding region
-          start = vaddr - 0x450
-          stop = vaddr + 0x200
-          print(f'=== OBJDUMP 0x{start:x}..0x{stop:x} (FAULT=0x{vaddr:x}) ===')
-          subprocess.run(['objdump', '-d', '-M', 'intel',
-                          f'--start-address=0x{start:x}',
-                          f'--stop-address=0x{stop:x}', '/tmp/node'], check=True)
-          # Also check if symbols exist
-          sym = subprocess.run(['nm', '-C', '--defined-only', '/tmp/node'], capture_output=True, text=True)
-          print('NM_LINES:', len(sym.stdout.splitlines()))
+          dis = subprocess.check_output(
+              ['objdump', '-d', '-M', 'intel',
+               '--start-address=0x122d550',
+               '--stop-address=0x122e900', '/tmp/node'],
+              text=True,
+          )
+          lines = dis.splitlines()
+          print('TOTAL_LINES:', len(lines))
+          for idx, l in enumerate(lines):
+              if '122dd6b' in l and not l.lstrip().startswith('122dd6b:'):
+                  print(f'=== JUMP TO 122dd6b at line {idx} ===')
+                  for j in range(max(0, idx - 35), min(len(lines), idx + 8)):
+                      print(lines[j])
           PY
-      - name: Also find nearest function / strings near vaddr
-        run: |
-          python3 - <<'PY'
-          import subprocess, re
-          out = subprocess.check_output(['readelf', '-lW', '/tmp/node'], text=True)
-          vaddr = None
-          for line in out.splitlines():
-              m = re.match(r'\s*LOAD\s+(0x[0-9a-f]+)\s+(0x[0-9a-f]+)\s+0x[0-9a-f]+\s+(0x[0-9a-f]+)', line)
-              if m:
-                  off, va, fsz = int(m.group(1), 16), int(m.group(2), 16), int(m.group(3), 16)
-                  if off <= 0x122dd6e < off + fsz:
-                      vaddr = va + (0x122dd6e - off)
-          # Check strings referenced in rodata by RIP-relative lea/mov in vaddr-0x500..vaddr+0x200
-          dis = subprocess.check_output(['objdump', '-d', '-M', 'intel',
-                                         f'--start-address=0x{vaddr-0x500:x}',
-                                         f'--stop-address=0x{vaddr+0x200:x}', '/tmp/node'], text=True)
-          # Print dynamic symbol / eh_frame function start
-          eh = subprocess.check_output(['readelf', '-wf', '/tmp/node'], text=True, stderr=subprocess.DEVNULL)
-          for m in re.finditer(r'pc=([0-9a-f]+)\.\.([0-9a-f]+)', eh):
-              a, b = int(m.group(1), 16), int(m.group(2), 16)
-              if a <= vaddr < b:
-                  print(f'EH_FRAME_FUNC: 0x{a:x}..0x{b:x} (size=0x{b-a:x}, offset_in_func=0x{vaddr-a:x})')
-                  print(f'=== FULL FUNC 0x{a:x}..0x{vaddr+0x60:x} ===')
-                  d2 = subprocess.check_output(['objdump', '-d', '-M', 'intel',
-                                                f'--start-address=0x{a:x}',
-                                                f'--stop-address=0x{min(b, vaddr+0x60):x}', '/tmp/node'], text=True)
-                  for line in d2.splitlines()[:180]:
-                      print(line)
-                  break
-          PY
+          echo "=== Check 122d550..122d680 ==="
+          objdump -d -M intel --start-address=0x122d550 --stop-address=0x122d680 /tmp/node | head -n 60
+          echo "=== Check 122e430..122e500 ==="
+          objdump -d -M intel --start-address=0x122e430 --stop-address=0x122e500 /tmp/node | head -n 60
