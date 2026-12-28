@@ -35,6 +35,14 @@ jobs:
         env:
           RUBY_METHOD_PROBE: bench/ruby-method-probe.so
         run: node bench/ruby-method-probe.mjs
+      - name: Disassemble reported Ruby caller offsets
+        if: always()
+        run: |
+          mkdir -p ruby-artifacts
+          cid=$(docker create --platform linux/amd64 ruby@sha256:116b27bdc5453ebb6f185d635b64cda3ab95415035b9467f8f21622762fbfe2f)
+          trap 'docker rm "$cid" >/dev/null' EXIT
+          docker cp "$cid:/usr/local/lib/libruby.so.4.0.10" /tmp/probe-libruby.so
+          python3 bench/ruby-probe-disasm.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
