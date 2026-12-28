@@ -3,19 +3,23 @@ name: Z2 node:26-alpine npm diagnostic
 on:
   push:
     branches: [codex/agy-z2-node26-npm]
-    paths: ['playground/bench/z2-node26-ab.mjs', '.github/workflows/z2-node26-diag.yml']
+    paths:
+      - 'playground/bench/z2-pt.c'
+      - 'playground/bench/z2-libtrap.c'
+      - 'playground/bench/z2-node26-pt.mjs'
+      - '.github/workflows/z2-node26-diag.yml'
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  r4:
+  pt:
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     strategy:
       fail-fast: false
       max-parallel: 2
       matrix:
-        mode: [st-threads, task-syscall]
+        mode: [pt-eval, ld-trap]
     defaults:
       run:
         working-directory: playground
@@ -26,9 +30,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '25.9.0'
+      - name: Install musl-tools for tiny static ptrace catcher & libtrap.so
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools binutils
       - run: npm ci --ignore-scripts
       - run: npm run build
-      - env:
+      - name: Apply disposable wafex #144 compiler.wasm + inject /tmp/pt and /tmp/libtrap.so into dist/ initrd
+        env:
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 - <<'PY'
@@ -59,11 +66,97 @@ jobs:
           Path('dist/v0.1.0/x86_64/wafex/compiler.wasm').write_bytes(compiler)
           print('DISPOSABLE_WAFEX144_OK', digest, len(compiler))
           PY
-      - run: node bench/z2-node26-ab.mjs "${{ matrix.mode }}"
+
+          # Compile tiny static ptrace helper & musl LD_PRELOAD fallback (disposable dist/ only)
+          musl-gcc -static -O2 -s -o dist/run/z2-pt bench/z2-pt.c
+          musl-gcc -shared -fPIC -O2 -s -o dist/run/z2-libtrap.so bench/z2-libtrap.c
+          ls -lh dist/run/z2-pt dist/run/z2-libtrap.so
+
+          # Build disposable dist/run/init.bin that copies /pt and /libtrap.so into /tmp right after mounting tmpfs
+          python3 - <<'PY'
+          from pathlib import Path
+          src = Path('runner/init.c').read_text()
+          hook = '''
+          static void copy_in(int sfd, const char *dst) {
+              if (sfd < 0) return;
+              long dfd = sys(openat, -100, dst, 01101, 0755, 0, 0);
+              if (dfd < 0) { sys(close, sfd, 0, 0, 0, 0, 0); return; }
+              char cb[4096];
+              for (;;) {
+                  long n = sys(read, sfd, cb, sizeof(cb), 0, 0, 0);
+                  if (n <= 0) break;
+                  long off = 0;
+                  while (off < n) {
+                      long w = sys(write, dfd, cb + off, n - off, 0, 0, 0);
+                      if (w <= 0) break;
+                      off += w;
+                  }
+              }
+              sys(close, dfd, 0, 0, 0, 0, 0);
+              sys(close, sfd, 0, 0, 0, 0, 0);
+          }
+          '''
+          target1 = '    mountfs("devtmpfs", "/dev");\n'
+          assert src.count(target1) == 2
+          src = src.replace(
+              'static void mountfs(char *type, char *path) {\n    if (sys(mount, type, path, type, 0, 0, 0)) fail(path);\n}\n',
+              'static void mountfs(char *type, char *path) {\n    if (sys(mount, type, path, type, 0, 0, 0)) fail(path);\n}\n' + hook,
+              1,
+          )
+          old_boot = '    mountfs("devtmpfs", "/dev");\n    if (sys(mount, "/dev/wda", "/root", "erofs", 1, 0, 0)) fail("EROFS mount");'
+          new_boot = '    long _pt_fd = sys(openat, -100, "/pt", 0, 0, 0, 0);\n    long _lt_fd = sys(openat, -100, "/libtrap.so", 0, 0, 0, 0);\n' + old_boot
+          assert src.count(old_boot) == 1
+          src = src.replace(old_boot, new_boot, 1)
+          old_tmp = '    mountfs("tmpfs", "/tmp");\n'
+          new_tmp = old_tmp + '    copy_in((int)_pt_fd, "/tmp/pt");\n    copy_in((int)_lt_fd, "/tmp/libtrap.so");\n'
+          assert src.count(old_tmp) == 1
+          src = src.replace(old_tmp, new_tmp, 1)
+          Path('/tmp/init_z2.c').write_text(src)
+
+          ir = Path('dist/run/initrd.mjs').read_text()
+          old_ir = "  add('config', 0o100400, data);\n"
+          new_ir = (
+              "  const _z2pt = new Uint8Array(await (await fetch('/run/z2-pt')).arrayBuffer());\n"
+              "  const _z2lt = new Uint8Array(await (await fetch('/run/z2-libtrap.so')).arrayBuffer());\n"
+              "  add('pt', 0o100755, _z2pt);\n"
+              "  add('libtrap.so', 0o100755, _z2lt);\n"
+              + old_ir
+          )
+          assert ir.count(old_ir) == 1
+          Path('dist/run/initrd.mjs').write_text(ir.replace(old_ir, new_ir, 1))
+          PY
+          gcc -nostdlib -static -O2 -fno-stack-protector -o dist/run/init.bin /tmp/init_z2.c
+          ls -lh dist/run/init.bin
+      - run: node bench/z2-node26-pt.mjs "${{ matrix.mode }}"
+      - name: Disassemble any captured BYTES_AT_RIP hex
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import json, re, subprocess
+          from pathlib import Path
+          p = Path('z2-node26-pt.jsonl')
+          if not p.exists():
+              raise SystemExit(0)
+          seen = set()
+          for line in p.read_text().splitlines():
+              r = json.loads(line)
+              out = r.get('out', '')
+              for m in re.finditer(r'BYTES_AT_RIP rip=(0x[0-9a-f]+) rel=([+\-0-9.]+) hex=([0-9a-f?]+)', out):
+                  rip, rel, hx = m.groups()
+                  if (rip, hx) in seen:
+                      continue
+                  seen.add((rip, hx))
+                  print(f'=== DISASM rip={rip} rel={rel} ===')
+                  raw = bytes(int(hx[i:i+2], 16) if '?' not in hx[i:i+2] else 0x90 for i in range(0, len(hx), 2))
+                  Path('/tmp/rip.bin').write_bytes(raw)
+                  base = int(rip, 16) - 16
+                  subprocess.run(['objdump', '-D', '-b', 'binary', '-m', 'i386:x86-64',
+                                  f'--adjust-vma=0x{base:x}', '/tmp/rip.bin'], check=False)
+          PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: z2-node26-r4-${{ matrix.mode }}
+          name: z2-node26-pt-${{ matrix.mode }}
           path: |
-            playground/z2-node26-r4.jsonl
-            playground/z2-node26-r4-*.png
+            playground/z2-node26-pt.jsonl
+            playground/z2-node26-pt-*.png
