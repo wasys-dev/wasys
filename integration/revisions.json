@@ -6,7 +6,7 @@
     "unkernel": "722f5c55d9f0405c786b7b629cc722ca4b466837"
   },
   "versions": {
-    "wasys": "0.1.0",
+    "@wasys-dev/wasys": "0.1.0",
     "@wasys-dev/unkernel": "0.3.0-alpha.1",
     "@wasys-dev/core": "0.1.0"
   }

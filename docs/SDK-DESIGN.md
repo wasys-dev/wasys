@@ -1,5 +1,7 @@
 # Wasys SDK design
 
+> Historical workspace documentation. For the published 0.1.0 package, see the [current quick start](QUICKSTART.md).
+
 **Status: proposal.** The v0.1.0 candidate exports `createKernel()`.
 The proposed primary entry point is `createSystem()` from `wasys`.
 Neither that function nor the `wasys/linux` subpath ships in this candidate.

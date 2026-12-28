@@ -79,7 +79,7 @@ jobs:
               UNKERNEL_CACHE_DIR="$RUNNER_TEMP/cache-$spec" timeout 220 node consumer/node.mjs "$MODE" "$spec" "$round" "$PWD/runtime" | tee -a boots.jsonl
             done
           done
-          timeout 380 node integration/acceptance/chrome.mjs "$PWD/consumer" "$PWD/runtime" | tee -a boots.jsonl
+          timeout 380 node integration/acceptance/chrome.mjs "$PWD/consumer" "$PWD/runtime" --offline-legacy | tee -a boots.jsonl
           jq -es 'length == 8 and all(.[]; .compilerClosed and .active == 0 and .installed > 0 and .installed == .released and .code == 0)' boots.jsonl
       - uses: actions/upload-artifact@v4
         if: always()

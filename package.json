@@ -1,7 +1,7 @@
 {
-  "name": "wasys",
+  "name": "@wasys-dev/wasys-workspace",
   "version": "0.1.0",
-  "description": "Linux on WebAssembly for Node.js and browsers with x86_64 and arm64 user programs and an Unkernel compatibility API",
+  "description": "Private Wasys development workspace. The published package lives in release/wasys.",
   "license": "MIT",
   "repository": {
     "type": "git",

@@ -181,7 +181,11 @@ try {
   if (!sdkOnly && kernelSha256 !== defaultKernelSha256) {
     await fs.writeFile(coreAssets, coreAssetsText.replace(defaultKernelSha256, kernelSha256));
   }
-  const sdk = await packageDir("wasys", root, ["LICENSE", "THIRD-PARTY.md", "README.md"], null, "tsconfig.json");
+  // The historical offline kit resolves its own private archive as wasys/node.
+  const sdk = await packageDir("wasys", root, ["LICENSE", "THIRD-PARTY.md", "README.md"], pkg => {
+    pkg.name = "wasys";
+    pkg.private = true;
+  }, "tsconfig.json");
   const compat = await packageDir("unkernel", unkernel, ["LICENSE-MIT", "THIRD-PARTY.md", "README.md"], null, path.join(unkernel, "tsconfig.build.json"));
   for (const [name, target] of [["node", "node"], ["web", "web"], ["core/index", "index"],
     ["core-internals", "core-internals"], ["tailscale-internals", "tailscale-internals"],

@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import * as compat from "wasys/unkernel";
+import * as compat from "@wasys-dev/wasys/unkernel";
 import * as sdk from "@wasys-dev/unkernel";
 import * as web from "@wasys-dev/unkernel/web";
 
 const manifest = name => JSON.parse(readFileSync(`node_modules/${name}/package.json`, "utf8"));
-const root = manifest("wasys");
+const root = manifest("@wasys-dev/wasys");
+assert.equal(root.name, "@wasys-dev/wasys");
+assert.equal(root.version, "0.1.0");
+assert.equal(root.publishConfig.access, "public");
+assert.equal(root.publishConfig.registry, "https://registry.npmjs.org/");
 assert.deepEqual(Object.keys(compat).sort(), ["createKernel", "fetchDistro"]);
 for (const key of Object.keys(compat)) {
   assert.equal(typeof compat[key], "function");
@@ -14,9 +18,10 @@ for (const key of Object.keys(compat)) {
 }
 assert.deepEqual(root.dependencies, {"@wasys-dev/unkernel": "0.3.0-alpha.1"});
 assert.deepEqual(manifest("@wasys-dev/unkernel").dependencies, {"@wasys-dev/core": "0.1.0"});
-await assert.rejects(import("wasys"), {code: "ERR_PACKAGE_PATH_NOT_EXPORTED"});
+await assert.rejects(import("@wasys-dev/wasys"), {code: "ERR_PACKAGE_PATH_NOT_EXPORTED"});
 const browser = await import(new URL(root.exports["./unkernel"].default.default,
-  import.meta.resolve("wasys/package.json")));
+  import.meta.resolve("@wasys-dev/wasys/package.json")));
+assert.deepEqual(Object.keys(browser), ["createKernel"]);
 assert.equal(typeof browser.createKernel, "function");
 assert.equal(browser.createKernel, web.createKernel);
 for (const file of ["snapshot-compiler", "snapshot-block", "slot_host", "fastmem-helpers-wasm"]) {

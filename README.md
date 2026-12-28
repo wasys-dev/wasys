@@ -1,105 +1,69 @@
-> **0.1.0 packaging update** · The public candidate exposes only [wasys/unkernel](release/wasys/README.md). The repository root is a private development workspace. The broader SDK examples below describe the development tree. See the [package checks](integration/README.md) for the release scope.
+# Wasys
 
-# wasys
+Wasys runs operating systems on WebAssembly. Version 0.1.0 boots an **x86-64 Alpine Linux 3.21.3** system in Node.js or a browser. The Linux kernel runs as WebAssembly. [wafex](https://github.com/wasys-dev/wafex) translates x86-64 user programs, and [kwfex](https://github.com/wasys-dev/kwfex) connects execution to the kernel.
 
-**Wasys is a WebAssembly-based operating system platform for Node.js and browsers.** Its first kernel is a Linux port compiled to WebAssembly. You can run programs built for Linux on Wasm directly, or run x86_64 and arm64 Linux executables through the wafex binary translator.
+## Start in Node.js
 
-The `wasys` npm package gives host applications a JavaScript SDK and CLI to boot the system, run programs and manage resources. The [architecture guide](https://github.com/wasys-dev/wasys/blob/main/docs/ARCHITECTURE.md) explains how the kernel, user space and host fit together, and where future kernels could plug in.
+Use Node.js 24.20 or newer with WebAssembly JSPI and Memory64. The Linux boot checks use Node.js 25.9.0.
 
-**v0.1.0 is a local release candidate.** The offline kit includes x86_64 and arm64 BusyBox images. It is intended for evaluation with trusted programs. See the [known failures](https://github.com/wasys-dev/wasys/blob/main/docs/V0.1.0-CANDIDATE.md) before relying on a workload.
+```sh
+npm install --save-exact @wasys-dev/wasys@0.1.0
+```
 
-## Which API should I use?
-
-Use `createKernel()` in the v0.1.0 candidate. Existing unkernel applications can import it from `wasys/unkernel` while running the default Wasys system.
-
-The [SDK design](https://github.com/wasys-dev/wasys/blob/main/docs/SDK-DESIGN.md) proposes `createSystem()` as the main entry point for new Wasys applications. It would let an application select a whole system while keeping `createKernel()` available to existing callers. The candidate does not export `createSystem()`.
-
-## Run a command
-
-After [installing the seven packages](https://github.com/wasys-dev/wasys/blob/main/docs/QUICKSTART.md), save this example as `uname.mjs` in the installation directory.
+Save this as `alpine.mjs` and run `node alpine.mjs`. The first run downloads the disk image and runtime files from the [v0.1.0 release](https://github.com/wasys-dev/wasys/releases/tag/v0.1.0). The example waits for a shell, prints the architecture and shuts down.
 
 ```js
-import { createKernel } from "wasys/node";
+import { createKernel, fetchDistro } from "@wasys-dev/wasys/unkernel";
 
-const vm = await createKernel({ arch: "arm64" });
+const decoder = new TextDecoder();
+let output = "";
+const vm = await createKernel({
+  distro: await fetchDistro("alpine"),
+  memoryMiB: 512,
+  net: false,
+  vsock: false,
+  onOutput(data) {
+    const text = typeof data === "string" ? data : decoder.decode(data, { stream: true });
+    output += text;
+    process.stdout.write(text);
+  },
+});
+
 try {
-  const result = await vm.exec("/bin/uname", ["-m"]);
-  console.log(result.stdout.trim(), result.code); // aarch64 0
+  const deadline = Date.now() + 90_000;
+  while (!/ALPINE_READY|^\/ # /m.test(output)) {
+    if (Date.now() > deadline) throw new Error("Shell did not start");
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  await new Promise(resolve => setTimeout(resolve, 350));
+  vm.write("uname -m; sync; poweroff -f\n");
+  const { code } = await vm.exited;
+  if (code !== 0) throw new Error(`Kernel exited with code ${code}`);
 } finally {
-  await vm.stop();
+  await vm.close();
 }
 ```
 
-Use `arch: "x86_64"` for the other image. For a browser example, the [quick start](https://github.com/wasys-dev/wasys/blob/main/docs/QUICKSTART.md) shows how to serve the installed packages over loopback with the required headers and worker imports.
+## Package entry points
 
-## Packages and backends
+| Import | Node.js | Browser |
+| --- | --- | --- |
+| `@wasys-dev/wasys/unkernel` | `createKernel`, `fetchDistro` | `createKernel` |
 
-- `wasys/node` and `wasys/web` expose the SDK for each host. The `wasys/unkernel` compatibility entry point keeps the same default backend.
-- The default `wasys` backend uses `vmlinux.wasm` and wafex. Selecting `backend: "unkernel"` uses the adapter from `@wasys-dev/unkernel`, a separately supplied unkernel image and kwemu. Both backends run Linux processes. Check device and workload support on the backend you intend to deploy.
-- The SDK can mount files, open disks, handle OCI layers and work with worker-based kernels. A distro download needs its own compatible index or image. The packaged BusyBox examples use local assets.
-- To serve assets yourself, pin their hashes using a trusted manifest. See [asset integrity](https://github.com/wasys-dev/wasys/blob/main/docs/QUICKSTART.md#self-hosted-assets).
-- The SDK license is MIT. Linux, BusyBox, libraries and other components have separate terms. See the [repository and license map](https://github.com/wasys-dev/wasys/blob/main/docs/ECOSYSTEM.md).
+The package re-exports these functions from [`@wasys-dev/unkernel@0.3.0-alpha.1`](https://www.npmjs.com/package/@wasys-dev/unkernel/v/0.3.0-alpha.1). That adapter tracks the experimental upstream x86 branch and has its own version. Wasys 0.1.0 has no root JavaScript export or CLI.
 
-## Unkernel API Compatibility
+If an existing project already imports `wasys/unkernel`, install the scoped package under a **local npm alias** instead.
 
-| Unkernel API | `wasys` Equivalent | Notes |
-|---|---|---|
-| `createKernel(opts)` | `createKernel(opts)` | Options vary by backend. Supported fields include (`distro`, `mounts`, `display`, `sound`, `gpu`, `vk`, `vsock`, `net`, `onOutput`) + optional `runtime`, `initcpio`, `codeArena` |
-| `fetchDistro(name, opts)` | `fetchDistro(name, opts)` | Defaults to `x86_64`; supports `{ arch: "arm64" \| "riscv64" \| ... }` |
-| `nodeFs(dir)` / `MemFs` | `nodeFs(dir)` / `MemFs` | Same `HostFs` interface + `HostFsBridge` / `NinePDispatcher` |
-| `openDisk` / `openHttpDisk` / `CowDisk` | `openDisk` / `openHttpDisk` / `CowDisk` | Range-backed CoW disks + `IdbStore` / `MemoryOverlayStore` |
-| `WorkerKernel` / snapshots | `createWorkerKernel` / `createSnapshot` | Binary `"WSNP"` snapshot framing & overlay restore |
-| OCI (`unoci`) & cross-arch ELFs | `extractTarLayerToFs` / `planBinaryExecution` | Native Wasm and ELF routing. The candidate includes x86_64 and arm64 base images. |
-
-## Host Mounts, OCI Pull & CodeArena Callbacks
-
-### `createNodeHostFs` / `nodeFs` (Read-Only & Path-Confined)
-```ts
-import { createKernel, createNodeHostFs } from "wasys";
-
-const vm = await createKernel({
-  mounts: {
-    "/work": createNodeHostFs("./work"),
-    "/ro": createNodeHostFs("./fixtures", { readOnly: true }),
-  },
-});
+```sh
+npm install --save-exact wasys@npm:@wasys-dev/wasys@0.1.0
 ```
 
-### `pullOciImage` / `pullAndPrepareOci` / `createKernel({ oci })` (OCI Distribution v2)
-```ts
-import { createKernel, pullAndPrepareOci } from "wasys";
+## Browsers and runtime files
 
-// Option 1: pull & customize before boot
-const { pulled, kernelOptions } = await pullAndPrepareOci("alpine:3.21", {
-  arch: "arm64",
-});
-const vm = await createKernel(kernelOptions);
+Use a browser-aware bundler and serve the disk image and runtime over HTTP. The browser entry takes a disk URL. The [browser guide](https://github.com/wasys-dev/wasys/blob/v0.1.0/docs/QUICKSTART.md#browser) lists the required files, paths and response headers.
 
-// Option 2: pass `oci` directly to `createKernel`
-const vm2 = await createKernel({ oci: "alpine:3.21" });
-```
+The preview uses one virtual CPU. Test trusted workloads first. Some instructions and devices remain unsupported. See the [release notes and source downloads](https://github.com/wasys-dev/wasys/releases/tag/v0.1.0) for known limitations, checksums and source archives. The SDK is MIT licensed. Linux, Alpine packages and other runtime components retain their own licenses.
 
-### Display, Input & WebWorker Bridge (`wasys/web`)
-- `DisplayHost`: `onFrame(cb)` / `pushFrame(frame)` / `frame()` for browser `<canvas>` rendering.
-- `InputHost`: `onEvent(cb)` / `drainEvents()` for keyboard, mouse, and wheel evdev events.
-- `createWebWorkerTransport(worker)` + `createWorkerKernel(transport, opts)` (sanitizes non-cloneable callbacks automatically).
-- See [examples/browser-display-input.mjs](https://github.com/wasys-dev/wasys/blob/main/examples/browser-display-input.mjs) and [examples/node-oci.mjs](https://github.com/wasys-dev/wasys/blob/main/examples/node-oci.mjs).
+## Development
 
-### `onWorkerMessage` & `vm.codeArena.stats`
-```ts
-const vm = await createKernel({
-  codeArena: { enabled: true },
-  onWorkerMessage: (provider, message) => {
-    console.log(provider, message);
-  },
-});
-// When `@wasys-dev/kernel` emits `code_cache_stats`, `vm.codeArena.stats` is updated automatically.
-```
-
-### Live `@wasys-dev/kernel` Device Bridges & `WorkerKernel` Parity
-When `opts.runtime` (`KernelRuntimeModule`, e.g. `@wasys-dev/kernel`) is provided, `wasys` automatically bridges:
-- **Filesystem (`fileSystemDevice`)**: `adaptHostFsToKernelFS(hostFs, readOnly)` translates `MemFs` / `nodeFs` into the `virtio-fs` `FS` contract.
-- **Display & Input (`framebufferPlugin` + `inputDevice`)**: Framebuffer registrations and dirty-rect flushes push `DisplayFrame`s into `vm.display` (`vm.frame()` / `vm.display.onFrame()`), while `vm.evdev` (`key`, `mouseMove`, `mouseButton`, `wheel`) emits Linux `EV_KEY` / `EV_REL` / `SYN_REPORT` batches.
-- **GPU & Sound (`gpuDevice` + `soundDevice`)**: `onFlush` updates `vm.gpu.stats().framesRendered` (and forwards pixels to `vm.display`), and `onPcm` feeds `vm.sound` / `opts.sound.onChunk`.
-- **Vsock & Networking (`vsockDevice` + `ethernetNetwork`/`ethernetDevice`)**: `vm.vsock` (`connect`/`listen`) delegates to `vsockDevice` with buffered unread chunk delivery, and `ethernetNetwork()` is created and torn down cleanly for `ethernetDevice`.
-- **Worker RPC (`WorkerKernel`)**: `createWorkerKernel` forwards `displayFrame`/`displayMode` events, `evdev` input events, `updateDisplaySize()`, `MemFs` mounts, and snapshots over `createWebWorkerTransport` or `createInProcessWorkerTransport`.
+The repository root is a private npm workspace. The public package is built from [release/wasys](release/wasys). See the [documentation index](docs/README.md), [package and Linux checks](integration/README.md) and [contributing guide](.github/CONTRIBUTING.md).

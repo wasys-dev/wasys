@@ -6,13 +6,15 @@ import {createReadStream, statSync} from 'node:fs';
 import {resolve, sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
-const [consumer, runtime] = process.argv.slice(2);
-const entries = ['wasys/unkernel', '@wasys-dev/unkernel'];
+const [consumer, runtime, fixture] = process.argv.slice(2);
+// Development benchmarks still install the original frozen offline tarball.
+const wrapper = fixture === '--offline-legacy' ? 'wasys' : '@wasys-dev/wasys';
+const entries = [wrapper + '/unkernel', '@wasys-dev/unkernel'];
 const imports = {
   '@wasys-dev/core': '/modules/@wasys-dev/core/dist/index.js',
   '@wasys-dev/unkernel/web': '/modules/@wasys-dev/unkernel/dist/web.mjs',
   '@wasys-dev/unkernel': '/modules/@wasys-dev/unkernel/dist/web.mjs',
-  'wasys/unkernel': '/modules/wasys/unkernel-web.mjs',
+  [wrapper + '/unkernel']: '/modules/' + wrapper + '/unkernel-web.mjs',
 };
 const assets = new Map([
   ['/x86_64/hybrid/kernel32.wasm', 'kernel32.wasm'],

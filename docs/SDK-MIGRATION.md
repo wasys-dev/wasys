@@ -1,5 +1,7 @@
 # Migrating to a system-oriented Wasys SDK
 
+> Historical workspace documentation. For the published 0.1.0 package, see the [current quick start](QUICKSTART.md).
+
 **Planning document.** The [SDK design](SDK-DESIGN.md) describes the intended
 API. The [quick start](QUICKSTART.md) describes what runs today. P0 through
 P3 indicate engineering milestones. Release dates depend on the checks below.

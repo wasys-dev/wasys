@@ -58,7 +58,8 @@ install_local() {
 }
 (
   cd "$scratch/standalone"
-  install_local "$out"/wasys-dev-*.tgz
+  install_local "$out"/wasys-dev-{core,unkernel}-*.tgz
+  test ! -e node_modules/@wasys-dev/wasys
   node --input-type=module -e 'import {createKernel, fetchDistro} from "@wasys-dev/unkernel";
     if ([createKernel, fetchDistro].some(f => typeof f !== "function")) process.exit(1)'
 )
@@ -67,7 +68,7 @@ cp integration/check-entries.mjs "$scratch/consumer"
   cd "$scratch/consumer"
   install_local "$out"/*.tgz
   node check-entries.mjs
-  printf '%s\n' 'import { createKernel, fetchDistro } from "wasys/unkernel";' \
+  printf '%s\n' 'import { createKernel, fetchDistro } from "@wasys-dev/wasys/unkernel";' \
     'import * as sdk from "@wasys-dev/unkernel";' \
     'const api: [typeof sdk.createKernel, typeof sdk.fetchDistro] = [createKernel, fetchDistro];' > client.mts
   "$sdk/node_modules/.bin/tsc" --noEmit --skipLibCheck --module nodenext --target es2023 client.mts
