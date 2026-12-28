@@ -14,8 +14,7 @@ from reuse import order
 
 ROOT = Path('development')
 PINS = Path(__file__).with_name('codegen-builds.json')
-SDK = '80d1c2264aadb62103dccfc6280c6099b526e8e8'
-PREVIOUS = '4b2116241f5f6e9cb31e777536e4c5fc24f3ccc2'
+SDK = dict(line.split() for line in Path(__file__).with_name('codegen-sdk.txt').read_text().splitlines())
 
 
 def sha(data):
@@ -56,15 +55,15 @@ def run(group):
     build = json.loads((ROOT / 'build.json').read_text())
     pins = build['codegen']
     assert pins == json.loads(PINS.read_text())
-    arms = order(group, ['upstream','previous','control',*list(pins)[1:]])
+    arms = order(group, ['upstream', 'previous', 'decline', 'suffix', *pins])
     rows = []
     with open('results.jsonl','x') as out:
         for arm in arms:
-            source = 'previous' if arm == 'previous' else 'current'
+            source = arm if arm in SDK else 'current'
             rev = Path('packed',source,'unkernel.sha').read_text().strip()
-            assert rev == (PREVIOUS if source == 'previous' else SDK)
+            assert rev == SDK[source]
             mode = 'upstream' if arm == 'upstream' else 'hybrid'
-            codegen = 'control' if arm in ('previous','upstream') else arm
+            codegen = arm if arm in pins else 'control'
             subprocess.run(['cp','--reflink=auto','clean.ext4','fixed/test.ext4'],check=True)
             print('Booting',arm,mode,rev,flush=True)
             raw = subprocess.check_output(['timeout','160','node',f'consumer/{source}/run.mjs',
@@ -77,7 +76,10 @@ def run(group):
                 assert row['compiler'] == pins[codegen]['sha']
                 ex = row['execution']
                 assert ex['cold']['compileThrows'] == 0 and ex['stats']['promotedEntries'] > 0
-                assert ex['linked'].get('sharedTwoPageSnapshotsEnabled',False) == (source == 'current')
+                assert ex['linked']['sharedTwoPageSnapshotsEnabled']
+                if source != 'previous':
+                    assert ex['declines']['hits'] > 0
+                assert ex['coldMemo']['storageBytes'] <= 16 * 1024 * 1024
             row.update(arm=arm,sdk=rev)
             print(json.dumps(row,separators=(',',':')),file=out,flush=True)
             rows.append(row)

@@ -7,14 +7,6 @@
     "zip": "1876df3dc4c7a26e1e7730809a9036b41ae4b955778d3e177c52d621da6c7343",
     "sha": "db7a98f6e3cfab7b850f4641a81ff7af77cd122a15c128c680c469f57dcb5bac"
   },
-  "call": {
-    "run": 52192614415,
-    "head": "a30f9faf98b080988c352e6b7d63da787cf57928",
-    "id": 18009496838,
-    "revision": "071a8ef7a1abb3a55eda244e2bd49f91c3be9ddd",
-    "zip": "d48540fceafee394e959e2e857cb6f39666dfa7686945b396262a548e19c7c66",
-    "sha": "770ff96d6f63596d83985f078f695bb3df72af2354d0dcaae2582ef8dd0a7db3"
-  },
   "jump": {
     "run": 52192858596,
     "head": "00e0bd045f2e03ab19df1f91a3313bdeb991fbf4",
