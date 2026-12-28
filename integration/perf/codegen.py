@@ -56,31 +56,18 @@ def run(group):
     assert pins == json.loads(PINS.read_text())
     # Each SDK revision is built once, then used from its own offline consumer.
     # All four arms see the same kernel, executables and clean filesystem.
-    if list(pins) == ['control', 'proof']:
-        variants = {'base':('current','control'), 'unfiltered':('unfiltered','proof'),
-                    'shadow':('shadow','proof'), 'reuse':('reuse','proof')}
-    elif list(pins) == ['control', 'prera', 'refresh']:
-        variants = {'base':('early','prera'), 'refresh':('early','refresh'),
-                    'session':('session','prera'), 'filtered':('session','refresh')}
-    elif list(pins) == ['control', 'prera', 'onepass', 'moved']:
-        # Compare each change to its parent with the same SDK and flags.
-        variants = {'base':('early','prera'), 'onepass':('early','onepass'),
-                    'session':('session','prera'), 'moved':('session','moved')}
-    elif list(pins) == ['control', 'prera']:
-        variants = {'base':('current','control'), 'off':('off','prera'),
-                    'early':('early','prera'), 'session':('session','prera')}
-    elif list(pins) == ['control', 'factorial']:
-        # Every arm uses the same compiler, including the off/off baseline.
-        variants = {a:(a,'factorial') for a in ('base','early','reloc','combined')}
-    else:
-        variants = {arm:('current',arm) for arm in pins}
+    assert list(pins) == ['control', 'trial']
+    variants = {'upstream':('off','upstream'), 'jit':('off','jit'),
+                'post':('off','hybrid'), 'pre':('session','hybrid')}
     assert len(variants) == 4
     arms = [list(variants)[(int(group[-1]) + i) % 4] for i in (0,1,3,2)]
-    modes = ['hybrid'] * len(arms)
+    modes = [variants[a][1] for a in arms]
     rows = []
     with open('results.jsonl','x') as out:
         for arm, mode in zip(arms, modes, strict=True):
-            source, codegen = variants[arm]
+            source, expected = variants[arm]
+            assert expected == mode
+            codegen = 'trial'
             rev = Path('packed',source,'unkernel.sha').read_text().strip()
             assert rev == SDK[source]
             subprocess.run(['cp','--reflink=auto','clean.ext4','fixed/test.ext4'],check=True)
@@ -100,85 +87,17 @@ def run(group):
                 assert ex['linked']['branchHintsEnabled'] and ex['linked']['expandedEnabled']
                 assert ex['coldMemo']['storageBytes'] <= 16 * 1024 * 1024
                 assert not ex.get('modules') and not ex.get('declines')
-                if codegen == 'factorial':
-                    s, m, c = ex['preRA'], ex['relocationMemo'], ex['cold']
-                    treatment = list(variants).index(arm)
-                    assert s['ciMode'] == treatment and s['mode'] == (treatment & 1)
-                    assert s['reuseHits'] == s['reuseStores'] == 0 and s['totalFrontendDecodes'] > 0
-                    assert c['relocationShadowChecks'] == c['relocationShadowFailures'] == 0
-                    if treatment & 1:
-                        assert s['exportHits'] > 0 and s['totalRARuns'] < s['totalFrontendDecodes']
-                    else:
-                        assert s['exportHits'] == s['exportDeclines'] == 0
-                    if treatment & 2:
-                        assert m['bytes'] <= 4 * 1024 * 1024 and m['entries'] <= 4096
-                    else:
-                        assert m is None and c['relocationHits'] == 0
-                    print(arm, s, c['relocationHits'], flush=True)
-                if source in ('shadow','reuse','unfiltered'):
-                    m, cold = ex['relocationMemo'], ex['cold']
-                    assert m['bytes'] <= 4 * 1024 * 1024 and m['entries'] <= 4096
-                    assert cold['relocationShadowFailures'] == 0
-                    assert cold['relocationShadowChecks'] == (m['hits'] if source == 'shadow' else 0)
-                    print(arm, m, cold['relocationHits'], flush=True)
-                if codegen in ('prera','onepass','moved','refresh'):
-                    stats = ex['preRA']
-                    assert stats['mode'] == {'off':0, 'early':1, 'session':3}[source]
-                    assert stats['totalFrontendDecodes'] > 0
-                    if source == 'off':
-                        assert stats['exportHits'] == stats['exportDeclines'] == 0
-                    if source != 'session':
-                        assert stats['reuseHits'] == stats['reuseStores'] == 0
-                    print(arm, stats, flush=True)
+                pre = ex['preRA']
+                assert pre['mode'] == (3 if arm == 'pre' else 0)
+                if arm == 'pre':
+                    assert pre['exportHits'] > 0 and pre['reuseHits'] > 0
+                else:
+                    assert pre['exportHits'] == pre['reuseHits'] == 0
             row.update(arm=arm,sdk=rev)
             print(json.dumps(row,separators=(',',':')),file=out,flush=True)
             rows.append(row)
     ORDERS[group] = ' '.join(modes)
     check(rows,group)
-    if group == 'codegen0' and 'trace' in SDK and 'prera' in pins:
-        # A separate boot keeps timing probes and byte comparisons outside
-        # every performance sample, including the session treatment.
-        assert Path('packed/trace/unkernel.sha').read_text().strip() == SDK['trace']
-        subprocess.run(['cp','--reflink=auto','clean.ext4','fixed/test.ext4'],check=True)
-        trace_pin = 'refresh' if 'refresh' in pins else 'prera'
-        trace = json.loads(subprocess.check_output([
-            'timeout','160','node','consumer/trace/run.mjs','runtime','fixed','candidate'],
-            env=dict(os.environ, PAIR_MODE='hybrid', PAIR_COMPILER=trace_pin,
-                     WAFEX_CI_COLD_PAIRING='1', WAFEX_CI_WASM_COMPILE_TIMING='1'),text=True))
-        assert trace['compiler'] == pins[trace_pin]['sha'] and trace['kernel']==rows[0]['kernel']
-        assert trace['executables']==rows[0]['executables'] and trace['closed'] and trace['exit']==0
-        ex = trace['execution']
-        assert ex['preRA']['mode']==3 and ex['cold']['compileThrows']==0
-        pairs, timing = ex['pairing'], ex['wasmCompileTiming']
-        jit = timing['jit']
-        for name in ('byFrontendReuse', 'byLinkConfig'):
-            for metric in ('calls','timedCalls','elapsedMs'):
-                assert abs(sum(b[metric] for b in jit[name].values()) - jit[metric]) < 1e-5
-        print('Outside timing: immediate fallback pairs',pairs,flush=True)
-        print('Compiler attribution',timing,flush=True)
-        Path('attribution.json').write_text(json.dumps({
-            'preRA':ex['preRA'], 'pairing':pairs, 'timing':timing,
-            'sdk':SDK['trace'], 'compiler':trace['compiler'], 'kernel':trace['kernel']
-        },indent=2)+'\n')
-        assert pairs['pairs'] > 0 and timing['preRAShortCircuit']['timedCalls'] > 0
-    for row in rows:
-        if row['arm'] == 'shadow':
-            fork = row['execution']['cold']['forkPC']
-            print('Parent/child mapping observations', fork, flush=True)
-            dest = fork['destination']
-            if not (fork['source']['stored'] and fork['sourceToDestinationStaged'] == 1
-                    and dest['lookupHits'] == 1 and dest['lookupMisses'] >= 1
-                    and dest['relocationStaged'] == 1 and dest['stageSucceeded'] >= 2):
-                raise ValueError('Missing or unexpected relocated parent-to-child stage')
-        if row['arm'] in ('shadow','reuse','unfiltered','reloc','combined') and not row['execution']['cold']['relocationHits']:
-            raise ValueError('No relocated draft staged: ' + row['arm'])
-        needs_export = row['arm'] in ('early','session','onepass','moved','refresh','filtered') or (
-            row['arm'] == 'base' and ('onepass' in pins or 'refresh' in pins))
-        if needs_export and not row['execution']['preRA']['exportHits']:
-            raise ValueError('Pre-RA was enabled but never executed')
-        if row['arm'] in ('session','moved','filtered') and not row['execution']['preRA']['reuseHits']:
-            raise ValueError('Front-end session had no matching JIT consumer')
-
 
 if __name__ == '__main__':
     if sys.argv[1] == 'fetch':

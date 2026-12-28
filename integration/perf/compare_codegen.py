@@ -184,35 +184,29 @@ def main(root):
         key = f'codegen{i}'
         path, = root.glob(f'*-{key}/results.jsonl')
         group = load(path)
-        ORDERS[key] = 'hybrid hybrid hybrid hybrid'
+        modes = {'upstream':'upstream', 'jit':'jit', 'post':'hybrid', 'pre':'hybrid'}
+        assert set(group) == set(modes)
+        ORDERS[key] = ' '.join(modes[arm] for arm in group)
+        assert len({group[k]['compiler'] for k in ('jit','post','pre')}) == 1
+        assert len({group[k]['kernel'] for k in ('jit','post','pre')}) == 1
         check(list(group.values()), key)
         groups.append(group)
     check_rotation([list(group.values()) for group in groups])
-    for field_name in ('kernel', 'executables', 'node'):
+    for field_name in ('executables', 'node'):
         if len({json.dumps(r[field_name]) for g in groups for r in g.values()}) != 1:
             raise ValueError('Inconsistent ' + field_name)
     for arm in groups[0]:
-        if len({(g[arm]['compiler'], g[arm]['sdk']) for g in groups}) != 1:
+        if len({(g[arm]['compiler'], g[arm]['sdk'], g[arm]['kernel']) for g in groups}) != 1:
             raise ValueError('Compiler or SDK changed between rounds')
-    print(render(groups, 'base'))
-    if 'moved' in groups[0] or 'filtered' in groups[0]:
-        early, cached = ('onepass','moved') if 'moved' in groups[0] else ('refresh','filtered')
-        for g in groups:
-            for candidate, ref in [(early, 'base'), (cached, 'session')]:
-                assert g[candidate]['sdk'] == g[ref]['sdk']
-                assert g[candidate]['compiler'] != g[ref]['compiler']
-            assert g['session']['compiler'] == g['base']['compiler']
-            if cached == 'filtered':
-                assert g[early]['compiler'] == g[cached]['compiler']
-        print(render(groups, 'session'))
-    if all('launch' in row for group in groups for row in group.values()):
-        print('### Repeated BusyBox exec (median ms by invocation)')
-        print(table(['Arm','A','B','C','D'], [
-            [label(arm), *(fmt(statistics.median(g[arm]['launch'][i]['elapsedMs'] for g in groups), 1)
-                           for i in range(4))] for arm in groups[0]]))
-    if 'shadow' in groups[0]:
-        checks = sum(g['shadow']['execution']['cold']['relocationShadowChecks'] for g in groups)
-        print(f'\nVerified {checks} shadow comparisons and four parent-to-child stages.')
+    for arm in ('upstream', 'jit', 'post'):
+        print(render(groups, arm))
+    print('### Steady state, median paired elapsed ratio to upstream (lower is faster)')
+    def stable(g, arm, label):
+        return statistics.median(g[arm]['isaSamples'][label][8:])
+    labels = sorted(groups[0]['upstream']['isaSamples'])
+    print(table(['Benchmark', 'JIT', 'Post-RA', 'Pre-RA + reuse'],
+                [[name, *(f'{statistics.median(stable(g,a,name)/stable(g,"upstream",name) for g in groups):.3f}'
+                          for a in ('jit','post','pre'))] for name in labels]))
 
 
 if __name__ == '__main__':
