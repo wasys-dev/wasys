@@ -13,6 +13,14 @@ const counts = [100, 10000, 100000];
 // elapsed time is measured inside Node, separately from the browser clock.
 const source = `const write = s => new Promise((resolve, reject) => process.stdout.write("\\n" + s + "\\n", e => e ? reject(e) : resolve()));
 void (async () => {
+  const fs = await import("node:fs");
+  const emitExecutableMaps = async () => {
+    await write("WASYS_NODE_MAP_PID " + process.pid);
+    for (const line of fs.readFileSync("/proc/self/maps", "utf8").split("\\n")) {
+      const fields = line.trim().split(/\\s+/);
+      if (fields.length > 1 && fields[1].includes("x")) await write("WASYS_NODE_MAP " + line);
+    }
+  };
   await write("WASYS_NODE_STEP_READY " + process.version);
   for (const n of [100, 10000, 100000]) {
     await write("WASYS_NODE_STEP_BEGIN " + n);
@@ -22,6 +30,7 @@ void (async () => {
     const ns = (process.hrtime.bigint() - t).toString();
     if (sum !== (n - 1) * n * (2 * n - 1) / 6) throw Error("wrong sum " + sum);
     await write("WASYS_NODE_STEP_END " + n + " " + sum + " " + ns);
+    if (n === 100000) await emitExecutableMaps();
   }
   await write("WASYS_NODE_STEP_DONE 3");
 })().catch(e => { console.error(e); process.exitCode = 1; });`;
