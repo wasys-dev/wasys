@@ -2,6 +2,9 @@
 
 ## Version 0.1.0
 
+- [Try Alpine Linux in your browser](https://playground.wasys.dev/)
+- [Follow a command through Linux, kwfex and wafex](RUNTIME.md)
+- [Run the playground locally](../playground/README.md)
 - [Install Wasys and boot Alpine in Node.js or a browser](QUICKSTART.md)
 - [Inspect the npm entry point](../packages/wasys)
 - [Verify the SDK, runtime and Linux shutdown](../integration/README.md)
