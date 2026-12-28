@@ -4,10 +4,12 @@ import { strict as assert } from 'node:assert';
 import { once } from 'node:events';
 import { Readable } from 'node:stream';
 import { readFile } from 'node:fs/promises';
+import { stripVTControlCharacters } from 'node:util';
 import registry from '../registry.mjs';
 
 const app = process.argv[2];
 const images = {
+  node: 'node:26-alpine',
   alpine: 'alpine:3.24',
   debian: 'debian:13-slim',
   python: 'python:3.15-alpine',
@@ -115,7 +117,18 @@ async function run(mode) {
       await send('redis-server --version && redis-cli shutdown nosave && echo STOPPED\'\'OK');
       await marker('STOPPEDOK');
     }
-    const repetitions = { postgres: 1, redis: 0 }[app] ?? 3;
+    if (app === 'node') {
+      for (let i = 0; i < 2; ++i) {
+        const offset = await page.evaluate(() => window.serial.length);
+        const t = await send("node -e 'console.log(6*7)'; echo RC=$? END''_" + i + "_DONE");
+        times.push(Math.round((await marker('END_' + i + '_DONE', 180000)) - t));
+        const text = await page.evaluate(start => window.serial.slice(start), offset);
+        const lines = stripVTControlCharacters(text).split('\n');
+        assert.ok(lines.includes('RC=0 END_' + i + '_DONE') && lines.includes('42'), text.slice(-350));
+      }
+      console.log('NODE_EVAL_OK', times);
+    }
+    const repetitions = { postgres: 1, redis: 0, node: 0 }[app] ?? 3;
     for (let i = 0; i < repetitions; i++) {
       const task =
         app === 'postgres'
@@ -163,7 +176,7 @@ try {
   } else {
     const a = await run('base'),
       b = await run('memo');
-    if (app !== 'postgres' && app !== 'redis') {
+    if (app !== 'postgres' && app !== 'redis' && app !== 'node') {
       const c = await run('memo'),
         d = await run('base');
       assert.ok(b.reuse.hits > 0 && c.reuse.hits > 0);

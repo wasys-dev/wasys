@@ -3,8 +3,8 @@
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 
-const source = '54a716cadc34a7fb96494528bc27d3cdd968eff4';
-const digest = '2054b6b1c4b112bdf3b2b7575f4ef732d5fbda28e0420eac71fc9b4333ff6ea6';
+const source = '827a8f86cdc8e3f239143db28dc6fd3becc45bab';
+const digest = 'dc5662060aafbd88b60382086a97fd2177b6d8e287ee82e36cf644cb9828f757';
 const path = 'preview/' + digest + '.wasm';
 const bytes = await readFile(process.argv[2]);
 if (createHash('sha256').update(bytes).digest('hex') !== digest) throw Error('Unknown compiler build');
