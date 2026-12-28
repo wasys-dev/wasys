@@ -12,8 +12,16 @@ permissions:
   contents: read
 jobs:
   ruby-startup-trace:
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        arm: [default64, all6, libruby6, nonlibruby6]
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
+    env:
+      C3_DIAG_ARM: ${{ matrix.arm }}
+      C3_LAUNCHES: '30'
     defaults:
       run:
         working-directory: playground
@@ -50,7 +58,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ruby-startup-trace
+          name: ruby-startup-trace-${{ matrix.arm }}
           path: playground/ruby-startup-trace-results/
           if-no-files-found: warn
           retention-days: 14

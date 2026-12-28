@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Observe compiler inputs/outputs around each Ruby launch without changing its
-// instruction limit, compiler settings, cache mode, or command.
+// Diagnostic-only limit bisection for Ruby startup compiler snapshots.
 import { chromium } from 'playwright-core';
 import { createHash } from 'node:crypto';
 import { strict as assert } from 'node:assert';
@@ -29,12 +28,21 @@ const server = (await import('../server.mjs')).serve(0, async (req, res) => {
 });
 await once(server, 'listening');
 
-function instrumentWorker(source) {
+const diagnosticArm = process.env.C3_DIAG_ARM ?? 'default64';
+const launchCount = Number(process.env.C3_LAUNCHES ?? 30);
+assert.ok(['default64', 'all6', 'libruby6', 'nonlibruby6'].includes(diagnosticArm), 'known diagnostic arm');
+assert.equal(launchCount, 30, 'matrix uses exactly 30 independent launches');
+
+function instrumentWorker(source, arm) {
   const declaration = `let vm;
 let c3TraceInvocation = null;
 let c3TraceTotal = 0;
 let c3TraceRecords = [];
+let c3TraceLimitCounts = {};
+let c3RubyBase = null;
+let c3RubyAnchorPc = null;
 let c3RawCalls = 0;
+const c3DiagArm = ${JSON.stringify(arm)};
 const c3ExactHashes = new Set([
   '456d0292e4334202', '7f8b59cb7a6eafdb', '92143def186f053f',
   '5a1f130917b136a7', '236d23a71a2e6079', 'fe95a7de19b42583',
@@ -75,6 +83,11 @@ const send = (type, value) => postMessage({ type, value });`;
             const countPtr = c3Number(args[twoPage ? 6 : 3]);
             const outputPtr = c3Number(args[twoPage ? 7 : 4]);
             let inputHash = null, inputHead = null, inputHex = null, pc = null;
+            const limitIndex = twoPage ? 9 : 6;
+            const requestedLimit = c3Number(args[limitIndex]);
+            let effectiveLimit = requestedLimit;
+            let moduleClass = 'pre-anchor';
+            let limitOverridden = false;
             if (tracing) {
               pc = typeof args[0] === 'bigint' ? args[0].toString(16) : Number(args[0]).toString(16);
               try {
@@ -84,6 +97,26 @@ const send = (type, value) => postMessage({ type, value });`;
                 if (c3TraceTotal < 2048 || c3ExactHashes.has(inputHash))
                   inputHex = Array.from(input, b => b.toString(16).padStart(2, '0')).join('');
               } catch {}
+              const pcValue = BigInt('0x' + pc);
+              if (c3RubyBase === null && inputLength === 960 && inputHash === '5e0dcae0eede4f8a' && (pcValue & 0xfffn) === 0n) {
+                c3RubyBase = pcValue - 0x66000n;
+                c3RubyAnchorPc = pc;
+              }
+              if (c3RubyBase !== null)
+                moduleClass = pcValue >= c3RubyBase + 0x66000n && pcValue < c3RubyBase + 0x648000n ? 'libruby' : 'non-libruby';
+              const cap = c3DiagArm === 'all6'
+                || (c3DiagArm === 'libruby6' && moduleClass === 'libruby')
+                || (c3DiagArm === 'nonlibruby6' && moduleClass !== 'libruby');
+              if (cap) {
+                args[limitIndex] = typeof args[limitIndex] === 'bigint' ? 6n : 6;
+                effectiveLimit = 6;
+                limitOverridden = requestedLimit !== effectiveLimit;
+              }
+              const counts = c3TraceLimitCounts[moduleClass] ??= { calls: 0, requested: {}, effective: {}, overridden: 0 };
+              counts.calls++;
+              counts.requested[requestedLimit] = (counts.requested[requestedLimit] ?? 0) + 1;
+              counts.effective[effectiveLimit] = (counts.effective[effectiveLimit] ?? 0) + 1;
+              if (limitOverridden) counts.overridden++;
             }
             const result = compile(...args);
             if (tracing) {
@@ -125,6 +158,10 @@ const send = (type, value) => postMessage({ type, value });`;
                 inputHex,
                 moduleHex,
                 scalarArgs,
+                moduleClass,
+                requestedLimit,
+                effectiveLimit,
+                limitOverridden,
               ]);
             }
             return result;
@@ -139,10 +176,15 @@ const send = (type, value) => postMessage({ type, value });`;
         c3TraceInvocation = Number(begin[1]);
         c3TraceTotal = 0;
         c3TraceRecords = [];
+        c3TraceLimitCounts = {};
+        c3RubyBase = null;
+        c3RubyAnchorPc = null;
       }
       const end = part.match(/C3TRACE_END_(\\d+)/);
       if (end && c3TraceInvocation === Number(end[1])) {
-        send('diagnostic', {invocation: c3TraceInvocation, total: c3TraceTotal, records: c3TraceRecords});
+        send('diagnostic', {invocation: c3TraceInvocation, total: c3TraceTotal, records: c3TraceRecords,
+          arm: c3DiagArm, rubyAnchorPc: c3RubyAnchorPc,
+          rubyBase: c3RubyBase === null ? null : c3RubyBase.toString(16), limitCounts: c3TraceLimitCounts});
         c3TraceInvocation = null;
         c3TraceRecords = [];
       }
@@ -196,7 +238,7 @@ await page.addInitScript(() => {
 let exitError = null;
 try {
   const worker = await readFile('dist/run/worker.mjs', 'utf8');
-  const tracedWorker = instrumentWorker(worker);
+  const tracedWorker = instrumentWorker(worker, diagnosticArm);
   await page.route('**/run/worker.mjs', async (route) =>
     route.fulfill({ response: await route.fetch(), body: tracedWorker }),
   );
@@ -230,7 +272,7 @@ try {
     return offset;
   }
 
-  for (let i = 0; i < 12; i++) {
+  for (let i = 0; i < launchCount; i++) {
     const begin = 'C3TRACE_BEGIN_' + i;
     // Split each marker in the shell command so terminal echo cannot satisfy
     // marker() before printf has actually run.
@@ -247,6 +289,9 @@ try {
     await marker('C3TRACE_END_' + i);
     await page.waitForFunction((index) => window.diagnostics.some((row) => row.invocation === index), i, { timeout: 30000 });
     const trace = await page.evaluate((index) => window.diagnostics.find((row) => row.invocation === index), i);
+    assert.equal(trace.arm, diagnosticArm, 'trace arm matches matrix arm');
+    assert.ok(trace.rubyAnchorPc && trace.rubyBase, 'ASLR-safe libruby anchor observed');
+    assert.equal(Object.values(trace.limitCounts).reduce((sum, counts) => sum + counts.calls, 0), trace.total, 'limit accounting covers every compiler call');
     const bug = text.match(/undefined optimized method: ([^\s\r\n]+)/)?.[1] ?? null;
     const successMap = text.match(/C3MAP_BEGIN\n([\s\S]*?)\nC3MAP_END/);
     const crashMap = text.match(/\* Process memory map:\n([\s\S]*?)\n\n+Aborted/);
@@ -254,7 +299,7 @@ try {
     const row = { invocation: i, pass, rc: rc ? Number(rc[1]) : null, bug, text, processMap, trace };
     results.push(row);
     diagnostics.push(trace);
-    console.log('RUBY_TRACE_CASE', i, pass, 'rc=' + row.rc, 'bug=' + (bug ?? '-'), 'compileCalls=' + trace.total);
+    console.log('RUBY_TRACE_CASE', i, pass, 'rc=' + row.rc, 'bug=' + (bug ?? '-'), 'compileCalls=' + trace.total, 'arm=' + trace.arm, 'rubyBase=0x' + trace.rubyBase);
   }
 
   await send('uname -m; exit');
@@ -287,6 +332,8 @@ try {
     : [];
   report = {
     startedAt,
+    diagnosticArm,
+    launchCount,
     compilerSource: process.env.PREVIEW_SOURCE,
     compilerSha256: compiler,
     image,
@@ -298,6 +345,8 @@ try {
     guestCleanExit,
   };
   console.log('RUBY_TRACE_SUMMARY', JSON.stringify({
+    arm: diagnosticArm,
+    launches: launchCount,
     source: report.compilerSource,
     compiler,
     outcomes: report.outcomes.map(({ invocation, pass, rc, bug, compilerCalls, processMap }) => ({ invocation, pass, rc, bug, compilerCalls, mapChars: processMap?.length ?? 0 })),
@@ -305,11 +354,13 @@ try {
     shutdown,
     guestCleanExit,
   }));
-  assert.equal(results.length, 12, 'all startup launches were observed');
+  assert.equal(results.length, launchCount, 'all startup launches were observed');
 } catch (error) {
   exitError = error;
   report ??= {
       startedAt,
+      diagnosticArm,
+      launchCount,
       compilerSource: process.env.PREVIEW_SOURCE,
       compilerSha256: compiler,
       image,
