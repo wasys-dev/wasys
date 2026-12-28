@@ -448,6 +448,27 @@ try {
     const row = { invocation: i, pass, rc: rc ? Number(rc[1]) : null, bug, hashWitness: hashWitnessValue, text, processMap, trace };
     results.push(row);
     diagnostics.push(trace);
+    await writeFile(resultDir + '/partial.json', JSON.stringify({
+      startedAt,
+      diagnosticArm,
+      launchCount,
+      compilerSource: process.env.PREVIEW_SOURCE,
+      compilerSha256: compiler,
+      image,
+      completedLaunches: results.length,
+      pass: results.filter((entry) => entry.pass).length,
+      fail: results.filter((entry) => !entry.pass).length,
+      outcomes: results.map((entry) => ({
+        invocation: entry.invocation,
+        pass: entry.pass,
+        rc: entry.rc,
+        bug: entry.bug,
+        hashWitness: entry.hashWitness,
+        rubyBase: entry.trace.rubyBase,
+        compilerCalls: entry.trace.total,
+        limitCounts: entry.trace.limitCounts,
+      })),
+    }, null, 2) + '\n');
     console.log('RUBY_TRACE_CASE', i, pass, 'rc=' + row.rc, 'bug=' + (bug ?? '-'), 'compileCalls=' + trace.total, 'arm=' + trace.arm, 'rubyBase=0x' + trace.rubyBase);
   }
 
