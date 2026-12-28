@@ -99,7 +99,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [codegen0, codegen1, codegen2, codegen3]
+        group: [codegen0, codegen1, codegen2, codegen3, exceptions, chrome]
     runs-on: ubuntu-24.04
     timeout-minutes: 28
     env:
@@ -113,8 +113,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: wasys-dev/unkernel
-          ref: bef180c50eec2e3e7c52385ccc2379544b4db435
-          fetch-depth: 4
+          ref: c847e14e907324cabb938ecfa26d11eaa2a9eed7
+          fetch-depth: 16
           persist-credentials: false
           path: sdk-source
       - uses: actions/setup-node@v4
@@ -135,6 +135,7 @@ jobs:
           # Each revision is built into a separate offline consumer. Never patch
           # installed modules or expose benchmark-only switches to applications.
           while read -r arm rev; do
+            if [[ $GROUP != codegen* && $arm != current ]]; then continue; fi
             git -C sdk-source checkout --quiet --detach "$rev"
             bash integration/check-packages.sh "$PWD/sdk-source" "$PWD/packed/$arm"
             mkdir "consumer/$arm"
@@ -146,11 +147,26 @@ jobs:
             curl --fail -L --retry 3 "https://github.com/wasys-dev/wasys/releases/download/v0.1.0/$file" -o "runtime/$file"
             grep -F "  $file" integration/runtime.sha256 | (cd runtime && sha256sum -c -)
           done
-          flags=(PAIR_ISA=1 CIR_USERLAND=1 CIR_USERLAND_PIPELINE=1)
+          if [[ $GROUP == chrome ]]; then
+            npm ci --ignore-scripts --no-audit --no-fund --prefix integration/acceptance
+            cp development/{compiler,kernel32}.wasm runtime/
+            exit 0
+          elif [[ $GROUP == exceptions ]]; then
+            flags=(CIR_DIV=1 CIR_SIMD=1 CIR_ALIGN=1)
+          else
+            flags=(PAIR_ISA=1 CIR_USERLAND=1 CIR_USERLAND_PIPELINE=1)
+          fi
           printf '%s\n' "${flags[@]}" >> "$GITHUB_ENV"
           env "${flags[@]}" bash integration/perf/build.sh runtime fixed
           cp --reflink=auto fixed/test.ext4 clean.ext4
-      - name: Boot each compiler in its own Node process
+      - name: Check hybrid execution in both browser entries
+        if: matrix.group == 'chrome'
+        run: |
+          set -euo pipefail
+          PAIR_CHROME=1 timeout 430 node integration/acceptance/chrome.mjs "$PWD/consumer/current" "$PWD/runtime" | tee results.jsonl
+          jq -es 'length == 4 and all(.[]; .stats.insnsExecuted>0 and .compilerClosed and .code==0)' results.jsonl
+      - name: Boot each engine in its own Node process
+        if: matrix.group != 'chrome'
         run: |
           ulimit -c 0
           python3 integration/perf/codegen.py "$GROUP"

@@ -55,14 +55,16 @@ def run(group):
     build = json.loads((ROOT / 'build.json').read_text())
     pins = build['codegen']
     assert pins == json.loads(PINS.read_text())
-    arms = order(group, ['upstream', 'previous', 'decline', 'suffix', *pins])
+    exceptions = group == 'exceptions'
+    arms = ['control'] * 4 if exceptions else order(group, ['upstream', 'previous', *pins])
+    modes = ORDERS['exceptions'].split() if exceptions else [
+        'upstream' if arm == 'upstream' else 'hybrid' for arm in arms]
     rows = []
     with open('results.jsonl','x') as out:
-        for arm in arms:
+        for arm, mode in zip(arms, modes, strict=True):
             source = arm if arm in SDK else 'current'
             rev = Path('packed',source,'unkernel.sha').read_text().strip()
             assert rev == SDK[source]
-            mode = 'upstream' if arm == 'upstream' else 'hybrid'
             codegen = arm if arm in pins else 'control'
             subprocess.run(['cp','--reflink=auto','clean.ext4','fixed/test.ext4'],check=True)
             print('Booting',arm,mode,rev,flush=True)
@@ -72,18 +74,19 @@ def run(group):
             row = json.loads(raw)
             assert row['mode'] == mode
             assert row['kernel'] == build['hashes']['upstream32.wasm' if mode=='upstream' else 'kernel32.wasm']
-            if mode == 'hybrid':
+            if mode != 'upstream':
                 assert row['compiler'] == pins[codegen]['sha']
+            if mode == 'hybrid':
                 ex = row['execution']
                 assert ex['cold']['compileThrows'] == 0 and ex['stats']['promotedEntries'] > 0
-                assert ex['linked']['sharedTwoPageSnapshotsEnabled']
-                if source != 'previous':
-                    assert ex['declines']['hits'] > 0
-                assert ex['coldMemo']['storageBytes'] <= 16 * 1024 * 1024
+                if source == 'current':
+                    assert ex['linked']['branchHintsEnabled'] and ex['linked']['expandedEnabled']
+                    assert ex['coldMemo']['storageBytes'] <= 16 * 1024 * 1024
+                    assert not ex.get('modules') and not ex.get('declines')
             row.update(arm=arm,sdk=rev)
             print(json.dumps(row,separators=(',',':')),file=out,flush=True)
             rows.append(row)
-    ORDERS[group] = ' '.join('upstream' if a=='upstream' else 'hybrid' for a in arms)
+    ORDERS[group] = ' '.join(modes)
     check(rows,group)
 
 
