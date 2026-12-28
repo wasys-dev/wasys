@@ -12,8 +12,9 @@ The launcher passes argument strings directly to execve without shell interpolat
 
 Use trusted linux/amd64 CLI images. The app runs as root in a browser-hosted Linux
 instance with 512 MiB RAM, a read-only root and writable temporary /tmp.
-Images that rely on non-root users, writable installs, services, external volumes,
-GUI forwarding or networking are outside this runner's scope. The [app lab](https://playground.wasys.dev/desktop/)
+Processes inside one VM can communicate on localhost. No ports are published.
+Images that rely on non-root users, writable installs, external volumes,
+GUI forwarding or external networking are outside this runner's scope. The [app lab](https://playground.wasys.dev/desktop/)
 has separate X11 and Blender experiments. No Docker daemon is required.
 
 ### What is cached
@@ -39,11 +40,29 @@ has separate X11 and Blender experiments. No Docker daemon is required.
   context. This cache holds up to 32 MiB of payload and is discarded on shutdown.
   The build verifies the two adapter files from the
   [pinned SDK source](https://github.com/wasys-dev/unkernel/tree/6498ff3084a8b6d904704e96082aad53d0b95bd3/js/trackb).
-  The compiler and kernel are the published 0.1.0 assets.
+  The default build uses the published 0.1.0 compiler and kernel.
 
 To check a large layer, run `postgres:17-alpine` with **Override CMD**
 set to `["postgres","--version"]`. This checks the executable without
 initializing a database.
+
+To try local TCP, run `redis:8.0-alpine` with **Override CMD** set to
+`["/bin/sh","-l"]`. Run `redis-server --daemonize yes`, then `redis-cli ping`
+once the daemon is ready. Expect `PONG`. Run `redis-cli shutdown nosave`
+and then `exit`. This only connects processes inside this VM.
+
+### Playground compiler preview
+
+The hosted site uses the 0.1.0 kernel and a
+[wafex backport](https://github.com/wasys-dev/wafex/commit/54a716cadc34a7fb96494528bc27d3cdd968eff4)
+that keeps linked calls within the remaining instruction budget. It keeps
+the original FEX revision. After a normal build, run
+`node runner/preview.mjs /path/to/compiler.wasm` to stage the same preview.
+The script checks the compiler digest and updates only generated files.
+The compiler is available at the content-addressed path in
+`runner/preview.sha256` under https://playground.wasys.dev/ and in the
+[original build](https://github.com/wasys-dev/wafex/actions/runs/52297503959).
+The npm packages and the immutable release downloads remain unchanged.
 
 ## Run locally
 

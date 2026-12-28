@@ -12,6 +12,7 @@ const images = {
   debian: 'debian:13-slim',
   python: 'python:3.15-alpine',
   postgres: 'postgres:17-alpine',
+  redis: 'redis:8.0-alpine',
 };
 assert.ok(Object.hasOwn(images, app));
 const hosted = process.env.PLAYGROUND_URL;
@@ -105,7 +106,17 @@ async function run(mode) {
       return t;
     }
     const times = [];
-    for (let i = 0; i < (app === 'postgres' ? 1 : 3); i++) {
+    if (app === 'redis') {
+      const t = await send('redis-server --daemonize yes && echo STARTED\'\'OK');
+      await marker('STARTEDOK');
+      // A successful daemon fork precedes the server listening on loopback.
+      await send('for n in 1 2 3 4 5; do redis-cli ping && break; sleep 1; done');
+      times.push(Math.round((await marker('\nPONG\n')) - t));
+      await send('redis-server --version && redis-cli shutdown nosave && echo STOPPED\'\'OK');
+      await marker('STOPPEDOK');
+    }
+    const repetitions = { postgres: 1, redis: 0 }[app] ?? 3;
+    for (let i = 0; i < repetitions; i++) {
       const task =
         app === 'postgres'
           ? 'postgres --version'
@@ -121,6 +132,10 @@ async function run(mode) {
     assert.match(serial, /\nx86_64\n/);
     assert.match(serial, /reboot: Power down/);
     if (app === 'postgres') assert.match(serial, /PostgreSQL\) 17\.\d+/);
+    if (app === 'redis') {
+      assert.match(serial, /Redis server v=8\.0\.\d+/);
+      console.log('REDIS_OK', serial.match(/Redis server v=8\.0\.\d+/)[0], 'PONG', 'shutdown nosave');
+    }
     if (app === 'python') assert.equal(serial.match(/333328333350000/g)?.length, 3);
     assert.equal(await page.locator('#stage').innerText(), 'Exited 0');
     assert.equal(result.length, 1);
@@ -148,7 +163,7 @@ try {
   } else {
     const a = await run('base'),
       b = await run('memo');
-    if (app !== 'postgres') {
+    if (app !== 'postgres' && app !== 'redis') {
       const c = await run('memo'),
         d = await run('base');
       assert.ok(b.reuse.hits > 0 && c.reuse.hits > 0);

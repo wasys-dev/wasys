@@ -2,9 +2,8 @@
 import { strict as assert } from 'node:assert';
 import { once } from 'node:events';
 import { chromium } from 'playwright-core';
-import { serve } from './server.mjs';
 
-const server = process.env.PLAYGROUND_URL ? null : serve();
+const server = process.env.PLAYGROUND_URL ? null : (await import('./server.mjs')).serve();
 if (server) await once(server, 'listening');
 const url = process.env.PLAYGROUND_URL || 'http://127.0.0.1:' + server.address().port;
 const browser = await chromium.launch({ channel: 'chrome' });
