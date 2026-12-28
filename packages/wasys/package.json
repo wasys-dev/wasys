@@ -9,7 +9,7 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/wasys-dev/wasys.git",
-    "directory": "release/wasys"
+    "directory": "packages/wasys"
   },
   "type": "module",
   "sideEffects": false,
