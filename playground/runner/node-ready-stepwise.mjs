@@ -277,12 +277,25 @@ async function run({jitless = false, singleStepExactBytes = false,
 try {
   console.log('NODE_STEP_BROWSER_VERSION', browser.version());
   const results = [];
-  for (const options of [
+  const variant = process.env.LOOKUP_ARM;
+  const arms = variant ? [{singleStepExactBytes:true, boundedModuleReuse:true}] : [
     {singleStepExactBytes:false, runNpm:true},
     {singleStepExactBytes:true, boundedModuleReuse:true, instanceReuse:true, runNpm:true},
     {jitless:true, runNpm:true},
-  ]) results.push(await run(options));
+  ];
+  for (const options of arms) results.push(await run(options));
   assert.ok(results.every(r => r.correct), 'one or more node arms failed');
+  if (variant) {
+    const [r] = results;
+    const d = r.profile.windowDelta;
+    const step = r.steps.at(-1);
+    console.log('LOOKUP_RESULT', JSON.stringify({variant, readyMs:r.readyMs,
+      wallMs:step.wallMs, guestMs:Number(step.ns) / 1e6, sum:step.sum,
+      hits:d.boundedModuleReuse.hits, misses:d.boundedModuleReuse.misses,
+      modules:d.externalModuleConstructs, instances:d.externalInstanceConstructs,
+      installed:r.shutdown.installed, released:r.shutdown.released,
+      active:r.shutdown.active, closed:r.shutdown.compilerClosed}));
+  }
 } finally {
   await context.close();
   await browser.close();
