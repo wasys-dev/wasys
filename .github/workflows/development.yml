@@ -92,14 +92,14 @@ jobs:
           if-no-files-found: warn
 
   paired:
-    if: github.repository == 'wasys-dev/wasys' && github.ref == 'refs/heads/codex/paired-cir-pc'
+    if: github.repository == 'wasys-dev/wasys' && github.ref == 'refs/heads/codex/paired-cir-promotion'
     permissions:
       contents: read
       actions: read
     strategy:
       fail-fast: false
       matrix:
-        group: [codegen0, codegen1, codegen2, codegen3]
+        group: [promote0, promote1, promote2, promote3]
     runs-on: ubuntu-24.04
     timeout-minutes: 28
     env:
@@ -110,6 +110,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
@@ -131,13 +132,19 @@ jobs:
       - name: Install SDK tarballs and prepare real x86-64 executables
         run: |
           set -euo pipefail
-          npm ci --ignore-scripts --no-audit --no-fund
+          npm ci --offline --ignore-scripts --no-audit --no-fund
           mkdir runtime consumer packed
           # Each revision is built into a separate offline consumer. Never patch
           # installed modules or expose benchmark-only switches to applications.
           while read -r arm rev; do
-            if [[ $GROUP != codegen* && $arm != current ]]; then continue; fi
+            if [[ $arm != trace ]]; then continue; fi
+            test "$rev" = e84cf5f8b14578216a02278934975d557386a111
             git -C sdk-source checkout --quiet --detach "$rev"
+            test "$(git -C sdk-source rev-parse HEAD)" = "$rev"
+            git -C sdk-source apply --unidiff-zero --check "$PWD/integration/perf/cir-promotion-sdk.patch"
+            git -C sdk-source apply --unidiff-zero "$PWD/integration/perf/cir-promotion-sdk.patch"
+            git -C sdk-source diff --check
+            test "$(git -C sdk-source diff --name-only | sort)" = "$(printf '%s\n' js/trackb/cir-bridge.mjs js/trackb/execution.mjs)"
             bash integration/check-packages.sh "$PWD/sdk-source" "$PWD/packed/$arm"
             mkdir "consumer/$arm"
             cp integration/perf/{run,observed-compiler}.mjs "consumer/$arm/"
@@ -155,13 +162,14 @@ jobs:
       - name: Boot matched compiler variants with the same kernel and programs
         run: |
           ulimit -c 0
-          python3 integration/perf/codegen.py "$GROUP"
+          python3 integration/perf/promotion-compare.py run "${GROUP#promote}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: linux-${{ github.run_id }}-${{ matrix.group }}
           path: |
             results.jsonl
+            causes.json
             attribution.json
             development/build.json
             packed/*/*.sha
@@ -179,10 +187,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          pattern: linux-${{ github.run_id }}-codegen*
+          pattern: linux-${{ github.run_id }}-promote*
           path: rounds
-      - name: Verify all sixteen boots and compare within-runner ratios
-        run: python3 integration/perf/compare_codegen.py rounds >> "$GITHUB_STEP_SUMMARY"
+      - name: Verify paired promotion samples and diagnostic boots
+        run: python3 integration/perf/promotion-compare.py report rounds >> "$GITHUB_STEP_SUMMARY"
