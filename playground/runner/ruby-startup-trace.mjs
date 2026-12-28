@@ -30,7 +30,7 @@ await once(server, 'listening');
 
 const diagnosticArm = process.env.C3_DIAG_ARM ?? 'default64';
 const launchCount = Number(process.env.C3_LAUNCHES ?? 30);
-assert.ok(['default64', 'all1', 'nocache', 'noaslr', 'fixedseed', 'nostage16a4d6', 'pc1_16a4d6', 'pc1_pair', 'pc1_three', 'pc1_four'].includes(diagnosticArm), 'known diagnostic arm');
+assert.ok(['default64', 'all1', 'all2_notail', 'notail64', 'nocache', 'noaslr', 'fixedseed', 'nostage16a4d6', 'pc1_16a4d6', 'pc1_pair', 'pc1_three', 'pc1_four'].includes(diagnosticArm), 'known diagnostic arm');
 assert.ok(Number.isInteger(launchCount) && launchCount >= 1 && launchCount <= 30, 'launch count is between 1 and 30');
 
 function instrumentWorker(source, arm) {
@@ -153,11 +153,13 @@ const send = (type, value) => postMessage({ type, value });`;
                 c3DiagArm === 'pc1_pair' && (relativePc === 0x16a4d6n || relativePc === 0x394009n) ||
                 c3DiagArm === 'pc1_three' && (relativePc === 0x16a4d6n || relativePc === 0x394009n || relativePc === 0x394072n) ||
                 c3DiagArm === 'pc1_four' && (relativePc === 0x16a4d6n || relativePc === 0x394009n || relativePc === 0x394072n || relativePc === 0x18d099n);
-              const cap = c3DiagArm === 'all1' || (moduleClass === 'libruby' && targetedPc);
+              const forcedLimit = c3DiagArm === 'all1' ? 1 : c3DiagArm === 'all2_notail' ? 2 : null;
+              const cap = forcedLimit !== null || (moduleClass === 'libruby' && targetedPc);
               // Keep an existing one-instruction request at one; never inflate it.
-              if (cap && requestedLimit > 1) {
-                args[limitIndex] = typeof args[limitIndex] === 'bigint' ? 1n : 1;
-                effectiveLimit = 1;
+              const targetLimit = forcedLimit ?? 1;
+              if (cap && requestedLimit > targetLimit) {
+                args[limitIndex] = typeof args[limitIndex] === 'bigint' ? BigInt(targetLimit) : targetLimit;
+                effectiveLimit = targetLimit;
                 limitOverridden = requestedLimit !== effectiveLimit;
               }
               const counts = c3TraceLimitCounts[moduleClass] ??= { calls: 0, requested: {}, effective: {}, overridden: 0 };
@@ -398,7 +400,7 @@ try {
   const started = await page.evaluate(() => performance.now());
   await page.click('#run');
 
-  async function marker(needle, timeout = diagnosticArm === 'all1' ? 900000 : 180000) {
+  async function marker(needle, timeout = ['all1', 'all2_notail'].includes(diagnosticArm) ? 900000 : 180000) {
     await page.waitForFunction(
       (value) => window.serial.includes(value) || document.querySelector('#stage[data-mode=error]'),
       needle,
@@ -543,8 +545,8 @@ try {
     image,
     shellMs,
     armConfig: {
-      instructionLimit: diagnosticArm === 'all1' ? 1 : diagnosticArm === 'pc1_16a4d6' ? '1 at libruby+0x16a4d6' : diagnosticArm === 'pc1_pair' ? '1 at libruby+0x16a4d6 and +0x394009' : diagnosticArm === 'pc1_three' ? '1 at libruby+0x16a4d6, +0x394009, and +0x394072' : diagnosticArm === 'pc1_four' ? '1 at libruby+0x16a4d6, +0x394009, +0x394072, and +0x18d099' : 64,
-      tailChaining: diagnosticArm !== 'all1',
+      instructionLimit: diagnosticArm === 'all1' ? 1 : diagnosticArm === 'all2_notail' ? 2 : diagnosticArm === 'pc1_16a4d6' ? '1 at libruby+0x16a4d6' : diagnosticArm === 'pc1_pair' ? '1 at libruby+0x16a4d6 and +0x394009' : diagnosticArm === 'pc1_three' ? '1 at libruby+0x16a4d6, +0x394009, and +0x394072' : diagnosticArm === 'pc1_four' ? '1 at libruby+0x16a4d6, +0x394009, +0x394072, and +0x18d099' : 64,
+      tailChaining: !['all1', 'all2_notail', 'notail64'].includes(diagnosticArm),
       linkedMemo: diagnosticArm === 'nocache' ? 'bypassed' : diagnosticArm === 'all1' ? 'enabled but limit=1 bypasses entries' : 'enabled',
       aslr: diagnosticArm === 'noaslr' ? aslrPreflight : 'unchanged',
       rubyHashSeed: diagnosticArm === 'fixedseed' ? '1' : 'uncontrolled',
@@ -595,8 +597,8 @@ try {
       compilerSha256: compiler,
       image,
       armConfig: {
-        instructionLimit: diagnosticArm === 'all1' ? 1 : diagnosticArm === 'pc1_16a4d6' ? '1 at libruby+0x16a4d6' : diagnosticArm === 'pc1_pair' ? '1 at libruby+0x16a4d6 and +0x394009' : diagnosticArm === 'pc1_three' ? '1 at libruby+0x16a4d6, +0x394009, and +0x394072' : diagnosticArm === 'pc1_four' ? '1 at libruby+0x16a4d6, +0x394009, +0x394072, and +0x18d099' : 64,
-        tailChaining: diagnosticArm !== 'all1',
+        instructionLimit: diagnosticArm === 'all1' ? 1 : diagnosticArm === 'all2_notail' ? 2 : diagnosticArm === 'pc1_16a4d6' ? '1 at libruby+0x16a4d6' : diagnosticArm === 'pc1_pair' ? '1 at libruby+0x16a4d6 and +0x394009' : diagnosticArm === 'pc1_three' ? '1 at libruby+0x16a4d6, +0x394009, and +0x394072' : diagnosticArm === 'pc1_four' ? '1 at libruby+0x16a4d6, +0x394009, +0x394072, and +0x18d099' : 64,
+        tailChaining: !['all1', 'all2_notail', 'notail64'].includes(diagnosticArm),
         linkedMemo: diagnosticArm === 'nocache' ? 'bypassed' : diagnosticArm === 'all1' ? 'enabled but limit=1 bypasses entries' : 'enabled',
         aslr: diagnosticArm === 'noaslr' ? aslrPreflight : 'unchanged',
         rubyHashSeed: diagnosticArm === 'fixedseed' ? '1' : 'uncontrolled',

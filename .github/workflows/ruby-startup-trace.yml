@@ -14,7 +14,7 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        arm: [pc1_four]
+        arm: [notail64]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
@@ -51,6 +51,31 @@ jobs:
           echo "Compiler source $SOURCE, wasm SHA-256 $digest, artifact $id"
       - name: Install the compiler into the local preview only
         run: node runner/preview.mjs "$RUNNER_TEMP/compiler.wasm"
+      - name: Symbolize Ruby startup trace offsets
+        env:
+          RUBY_IMAGE: 'ruby@sha256:116b27bdc5453ebb6f185d635b64cda3ab95415035b9467f8f21622762fbfe2f'
+        run: |
+          set -euo pipefail
+          mkdir -p ruby-startup-trace-results
+          docker pull "$RUBY_IMAGE"
+          library=$(docker run --rm --entrypoint sh "$RUBY_IMAGE" -lc "find /usr -type f -name 'libruby*.so*' -print -quit")
+          test -n "$library"
+          container=$(docker create "$RUBY_IMAGE")
+          trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
+          docker cp "$container:$library" "$RUNNER_TEMP/libruby.so"
+          {
+            echo "image=$RUBY_IMAGE"
+            echo "library=$library"
+            file "$RUNNER_TEMP/libruby.so"
+            for pc in 0x16a4d6 0x18d04a 0x18d099 0x394009 0x394010 0x394072; do
+              start=$(printf '0x%x' "$((pc - 0x20))")
+              stop=$(printf '0x%x' "$((pc + 0x60))")
+              echo "=== ELF virtual address $pc ==="
+              addr2line -f -C -e "$RUNNER_TEMP/libruby.so" "$pc" || true
+              objdump -d -C --start-address="$start" --stop-address="$stop" "$RUNNER_TEMP/libruby.so" || true
+            done
+          } > ruby-startup-trace-results/libruby-symbols.txt 2>&1
+          cat ruby-startup-trace-results/libruby-symbols.txt
       - name: Run the unchanged Ruby startup sequence with call tracing
         run: node runner/ruby-startup-trace.mjs
       - uses: actions/upload-artifact@v4
