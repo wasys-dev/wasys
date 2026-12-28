@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: MIT
+name: Linux application compiler modes
+on:
+  push:
+    branches: [codex/oci-runtime-modes]
+permissions:
+  contents: read
+jobs:
+  cli:
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        app: [node, ruby]
+        variant: [memo, local, single, short, nochain, raw]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    defaults:
+      run:
+        working-directory: playground
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '25.9.0'
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - run: |
+          curl -fsSL --retry 2 --max-time 90 "https://playground.wasys.dev/$(head -1 runner/preview.sha256 | awk '{print $2}')" -o "$RUNNER_TEMP/compiler.wasm"
+          node runner/preview.mjs "$RUNNER_TEMP/compiler.wasm"
+          node runner/modes.mjs
+          node runner/exec.mjs "${{ matrix.app }}"
+        env:
+          VARIANT: ${{ matrix.variant }}

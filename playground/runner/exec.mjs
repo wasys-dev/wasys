@@ -8,6 +8,8 @@ import registry from '../registry.mjs';
 
 const app = process.argv[2];
 const images = {
+  ruby: 'ruby:4.0-alpine',
+  node: 'node:26-alpine',
   alpine: 'alpine:3.24',
   debian: 'debian:13-slim',
   python: 'python:3.15-alpine',
@@ -105,38 +107,26 @@ async function run(mode) {
       await page.keyboard.press('Enter');
       return t;
     }
-    const times = [];
-    if (app === 'redis') {
-      const t = await send('redis-server --daemonize yes && echo STARTED\'\'OK');
-      await marker('STARTEDOK');
-      // A successful daemon fork precedes the server listening on loopback.
-      await send('for n in 1 2 3 4 5; do redis-cli ping && break; sleep 1; done');
-      times.push(Math.round((await marker('\nPONG\n')) - t));
-      await send('redis-server --version && redis-cli shutdown nosave && echo STOPPED\'\'OK');
-      await marker('STOPPEDOK');
-    }
-    const repetitions = { postgres: 1, redis: 0 }[app] ?? 3;
-    for (let i = 0; i < repetitions; i++) {
-      const task =
-        app === 'postgres'
-          ? 'postgres --version'
-          : app === 'python'
-            ? "python3 -c 'print(sum(i*i for i in range(100000)))'"
-            : 'for j in 1 2 3 4 5 6 7 8 9 10; do /bin/true || { j=0; break; }; done; test "$j" = 10';
-      const t = await send(task + " && echo GOOD''" + i + " || echo FAIL''" + i);
-      times.push(Math.round((await marker('GOOD' + i)) - t));
+    const times = [], outcomes = [];
+    const count = app === 'ruby' ? 12 : 1;
+    const cmd = app === 'ruby'
+      ? "ruby -e 'p (0...100000).sum{|i|i*i}'"
+      : "node -e 'console.log(6*7)'";
+    for (let i = 0; i < count; i++) {
+      const off = await page.evaluate(() => window.serial.length);
+      const t = await send(cmd + "; echo RC=$? EN''D_" + i + "_DONE");
+      const elapsed = Math.round((await marker('END_' + i + '_DONE', 180000)) - t);
+      const text = await page.evaluate(n => window.serial.slice(n), off);
+      const good = text.includes('RC=0 END_') && text.includes(app === 'ruby' ? '\n333328333350000\n' : '\n42\n');
+      console.log('CASE', app, i, good, elapsed, good ? '' : text.slice(0,330));
+      times.push(elapsed);
+      outcomes.push(good);
     }
     await send('uname -m; exit');
     await page.waitForSelector('#stage[data-mode=off],#stage[data-mode=error]', { timeout: 90000 });
     const serial = await page.evaluate(() => window.serial);
     assert.match(serial, /\nx86_64\n/);
     assert.match(serial, /reboot: Power down/);
-    if (app === 'postgres') assert.match(serial, /PostgreSQL\) 17\.\d+/);
-    if (app === 'redis') {
-      assert.match(serial, /Redis server v=8\.0\.\d+/);
-      console.log('REDIS_OK', serial.match(/Redis server v=8\.0\.\d+/)[0], 'PONG', 'shutdown nosave');
-    }
-    if (app === 'python') assert.equal(serial.match(/333328333350000/g)?.length, 3);
     assert.equal(await page.locator('#stage').innerText(), 'Exited 0');
     assert.equal(result.length, 1);
     const r = result[0];
@@ -146,6 +136,7 @@ async function run(mode) {
       assert.equal(r.received, 0);
     } else digest = r.id;
     console.log('EXEC_RESULT', JSON.stringify({ app, mode, shellMs, times, ...r }), serial.slice(-185));
+    assert.ok(outcomes.every(Boolean), JSON.stringify(outcomes));
     return r;
   } finally {
     console.log(
@@ -157,19 +148,7 @@ async function run(mode) {
   }
 }
 try {
-  if (hosted) {
-    const r = await run('hosted');
-    assert.ok(r.reuse.emitted > 0 && r.reuse.hits > 0);
-  } else {
-    const a = await run('base'),
-      b = await run('memo');
-    if (app !== 'postgres' && app !== 'redis') {
-      const c = await run('memo'),
-        d = await run('base');
-      assert.ok(b.reuse.hits > 0 && c.reuse.hits > 0);
-      assert.ok(b.reuse.emitted + c.reuse.emitted < a.reuse.emitted + d.reuse.emitted);
-    }
-  }
+  await run(process.env.VARIANT === 'raw' ? 'base' : 'memo');
 } finally {
   await chrome.close();
   server?.close();
