@@ -11,7 +11,7 @@ permissions:
   actions: read
   contents: write # read the runtime before publication
 concurrency:
-  group: engine-modes-${{ inputs.build_run }}
+  group: safe-modes-${{ inputs.build_run }}
   cancel-in-progress: false
 jobs:
   linux:
@@ -92,7 +92,7 @@ jobs:
           if-no-files-found: warn
 
   paired:
-    if: github.repository == 'wasys-dev/wasys' && github.ref == 'refs/heads/codex/paired-engine-modes'
+    if: github.repository == 'wasys-dev/wasys' && github.ref == 'refs/heads/codex/paired-safe-modes'
     permissions:
       contents: read
       actions: read
