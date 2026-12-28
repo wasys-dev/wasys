@@ -26,7 +26,17 @@ def fetch():
     api = 'repos/wasys-dev/wafex/actions/'
     for name, pin in pins.items():
         run = json.loads(subprocess.check_output(['gh', 'api', api + 'runs/' + str(pin['run'])]))
-        if not (run['event'] == 'pull_request' and run['conclusion'] == 'success'
+        # This branch diagnoses one pinned trial artifact. Its host test did
+        # not compile; no row is candidate or release evidence.
+        expected = 'success'
+        if name == 'prera':
+            assert pin['run'] == 52204138366 and pin['id'] == 18013646866
+            expected = 'failure'
+            job = json.loads(subprocess.check_output(['gh','api',api+'jobs/161432646181']))
+            assert job['run_id'] == pin['run'] and job['head_sha'] == pin['head']
+            assert job['name'] == 'Build Wasm64 (wafex + wafex-server)' and job['conclusion'] == 'success'
+            print('Diagnostic only: host test build failed. Verified Wasm producer job.',flush=True)
+        if not (run['event'] == 'pull_request' and run['conclusion'] == expected
                 and run['head_repository']['full_name'] == 'wasys-dev/wafex'
                 and run['path'] == '.github/workflows/ci.yml' and run['head_sha'] == pin['head']):
             raise ValueError('unexpected compiler build: ' + name)
@@ -105,7 +115,7 @@ def run(group):
                     if source != 'session':
                         assert stats['reuseHits'] == stats['reuseStores'] == 0
                     print(arm, stats, flush=True)
-            row.update(arm=arm,sdk=rev)
+            row.update(arm=arm,sdk=rev,diagnosticOnly=True)
             print(json.dumps(row,separators=(',',':')),file=out,flush=True)
             rows.append(row)
     ORDERS[group] = ' '.join(modes)

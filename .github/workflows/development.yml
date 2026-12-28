@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-name: Development hybrid Linux boots
+name: Diagnostic only - Pre-RA Linux boots (host tests failed)
 on:
   workflow_dispatch:
     inputs:
@@ -92,7 +92,7 @@ jobs:
           if-no-files-found: warn
 
   paired:
-    if: github.repository == 'wasys-dev/wasys' && github.ref == 'refs/heads/codex/paired-cir-pc'
+    if: github.repository == 'wasys-dev/wasys' && github.ref == 'refs/heads/codex/paired-prera-observation'
     permissions:
       contents: read
       actions: read
@@ -114,7 +114,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: wasys-dev/unkernel
-          ref: 37cd9c862881d9c67d44e995dc916e091b0ff64b
+          ref: 7f4086fee48cce9d730fcdefe3f01b60c1815e31
           fetch-depth: 5
           persist-credentials: false
           path: sdk-source
@@ -154,6 +154,7 @@ jobs:
           cp --reflink=auto fixed/test.ext4 clean.ext4
       - name: Boot matched compiler variants with the same kernel and programs
         run: |
+          echo 'Diagnostic only. The compiler PR host test failed to build.' >> "$GITHUB_STEP_SUMMARY"
           ulimit -c 0
           python3 integration/perf/codegen.py "$GROUP"
       - uses: actions/upload-artifact@v4
