@@ -40,15 +40,19 @@ async function run(mode) {
   const page = await ctx.newPage();
   const result = [];
   page.on('console', (m) => {
+    if (m.type() === 'error') console.error('Browser', m.text().slice(0, 210));
     if (m.text().startsWith('Image shutdown ')) result.push(JSON.parse(m.text().slice(15)));
   });
+  page.on('requestfailed', (r) =>
+    console.log('Request failed', new URL(r.url()).pathname.slice(0, 100), r.failure()?.errorText),
+  );
   page.on('pageerror', (e) => console.error('PAGE', e.message));
   if (!hosted) {
     const worker = await readFile('dist/run/worker.mjs', 'utf8');
     assert.ok(worker.includes('imports.wafex = memo.imports;'));
-    await page.route('**/run/worker.mjs', (route) =>
+    await page.route('**/run/worker.mjs', async (route) =>
       route.fulfill({
-        contentType: 'text/javascript',
+        response: await route.fetch(),
         body:
           mode === 'base' ? worker.replace('imports.wafex = memo.imports;', 'imports.wafex = raw;') : worker,
       }),
@@ -108,7 +112,7 @@ async function run(mode) {
           ? 'postgres --version'
           : app === 'python'
             ? "python3 -c 'print(sum(i*i for i in range(100000)))'"
-            : 'for j in 1 2 3 4 5 6 7 8 9 10; do /bin/true || break; done; test "$j" = 10';
+            : 'for j in 1 2 3 4 5 6 7 8 9 10; do /bin/true || { j=0; break; }; done; test "$j" = 10';
       const t = await send(task + " && echo GOOD''" + i + " || echo FAIL''" + i);
       times.push(Math.round((await marker('GOOD' + i)) - t));
     }
