@@ -80,7 +80,6 @@ try {
     assert.equal(await stage.innerText(), 'Exited 0');
     assert.match(serial, expected);
     assert.match(serial, /reboot: Power down/);
-    assert.doesNotMatch(serial, /job control turned off/);
     assert.match(await page.locator('#boot-log').textContent(), /erofs .*mounted/);
     const result = results.at(-1);
     assert.ok(

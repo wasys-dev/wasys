@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Freestanding Linux x86-64 PID 1. No shell (or libc) required in the image.
 #include <asm/unistd.h>
-#include <asm/ioctls.h>
 #include <linux/reboot.h>
 #define sys(n,a,b,c,d,e,f) call(__NR_##n,(long)(a),(long)(b),(long)(c),(long)(d),(long)(e),(long)(f))
 static long call(long n, long a, long b, long c, long d, long e, long f) {
@@ -91,9 +90,6 @@ __attribute__((force_align_arg_pointer)) void _start(void) {
     put("WASYS_READY\n");
     long child = sys(fork, 0, 0, 0, 0, 0, 0);
     if (child == 0) {
-        // Give interactive shells a controlling terminal when hvc supports it.
-        if (sys(setsid, 0, 0, 0, 0, 0, 0) >= 0)
-            sys(ioctl, 0, TIOCSCTTY, 0, 0, 0, 0);
         execute(path);
         put("Cannot execute image entry point\n");
         sys(exit_group, 127, 0, 0, 0, 0, 0);
