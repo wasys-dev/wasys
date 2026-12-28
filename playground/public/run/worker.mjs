@@ -38,10 +38,12 @@ async function boot({ name, command, cols, rows }) {
       workerParams.get('singleStepExactBytes') === '1';
     const boundedModuleReuseEnabled = singleStepExactBytesEnabled &&
       workerParams.get('boundedModuleReuse') === '1';
+    const instanceReuseEnabled = boundedModuleReuseEnabled &&
+      workerParams.get('instanceReuse') === '1';
     // compile_snapshot has no ASID parameter, so PC/page counts are aggregate
     // churn indicators and do not identify an invalidation or owning process.
     const profile = profileEnabled
-      ? { active: null, points: {}, lineBuffer: '', scopes: {}, nodePid: null, maps: [] }
+      ? { active: null, points: {}, lineBuffer: '', scopes: {}, nodePid: null, maps: [], npmPeakRssKiB: null }
       : null;
     const newProfileScope = ({discoverPage = false, sampleStartCall = 0} = {}) => ({
       discoverPage,
@@ -122,6 +124,7 @@ async function boot({ name, command, cols, rows }) {
         atMs: performance.now(),
         singleStepExactBytesEnabled,
         boundedModuleReuseEnabled,
+        instanceReuseEnabled,
         translationCalls: calls,
         translationEmitted: emitted,
         translation: {calls, emitted},
@@ -148,12 +151,14 @@ async function boot({ name, command, cols, rows }) {
           jitMissTwoPageContentChanged: cache.jitMissTwoPageContentChanged,
           jitMissOutputCapacity: cache.jitMissOutputCapacity,
           jitMissOutputUnavailable: cache.jitMissOutputUnavailable,
+          missBreakdown: cache.missBreakdownEnabled ? cache.missBreakdown : null,
           bytes: cache.bytes,
         } : null,
         wafex: readWafexDiagnostics(),
         jit: runtimeStats?.jit ?? null,
         slots: vm?.slotStats ?? null,
         boundedModuleReuse: vm?.boundedModuleReuseStats ?? null,
+        instanceReuse: vm?.instanceReuseStats ?? null,
       };
     };
     const profileLine = (line) => {
@@ -163,10 +168,17 @@ async function boot({ name, command, cols, rows }) {
         profile.nodePid = clean.slice('WASYS_NODE_MAP_PID '.length);
       } else if (clean.startsWith('WASYS_NODE_MAP ')) {
         profile.maps.push(clean.slice('WASYS_NODE_MAP '.length));
+      } else if (clean.startsWith('WASYS_NPM_PEAK_RSS_KB ')) {
+        const value = Number(clean.slice('WASYS_NPM_PEAK_RSS_KB '.length));
+        if (Number.isFinite(value)) profile.npmPeakRssKiB = value;
       } else if (clean === 'WASYS_NPM_BEGIN') {
+        memo?.snapshot.resetMissBreakdown();
+        profile.active = newProfileScope({sampleStartCall:calls});
         profile.npmStart = profilePoint();
       } else if (clean.startsWith('WASYS_NPM_RC ')) {
         profile.npmEnd = profilePoint();
+        profile.scopes.npm = profile.active;
+        profile.active = null;
       } else if (clean === 'WASYS_NODE_STEP_BEGIN 10000') {
         profile.active = newProfileScope({discoverPage: true});
       } else if (clean.startsWith('WASYS_NODE_STEP_END 10000 ')) {
@@ -237,7 +249,10 @@ async function boot({ name, command, cols, rows }) {
         hits: after.hits - before.hits,
         misses: after.misses - before.misses,
         constructs: after.constructs - before.constructs,
+        admissions: after.admissions - before.admissions,
         evictions: after.evictions - before.evictions,
+        oversized: after.oversized - before.oversized,
+        lookupFailures: after.lookupFailures - before.lookupFailures,
         entriesAtEnd: after.entries,
         retainedBytesAtEnd: after.bytes,
         peakEntries: after.peakEntries,
@@ -245,12 +260,31 @@ async function boot({ name, command, cols, rows }) {
         maxEntries: after.maxEntries,
         maxBytes: after.maxBytes,
       } : null;
+      const instanceReuseWindow = (before, after) => before && after ? {
+        hits: after.hits - before.hits,
+        misses: after.misses - before.misses,
+        evictions: after.evictions - before.evictions,
+        auditedSafe: after.auditedSafe - before.auditedSafe,
+        skippedUnsafe: after.skippedUnsafe - before.skippedUnsafe,
+        mutablePrivateGlobals: after.mutablePrivateGlobals - before.mutablePrivateGlobals,
+        mutablePrivateGlobalCount: after.mutablePrivateGlobalCount - before.mutablePrivateGlobalCount,
+        mutableImportedGlobalCount: after.mutableImportedGlobalCount - before.mutableImportedGlobalCount,
+        statefulImports: after.statefulImports - before.statefulImports,
+        privateTableOrMemory: after.privateTableOrMemory - before.privateTableOrMemory,
+        initializerOrPrivateSegment: after.initializerOrPrivateSegment - before.initializerOrPrivateSegment,
+        memoryImportNotShared: after.memoryImportNotShared - before.memoryImportNotShared,
+        malformedOrUnsupported: after.malformedOrUnsupported - before.malformedOrUnsupported,
+        entriesAtEnd: after.entries,
+        peakEntries: after.peakEntries,
+        maxEntries: after.maxEntries,
+      } : null;
       const npmStart = profile.npmStart;
       const npmEnd = profile.npmEnd;
       return {
         schema: 'node-ready-profile-v2',
         singleStepExactBytesEnabled,
         boundedModuleReuseEnabled,
+        instanceReuseEnabled,
         points: profile.points,
         hotPageDiscovery: {
           step: 10000,
@@ -278,6 +312,7 @@ async function boot({ name, command, cols, rows }) {
             return Number.isFinite(linked) && Number.isFinite(raw) ? linked - raw : null;
           })(),
           boundedModuleReuse: moduleReuseWindow(start?.boundedModuleReuse, end?.boundedModuleReuse),
+          instanceReuse: instanceReuseWindow(start?.instanceReuse, end?.instanceReuse),
           memoHits: delta('memo', 'hits'),
           memoBranchHintHits: delta('memo', 'branchHintHits'),
           memoMisses: delta('memo', 'misses'),
@@ -362,8 +397,14 @@ async function boot({ name, command, cols, rows }) {
             hits: npmEnd.memo.hits - npmStart.memo.hits,
             misses: npmEnd.memo.misses - npmStart.memo.misses,
             bypasses: npmEnd.memo.bypasses - npmStart.memo.bypasses,
+            capacityEvictions: npmEnd.memo.capacityEvictions - npmStart.memo.capacityEvictions,
+            jitMissInputChanged: npmEnd.memo.jitMissInputChanged - npmStart.memo.jitMissInputChanged,
+            jitMissKeyAbsent: npmEnd.memo.jitMissKeyAbsent - npmStart.memo.jitMissKeyAbsent,
+            missBreakdown: npmEnd.memo.missBreakdown,
           },
           boundedModuleReuse: moduleReuseWindow(npmStart.boundedModuleReuse, npmEnd.boundedModuleReuse),
+          instanceReuse: instanceReuseWindow(npmStart.instanceReuse, npmEnd.instanceReuse),
+          sampledProcessTreePeakRssKiB: profile.npmPeakRssKiB,
         } : null,
       };
     };
@@ -406,6 +447,7 @@ async function boot({ name, command, cols, rows }) {
       net: false,
       vsock: false,
       allowModuleReuse: boundedModuleReuseEnabled,
+      allowInstanceReuse: instanceReuseEnabled,
       log: () => {},
       extraImports(imports) {
         const raw = { ...imports.wafex };
@@ -488,6 +530,7 @@ async function boot({ name, command, cols, rows }) {
           expanded: true,
           shortBlocks: true,
           singleStepExactBytes: singleStepExactBytesEnabled,
+          trackMissBreakdown: profileEnabled,
         });
         if (profileEnabled) {
           for (const name of ['compile_snapshot', 'compile_snapshot_2page']) {
@@ -549,6 +592,7 @@ async function boot({ name, command, cols, rows }) {
       active,
       compilerClosed: true,
       boundedModuleReuse: vm.boundedModuleReuseStats ?? null,
+      instanceReuse: vm.instanceReuseStats ?? null,
       ...(profile ? { nodeReadyProfile: profileSummary() } : {}),
     };
   });

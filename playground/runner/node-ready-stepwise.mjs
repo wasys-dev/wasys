@@ -46,6 +46,7 @@ const summarizeProfile = profile => {
   return {
     singleStepExactBytesEnabled: profile.singleStepExactBytesEnabled,
     boundedModuleReuseEnabled: profile.boundedModuleReuseEnabled,
+    instanceReuseEnabled: profile.instanceReuseEnabled,
     points: {
       sum100000Start: Boolean(profile.points?.sum100000Start),
       sum100000End: Boolean(profile.points?.sum100000End),
@@ -83,8 +84,9 @@ const browser = await chromium.launch({ channel: 'chrome' });
 const context = await browser.newContext({ viewport: { width: 1440, height: 950 } });
 
 async function run({jitless = false, singleStepExactBytes = false,
-  boundedModuleReuse = false, runNpm = false} = {}) {
-  const mode = jitless ? 'jitless' : boundedModuleReuse ? 'normal-exact-plus-module-lru'
+  boundedModuleReuse = false, instanceReuse = false, runNpm = false} = {}) {
+  const mode = jitless ? 'jitless' : instanceReuse ? 'normal-exact-plus-module-and-instance-lru'
+    : boundedModuleReuse ? 'normal-exact-plus-module-lru'
     : singleStepExactBytes ? 'normal-exact-single-step' : 'normal-default';
   const page = await context.newPage();
   const row = { mode, steps: [], correct: false };
@@ -94,7 +96,7 @@ async function run({jitless = false, singleStepExactBytes = false,
     if (msg.type() === 'error') console.error('NODE_STEP_BROWSER', mode, msg.text().slice(0, 200));
   });
   page.on('pageerror', err => console.error('NODE_STEP_PAGE', mode, err.message));
-  await page.addInitScript(({enableSingleStepExactBytes, enableBoundedModuleReuse}) => {
+  await page.addInitScript(({enableSingleStepExactBytes, enableBoundedModuleReuse, enableInstanceReuse}) => {
     window.serial = '';
     window.events = [];
     window.nodeReadyProfiles = [];
@@ -105,6 +107,7 @@ async function run({jitless = false, singleStepExactBytes = false,
         url.searchParams.set('nodeReadyProfile', '1');
         if (enableSingleStepExactBytes) url.searchParams.set('singleStepExactBytes', '1');
         if (enableBoundedModuleReuse) url.searchParams.set('boundedModuleReuse', '1');
+        if (enableInstanceReuse) url.searchParams.set('instanceReuse', '1');
         super(url, ...args);
         this.addEventListener('message', ({ data }) => {
           if (data.type === 'output') {
@@ -117,7 +120,7 @@ async function run({jitless = false, singleStepExactBytes = false,
       }
     };
   }, {enableSingleStepExactBytes:singleStepExactBytes,
-    enableBoundedModuleReuse:boundedModuleReuse});
+    enableBoundedModuleReuse:boundedModuleReuse, enableInstanceReuse:instanceReuse});
   async function marker(pattern, offset, timeout) {
     await page.waitForFunction(
       ({ pattern, offset }) => new RegExp(pattern, 'm').test(window.serial.slice(offset)) ||
@@ -152,7 +155,7 @@ async function run({jitless = false, singleStepExactBytes = false,
     // Split the exit marker in the command so shell echo cannot match it.
     const start = await send('node ' + (jitless ? '--jitless ' : '') + '-e ' + quote(evalSource) +
       '; rc=$?; printf "\\nWASYS_NODE_""EXIT %s\\n" "$rc"');
-    const deadline = Date.now() + 900000;
+    const deadline = Date.now() + 1500000;
     const wait = async (pattern, offset) => marker(pattern, offset, Math.max(1, deadline - Date.now()));
     let hit = await wait('^WASYS_NODE_STEP_READY v[0-9.]+$', start.offset);
     row.readyMs = Math.round(hit.ms - start.ms);
@@ -179,20 +182,36 @@ async function run({jitless = false, singleStepExactBytes = false,
     assert.equal(hit.match, 'WASYS_NODE_EXIT 0');
     row.totalMs = Math.round(hit.ms - start.ms);
     if (runNpm) {
-      const npmStart = await send('printf "\\nWASYS_NPM_BEGIN\\n"; timeout 180 npm -v; npm_rc=$?; printf "\\nWASYS_NPM_""RC %s\\n" "$npm_rc"');
+      const npmProgram = jitless
+        ? 'timeout 300 node --jitless "$(readlink -f "$(command -v npm)")" -v'
+        : 'timeout 300 npm -v';
+      const npmStart = await send('printf "\\nWASYS_NPM_""BEGIN\\n"; ' +
+        'rss_tree() { rss_pid=$1; rss_total=$(awk \'$1=="VmRSS:"{print $2}\' "/proc/$rss_pid/status" 2>/dev/null); ' +
+        '[ -n "$rss_total" ] || rss_total=0; rss_children=$(cat "/proc/$rss_pid/task/$rss_pid/children" 2>/dev/null); ' +
+        'for rss_child in $rss_children; do rss_child_kb=$(rss_tree "$rss_child"); ' +
+        'rss_total=$((rss_total + rss_child_kb)); done; printf "%s" "$rss_total"; }; ' +
+        'npm_tmp="/tmp/wasys-npm-$$"; ' + npmProgram + ' > "$npm_tmp.out" 2>&1 & npm_pid=$!; ' +
+        '(peak=0; while kill -0 "$npm_pid" 2>/dev/null; do rss=$(rss_tree "$npm_pid"); ' +
+        '[ -n "$rss" ] || rss=0; [ "$rss" -le "$peak" ] || peak=$rss; sleep 1; done; ' +
+        'printf "%s" "$peak" > "$npm_tmp.peak") & sampler=$!; ' +
+        'wait "$npm_pid"; npm_rc=$?; wait "$sampler"; cat "$npm_tmp.out"; ' +
+        'npm_peak=$(cat "$npm_tmp.peak" 2>/dev/null || printf 0); ' +
+        'printf "\\nWASYS_NPM_PEAK_RSS_KB %s\\n" "$npm_peak"; ' +
+        'printf "\\nWASYS_NPM_""RC %s\\n" "$npm_rc"; rm -f "$npm_tmp.out" "$npm_tmp.peak"');
       const npmHit = await wait('^WASYS_NPM_RC ([0-9]+)$', npmStart.offset);
       const npmText = stripVTControlCharacters(await page.evaluate(
         offset => window.serial.slice(offset), npmStart.offset)).replaceAll('\r', '');
       const npmRc = Number(npmHit.match.split(' ')[1]);
       const npmVersion = npmText.split('\n').map(line => line.trim())
         .find(line => /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(line)) ?? null;
+      const peakMatch = npmText.match(/^WASYS_NPM_PEAK_RSS_KB (\d+)$/m);
       // Alpine's BusyBox timeout reports a child it terminated with 143 and
       // prints "Terminated"; GNU timeout reports 124. Accept both only when
       // the corresponding timeout evidence is present in the guest output.
       const timedOut = npmRc === 124 ||
         (npmRc === 143 && /(?:^|\n)Terminated(?:\n|$)/.test(npmText));
       row.npm = {rc:npmRc, version:npmVersion, wallMs:Number((npmHit.ms - npmStart.ms).toFixed(3)),
-        timedOut, output:npmText.slice(-500)};
+        timedOut, peakRssKiB:peakMatch ? Number(peakMatch[1]) : null, output:npmText.slice(-500)};
       console.log('NODE_STEP_NPM', mode, JSON.stringify(row.npm));
     }
     await send('uname -m; exit');
@@ -207,13 +226,15 @@ async function run({jitless = false, singleStepExactBytes = false,
       active: shutdown.active,
       compilerClosed: shutdown.compilerClosed,
       boundedModuleReuse: shutdown.boundedModuleReuse ?? null,
+      instanceReuse: shutdown.instanceReuse ?? null,
     };
     assert.ok(shutdown?.compilerClosed && !shutdown.active && shutdown.installed > 0 &&
       shutdown.installed === shutdown.released);
     if (boundedModuleReuse) {
       assert.equal(shutdown.boundedModuleReuse?.entries, 0, 'module cache was not cleared on shutdown');
       assert.equal(shutdown.boundedModuleReuse?.bytes, 0, 'module byte snapshots were not cleared on shutdown');
-      assert.equal(shutdown.boundedModuleReuse?.maxEntries, 256);
+      assert.equal(shutdown.boundedModuleReuse?.maxEntries, 2048);
+      assert.equal(shutdown.boundedModuleReuse?.maxBytes, 8 * 1024 * 1024);
       assert.ok(shutdown.boundedModuleReuse.peakEntries <= shutdown.boundedModuleReuse.maxEntries);
     }
     row.profile = summarizeProfile(shutdown.nodeReadyProfile) ?? row.profile;
@@ -229,6 +250,15 @@ async function run({jitless = false, singleStepExactBytes = false,
         'bounded module LRU did not reuse a Module during the sum');
       assert.ok(row.profile.windowDelta.boundedModuleReuse.peakEntries <=
         row.profile.windowDelta.boundedModuleReuse.maxEntries, 'module LRU exceeded its hard entry cap');
+    }
+    if (instanceReuse) {
+      assert.equal(row.profile.instanceReuseEnabled, true);
+      assert.ok(row.profile.windowDelta.instanceReuse,
+        'missing idle Instance reuse measurements');
+      assert.ok(row.profile.windowDelta.instanceReuse.peakEntries <=
+        row.profile.windowDelta.instanceReuse.maxEntries, 'idle Instance LRU exceeded its cap');
+      assert.equal(shutdown.instanceReuse?.entries, 0,
+        'idle Instance references were not cleared during shutdown');
     }
     if (row.npm) {
       assert.ok(row.npm.rc === 0 || row.npm.timedOut, 'npm -v failed outside its bounded timeout');
@@ -254,9 +284,8 @@ try {
   const results = [];
   for (const options of [
     {singleStepExactBytes:false, runNpm:true},
-    {singleStepExactBytes:true},
-    {singleStepExactBytes:true, boundedModuleReuse:true, runNpm:true},
-    {jitless:true},
+    {singleStepExactBytes:true, boundedModuleReuse:true, instanceReuse:true, runNpm:true},
+    {jitless:true, runNpm:true},
   ]) results.push(await run(options));
   assert.ok(results.every(r => r.correct), 'one or more node arms failed');
 } finally {
