@@ -1,6 +1,12 @@
 # SPDX-License-Identifier: MIT
 name: Ruby startup compiler trace (diagnostic)
 on:
+  push:
+    branches: [codex/ruby-startup-trace]
+    paths:
+      - .github/workflows/ruby-startup-trace.yml
+      - playground/runner/preview.mjs
+      - playground/runner/ruby-startup-trace.mjs
   workflow_dispatch:
 permissions:
   contents: read
