@@ -17,10 +17,12 @@ function pick(name) {
   $('x11').setAttribute('aria-pressed', app === 'x11');
   $('blender').setAttribute('aria-pressed', app === 'blender');
   const oci = app === 'oci';
+  const gimp = app === 'gimp';
+  $('gimp').setAttribute('aria-pressed', gimp);
   $('oci').setAttribute('aria-pressed', oci);
   const x = app === 'x11',
-    label = x ? 'X11' : oci ? 'OCI' : 'Blender';
-  $('title').textContent = x ? 'X11 display' : oci ? 'OCI console' : 'Blender CLI';
+    label = x ? 'X11' : oci ? 'OCI' : gimp ? 'GIMP' : 'Blender';
+  $('title').textContent = x ? 'X11 display' : oci ? 'OCI console' : gimp ? 'GIMP batch' : 'Blender CLI';
   $('mem').textContent = x || oci ? '512 MiB' : '1536 MiB';
   $('run').textContent = 'Start ' + label;
   $('note').textContent =
@@ -33,6 +35,12 @@ function pick(name) {
   $('hint').textContent = x
     ? 'Move the pointer to steer xeyes. Click the calculator to try an expression.'
     : 'Read Camera, Cube and Light from a factory scene using Blender’s Python API. No graphical window opens.';
+  if (gimp) {
+    $('phase').textContent = 'GIMP batch mode';
+    $('hint').textContent =
+      'Create an RGB image, write and read a pixel, then delete the image. No editor window opens. Allow 15–30 minutes.';
+    $('recipe').textContent = $('recipe').textContent.replace('codex/playground-x11', 'codex/gimp-startup');
+  }
   if (oci) {
     $('phase').textContent = 'Run an image command';
     $('hint').textContent =
@@ -59,7 +67,7 @@ function stop(ok, title, message) {
   $('loader').hidden = canvas.hidden = true;
   $('intro').hidden = false;
   $('run').disabled = !files.files.length;
-  $('oci').disabled = $('blender').disabled = $('x11').disabled = files.disabled = false;
+  $('gimp').disabled = $('oci').disabled = $('blender').disabled = $('x11').disabled = files.disabled = false;
   if (!ok) $('trace').open = true;
 }
 function frame(time) {
@@ -97,7 +105,14 @@ function update() {
         ? 'Starting X.Org'
         : app === 'oci'
           ? 'Starting the image command'
-          : 'Opening the Blender scene';
+          : app === 'gimp'
+            ? 'Starting GIMP under Xvfb'
+            : 'Opening the Blender scene';
+  }
+  if (app === 'gimp') {
+    if (serial.includes('GIMP_IMAGE=')) $('phase').textContent = 'Finishing the batch';
+    else if (serial.includes('INIT: gimp_restore')) $('phase').textContent = 'Loading the GIMP plug-in';
+    else if (serial.includes('X_SERVER')) $('phase').textContent = 'Loading GIMP';
   }
   if (app === 'x11' && !displayOpen && /^X_DISPLAY$/m.test(serial)) {
     displayOpen = true;
@@ -120,6 +135,7 @@ function launch() {
   $('jit').textContent = '0 JIT installs';
   $('run').disabled =
     files.disabled =
+    $('gimp').disabled =
     $('oci').disabled =
     $('blender').disabled =
     $('x11').disabled =
@@ -129,8 +145,7 @@ function launch() {
   $('status').textContent = 'Starting';
   $('status').dataset.mode = 'boot';
   $('phase').textContent = 'Reading the disk';
-  $('hint').textContent =
-    'Cold startup may take several minutes. Open the Linux console to see progress.';
+  $('hint').textContent = 'Cold startup may take several minutes. Open the Linux console to see progress.';
   started = performance.now();
   clock = setInterval(() => {
     $('time').textContent = Math.floor((performance.now() - started) / 1000) + ' s';
@@ -158,30 +173,39 @@ function launch() {
     if (type === 'error') stop(false, 'Runtime failed', value);
     if (type === 'stopped') {
       console.info('Lab shutdown', JSON.stringify(value));
+      const image =
+        app === 'gimp' &&
+        /^GIMP_IMAGE=64x48 RGB=19,117,209 DELETED$/m.test(serial) &&
+        serial.includes('batch command executed successfully');
       const scene = serial.match(/^BLENDER_SCENE .+$/m)?.[0];
       const ok =
         /^STATUS=0$/m.test(serial) &&
         serial.includes('reboot: Power down') &&
-        (app === 'x11' ? displayOpen : app === 'oci' || scene?.includes('Cube'));
+        (app === 'x11' ? displayOpen : app === 'gimp' ? image : app === 'oci' || scene?.includes('Cube'));
       stop(
         ok,
         ok
           ? app === 'oci'
             ? 'Command exited successfully'
-            : scene
-              ? 'Scene loaded'
-              : 'Linux powered off'
+            : image
+              ? 'Pixel verified'
+              : scene
+                ? 'Scene loaded'
+                : 'Linux powered off'
           : 'Incomplete run',
         ok
           ? app === 'oci'
             ? 'See the Linux console below for output.'
-            : scene || 'The X server exited and Linux shut down.'
+            : image
+              ? 'GIMP read back RGB (19, 117, 209) and deleted the 64 × 48 image.'
+              : scene || 'The X server exited and Linux shut down.'
           : 'Check the Linux console and the selected image.',
       );
     }
   };
   post('boot', { app, file: files.files[0], cols: 100, rows: 30 });
 }
+$('gimp').onclick = () => pick('gimp');
 $('oci').onclick = () => pick('oci');
 $('x11').onclick = () => pick('x11');
 $('blender').onclick = () => pick('blender');

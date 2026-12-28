@@ -11,9 +11,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: [x11, blender, oci, gimp, gimp-script, gimp-main]
+        app: [x11, blender, oci, gimp, gimp-script, gimp-fixed, x11-fixed]
     runs-on: ubuntu-24.04
-    timeout-minutes: 22
+    timeout-minutes: 32
     defaults:
       run:
         working-directory: playground
@@ -30,20 +30,20 @@ jobs:
           if [ "$APP" = oci ]; then
             sh oci/python.sh
           else
-            bash x11/build.sh "$APP"
+            bash x11/build.sh "${APP%-fixed}"
           fi
         env:
           APP: '${{ matrix.app }}'
-      - if: matrix.app == 'gimp-main'
+      - if: endsWith(matrix.app, '-fixed') || matrix.app == 'gimp-script'
         run: python3 x11/candidate.py
         env:
           GH_TOKEN: ${{ github.token }}
-      - if: startsWith(matrix.app, 'gimp')
-        run: timeout 1080 node x11/probe.mjs "$APP"
+      - if: matrix.app == 'gimp-script'
+        run: timeout 1650 node x11/probe.mjs "$APP"
         env:
           APP: '${{ matrix.app }}'
-      - if: "!startsWith(matrix.app, 'gimp')"
-        run: timeout 780 node x11/browser.mjs "$APP"
+      - if: matrix.app != 'gimp-script'
+        run: timeout 1650 node x11/browser.mjs "${APP%-fixed}"
         env:
           APP: '${{ matrix.app }}'
       - uses: actions/upload-artifact@v4

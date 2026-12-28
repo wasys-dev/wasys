@@ -5,7 +5,7 @@ import { chromium } from 'playwright-core';
 import { serve } from '../server.mjs';
 import { inspectFrame } from './assert-frame.mjs';
 const app = process.argv[2];
-assert.ok(['x11', 'blender', 'oci'].includes(app));
+assert.ok(['x11', 'blender', 'oci', 'gimp'].includes(app));
 const server = serve();
 await once(server, 'listening');
 const browser = await chromium.launch({ channel: 'chrome' });
@@ -60,10 +60,21 @@ try {
     await page.locator('#stop').click();
   }
   await page.waitForSelector('[data-mode=off],[data-mode=error]', {
-    timeout: app === 'x11' ? 90000 : 660000,
+    timeout: app === 'x11' ? 90000 : app === 'gimp' ? 1600000 : 660000,
   });
   assert.equal(await page.locator('#status').textContent(), 'Closed');
   const output = await page.locator('#output').textContent();
+  if (app === 'gimp') {
+    assert.match(output, /^GIMP_IMAGE=64x48 RGB=19,117,209 DELETED$/m);
+    assert.match(output, /batch command executed successfully/);
+    assert.match(output, /^STATUS=0$/m);
+    console.log(
+      'GIMP_PIXEL_OK',
+      await page.locator('#time').innerText(),
+      await page.locator('#phase').innerText(),
+    );
+    await page.screenshot({ path: 'app.png', fullPage: true });
+  }
   if (app === 'blender') {
     assert.match(output, /BLENDER_SCENE 4\.3\.0 .+Camera.+Cube.+Light/);
     await page.screenshot({ path: 'app.png' });

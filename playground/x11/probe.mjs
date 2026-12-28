@@ -6,17 +6,18 @@ import { resolve } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 
 const script = process.argv[2] === 'gimp-script';
-const main = process.argv[2] === 'gimp-main';
-const app = script || main ? 'gimp' : process.argv[2];
+const candidate = script || process.argv[2] === 'gimp-fixed';
+const app = candidate ? 'gimp' : process.argv[2];
 if (!['x11', 'gimp', 'blender'].includes(app)) throw Error('Choose an application');
 const start = Date.now();
 const samples = new Map();
+let phase = () => ({});
 let compiles = 0;
 let serial = '',
   installs = 0;
 const decoder = new TextDecoder();
 const vm = await createKernel({
-  ...(main
+  ...(candidate
     ? {
         assets: {
           baseUrl: 'https://fixture.invalid/v0.1.0/',
@@ -41,7 +42,14 @@ const vm = await createKernel({
   vsock: false,
   display: { width: 640, height: 400 },
   log: (line) => console.error(String(line).slice(0, 300)),
-  extraImports({ unkernel, wafex }) {
+  extraImports({ unkernel, wafex, env }, kernel) {
+    phase = () => {
+      const counters = (name, len) =>
+        Array.from(new BigUint64Array(env.memory.buffer, Number(kernel.exports[name]()), len), Number);
+      const [hits, misses, , , otherInvalidations, , active] = counters('kwfex_abi10_phase_stats', 9);
+      const [global, range, physical, , , stale] = counters('kwfex_abi10_flush_diag', 6);
+      return { hits, misses, active, otherInvalidations, global, range, physical, stale };
+    };
     if (app === 'gimp')
       for (const key of ['compile_snapshot', 'compile_snapshot_2page']) {
         const compile = wafex[key];
@@ -78,6 +86,7 @@ const timer = setInterval(() => {
     seconds: Math.round((Date.now() - start) / 1000),
     installs,
     compiles,
+    ...phase(),
     topPCs: [...samples].sort((a, b) => b[1] - a[1]).slice(0, 3),
   });
   samples.clear();

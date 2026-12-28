@@ -4,7 +4,7 @@
 set -euo pipefail
 case "$1" in
   x11) packages='xvfb xsetroot xcalc xeyes xdpyinfo libxtst';;
-  gimp|gimp-script|gimp-main) packages='gimp font-dejavu xvfb xdpyinfo';;
+  gimp|gimp-script) packages='gimp font-dejavu xvfb xdpyinfo';;
   blender) packages='blender font-dejavu';;
   *) exit 2;;
 esac
@@ -21,7 +21,7 @@ docker run --rm --platform linux/amd64 -v "$PWD/dist/lab:/out" -v "$PWD/x11:/inp
     cp /inputs/probe.sh /inputs/session /rootfs/usr/local/bin/
     chmod +x /rootfs/usr/local/bin/*
     if [ "$2" = gimp-script ]; then touch /rootfs/usr/local/bin/use-script-fu; fi
-    if [ "$2" = gimp ] || [ "$2" = gimp-main ]; then
+    if [ "$2" = gimp ]; then
       apk add --no-cache gcc musl-dev gimp-dev pkgconf
       cc -Os -Wall -Wextra /inputs/image-batch.c $(pkg-config --cflags --libs gimp-2.0) -o /rootfs/usr/local/bin/image-batch
     fi
