@@ -20,8 +20,8 @@ git rev-parse HEAD > "$out/wasys.sha"
 git -C "$runtime" rev-parse HEAD > "$out/unkernel.sha"
 node --version > "$out/node.version"
 npm --version > "$out/npm.version"
-# Stage only the release manifests and payloads. Never run dependency lifecycle hooks.
-for dir in packages/core "$scratch/runtime" release/wasys; do
+# Stage the two compiled dependencies without their development scripts.
+for dir in packages/core "$scratch/runtime"; do
   stage=$(mktemp -d "$scratch/payload.XXXXXXXX")
   node --input-type=module - "$dir" "$stage" <<'JS'
 import fs from 'node:fs';
@@ -44,6 +44,21 @@ fs.writeFileSync(path.join(stage,'package.json'), JSON.stringify(pkg, null, 2) +
 JS
   (cd "$stage" && npm pack --ignore-scripts --silent --pack-destination "$out")
 done
+# Ship the workspace as npm sees it, including the actual export map and types.
+npm pack --workspace=@wasys-dev/wasys --ignore-scripts --silent --pack-destination "$out"
+node --input-type=module - "$out" <<'JS'
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {readFileSync} from 'node:fs';
+import {join} from 'node:path';
+const {versions} = JSON.parse(readFileSync('integration/revisions.json', 'utf8'));
+const version = versions['@wasys-dev/wasys'];
+const file = join(process.argv[2], 'wasys-dev-wasys-' + version + '.tgz');
+const contents = execFileSync('tar', ['-tzf', file], {encoding: 'utf8'}).trim().split('\n');
+const expected = ['LICENSE', 'README.md', 'package.json', 'unkernel.mjs', 'unkernel.d.mts',
+                  'unkernel-web.mjs', 'unkernel-web.d.mts'];
+assert.deepEqual(contents.sort(), expected.map(name => 'package/' + name).sort());
+JS
 for pkg in "$out"/*.tgz; do
   tar -tzf "$pkg" > "$pkg.files"
   if grep -Ei '\.(wasm|cpio|img|iso|erofs|node|nar|zst|zip|so|a|o)$|(^|/)(node_modules|\.env|\.npmrc|\.git)/?' "$pkg.files"; then

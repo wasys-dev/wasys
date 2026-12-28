@@ -4,6 +4,8 @@ Wasys runs operating systems on WebAssembly. Version 0.1.0 boots an **x86-64 Alp
 
 ## Start in Node.js
 
+> The scoped package is awaiting npm publication. To try the same API today, install `@wasys-dev/unkernel@0.3.0-alpha.1` and import from `@wasys-dev/unkernel` in the example below. The following install command is for the upcoming package.
+
 Use Node.js 24.20 or newer with WebAssembly JSPI and Memory64. The Linux boot checks use Node.js 25.9.0.
 
 ```sh
@@ -66,4 +68,6 @@ The preview uses one virtual CPU. Test trusted workloads first. Some instruction
 
 ## Development
 
-The repository root is a private npm workspace. The public package is built from [release/wasys](release/wasys). See the [documentation index](docs/README.md), [package and Linux checks](integration/README.md) and [contributing guide](.github/CONTRIBUTING.md).
+The private root manages two npm workspaces. [packages/wasys](packages/wasys) contains the public entry points and type declarations. [packages/core](packages/core) provides the shared runtime registry. The adapter lives in [wasys-dev/unkernel](https://github.com/wasys-dev/unkernel).
+
+Run `npm ci --ignore-scripts` and `npm pack --workspace=@wasys-dev/wasys --dry-run` to inspect the public package. See the [documentation index](docs/README.md), [package and Linux checks](integration/README.md) and [contributing guide](.github/CONTRIBUTING.md).

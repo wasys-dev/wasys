@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import * as compat from "@wasys-dev/wasys/unkernel";
 import * as sdk from "@wasys-dev/unkernel";
 import * as web from "@wasys-dev/unkernel/web";
 
 const manifest = name => JSON.parse(readFileSync(`node_modules/${name}/package.json`, "utf8"));
 const root = manifest("@wasys-dev/wasys");
+assert.equal(root.repository.directory, "packages/wasys");
+for (const name of ["wasys", "unkernel", "core"]) {
+  assert.ok(lstatSync("node_modules/@wasys-dev/" + name).isDirectory());
+}
 assert.equal(root.name, "@wasys-dev/wasys");
 assert.equal(root.version, "0.1.0");
 assert.equal(root.publishConfig.access, "public");

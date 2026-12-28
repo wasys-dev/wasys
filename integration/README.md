@@ -1,6 +1,8 @@
 # Testing the SDK candidate
 
-The root package is the private development workspace. The public 0.1.0 entry point lives in release/wasys. Its only API subpath is `@wasys-dev/wasys/unkernel`. Node exports createKernel and fetchDistro. The browser export provides createKernel.
+The private root manages `packages/wasys` and `packages/core` through npm workspaces. The only public application entry in `packages/wasys` is `@wasys-dev/wasys/unkernel`. Node exports createKernel and fetchDistro. The browser export provides createKernel.
+
+CI runs `npm pack --workspace=@wasys-dev/wasys` directly and verifies the file list. The offline consumers install tarballs in fresh directories and check for physical package directories to detect accidental links back into the monorepo.
 
 Use Node 24.20 or newer and a clean checkout of wasys-dev/unkernel at the commit in revisions.json. From the wasys repository root, run
 

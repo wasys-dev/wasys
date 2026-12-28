@@ -1,7 +1,7 @@
 {
   "name": "@wasys-dev/wasys-workspace",
   "version": "0.1.0",
-  "description": "Private Wasys development workspace. The published package lives in release/wasys.",
+  "description": "Private workspace for the Wasys SDK and its shared core",
   "license": "MIT",
   "repository": {
     "type": "git",
