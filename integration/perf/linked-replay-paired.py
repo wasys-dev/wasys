@@ -9,10 +9,10 @@ import subprocess
 import sys
 
 ORDERS = {
-    'forward': ('off', 'fast', 'hints', 'profile-fast', 'profile-hints'),
-    'reverse': ('hints', 'fast', 'off'),
+    'forward': ('off', 'hints', 'indexed', 'profile-hints', 'profile-indexed'),
+    'reverse': ('indexed', 'hints', 'off'),
 }
-SDK = '695edf25ab87a2f1ff61b36b54865c4b01433396'
+SDK = '3c83c6424103cf8010cec54d1da54032ea4b4ea7'
 
 
 def digest(path):
@@ -49,16 +49,16 @@ def check(row, arm, build):
         assert replay['bytes'] <= 4 * 1024 * 1024 and replay['entries'] <= 2048
         assert row['linkedPair'][1]['compileCalls']['pcReplay_hits'] > 0
         assert replay['offsetMisses'] > 0
-        hints = arm in ('hints', 'profile-hints')
-        assert link['branchHintsEnabled'] == hints
-        if hints:
-            assert link['branchHintHits'] > 0
+        indexed = arm in ('indexed', 'profile-indexed')
+        assert link['branchHintsEnabled'] and link['indexedHintsEnabled'] == indexed
+        assert link['branchHintHits'] > 0
         if profiled:
             t = ex['pcTiming']
             assert t['memoInputCopies'] > 0 and t['lookupCalls'] == replay['lookups']
             assert t['compileEligibleCalls'] > 0 and t['publishCalls'] > 0
             assert t['inputReuses'] > 0 and t['compileBranchCalls'] > 0
             assert t['compileBranchCalls'] == link['branchRequests']
+            assert t['hintContextCalls'] > 0 and t['hintLookupCalls'] > 0
     else:
         assert link['replayedOutputs'] == 0
 
@@ -74,8 +74,9 @@ def run(group):
             raw = subprocess.check_output(
                 ['timeout', '160', 'node', 'consumer/run.mjs', 'runtime', 'fixed', 'candidate'],
                 env=dict(os.environ, PAIR_MODE='memo', PAIR_COMPILER='trialPC',
-                         WAFEX_LINKED_PC={'off':'off','fast':'replay-fast','hints':'replay-fast-hints',
-                                          'profile-fast':'replay-fast','profile-hints':'replay-fast-hints'}[arm],
+                         WAFEX_LINKED_PC={'off':'off','hints':'replay-fast-hints','indexed':'replay-indexed-hints',
+                                          'profile-hints':'replay-fast-hints',
+                                          'profile-indexed':'replay-indexed-hints'}[arm],
                          WAFEX_LINKED_TIMING='1' if arm.startswith('profile-') else '0'),
                 text=True)
             row = json.loads(raw)
@@ -108,7 +109,7 @@ def report(root):
     rows = [r for g in groups for r in g.values()]
     for key in ('kernel', 'compiler', 'executables', 'linkedHash', 'node'):
         assert len({json.dumps(r[key], sort_keys=True) for r in rows}) == 1, key
-    print('## Linked PC branch hints: matched Linux boots')
+    print('## Linked PC indexed hints: matched Linux boots')
     print()
     print('Profile boots are excluded from paired ratios. Their clocks add overhead; '
           'phase times cover the full VM. Other rows use fresh Node processes and clean disks.')
@@ -134,14 +135,15 @@ def report(root):
     print()
     print('### Separate phase profiles')
     print()
-    print('| Arm | Memo input copies | Memo copy ms | Import copies | Reused inputs | Import copy ms | Lookup ms | Eligible compile ms | Other compile ms | Page request calls | Page request ms | Remember ms | Publish ms |')
+    print('| Arm | Memo input copies | Memo copy ms | Import copies | Reused inputs | Import copy ms | Lookup ms | Eligible compile ms | Other compile ms | Page request calls | Page request ms | Hint context ms | Hint lookup ms | Remember ms | Publish ms |')
     print('|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|')
-    for arm in ('profile-fast','profile-hints'):
+    for arm in ('profile-hints','profile-indexed'):
         t = groups[0][arm]['execution']['pcTiming']
         print(f"| {arm} | {t['memoInputCopies']} | {t['memoInputCopyMs']:.1f} | "
               f"{t['inputCopies']} | {t['inputReuses']} | {t['inputCopyMs']:.1f} | "
               f"{t['lookupMs']:.1f} | {t['compileEligibleMs']:.1f} | {t['compileOtherMs']:.1f} | "
               f"{t['compileBranchCalls']} | {t['compileBranchMs']:.1f} | "
+              f"{t['hintContextMs']:.1f} | {t['hintLookupMs']:.1f} | "
               f"{t['rememberMs']:.1f} | {t['publishMs']:.1f} |")
 
 
