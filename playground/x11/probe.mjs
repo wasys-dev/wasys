@@ -39,7 +39,7 @@ try {
     const limit = Date.now()+250000;
     const until = async test => {
       while(!test()) {
-        if (Date.now() > limit || /Unexpected XWD|unavailable|Segmentation fault/.test(serial)) throw Error('Display failed');
+        if (Date.now() > limit || /Unexpected XWD|XTEST unavailable|Segmentation fault|fb0 mmap:|event[0-9]:/.test(serial)) throw Error('Display failed');
         await wait(200);
       }
     };
