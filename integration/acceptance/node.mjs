@@ -6,7 +6,7 @@ import {resolve} from 'node:path';
 import {boot} from './boot.mjs';
 
 const [mode, spec, round, runtime] = process.argv.slice(2);
-assert(['draft', 'public', 'registry'].includes(mode));
+assert(['draft', 'public', 'registry', 'scoped'].includes(mode));
 assert(['cold', 'warm'].includes(round));
 const base = 'https://github.com/wasys-dev/wasys/releases/download/v0.1.0/';
 const requests = [];

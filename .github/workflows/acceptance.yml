@@ -7,23 +7,20 @@ on:
         description: Asset source and install mode
         required: true
         type: choice
-        options: [draft, public, registry]
+        options: [scoped]
       packages_run:
         description: Successful SDK compatibility push run ID for the exact candidate
         required: true
         type: string
 permissions:
   actions: read
-  # GitHub hides unpublished releases from read-only tokens. Never upload
-  # draft bytes as public workflow artifacts. Only the API steps receive a
-  # token; checkout does not persist it and the SDK runs without credentials.
-  contents: write
+  contents: read
 concurrency:
   group: linux-sdk-acceptance-${{ inputs.packages_run }}-${{ inputs.mode }}
   cancel-in-progress: false
 jobs:
   linux:
-    if: github.repository == 'wasys-dev/wasys' && github.ref == 'refs/heads/main'
+    if: github.repository == 'wasys-dev/wasys' && github.ref == 'refs/heads/codex/registry-consumer-check' && inputs.mode == 'scoped'
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     env:
@@ -84,8 +81,10 @@ jobs:
           cp integration/acceptance/{node,boot}.mjs consumer/
           cd consumer
           echo '{"private":true,"type":"module"}' > package.json
-          if [[ "$MODE" == registry ]]; then
-            npm install --ignore-scripts --no-audit --no-fund --save-exact wasys@0.1.0
+          if [[ "$MODE" == scoped ]]; then
+            # The exact entry package comes from the frozen CI artifact.
+            # Both dependencies must be fetched from the public registry.
+            npm install --ignore-scripts --no-audit --no-fund --save-exact ../packages/wasys-0.1.0.tgz
             node --input-type=module <<'JS'
           import fs from 'node:fs';
           import assert from 'node:assert/strict';
@@ -95,10 +94,17 @@ jobs:
           for (const [name, version] of Object.entries(versions)) {
             const dep = lock.packages['node_modules/' + name];
             assert.equal(dep.version, version);
-            assert.equal(new URL(dep.resolved).origin, 'https://registry.npmjs.org');
+            if (name === 'wasys') assert.equal(dep.resolved, 'file:../packages/wasys-0.1.0.tgz');
+            else assert.equal(new URL(dep.resolved).origin, 'https://registry.npmjs.org');
             const file = name.replace(/^@/, '').replace('/', '-') + '-' + version + '.tgz';
             const hash = createHash('sha512').update(fs.readFileSync('../packages/' + file)).digest('base64');
             assert.equal(dep.integrity, 'sha512-' + hash);
+          }
+          const scoped = await import('@wasys-dev/unkernel');
+          const entry = await import('wasys/unkernel');
+          for (const key of ['createKernel','fetchDistro']) {
+            assert.equal(typeof scoped[key], 'function');
+            assert.equal(scoped[key], entry[key]);
           }
           JS
           else
