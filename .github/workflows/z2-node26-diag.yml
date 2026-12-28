@@ -4,22 +4,15 @@ on:
   push:
     branches: [codex/agy-z2-node26-npm]
     paths:
-      - 'playground/bench/z2-trace-npm.cjs'
-      - 'playground/bench/z2-sample-npm.sh'
-      - 'playground/bench/z2-node26-w525.mjs'
+      - 'playground/bench/z2-node26-w526.mjs'
       - '.github/workflows/z2-node26-diag.yml'
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  w525:
+  w526:
     runs-on: ubuntu-24.04
     timeout-minutes: 12
-    strategy:
-      fail-fast: false
-      max-parallel: 2
-      matrix:
-        mode: [w525-trace, w525-diag-ab]
     defaults:
       run:
         working-directory: playground
@@ -32,7 +25,7 @@ jobs:
           node-version: '25.9.0'
       - run: npm ci --ignore-scripts
       - run: npm run build
-      - name: Apply disposable wafex 52307994062 (91570eb9) compiler.wasm + inject trace-npm.cjs via initrd
+      - name: Apply disposable wafex 827a8f86 (CI 52309472892) compiler.wasm + inject trace-npm.cjs via initrd
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -43,10 +36,10 @@ jobs:
           from subprocess import check_output
           from zipfile import ZipFile
 
-          revision = '91570eb909083ca59e1a7a02acb408a5bb8d1446'
-          expected_zip = 'a9212397eae5f2ea8bc4247e7ca74627e2023a12696695391dce745f52fee5f9'
+          revision = '827a8f86cdc8e3f239143db28dc6fd3becc45bab'
+          expected_zip = '6804c98ea7d22408543515f0a4d21cb042367cebf40742787eb4dfdf3f91d8db'
           stock = '09ae9acda3fec91e190d33751b8595dc8f7b4f05e0eeec035a3ffea75c559d45'
-          data = check_output(['gh', 'api', 'repos/wasys-dev/wafex/actions/artifacts/18055289876/zip'])
+          data = check_output(['gh', 'api', 'repos/wasys-dev/wafex/actions/artifacts/18057420391/zip'])
           if sha256(data).hexdigest() != expected_zip:
               raise ValueError('Unexpected artifact zip sha256')
           with ZipFile(BytesIO(data)) as archive:
@@ -61,7 +54,7 @@ jobs:
               raise ValueError(f'Unexpected stock pin count: {text.count(stock)}')
           backend.write_text(text.replace(stock, digest))
           Path('dist/v0.1.0/x86_64/wafex/compiler.wasm').write_bytes(compiler)
-          print('DISPOSABLE_W525_OK', revs, digest, len(compiler))
+          print('DISPOSABLE_W526_OK', revs, digest, len(compiler))
           PY
 
           cp bench/z2-trace-npm.cjs dist/run/z2-trace-npm.cjs
@@ -114,11 +107,11 @@ jobs:
           Path('dist/run/initrd.mjs').write_text(ir.replace(old_ir, new_ir, 1))
           PY
           gcc -nostdlib -static -O2 -fno-stack-protector -o dist/run/init.bin /tmp/init_z2.c
-      - run: node bench/z2-node26-w525.mjs "${{ matrix.mode }}"
+      - run: node bench/z2-node26-w526.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: z2-node26-w525-${{ matrix.mode }}
+          name: z2-node26-w526
           path: |
-            playground/z2-node26-w525.jsonl
-            playground/z2-node26-w525-*.png
+            playground/z2-node26-w526.jsonl
+            playground/z2-node26-w526.png
