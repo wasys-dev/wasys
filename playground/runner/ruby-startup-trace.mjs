@@ -236,7 +236,7 @@ try {
     await page.waitForFunction((index) => window.diagnostics.some((row) => row.invocation === index), i, { timeout: 30000 });
     const trace = await page.evaluate((index) => window.diagnostics.find((row) => row.invocation === index), i);
     const bug = text.match(/undefined optimized method: ([^\s\r\n]+)/)?.[1] ?? null;
-    const row = { invocation: i, pass, rc: rc ? Number(rc[1]) : null, bug, text: text.slice(-220), trace };
+    const row = { invocation: i, pass, rc: rc ? Number(rc[1]) : null, bug, text, trace };
     results.push(row);
     diagnostics.push(trace);
     console.log('RUBY_TRACE_CASE', i, pass, 'rc=' + row.rc, 'bug=' + (bug ?? '-'), 'compileCalls=' + trace.total);
