@@ -28,7 +28,7 @@ for symtab in sections:
         name, info, _, index, addr, size = struct.unpack_from("<IBBHQQ", data, off)
         end = strtab.find(b"\0", name)
         symbol = strtab[name:end].decode(errors="replace") if end >= 0 else ""
-        if symbol not in names or info & 15 != 2 or not 0 < index < len(sections):
+        if not any(symbol == n or symbol.startswith(n + ".") for n in names) or info & 15 != 2 or not 0 < index < len(sections):
             continue
         if not 0 < size <= 4096:
             raise SystemExit("oversized function " + symbol)
