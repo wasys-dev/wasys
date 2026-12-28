@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: MIT
+name: Browser snapshot comparison
+on:
+  push:
+    branches: [codex/compare-snapshot-ab]
+permissions:
+  contents: read
+jobs:
+  chrome:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '25.9.0'
+      - uses: actions/checkout@v4
+        with:
+          repository: wasys-dev/unkernel
+          ref: a0aed22286f5bc23ba3c239ed5f2a4b93cb1c348
+          fetch-depth: 2
+          path: _ci/unkernel
+          persist-credentials: false
+      - name: Check exact comparison in Node and Chrome
+        run: |
+          set -euo pipefail
+          cd _ci/unkernel
+          test "$(git rev-parse HEAD^)" = 01d96cea99aff86c45ac857a7c7a9303d0212503
+          node --test test/{same-bytes,linked-memo,cir-memo,bounded-module-reuse,module-ghost}.test.mjs
+          git show HEAD^:js/trackb/same-bytes.mjs > ../../playground/baseline.mjs
+          cp js/trackb/same-bytes.mjs ../../playground/candidate.mjs
+          cd ../../playground
+          npm ci --ignore-scripts --no-fund --no-audit
+          node runner/snapshot-byte-ab.mjs
