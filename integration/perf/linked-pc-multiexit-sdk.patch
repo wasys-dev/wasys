@@ -63,7 +63,7 @@ index 94d3f14..de182b6 100644
  function counters() {
    return {lookups:0, hits:0, misses:0, invalidKeys:0, invalidValues:0,
 diff --git a/js/trackb/linked-pc-shadow.mjs b/js/trackb/linked-pc-shadow.mjs
-index e5e31df..64ecaf5 100644
+index e5e31df..3f8a00d 100644
 --- a/js/trackb/linked-pc-shadow.mjs
 +++ b/js/trackb/linked-pc-shadow.mjs
 @@ -14,22 +14,23 @@ function stable(bytes) {
@@ -94,19 +94,66 @@ index e5e31df..64ecaf5 100644
  }
 
  // Diagnostic only: compare independently compiled outputs. The caller proves
-@@ -39,6 +40,27 @@ function normalize(key, value, maxBytes) {
+@@ -39,6 +40,74 @@ function normalize(key, value, maxBytes) {
  export function createLinkedPCShadow({maxBytes = 4194304, maxEntries = 2048} = {}) {
    const limits = {maxBytes, maxEntries};
    let index = createLinkedPCIndex(limits), stats = counters();
 +  const newShapes = () => ({calls:0, singleExit:0, multiExit:0, multiExitMatches:0, status:{}, firstRejected:{}, blocks:0, jumps:0,
 +    conditionalJumps:0, exits:0, callsExits:0, returns:0});
 +  let shapes = newShapes();
-+  function recordShape(s, minExit, maxExit) {
++  // Diagnostic only: retain exact private input snapshots, never modules or
++  // authority. A hash selects a bucket; only a full byte comparison counts.
++  const rejectBuckets = new Map(), rejectLRU = new Map();
++  const newRejectStats = () => ({entries:0, bytes:0, evictions:0, bucketDrops:0,
++    crossPC:0, inconsistent:0, byOp:{}, byStatus:{}});
++  let rejected = newRejectStats();
++  function recordRejected(key, shape) {
++    if (shape.status === 'proven' || !key || typeof key.pc !== 'bigint' ||
++        !(key.input instanceof Uint8Array) || !key.input.length || key.input.length > 4096 ||
++        !Number.isSafeInteger(key.limit) || !Number.isSafeInteger(key.pages)) return;
++    const input = key.input;
++    let hash = 2166136261;
++    for (const byte of input) hash = Math.imul(hash ^ byte, 16777619) >>> 0;
++    const id = `${key.pc & 4095n}:${key.limit}:${key.pages}:${input.length}:${hash}`;
++    let bucket = rejectBuckets.get(id);
++    if (bucket) for (const entry of bucket) {
++      if (!sameBytes(entry.input, input)) continue;
++      rejectLRU.delete(entry); rejectLRU.set(entry, true);
++      if (entry.status !== shape.status || entry.op !== shape.op) {
++        if (entry.pc !== key.pc) ++rejected.inconsistent;
++        return;
++      }
++      if (entry.pc !== key.pc && entry.other !== key.pc) entry.other = key.pc;
++      if (entry.other !== undefined) {
++        ++rejected.crossPC;
++        rejected.byOp[shape.op] = (rejected.byOp[shape.op] ?? 0) + 1;
++        rejected.byStatus[shape.status] = (rejected.byStatus[shape.status] ?? 0) + 1;
++      }
++      return;
++    }
++    if (bucket?.size >= 8) { ++rejected.bucketDrops; return; }
++    while (rejectLRU.size >= 4096 || rejected.bytes + input.length > 4194304) {
++      const oldest = rejectLRU.keys().next().value;
++      if (!oldest) return;
++      rejectLRU.delete(oldest);
++      const oldBucket = rejectBuckets.get(oldest.id);
++      oldBucket.delete(oldest);
++      if (!oldBucket.size) rejectBuckets.delete(oldest.id);
++      --rejected.entries; rejected.bytes -= oldest.input.length; ++rejected.evictions;
++    }
++    bucket = rejectBuckets.get(id);
++    if (!bucket) rejectBuckets.set(id, bucket = new Set());
++    const entry = {id, pc:key.pc, input:new Uint8Array(input), status:shape.status, op:shape.op};
++    bucket.add(entry); rejectLRU.set(entry, true);
++    ++rejected.entries; rejected.bytes += entry.input.length;
++  }
++  function recordShape(s, minExit, maxExit, key) {
 +    if (!s || !['notChecked','proven','invalidExtent','notSingleBlock','unsupportedIR','unsafeExit'].includes(s.status) ||
 +        typeof s.op !== 'string' || !/^[A-Za-z0-9_]{1,63}$/.test(s.op))
 +      throw new TypeError('invalid linked PC shape');
 +    for (const field of ['blocks','jumps','conditionalJumps','exits','calls','returns'])
 +      if (!Number.isSafeInteger(s[field]) || s[field] < 0) throw new TypeError('invalid linked PC shape count');
++    recordRejected(key, s);
 +    ++shapes.calls;
 +    if (s.status === 'proven') {
 +      if (typeof minExit !== 'bigint' || typeof maxExit !== 'bigint' || minExit > maxExit)
@@ -122,7 +169,7 @@ index e5e31df..64ecaf5 100644
 
    function compare(key, value) {
      ++stats.calls;
-@@ -67,7 +89,7 @@ export function createLinkedPCShadow({maxBytes = 4194304, maxEntries = 2048} = {
+@@ -67,7 +136,7 @@ export function createLinkedPCShadow({maxBytes = 4194304, maxEntries = 2048} = {
      const a = hit.value, b = current.value;
      const different = [];
      if (!sameBytes(a.wasm, b.wasm)) different.push('wasm');
@@ -131,7 +178,7 @@ index e5e31df..64ecaf5 100644
        if (a[field] !== b[field]) different.push(field);
      if (different.length) {
        ++stats.mismatches;
-@@ -83,6 +105,7 @@ export function createLinkedPCShadow({maxBytes = 4194304, maxEntries = 2048} = {
+@@ -83,6 +152,7 @@ export function createLinkedPCShadow({maxBytes = 4194304, maxEntries = 2048} = {
        return false;
      }
      ++stats.matches;
@@ -139,17 +186,19 @@ index e5e31df..64ecaf5 100644
      // Retaining a second origin allows the first PC to be checked against it
      // on a later call. The index bounds all retained payload and entries.
      if (!index.remember(current.key, current.value)) ++stats.unretained;
-@@ -92,13 +115,15 @@ export function createLinkedPCShadow({maxBytes = 4194304, maxEntries = 2048} = {
+@@ -92,13 +162,17 @@ export function createLinkedPCShadow({maxBytes = 4194304, maxEntries = 2048} = {
    function snapshot() {
      const s = index.snapshot();
      return {...stats, mismatchFields:{...stats.mismatchFields},
 +      shapes:{...shapes, status:{...shapes.status}, firstRejected:{...shapes.firstRejected}},
++      rejectedPairs:{...rejected, byOp:{...rejected.byOp}, byStatus:{...rejected.byStatus}},
        entries:s.entries, bytes:s.bytes, maxBytes:s.maxBytes, maxEntries:s.maxEntries,
        evictions:s.evictions, bucketDrops:s.bucketDrops};
    }
    function clear() {
      index.clear();
 +    shapes = newShapes();
++    rejectBuckets.clear(); rejectLRU.clear(); rejected = newRejectStats();
      index = createLinkedPCIndex(limits);
      stats = counters();
    }
@@ -157,7 +206,7 @@ index e5e31df..64ecaf5 100644
 +  return {compare, recordShape, snapshot, clear};
  }
 diff --git a/js/trackb/snapshot-compiler.mjs b/js/trackb/snapshot-compiler.mjs
-index cbfdde3..f66b577 100644
+index cbfdde3..b407ef5 100644
 --- a/js/trackb/snapshot-compiler.mjs
 +++ b/js/trackb/snapshot-compiler.mjs
 @@ -83,7 +83,7 @@ export async function createSnapshotCompiler(module, {dispatch=false,externalMM=
@@ -248,7 +297,7 @@ index cbfdde3..f66b577 100644
        requested = result.needBranchPage;
        return 5;
      }
-+    if (key && shadow) shadow.recordShape(result.linkedPCShape, result.minExit, result.maxExit);
++    if (key && shadow) shadow.recordShape(result.linkedPCShape, result.minExit, result.maxExit, key);
      if (result.block.length > offset(capacity)) return 0;
      let consumed = 0, provenValue;
      if (key && result.exitOffset) {

@@ -74,6 +74,10 @@ def check(row, arm, build):
         assert s and s['mismatches'] == s['invalid'] == 0 and s['matches'] > 0
         assert s['shapes']['calls'] > 0
         assert s['shapes']['multiExitMatches'] <= s['shapes']['multiExit']
+        r = s['rejectedPairs']
+        assert 0 <= r['entries'] <= 4096 and 0 <= r['bytes'] <= 4194304
+        assert 0 <= r['crossPC'] <= s['shapes']['calls']
+        assert sum(r['byOp'].values()) == sum(r['byStatus'].values()) == r['crossPC']
     else:
         assert ex['pcShadow'] is None
     if arm == 'replay-fast':
@@ -131,6 +135,7 @@ def report(root):
             print(f"| {group} | {arm} | {userland(r):.1f} | {r['batch']['elapsedMs']:.1f} | "
                   f"{ex['calls']} | {ex['linked']['replayedOutputs']} |")
         print('Shadow coverage:', json.dumps(values['shadow']['execution']['pcShadow']['shapes'], sort_keys=True))
+        print('Exact cross-PC rejections:', json.dumps(values['shadow']['execution']['pcShadow']['rejectedPairs'], sort_keys=True))
     ratios = [userland(g['replay-fast']) / userland(g['off']) for g in groups]
     print(f'Paired median replay-fast/off userland + pipeline: {statistics.median(ratios):.3f}x')
 
