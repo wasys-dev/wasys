@@ -78,6 +78,9 @@ def check(row, arm, build):
         assert 0 <= r['entries'] <= 4096 and 0 <= r['bytes'] <= 4194304
         assert 0 <= r['crossPC'] <= s['shapes']['calls']
         assert sum(r['byOp'].values()) == sum(r['byStatus'].values()) == r['crossPC']
+        for op, counts in r['byOpEntry'].items():
+            assert op in ('InlineConstant', 'EntrypointOffset')
+            assert sum(counts.values()) == r['byOp'][op]
     else:
         assert ex['pcShadow'] is None
     if arm == 'replay-fast':

@@ -63,15 +63,39 @@ index 94d3f14..de182b6 100644
  function counters() {
    return {lookups:0, hits:0, misses:0, invalidKeys:0, invalidValues:0,
 diff --git a/js/trackb/linked-pc-shadow.mjs b/js/trackb/linked-pc-shadow.mjs
-index e5e31df..3f8a00d 100644
+index e5e31df..b3f2083 100644
 --- a/js/trackb/linked-pc-shadow.mjs
 +++ b/js/trackb/linked-pc-shadow.mjs
-@@ -14,22 +14,23 @@ function stable(bytes) {
+@@ -14,22 +14,47 @@ function stable(bytes) {
  function counters() {
    return {calls:0, hits:0, matches:0, misses:0, samePCChecks:0, samePCMatches:0,
      mismatches:0, invalid:0, unretained:0,
 -    mismatchFields:{wasm:0, decoded:0, consumed:0, exitOffset:0}};
 +    mismatchFields:{wasm:0, decoded:0, consumed:0, exitOffset:0, minExit:0, maxExit:0}};
++}
++// Observation only. Classify the first decoded byte sequence without
++// retaining or reporting instruction bytes. This is not a decoder and is
++// never used to authorize relocation.
++function entryClass(input) {
++  let i = 0;
++  if ((input[i] & 0xf0) === 0x40) ++i;
++  const op = input[i++];
++  if (i < input.length && (input[i] & 0xc7) === 0x05) {
++    if (op === 0x8d) return 'ripLea';
++    if (op === 0x8b) return 'ripLoad';
++    if (op === 0x89) return 'ripStore';
++    if ([0x01,0x03,0x09,0x0b,0x21,0x23,0x29,0x2b,0x31,0x33,0x39,0x3b,0x85,0x81,0x83].includes(op))
++      return 'ripAlu';
++  }
++  if (op === 0x0f && i + 1 < input.length &&
++      [0xb6,0xb7,0xbe,0xbf].includes(input[i]) && (input[i + 1] & 0xc7) === 0x05) return 'ripLoadExt';
++  if ((op >= 0x70 && op <= 0x7f) || op === 0xe9 || op === 0xeb ||
++      (op === 0x0f && input[i] >= 0x80 && input[i] <= 0x8f)) return 'relativeBranch';
++  if ((op >= 0xb8 && op <= 0xbf) || op === 0x05 || op === 0x0d || op === 0x25 ||
++      op === 0x2d || op === 0x35 || op === 0x3d || op === 0xa9 ||
++      ((op === 0x81 || op === 0x83) && i < input.length && (input[i] & 0xc0) === 0xc0))
++    return 'regImmediate';
++  return 'other';
  }
  function normalize(key, value, maxBytes) {
    const {pc, input, limit, pages} = key ?? {};
@@ -94,7 +118,7 @@ index e5e31df..3f8a00d 100644
  }
 
  // Diagnostic only: compare independently compiled outputs. The caller proves
-@@ -39,6 +40,74 @@ function normalize(key, value, maxBytes) {
+@@ -39,6 +64,79 @@ function normalize(key, value, maxBytes) {
  export function createLinkedPCShadow({maxBytes = 4194304, maxEntries = 2048} = {}) {
    const limits = {maxBytes, maxEntries};
    let index = createLinkedPCIndex(limits), stats = counters();
@@ -105,7 +129,7 @@ index e5e31df..3f8a00d 100644
 +  // authority. A hash selects a bucket; only a full byte comparison counts.
 +  const rejectBuckets = new Map(), rejectLRU = new Map();
 +  const newRejectStats = () => ({entries:0, bytes:0, evictions:0, bucketDrops:0,
-+    crossPC:0, inconsistent:0, byOp:{}, byStatus:{}});
++    crossPC:0, inconsistent:0, byOp:{}, byStatus:{}, byOpEntry:{}});
 +  let rejected = newRejectStats();
 +  function recordRejected(key, shape) {
 +    if (shape.status === 'proven' || !key || typeof key.pc !== 'bigint' ||
@@ -128,6 +152,11 @@ index e5e31df..3f8a00d 100644
 +        ++rejected.crossPC;
 +        rejected.byOp[shape.op] = (rejected.byOp[shape.op] ?? 0) + 1;
 +        rejected.byStatus[shape.status] = (rejected.byStatus[shape.status] ?? 0) + 1;
++        if (shape.op === 'InlineConstant' || shape.op === 'EntrypointOffset') {
++          const group = rejected.byOpEntry[shape.op] ??= {};
++          const kind = entryClass(input);
++          group[kind] = (group[kind] ?? 0) + 1;
++        }
 +      }
 +      return;
 +    }
@@ -169,7 +198,7 @@ index e5e31df..3f8a00d 100644
 
    function compare(key, value) {
      ++stats.calls;
-@@ -67,7 +136,7 @@ export function createLinkedPCShadow({maxBytes = 4194304, maxEntries = 2048} = {
+@@ -67,7 +165,7 @@ export function createLinkedPCShadow({maxBytes = 4194304, maxEntries = 2048} = {
      const a = hit.value, b = current.value;
      const different = [];
      if (!sameBytes(a.wasm, b.wasm)) different.push('wasm');
@@ -178,7 +207,7 @@ index e5e31df..3f8a00d 100644
        if (a[field] !== b[field]) different.push(field);
      if (different.length) {
        ++stats.mismatches;
-@@ -83,6 +152,7 @@ export function createLinkedPCShadow({maxBytes = 4194304, maxEntries = 2048} = {
+@@ -83,6 +181,7 @@ export function createLinkedPCShadow({maxBytes = 4194304, maxEntries = 2048} = {
        return false;
      }
      ++stats.matches;
@@ -186,12 +215,13 @@ index e5e31df..3f8a00d 100644
      // Retaining a second origin allows the first PC to be checked against it
      // on a later call. The index bounds all retained payload and entries.
      if (!index.remember(current.key, current.value)) ++stats.unretained;
-@@ -92,13 +162,17 @@ export function createLinkedPCShadow({maxBytes = 4194304, maxEntries = 2048} = {
+@@ -92,13 +191,18 @@ export function createLinkedPCShadow({maxBytes = 4194304, maxEntries = 2048} = {
    function snapshot() {
      const s = index.snapshot();
      return {...stats, mismatchFields:{...stats.mismatchFields},
 +      shapes:{...shapes, status:{...shapes.status}, firstRejected:{...shapes.firstRejected}},
-+      rejectedPairs:{...rejected, byOp:{...rejected.byOp}, byStatus:{...rejected.byStatus}},
++      rejectedPairs:{...rejected, byOp:{...rejected.byOp}, byStatus:{...rejected.byStatus},
++        byOpEntry:Object.fromEntries(Object.entries(rejected.byOpEntry).map(([op, counts]) => [op, {...counts}]))},
        entries:s.entries, bytes:s.bytes, maxBytes:s.maxBytes, maxEntries:s.maxEntries,
        evictions:s.evictions, bucketDrops:s.bucketDrops};
    }
