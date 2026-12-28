@@ -392,6 +392,7 @@ printf 'EXEC_BATCH_%s\n' READY`;
   vm.write(setup + '\n');
   await ready.promise;
   const done = armUserlandLine('EXEC_BATCH_DONE 12', 'EXEC_BATCH_FAIL', 45000);
+  stage = 'exec_batch_loop';
   const before = compileCallCounts();
   const start = performance.now();
   vm.write('__codex_batch\n');
@@ -444,6 +445,21 @@ vm = await createKernel({
   vm.exited.then(result => {
     if (!firstPrompt) exitBeforePrompt = true;
     const code = result?.code;
+    if (code === 254) {
+      // Never print exception text. Keep the first numeric Wasm frame and
+      // a closed set of diagnostic categories for unexpected Linux exits.
+      const text = String(result.error ?? result.reason);
+      const frame = /wasm-function\[(\d+)\]:0x([a-f0-9]+)/i.exec(String(result.error?.stack));
+      const kinds = ['unreachable', 'out of bounds', 'call stack', 'null function',
+        'signature mismatch', 'table index', 'memory access', 'divide by zero',
+        'detached', 'Cannot convert', 'invalid', 'assertion', 'exhausted', 'not a function'];
+      const kind = kinds.find(k => text.toLowerCase().includes(k.toLowerCase())) ?? 'other';
+      const category = ['RuntimeError','TypeError','RangeError','Error','AssertionError']
+        .find(k => result.error?.name === k) ?? 'other';
+      writeSync(2, 'Linux trap ' + JSON.stringify({stage,kind,category,
+        frame:frame ? [frame[1],frame[2]] : null}) + '\n');
+      userlandWaiter?.fail(new Error('Linux trapped with a pending marker'));
+    }
     linuxExit = {state:'exited', code:Number.isInteger(code) && code >= 0 && code <= 255 ? code : null};
   }, () => {
     if (!firstPrompt) exitBeforePrompt = true;
