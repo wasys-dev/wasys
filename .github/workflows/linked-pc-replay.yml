@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
-name: Linked PC replay Linux pair
+name: Linked PC fast reject Linux pair
 on:
   push:
-    branches: [codex/paired-linked-replay]
+    branches: [codex/linked-pc-fast-pair]
 permissions:
   contents: read
   actions: read
@@ -29,7 +29,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: wasys-dev/unkernel
-          ref: f1410d44e8f1e6e2a4895a321850baaa71ac7464
+          ref: 09cb6829f61445daf91311da97a41d4a85943815
           persist-credentials: false
           path: sdk-source
       - uses: actions/setup-node@v4
@@ -58,7 +58,7 @@ jobs:
           bash integration/perf/build.sh runtime fixed
           bash integration/perf/install-linked-reloc.sh fixed
           cp --reflink=auto fixed/test.ext4 clean.ext4
-      - name: Compare off, independently checked shadow and authorized replay
+      - name: Compare off, replay and fast replay; profile phases separately
         run: |
           ulimit -c 0
           python3 integration/perf/linked-replay-paired.py '${{ matrix.group }}'
