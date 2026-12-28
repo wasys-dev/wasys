@@ -68,12 +68,28 @@ function start(type, value) {
   metrics = {};
   update({});
   enable(false);
+  let booting = true,
+    bootLog = '';
   worker = new Worker('./worker.mjs', { type: 'module' });
   worker.onerror = (e) => error(e.message || 'Worker failed');
   worker.onmessage = ({ data: { type, value } }) => {
-    if (type === 'error') error(value);
+    if (type === 'error') {
+      if (booting) $('boot-log').textContent = bootLog;
+      error(value);
+    }
     if (type === 'progress') update(value);
-    if (type === 'output') term.write(value);
+    if (type === 'output') {
+      if (!booting) term.write(value);
+      else {
+        bootLog = (bootLog + value).slice(-65536);
+        const end = /WASYS_READY\r?\n/.exec(bootLog);
+        if (end) {
+          booting = false;
+          $('boot-log').textContent = bootLog.slice(0, end.index);
+          term.write(bootLog.slice(end.index + end[0].length));
+        }
+      }
+    }
     if (type === 'running') {
       status('Running', 'running');
       term.focus();
@@ -90,6 +106,7 @@ $('launch').onsubmit = (e) => {
   e.preventDefault();
   if (worker) return;
   term.reset();
+  $('boot-log').textContent = '';
   try {
     const name = $('name').value.trim();
     reference(name);

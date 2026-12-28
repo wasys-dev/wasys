@@ -58,6 +58,7 @@ export default {
       (request.headers.has('Origin') && request.headers.get('Origin') !== url.origin)
     )
       return error(403, 'Use the Wasys playground');
+    if (url.pathname.length > 512) return error(400, 'Invalid request');
     const match = /^\/api\/oci\/(.+)\/(manifests|blobs)\/([^/]+)$/.exec(url.pathname);
     if (!match || url.search) return error(400, 'Invalid request');
     const [, repo, kind, ref] = match;

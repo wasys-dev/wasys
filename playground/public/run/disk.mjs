@@ -175,7 +175,8 @@ export async function withDisk(image, report, run) {
           } finally {
             out.close();
           }
-          marker.write(text.encode(String(bytes)), { at: 0 });
+          const markerBytes = text.encode(String(bytes));
+          if (marker.write(markerBytes, { at: 0 }) !== markerBytes.length) fail('Short cache commit');
           marker.flush();
           report({ cache: 'Saved', size: bytes });
         } finally {

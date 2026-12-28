@@ -6,7 +6,7 @@ import { serve } from '../server.mjs';
 
 const server = process.env.PLAYGROUND_URL ? null : serve();
 if (server) await once(server, 'listening');
-const url = process.env.PLAYGROUND_URL || 'http://127.0.0.1:' + server.address().port;
+const url = process.env.PLAYGROUND_URL?.replace(/\/$/, '') || 'http://127.0.0.1:' + server.address().port;
 const browser = await chromium.launch({ channel: 'chrome' });
 const page = await browser.newPage({ viewport: { width: 1440, height: 940 } });
 const errors = [],
@@ -56,7 +56,10 @@ try {
       window.serial = '';
     });
     await page.fill('#name', name);
-    await page.locator('details').evaluate((el) => (el.open = true));
+    await page
+      .locator('details')
+      .first()
+      .evaluate((el) => (el.open = true));
     await page.fill('#args', name.startsWith('python') ? '["python","-c","print(\\"WASYS_PY\\", 6*7)"]' : '');
     await page.click('#run');
     if (name.startsWith('alpine')) {
@@ -77,6 +80,8 @@ try {
     assert.equal(await stage.innerText(), 'Exited 0');
     assert.match(serial, expected);
     assert.match(serial, /reboot: Power down/);
+    assert.doesNotMatch(serial, /job control turned off/);
+    assert.match(await page.locator('#boot-log').textContent(), /erofs .*mounted/);
     const result = results.at(-1);
     assert.ok(
       result.installed > 0 &&

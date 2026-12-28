@@ -25,6 +25,20 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run build
       - run: node runner/browser.mjs
+      - name: Check the hosted version when the runner assets match
+        env:
+          PLAYGROUND_URL: https://playground.wasys.dev
+        run: |
+          for asset in dist/run/*; do
+            url="$PLAYGROUND_URL/${asset#dist/}"
+            if [[ "$asset" == dist/run/index.html ]]; then url="$PLAYGROUND_URL/run/"; fi
+            if ! curl --fail --silent --show-error --max-time 25 "$url" | cmp -s - "$asset"; then
+              echo "Hosted assets differ. Only local results apply."
+              exit 0
+            fi
+          done
+          echo "Hosted assets verified"
+          node runner/browser.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:

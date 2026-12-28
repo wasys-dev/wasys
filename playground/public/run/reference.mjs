@@ -2,6 +2,7 @@
 export const digest = /^sha256:[0-9a-f]{64}$/;
 export function reference(input) {
   const name = input.trim().replace(/^(?:index\.)?docker\.io\//, '');
+  if (name.length > 420) throw Error('Image name is too long');
   const match =
     /^([a-z0-9]+(?:(?:[._]|__|-+|\/)[a-z0-9]+)*)(?::([\w][\w.-]{0,127}))?(?:@(sha256:[0-9a-f]{64}))?$/.exec(
       name,

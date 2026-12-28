@@ -17,12 +17,11 @@ const encoder = execFileSync('tar', ['-xzO', 'package/wasm/unoci.wasm'], {
   maxBuffer: 4 * 1024 * 1024,
 });
 await writeFile('dist/run/unoci.wasm', encoder);
+const license = await readFile('../LICENSE', 'utf8');
 await appendFile(
   'dist/licenses.txt',
   '\n\nunoci.wasm from @unoci/cli 0.1.1 (https://github.com/taeold/unoci)\nMIT License\nCopyright (c) unoci contributors\n' +
-    (await readFile('../LICENSE', 'utf8')).slice(
-      (await readFile('../LICENSE', 'utf8')).indexOf('Permission is hereby'),
-    ),
+    license.slice(license.indexOf('Permission is hereby')),
 );
 execFileSync(process.env.X86_64_CC || 'cc', [
   '-Os',
