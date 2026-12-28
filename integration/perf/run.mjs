@@ -471,7 +471,7 @@ vm = await createKernel({
   onOutput(data) {
     const text = typeof data === 'string' ? data : decoder.decode(data, {stream: true});
     serial += text;
-    if (cirUserland || cirUserlandPipeline || cirDiv || cirLaunch) noteUserlandOutput(text);
+    if (mode || shortExec || cirUserland || cirUserlandPipeline || cirDiv || cirLaunch) noteUserlandOutput(text);
     if (!firstPrompt && /^\/ # /m.test(serial)) {
       firstPrompt = performance.now();
       counters = observer?.snapshot();
