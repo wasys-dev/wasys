@@ -131,9 +131,22 @@ try {
   results.chrome = browser.version();
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 950 }, serviceWorkers: 'block' });
   if (process.env.RUBY_COMPILER_WASM) {
-    await ctx.route('**/x86_64/wafex/compiler.wasm', (route) => {
+    await ctx.route('**/__ruby/compiler.wasm', (route) => {
       compilerServed = true;
       return route.fulfill({ path: process.env.RUBY_COMPILER_WASM, contentType: 'application/wasm' });
+    });
+    await ctx.route('**/run/worker.mjs', async (route) => {
+      const response = await route.fetch();
+      const source = await response.text();
+      const needle = 'vm = await createKernel({';
+      if (!source.includes(needle)) throw Error('Unexpected hosted worker');
+      const setup = "const kbytes = await (await fetch('/v0.1.0/x86_64/hybrid/kernel32.wasm')).arrayBuffer();" +
+        "const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', kbytes)), b => b.toString(16).padStart(2,'0')).join('');" +
+        "if (hash !== '7b8e0ebd7ca6108396f94a636a20aca92ff0b88b044a02851b24a87fc09d5b9d') throw Error('Kernel digest mismatch');" +
+        "const kernel = await WebAssembly.compile(kbytes);" +
+        "const compiler = await WebAssembly.compileStreaming(fetch('/__ruby/compiler.wasm'));";
+      return route.fulfill({ response, body: source.replace(needle, setup +
+        'vm = await createKernel({ wafexRuntime: {kernel, compiler, mode: "jit"},') });
     });
   }
   for (let round = 1; round <= 2; ++round) await boot(ctx, round);
