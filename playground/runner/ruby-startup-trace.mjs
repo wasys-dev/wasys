@@ -103,7 +103,8 @@ const send = (type, value) => postMessage({ type, value });`;
             let captureFullBlock = false;
             let page2Hash = null, page2Head = null, page2Hex = null;
             if (tracing) {
-              const keepTraceData = c3FullTrace || c3TraceTotal < 512 || c3RubyBase === null;
+              const keepTraceData = c3FullTrace || c3TraceTotal < 512 || c3RubyBase === null ||
+                (c3RubyBase !== null && c3PostAnchorCalls < 512);
               pc = typeof args[0] === 'bigint' ? args[0].toString(16) : Number(args[0]).toString(16);
               if (keepTraceData) {
                 try {
@@ -122,7 +123,7 @@ const send = (type, value) => postMessage({ type, value });`;
               if (c3RubyBase !== null)
                 moduleClass = pcValue >= c3RubyBase + 0x66000n && pcValue < c3RubyBase + 0x648000n ? 'libruby' : 'non-libruby';
               if (c3RubyBase !== null) {
-                captureFullBlock = c3FullTrace && c3PostAnchorCalls < 256;
+                captureFullBlock = c3PostAnchorCalls < 512;
                 c3PostAnchorCalls++;
                 if (captureFullBlock && inputHex === null) {
                   try {
@@ -179,7 +180,7 @@ const send = (type, value) => postMessage({ type, value });`;
             const result = compile(...args);
             if (tracing) {
               const status = c3Number(result);
-              const keepRecord = c3FullTrace || c3TraceTotal < 512;
+              const keepRecord = c3FullTrace || c3TraceTotal < 512 || captureFullBlock;
               let decoded = null, moduleHash = null, moduleHead = null, moduleHex = null, moduleLength = 0;
               try {
                 const memory = imports.env.memory.buffer;
@@ -228,6 +229,9 @@ const send = (type, value) => postMessage({ type, value });`;
                   page2Hash,
                   page2Head,
                   page2Hex,
+                  moduleClass === 'libruby' && c3RubyBase !== null
+                    ? (BigInt('0x' + pc) - c3RubyBase).toString(16)
+                    : null,
                 ]);
                 c3TraceStored++;
               }
@@ -448,7 +452,7 @@ try {
     const right = good.trace.records
       .map((record, allIndex) => ({record, allIndex}))
       .filter(({record}) => record[16] === 'libruby');
-    const fields = [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 22, 23, 24];
+    const fields = [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25, 26];
     const same = (a, b) => fields.every((field) => a.record[field] === b.record[field]);
     const count = Math.min(left.length, right.length);
     let index = 0;
@@ -468,8 +472,8 @@ try {
     recordClass: row.recordClass,
     index: row.index,
     recordsComplete: row.recordsComplete,
-    failed: row.failed ? { pc: row.failed[1], inputHash: row.failed[3], decoded: row.failed[8], moduleHash: row.failed[10], rawCompile: !row.failed[12] } : null,
-    successful: row.successful ? { pc: row.successful[1], inputHash: row.successful[3], decoded: row.successful[8], moduleHash: row.successful[10], rawCompile: !row.successful[12] } : null,
+    failed: row.failed ? { pc: row.failed[1], relativePc: row.failed[26], inputHash: row.failed[3], decoded: row.failed[8], moduleHash: row.failed[10], rawCompile: !row.failed[12] } : null,
+    successful: row.successful ? { pc: row.successful[1], relativePc: row.successful[26], inputHash: row.successful[3], decoded: row.successful[8], moduleHash: row.successful[10], rawCompile: !row.successful[12] } : null,
   }))));
   await send("printf 'C3SHUTDOWN_REA%s\\n' 'DY'; exit");
   await marker('C3SHUTDOWN_READY');
