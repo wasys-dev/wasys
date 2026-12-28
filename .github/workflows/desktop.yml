@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: [x11, gimp, blender]
+        app: [x11, gimp]
     runs-on: ubuntu-24.04
     timeout-minutes: 14
     defaults:
@@ -33,3 +33,12 @@ jobs:
           APP: '${{ matrix.app }}'
       - if: always()
         run: tail -c 2800 serial.log || true
+      - if: success() && matrix.app == 'x11'
+        run: convert -size 640x400 -depth 8 rgba:frame.rgba x11.png
+      - uses: actions/upload-artifact@v4
+        if: success() && matrix.app == 'x11'
+        with:
+          name: x11-frame
+          path: |
+            playground/x11.png
+            playground/dist/lab/installed

@@ -15,13 +15,9 @@ case "$1" in
   blender)
     blender --background --factory-startup --python-expr 'import bpy; print("BLENDER_SCENE", bpy.app.version_string, sorted(o.name for o in bpy.context.scene.objects))'
     ;;
-  gimp)
-    gimp --version
-    gimp -idf --batch-interpreter=plug-in-script-fu-eval -b '(begin (gimp-message "GIMP_BATCH") (gimp-quit 0))'
-    ;;
-  x11)
+  gimp|x11)
     ls -l /dev/fb0 /dev/input
     echo START_XVFB
-    exec /usr/local/bin/session
+    exec /usr/local/bin/session "$1"
     ;;
 esac

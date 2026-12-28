@@ -8,11 +8,25 @@ while ! test -S /tmp/.X11-unix/X1; do kill -0 "$pid"; sleep 1; done
 echo X_SOCKET
 xdpyinfo | grep 'dimensions:'
 echo X_SERVER
+if [ "$1" = gimp ]; then
+  export GEGL_THREADS=1 GEGL_USE_OPENCL=no
+  gimp --version
+  gimp --no-interface --no-data --no-fonts --no-splash --batch-interpreter=plug-in-script-fu-eval \
+    -b '(let* ((img (car (gimp-image-new 64 48 RGB)))) (gimp-message (string-append "GIMP_IMAGE=" (number->string (car (gimp-image-width img))))) (gimp-image-delete img))' \
+    -b '(gimp-quit 0)'
+  exit
+fi
+xsetroot -solid '#24508a'
 xcalc -geometry 270x350+25+25 &
 calc=$!
 xeyes -geometry 270x170+340+100 &
 eyes=$!
-sleep 10
-kill -0 "$calc" "$eyes"
-ls -l /tmp/frames/
 echo X_CLIENTS
+/usr/local/bin/display &
+bridge=$!
+trap 'kill "$bridge" "$eyes" "$calc" "$pid" 2>/dev/null || true' EXIT
+while kill -0 "$bridge" && kill -0 "$eyes" && kill -0 "$calc"; do
+  if [ -f /tmp/stop-x11 ]; then exit 0; fi
+  sleep 1
+done
+exit 1

@@ -3,8 +3,8 @@
 # Build disposable x86-64 lab disks in CI. Never alter the release disk.
 set -euo pipefail
 case "$1" in
-  x11) packages='xvfb xcalc xeyes xdpyinfo libxtst';;
-  gimp) packages='gimp font-dejavu';;
+  x11) packages='xvfb xsetroot xcalc xeyes xdpyinfo libxtst';;
+  gimp) packages='gimp font-dejavu xvfb xdpyinfo';;
   blender) packages='blender font-dejavu';;
   *) exit 2;;
 esac
@@ -20,9 +20,13 @@ docker run --rm --platform linux/amd64 -v "$PWD/dist/lab:/out" -v "$PWD/x11:/inp
     mkdir -p /rootfs/usr/local/bin /rootfs/proc /rootfs/dev /rootfs/tmp /rootfs/sys
     cp /inputs/probe.sh /inputs/session /rootfs/usr/local/bin/
     chmod +x /rootfs/usr/local/bin/*
+    if [ "$2" = x11 ]; then
+      apk add --no-cache gcc musl-dev linux-headers libxtst-dev libx11-dev
+      cc -O2 -Wall -Wextra -Werror /inputs/display.c -lX11 -lXtst -o /rootfs/usr/local/bin/display
+    fi
     cp /rootfs/lib/apk/db/installed /out/installed
     size=$(du -sm /rootfs | cut -f1)
     truncate -s "$((size+size/5+32))M" /out/apps.ext4
     mkfs.ext4 -q -F -O ^has_journal -d /rootfs /out/apps.ext4
-  ' sh "$packages"
+  ' sh "$packages" "$1"
 ls -lh dist/lab/apps.ext4
