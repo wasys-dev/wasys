@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: MIT
+// Run the same standalone Node eval in two fresh guests, with and without V8 JIT.
+import { strict as assert } from 'node:assert';
+import { once } from 'node:events';
+import { Readable } from 'node:stream';
+import { stripVTControlCharacters } from 'node:util';
+import { chromium } from 'playwright-core';
+import registry from '../registry.mjs';
+import { serve } from '../server.mjs';
+
+const counts = [100, 10000, 100000];
+// The explicit writes mark entry into each loop before it can stall. The
+// elapsed time is measured inside Node, separately from the browser clock.
+const source = `const write = s => new Promise((resolve, reject) => process.stdout.write("\\n" + s + "\\n", e => e ? reject(e) : resolve()));
+void (async () => {
+  await write("WASYS_NODE_STEP_READY " + process.version);
+  for (const n of [100, 10000, 100000]) {
+    await write("WASYS_NODE_STEP_BEGIN " + n);
+    const t = process.hrtime.bigint();
+    let sum = 0;
+    for (let i = 0; i < n; i++) sum += i * i;
+    const ns = (process.hrtime.bigint() - t).toString();
+    if (sum !== (n - 1) * n * (2 * n - 1) / 6) throw Error("wrong sum " + sum);
+    await write("WASYS_NODE_STEP_END " + n + " " + sum + " " + ns);
+  }
+  await write("WASYS_NODE_STEP_DONE 3");
+})().catch(e => { console.error(e); process.exitCode = 1; });`;
+// Keep the terminal command on a single line; the guest receives the exact
+// same source in each arm. Shell quoting preserves the JS double quotes.
+const evalSource = source.replaceAll('\n', ' ');
+const quote = s => "'" + s.replaceAll("'", "'\\''") + "'";
+
+const server = serve(0, async (req, res) => {
+  const response = await registry.fetch(
+    new Request('http://127.0.0.1:' + server.address().port + req.url, { headers: req.headers }),
+    {}, { waitUntil() {} },
+  );
+  res.writeHead(response.status, Object.fromEntries(response.headers));
+  Readable.fromWeb(response.body).on('error', err => res.destroy(err)).pipe(res);
+});
+await once(server, 'listening');
+const browser = await chromium.launch({ channel: 'chrome' });
+const context = await browser.newContext({ viewport: { width: 1440, height: 950 } });
+
+async function run(jitless) {
+  const mode = jitless ? 'jitless' : 'normal';
+  const page = await context.newPage();
+  const row = { mode, steps: [], correct: false };
+  let shutdown;
+  page.on('console', msg => {
+    if (msg.text().startsWith('Image shutdown ')) shutdown = JSON.parse(msg.text().slice(15));
+    if (msg.type() === 'error') console.error('NODE_STEP_BROWSER', mode, msg.text().slice(0, 200));
+  });
+  page.on('pageerror', err => console.error('NODE_STEP_PAGE', mode, err.message));
+  await page.addInitScript(() => {
+    window.serial = '';
+    window.events = [];
+    const Native = Worker;
+    window.Worker = class extends Native {
+      constructor(...args) {
+        super(...args);
+        this.addEventListener('message', ({ data }) => {
+          if (data.type === 'output') {
+            window.serial += data.value.replaceAll('\r', '');
+            window.events.push([window.serial.length, performance.now()]);
+          }
+        });
+      }
+    };
+  });
+  async function marker(pattern, offset, timeout) {
+    await page.waitForFunction(
+      ({ pattern, offset }) => new RegExp(pattern, 'm').test(window.serial.slice(offset)) ||
+        !!document.querySelector('#stage[data-mode=error]'),
+      { pattern, offset }, { timeout, polling: 100 },
+    );
+    const hit = await page.evaluate(({ pattern, offset }) => {
+      const m = window.serial.slice(offset).match(new RegExp(pattern, 'm'));
+      if (!m) return null;
+      const end = offset + m.index + m[0].length;
+      const event = window.events.find(([length]) => length >= end);
+      return { end, ms: event[1], match: m[0] };
+    }, { pattern, offset });
+    if (!hit) throw Error(await page.locator('#stage').innerText());
+    return hit;
+  }
+  async function send(command) {
+    await page.locator('.xterm-helper-textarea').focus();
+    await page.keyboard.insertText(command);
+    const start = await page.evaluate(() => ({ offset: window.serial.length, ms: performance.now() }));
+    await page.keyboard.press('Enter');
+    return start;
+  }
+  try {
+    await page.goto('http://127.0.0.1:' + server.address().port + '/run/');
+    await page.fill('#name', 'node:26-alpine');
+    await page.locator('details').first().evaluate(el => { el.open = true; });
+    await page.fill('#args', '["/bin/sh","-l"]');
+    await page.click('#run');
+    const shell = await marker('# ', 0, 150000);
+    console.log('NODE_STEP_SHELL', mode, Math.round(shell.ms));
+    // Split the exit marker in the command so shell echo cannot match it.
+    const start = await send('node ' + (jitless ? '--jitless ' : '') + '-e ' + quote(evalSource) +
+      '; rc=$?; printf "\\nWASYS_NODE_""EXIT %s\\n" "$rc"');
+    const deadline = Date.now() + 360000;
+    const wait = async (pattern, offset) => marker(pattern, offset, Math.max(1, deadline - Date.now()));
+    let hit = await wait('^WASYS_NODE_STEP_READY v[0-9.]+$', start.offset);
+    row.readyMs = Math.round(hit.ms - start.ms);
+    console.log('NODE_STEP_READY', mode, row.readyMs, hit.match);
+    for (const n of counts) {
+      hit = await wait('^WASYS_NODE_STEP_BEGIN ' + n + '$', hit.end);
+      console.log('NODE_STEP_BEGIN', mode, n, Math.round(hit.ms - start.ms));
+      const begin = hit;
+      hit = await wait('^WASYS_NODE_STEP_END ' + n + ' [0-9]+ [0-9]+$', hit.end);
+      const [, count, sum, ns] = hit.match.split(' ');
+      assert.equal(Number(count), n);
+      assert.equal(Number(sum), (n - 1) * n * (2 * n - 1) / 6);
+      const step = { n, sum, ns, wallMs: Math.round(hit.ms - begin.ms) };
+      row.steps.push(step);
+      console.log('NODE_STEP_END', mode, JSON.stringify(step));
+    }
+    hit = await wait('^WASYS_NODE_STEP_DONE 3$', hit.end);
+    hit = await wait('^WASYS_NODE_EXIT [0-9]+$', hit.end);
+    assert.equal(hit.match, 'WASYS_NODE_EXIT 0');
+    row.totalMs = Math.round(hit.ms - start.ms);
+    await send('uname -m; exit');
+    await page.waitForSelector('#stage[data-mode=off],#stage[data-mode=error]', { timeout: 90000 });
+    const serial = stripVTControlCharacters(await page.evaluate(() => window.serial));
+    assert.match(serial, /\nx86_64\n/);
+    assert.match(serial, /reboot: Power down/);
+    assert.equal(await page.locator('#stage').innerText(), 'Exited 0');
+    assert.ok(shutdown?.compilerClosed && !shutdown.active && shutdown.installed > 0 &&
+      shutdown.installed === shutdown.released);
+    row.correct = true;
+  } catch (err) {
+    row.error = err.message.slice(0, 300);
+    row.tail = await page.evaluate(() => window.serial.slice(-900)).catch(() => '');
+    console.error('NODE_STEP_FAILED', mode, row.error, JSON.stringify(row.tail));
+  } finally {
+    console.log('NODE_STEP_RESULT', JSON.stringify(row));
+    await page.close();
+  }
+  return row;
+}
+
+try {
+  console.log('NODE_STEP_BROWSER_VERSION', browser.version());
+  const results = [];
+  for (const jitless of [false, true]) results.push(await run(jitless));
+  assert.ok(results.every(r => r.correct), 'one or more node arms failed');
+} finally {
+  await context.close();
+  await browser.close();
+  server.close();
+}
