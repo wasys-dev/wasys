@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Wasys · x86-64 app lab</title>
+    <link rel="icon" href="/mark.svg" />
+    <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/desktop/lab.css" />
+    <script type="module" src="/desktop/lab.mjs"></script>
+  </head>
+  <body>
+    <header>
+      <nav>
+        <a class="brand" href="/"><img width="35" height="28" alt="" src="/mark.svg" />Wasys</a>
+        <span class="slash">/</span><strong>App lab</strong><span class="version">v0.1.0</span>
+        <a class="back" href="/">← Terminal</a>
+      </nav>
+    </header>
+    <main>
+      <div class="intro">
+        <div>
+          <h1>Linux apps <span>x86-64</span></h1>
+          <p>Boot a separate Alpine disk in your browser. The first run can take several minutes.</p>
+        </div>
+      </div>
+      <div class="workspace">
+        <section class="console" aria-label="Application output">
+          <div class="bar">
+            <b id="title">X11 display</b
+            ><span role="status" class="status" id="status" data-mode="off">Idle</span>
+            <button id="stop" disabled>Stop</button>
+            <button id="expand">Expand</button>
+          </div>
+          <div class="viewer">
+            <canvas
+              id="display"
+              width="640"
+              height="400"
+              tabindex="0"
+              aria-label="X11 calculator and eyes"
+              hidden
+            ></canvas>
+            <div id="intro">
+              <figure id="preview">
+                <img src="./x11.png" alt="Captured X.Org screen with xcalc and xeyes" />
+                <figcaption>Preview · captured in Linux CI</figcaption>
+              </figure>
+              <div id="loader" hidden></div>
+              <h2 id="phase">X.Org on Linux</h2>
+              <p id="hint">Move the mouse to steer xeyes. Click the calculator to try an expression.</p>
+            </div>
+          </div>
+          <div class="meter">
+            <span id="time">0 s</span><span>1 vCPU</span><span id="mem">512 MiB</span
+            ><span id="jit">0 JIT installs</span>
+          </div>
+        </section>
+        <aside>
+          <h2>Application</h2>
+          <button class="app" id="x11" aria-pressed="true">
+            X11 desktop <small>Xvfb · xcalc · xeyes</small>
+          </button>
+          <button class="app" id="blender" aria-pressed="false">
+            Blender <small>Background scene inspection</small>
+          </button>
+          <div id="disk">
+            <label for="file">Local lab disk</label>
+            <input type="file" id="file" accept=".ext4" />
+            <p id="note">Choose the X11 image built with the script below. It stays on this device.</p>
+          </div>
+          <button id="run" disabled>Start X11</button>
+          <a href="#build">Build a disk ↓</a>
+        </aside>
+      </div>
+      <details id="trace">
+        <summary>Linux console</summary>
+        <pre id="output"></pre>
+      </details>
+      <section id="build">
+        <h2>Build a disk</h2>
+        <p>
+          Use a trusted machine with Bash and Docker for Linux x86-64 containers. Run these commands in a
+          new directory. Select the resulting file above. The X11 and Blender images are separate.
+        </p>
+        <pre id="recipe"></pre>
+        <p>
+          The runtime reads the file locally in ranges. No disk is uploaded. The read-only image starts
+          an interactive shell as root. Use only images you trust. The guest has no network access.
+          Restart discards all changes.
+        </p>
+        <p>
+          <a href="https://github.com/wasys-dev/wasys/pull/32">Lab source</a> ·
+          <a href="https://github.com/wasys-dev/wasys/releases/tag/v0.1.0">Runtime sources</a> ·
+          <a href="/licenses.txt">Licenses</a>
+        </p>
+      </section>
+    </main>
+  </body>
+</html>

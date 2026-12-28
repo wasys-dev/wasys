@@ -17,6 +17,7 @@ const mime = {
   '.mjs': 'text/javascript',
   '.js': 'text/javascript',
   '.svg': 'image/svg+xml',
+  '.png': 'image/png',
   '.woff2': 'font/woff2',
   '.wasm': 'application/wasm',
   '.txt': 'text/plain',
@@ -25,7 +26,7 @@ export function serve(port = 0) {
   return createServer(async (req, res) => {
     try {
       const path = new URL(req.url, 'http://localhost').pathname;
-      const file = resolve(root, path === '/' ? 'index.html' : '.' + path);
+      const file = resolve(root, '.' + path + (path.endsWith('/') ? 'index.html' : ''));
       if (!file.startsWith(root + sep)) throw Error('Invalid file');
       const data = await readFile(file);
       res.writeHead(200, {

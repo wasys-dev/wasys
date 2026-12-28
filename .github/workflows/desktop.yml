@@ -2,7 +2,7 @@
 name: Desktop experiments
 on:
   pull_request:
-    paths: ['playground/x11/**', '.github/workflows/desktop.yml']
+    paths: ['playground/x11/**', 'playground/public/desktop/**', '.github/workflows/desktop.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -11,9 +11,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: [x11, gimp]
+        app: [x11, blender]
     runs-on: ubuntu-24.04
-    timeout-minutes: 14
+    timeout-minutes: 18
     defaults:
       run:
         working-directory: playground
@@ -25,20 +25,17 @@ jobs:
         with:
           node-version: '25.9.0'
       - run: npm ci --ignore-scripts
+      - run: npm run build
       - run: bash x11/build.sh "$APP"
         env:
           APP: '${{ matrix.app }}'
-      - run: timeout 480 node x11/probe.mjs "$APP" >serial.log 2>&1 || { tail -c 3500 serial.log; exit 1; }
+      - run: timeout 780 node x11/browser.mjs "$APP"
         env:
           APP: '${{ matrix.app }}'
-      - if: always()
-        run: tail -c 2800 serial.log || true
-      - if: success() && matrix.app == 'x11'
-        run: python3 x11/png.py
       - uses: actions/upload-artifact@v4
-        if: success() && matrix.app == 'x11'
+        if: always()
         with:
-          name: x11-frame
+          name: chrome-${{ matrix.app }}
           path: |
-            playground/x11.png
+            playground/app.png
             playground/dist/lab/installed
