@@ -11,7 +11,7 @@ permissions:
   actions: read
   contents: write # read the runtime before publication
 concurrency:
-  group: engine-modes-${{ inputs.build_run }}
+  group: cir-write-profile-${{ inputs.build_run }}
   cancel-in-progress: false
 jobs:
   linux:
@@ -92,7 +92,7 @@ jobs:
           if-no-files-found: warn
 
   paired:
-    if: github.repository == 'wasys-dev/wasys' && github.ref == 'refs/heads/codex/paired-engine-modes'
+    if: github.repository == 'wasys-dev/wasys' && github.ref == 'refs/heads/codex/paired-cir-write-profile'
     permissions:
       contents: read
       actions: read
@@ -114,7 +114,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: wasys-dev/unkernel
-          ref: 7f4086fee48cce9d730fcdefe3f01b60c1815e31
+          ref: de055d7729738aa35b0b42ececedb8dc12700e05
           fetch-depth: 8
           persist-credentials: false
           path: sdk-source
