@@ -2,7 +2,7 @@
 name: Node readiness stepwise
 on:
   push:
-    branches: [codex/node-ready-stepwise, codex/module-lookup-ab]
+    branches: [codex/node-ready-stepwise, codex/module-hot-index-ab]
   workflow_dispatch:
 permissions:
   contents: read
@@ -59,24 +59,26 @@ jobs:
           sed -i "s/^const source = .*/const source = '$SOURCE';/;s/^const digest = .*/const digest = '$digest';/" runner/preview.mjs
           node runner/preview.mjs "$RUNNER_TEMP/compiler.wasm"
       - name: Run paired Node eval and real npm -v workloads
-        if: github.ref_name != 'codex/module-lookup-ab'
+        if: github.ref_name != 'codex/module-hot-index-ab'
         run: node runner/node-ready-stepwise.mjs
       - uses: actions/checkout@v4
-        if: github.ref_name == 'codex/module-lookup-ab'
+        if: github.ref_name == 'codex/module-hot-index-ab'
         with:
           repository: wasys-dev/unkernel
-          ref: 4a75261056011a8b89dc95dd60d8075f8fb56d0e
+          ref: c61691a949e2384175f14dec4746c9a182690c6d
+          fetch-depth: 2
           path: _ci/candidate
           persist-credentials: false
       - name: Compare exact module lookup in fresh Chrome processes (ABBA)
-        if: github.ref_name == 'codex/module-lookup-ab'
+        if: github.ref_name == 'codex/module-hot-index-ab'
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE/_ci/candidate"
           node --test test/{bounded-module-reuse,linked-memo,module-ghost}.test.mjs
           cd "$GITHUB_WORKSPACE/playground"
           target=dist/modules/@wasys-dev/unkernel/dist/trackb/bounded-module-reuse.mjs
-          cp "$target" "$RUNNER_TEMP/original.mjs"
+          test "$(git -C ../_ci/candidate rev-parse HEAD^)" = 4a75261056011a8b89dc95dd60d8075f8fb56d0e
+          git -C ../_ci/candidate show HEAD^:js/trackb/bounded-module-reuse.mjs > "$RUNNER_TEMP/original.mjs"
           for variant in baseline candidate candidate baseline; do
             if [[ "$variant" == baseline ]]; then
               cp "$RUNNER_TEMP/original.mjs" "$target"
@@ -87,8 +89,8 @@ jobs:
             LOOKUP_ARM="$variant" node runner/node-ready-stepwise.mjs | tee -a "$RUNNER_TEMP/lookup.log"
           done
       - uses: actions/upload-artifact@v4
-        if: always() && github.ref_name == 'codex/module-lookup-ab'
+        if: always() && github.ref_name == 'codex/module-hot-index-ab'
         with:
-          name: module-lookup-ab
+          name: module-hot-index-ab
           path: ${{ runner.temp }}/lookup.log
           retention-days: 7

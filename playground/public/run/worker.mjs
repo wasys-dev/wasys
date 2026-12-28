@@ -252,6 +252,8 @@ async function boot({ name, command, cols, rows }) {
       const moduleReuseWindow = (before, after) => before && after ? {
         lookups: after.lookups - before.lookups,
         hits: after.hits - before.hits,
+        hintHits: (after.hintHits ?? 0) - (before.hintHits ?? 0),
+        comparisonBytes: after.comparisonBytes - before.comparisonBytes,
         misses: after.misses - before.misses,
         constructs: after.constructs - before.constructs,
         admissions: after.admissions - before.admissions,
