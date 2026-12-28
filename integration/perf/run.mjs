@@ -77,6 +77,10 @@ function safeTriage(error) {
   ].map(name => [name, safeCounter(preRA[name])]).filter(([, value]) => value !== null)) : null;
   return {
     stage, linuxExit,
+    signal: {panic:/Kernel panic/.test(serial), oom:/Out of memory|Killed process/.test(serial),
+      fault:/segfault|general protection fault|invalid opcode/i.test(serial),
+      trap:/trap invalid|Fatal exception/.test(serial), marker:/EXEC_BATCH_FAIL [0-9]+/.test(serial)},
+    timeout: error?.code === 'MARKER_TIMEOUT',
     errorCategory:exitBeforePrompt ? 'early_exit'
       : error instanceof WebAssembly.RuntimeError ? 'wasm_trap'
       : error?.code === 'ERR_ASSERTION' ? 'assertion' : 'runner_error',
@@ -125,7 +129,7 @@ function armUserlandLine(marker, failurePrefix, timeoutMs = USERLAND_TIMEOUT_MS)
   timer = setTimeout(() => {
     if (userlandWaiter?.marker === marker) {
       userlandWaiter = undefined;
-      rejectPromise(new Error(`timeout waiting for ${marker}`));
+      rejectPromise(Object.assign(new Error(`timeout waiting for ${marker}`), {code:'MARKER_TIMEOUT'}));
     }
   }, timeoutMs);
   return {
@@ -392,6 +396,7 @@ printf 'EXEC_BATCH_%s\n' READY`;
   vm.write(setup + '\n');
   await ready.promise;
   const done = armUserlandLine('EXEC_BATCH_DONE 12', 'EXEC_BATCH_FAIL', 45000);
+  stage = 'exec_batch_loop';
   const before = compileCallCounts();
   const start = performance.now();
   vm.write('__codex_batch\n');
@@ -417,8 +422,8 @@ async function pairedOptions() {
   assert(!stock || linkedPC === 'off', 'stock has no linked PC compiler');
   return {initrd, cpus:1, cmdline:'console=hvc0 rdinit=/init', jit:true,
     ...(stock ? {kernel} : {wafexRuntime:{kernel,compiler,mode,
-      sharedBacking: process.env.SHARE_BACKING === '1',
-      linkedBudgetMiB: process.env.RESIDENT_MIB ? Number(process.env.RESIDENT_MIB) : undefined,
+      residency: process.env.RESIDENCY === 'adaptive' ? 'adaptive' :
+        process.env.RESIDENCY ? Number(process.env.RESIDENCY) : undefined,
       ...(linkedPC === 'off' ? {} : {linkedPC}),
       ...(linkedPCTiming ? {linkedPCTiming:true} : {})}})};
 }

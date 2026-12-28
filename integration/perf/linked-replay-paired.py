@@ -8,12 +8,12 @@ import statistics
 import subprocess
 import sys
 
-BUDGETS = {'base8': 8, 'share8': 8, 'base32': 32, 'share32': 32}
-ORDERS = {'first': ('base8', 'share8', 'base32', 'share32'),
-          'second': ('share32', 'base32', 'share8', 'base8'),
-          'third': ('base32', 'share32', 'base8', 'share8'),
-          'fourth': ('share8', 'base8', 'share32', 'base32')}
-SDK = 'b00b1b8184a97bee43904a26aea5fd19418bbcf1'
+BUDGETS = {'base8': 8, 'base16': 16, 'base32': 32, 'adaptive': 32}
+ORDERS = {'first': ('base8', 'base16', 'base32', 'adaptive'),
+          'second': ('adaptive', 'base32', 'base16', 'base8'),
+          'third': ('base32', 'adaptive', 'base8', 'base16'),
+          'fourth': ('base16', 'base8', 'adaptive', 'base32')}
+SDK = 'fbadc69fc18a5b3188db79ee8609498551364195'
 
 def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
@@ -24,7 +24,7 @@ def check(row, arm, build):
     assert row['closed'] and row['exit'] == 0 and row['active'] == 0
     assert row['installed'] == row['released'] > 0
     assert row['kernel'] == build['hashes']['kernel32.wasm']
-    assert row['compiler'] == build['codegen']['trialPC']['sha']
+    assert row['compiler'] == build['codegen']['control']['sha']
     assert row['batch']['count'] == 12 and row['batch']['elapsedMs'] > 0
     for name in ('userland', 'userlandPipeline'):
         assert len(row[name]) == 2
@@ -37,15 +37,15 @@ def check(row, arm, build):
     link = ex['linked']
     assert ex['calls'] > 0 and link['moduleOutputs'] > 0
     assert link['moduleOutputs'] + link['branchRequests'] <= ex['calls']
-    assert link['maxPayloadBytes'] == BUDGETS[arm] * 1024**2
+    if arm == 'adaptive':
+        assert link['growths'] in range(3)
+        assert link['maxPayloadBytes'] == (8 << link['growths']) * 1024**2
+        assert link['historyKeys'] <= 4096
+    else:
+        assert link['maxPayloadBytes'] == BUDGETS[arm] * 1024**2
+        assert link['growths'] == link['historyKeys'] == 0
     assert 0 < link['bytes'] <= link['maxPayloadBytes']
-    assert (link['sharedViews'] > 0) == arm.startswith('share')
-    assert (link['savedCopyBytes'] > 0) == arm.startswith('share')
-    assert 0 <= link['backingBytes'] <= link['bytes']
-    assert ex['pcShadow'] is None and ex['pcTiming'] is None
-    assert ex['pcReplay']['hits'] == link['replayedOutputs'] > 0
-    assert row['linkedPair'][1]['compileCalls']['pcReplay_hits'] > 0
-    assert link['branchHintsEnabled'] and link['branchHintHits'] > 0
+    assert not link['branchHintsEnabled'] and not ex.get('pcReplay')
     assert all(x['compileCalls']['moduleOutputs'] >= 0 for x in row['launch'])
     assert row['batch']['compileCalls']['jit'] >= row['batch']['compileCalls']['moduleOutputs']
 
@@ -53,23 +53,22 @@ def check(row, arm, build):
 def run(group):
     build = json.loads(Path('development/build.json').read_text())
     assert Path('packed/sdk/unkernel.sha').read_text().strip() == SDK
-    assert digest('development/trialPC.wasm') == build['codegen']['trialPC']['sha']
+    assert digest('development/control.wasm') == build['codegen']['control']['sha']
     with open('results.jsonl', 'x') as out:
         for arm in ORDERS[group]:
             subprocess.run(['cp', '--reflink=auto', 'clean.ext4', 'fixed/test.ext4'], check=True)
             print('Booting linked PC', group, arm, flush=True)
             raw = subprocess.check_output(
                 ['timeout', '160', 'node', 'consumer/run.mjs', 'runtime', 'fixed', 'candidate'],
-                env=dict(os.environ, PAIR_MODE='memo', PAIR_COMPILER='trialPC',
-                         WAFEX_LINKED_PC='replay-fast-hints', RESIDENT_MIB=str(BUDGETS[arm]),
-                         SHARE_BACKING='1' if arm.startswith('share') else '0'),
+                env=dict(os.environ, PAIR_MODE='memo', PAIR_COMPILER='control',
+                         RESIDENCY='adaptive' if arm == 'adaptive' else str(BUDGETS[arm])),
                 text=True)
             row = json.loads(raw)
             check(row, arm, build)
             row.update(arm=arm, sdk=SDK)
             print(json.dumps(row, separators=(',', ':')), file=out, flush=True)
             print('Completed', arm, 'actual JIT calls', row['execution']['calls'],
-                  'replayed', row['execution']['linked']['replayedOutputs'], flush=True)
+                  'growths', row['execution']['linked']['growths'], flush=True)
 
 
 def report(root):
