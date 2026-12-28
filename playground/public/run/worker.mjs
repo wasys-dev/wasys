@@ -3,6 +3,8 @@ import { createKernel } from '/modules/@wasys-dev/wasys/unkernel-web.mjs';
 import { resolveImage, withDisk, clearCache } from './disk.mjs';
 import { initrd } from './initrd.mjs';
 
+import { createLinkedMemo } from './linked-memo.mjs';
+
 let vm;
 const send = (type, value) => postMessage({ type, value });
 const report = (m) => send('progress', m);
@@ -18,6 +20,9 @@ async function boot({ name, command, cols, rows }) {
     const decoder = new TextDecoder();
     let serial = '',
       ready = false;
+    let memo;
+    let calls = 0,
+      emitted = 0;
     vm = await createKernel({
       cols,
       rows,
@@ -28,6 +33,25 @@ async function boot({ name, command, cols, rows }) {
       net: false,
       vsock: false,
       log: () => {},
+      extraImports(imports) {
+        const raw = { ...imports.wafex };
+        for (const name of ['compile_snapshot', 'compile_snapshot_2page']) {
+          const compile = raw[name];
+          raw[name] = (...args) => {
+            calls++;
+            const result = compile(...args);
+            if (result >= 8) emitted++;
+            return result;
+          };
+        }
+        memo = createLinkedMemo(raw, () => imports.env.memory, {
+          twoPage: true,
+          branchHints: true,
+          expanded: true,
+          shortBlocks: true,
+        });
+        imports.wafex = memo.imports;
+      },
       onOutput(data) {
         const part = typeof data === 'string' ? data : decoder.decode(data, { stream: true });
         serial = (serial + part).slice(-4096);
@@ -40,6 +64,15 @@ async function boot({ name, command, cols, rows }) {
     });
     const { code } = await vm.exited;
     await vm.close();
+    const reuse = {
+      calls,
+      emitted,
+      hits: memo.snapshot.hits - memo.snapshot.branchHintHits,
+      hints: memo.snapshot.branchHintHits,
+      evicted: memo.snapshot.capacityEvictions,
+      bytes: memo.snapshot.bytes,
+    };
+    memo.snapshot.clear();
     const { active, installed, released } = vm.slotStats;
     const lines = serial.replaceAll('\r', '');
     const match = Array.from(lines.matchAll(/^WASYS_EXIT=(\d+)$/gm)).at(-1);
@@ -53,7 +86,7 @@ async function boot({ name, command, cols, rows }) {
     )
       throw Error('Incomplete Linux shutdown');
     if (!ready || !match) throw Error(lines.match(/^WASYS_ERROR=(.+)$/m)?.[1] || 'Image failed to start');
-    return { code: Number(match[1]), installed, released, active, compilerClosed: true };
+    return { code: Number(match[1]), reuse, installed, released, active, compilerClosed: true };
   });
   send('done', outcome);
 }
