@@ -445,6 +445,41 @@ try {
     console.log('RUBY_TRACE_CASE', i, pass, 'rc=' + row.rc, 'bug=' + (bug ?? '-'), 'compileCalls=' + trace.total, 'arm=' + trace.arm, 'rubyBase=0x' + trace.rubyBase);
   }
 
+  const normalizeModulePcConstants = (moduleHex, rubyBaseHex) => {
+    if (!moduleHex || !rubyBaseHex) return moduleHex;
+    const bytes = Buffer.from(moduleHex, 'hex');
+    const normalized = Buffer.from(bytes);
+    const base = BigInt('0x' + rubyBaseHex);
+    const low = base + 0x66000n;
+    const high = base + 0x648000n;
+    for (let i = 0; i < bytes.length; i++) {
+      if (bytes[i] !== 0x42) continue; // Wasm i64.const
+      const start = i + 1;
+      let value = 0n, shift = 0n, end = start, last = 0, complete = false;
+      for (; end < bytes.length && end < start + 10; end++) {
+        last = bytes[end];
+        value |= BigInt(last & 0x7f) << shift;
+        shift += 7n;
+        if ((last & 0x80) === 0) {
+          end++;
+          complete = true;
+          break;
+        }
+      }
+      if (!complete) continue;
+      if (last & 0x40) value |= (-1n) << shift;
+      if (value < low || value >= high) continue;
+      let relative = value - base;
+      for (let offset = 0; offset < end - start; offset++) {
+        let part = Number(relative & 0x7fn);
+        relative >>= 7n;
+        if (offset + 1 < end - start) part |= 0x80;
+        normalized[start + offset] = part;
+      }
+      i = end - 1;
+    }
+    return normalized.toString('hex');
+  };
   const compareTraces = (failed, good) => {
     const left = failed.trace.records
       .map((record, allIndex) => ({record, allIndex}))
@@ -452,8 +487,10 @@ try {
     const right = good.trace.records
       .map((record, allIndex) => ({record, allIndex}))
       .filter(({record}) => record[16] === 'libruby');
-    const fields = [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25, 26];
-    const same = (a, b) => fields.every((field) => a.record[field] === b.record[field]);
+    const fields = [0, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25, 26];
+    const same = (a, b) => fields.every((field) => a.record[field] === b.record[field]) &&
+      normalizeModulePcConstants(a.record[14], failed.trace.rubyBase) ===
+      normalizeModulePcConstants(b.record[14], good.trace.rubyBase);
     const count = Math.min(left.length, right.length);
     let index = 0;
     while (index < count && same(left[index], right[index])) index++;
