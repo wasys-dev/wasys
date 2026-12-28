@@ -1,0 +1,277 @@
+// SPDX-License-Identifier: MIT
+// Compare the two public playgrounds. Both serve the same Docker tag in different ISAs.
+import { chromium } from "playwright-core";
+import { appendFileSync } from "node:fs";
+import { strict as assert } from "node:assert";
+import { cpus } from "node:os";
+const key = process.argv[2];
+const tasks = {
+  alpine: [
+    "alpine:3.24",
+    "cat /etc/alpine-release && uname -m",
+    /3\.24\.\d+/,
+    "awk 'BEGIN{for(i=1;i<=100000;i++)s+=i;printf \"%.0f\\n\",s}'",
+    /5000050000/,
+  ],
+  debian: [
+    "debian:13-slim",
+    "cat /etc/debian_version && uname -m",
+    /13\.\d+/,
+    "awk 'BEGIN{for(i=1;i<=100000;i++)s+=i;printf \"%.0f\\n\",s}'",
+    /5000050000/,
+  ],
+  python: [
+    "python:3.15-alpine",
+    "python3 --version && uname -m",
+    /Python 3\.15\.\d+/,
+    "python3 -c 'print(sum(i*i for i in range(100000)))'",
+    /333328333350000/,
+  ],
+  ruby: [
+    "ruby:4.0-alpine",
+    "ruby -v",
+    /ruby 4\.0\.\d+/,
+    "ruby -e 'p (0...100000).sum{|i|i*i}'",
+    /333328333350000/,
+  ],
+  node: [
+    "node:26-alpine",
+    "node -v && npm -v",
+    /v26\.\d+\.\d+\s+\d+\.\d+\.\d+/,
+    "node -e 'let s=0;for(let i=0;i<100000;i++)s+=i*i;console.log(s)'",
+    /333328333350000/,
+  ],
+  postgres: [
+    "postgres:17-alpine",
+    "postgres --version",
+    /PostgreSQL\) 17\.\d+/,
+  ],
+  redis: [
+    "redis:8.0-alpine",
+    "redis-server --daemonize yes && sleep 0.2 && redis-cli ping && redis-server --version",
+    /PONG[\s\S]*Redis server v=8\.0\./,
+    "redis-cli ping",
+    /PONG/,
+  ],
+};
+const [image, smoke, test, work, check] = tasks[key];
+const browser = await chromium.launch({ channel: "chrome" });
+console.log(browser.version(), cpus()[0].model, image, smoke, work);
+const ctx = await browser.newContext({
+  viewport: { width: 1440, height: 950 },
+});
+const log = (row) => {
+  console.log("RESULT", JSON.stringify(row));
+  appendFileSync("results.jsonl", JSON.stringify(row) + "\n");
+};
+const ok = new Set(),
+  bad = new Set();
+async function run(arm, round) {
+  const site = arm ? "unoci" : "wasys",
+    page = await ctx.newPage(),
+    row = { site, round, image };
+  const status = arm ? "#status-text" : "#stage";
+  const name = arm ? "#image-input" : "#name";
+  const launch = arm ? "#btn-pull" : "#run";
+  let shutdown;
+  page.on("console", (m) => {
+    if (m.text().startsWith("Image shutdown "))
+      shutdown = JSON.parse(m.text().slice(15));
+  });
+  page.on("pageerror", (e) =>
+    console.log("PAGE", site, e.message.slice(0, 200)),
+  );
+  page.on("response", (r) => {
+    if (arm && r.request().method() === "HEAD" && r.url().includes("/v0/"))
+      row.digest = r.headers()["x-unoci-digest"];
+  });
+  // Timestamp public terminal output at the frontend, before xterm renders it.
+  await page.addInitScript(
+    ({ arm, launch }) => {
+      window.serial = "";
+      window.events = [];
+      window.start = 0;
+      window.addEventListener(
+        "click",
+        (e) => {
+          if (e.target.closest(launch)) window.start = performance.now();
+        },
+        true,
+      );
+      function record(s) {
+        if (!window.start || !s) return;
+        window.serial += s.replaceAll("\r", "");
+        window.events.push([
+          window.serial.length,
+          performance.now() - window.start,
+        ]);
+      }
+      if (arm) {
+        const native = TextDecoder.prototype.decode;
+        TextDecoder.prototype.decode = function (...args) {
+          const s = native.apply(this, args);
+          if (args[1]?.stream && s.length < 8192) record(s);
+          return s;
+        };
+      } else {
+        const Native = Worker;
+        window.Worker = class extends Native {
+          constructor(...args) {
+            super(...args);
+            this.addEventListener("message", ({ data }) => {
+              if (data.type === "output") record(data.value);
+              if (
+                data.type === "progress" &&
+                data.value.stage === "Booting Linux"
+              )
+                window.prepared = performance.now() - window.start;
+            });
+          }
+        };
+      }
+    },
+    { arm, launch },
+  );
+  async function marker(rx, offset = 0, timeout = 150000) {
+    await page.waitForFunction(
+      ({ rx, offset }) =>
+        new RegExp(rx).test(window.serial.slice(offset)) ||
+        document.querySelector("#stage[data-mode=error],#status-dot.bad"),
+      { rx: rx.source, offset },
+      { timeout, polling: 40 },
+    );
+    const found = await page.evaluate(
+      ({ rx, offset }) => {
+        const match = window.serial.slice(offset).match(new RegExp(rx));
+        if (!match) return null;
+        const last = offset + match.index + match[0].length;
+        return {
+          end: last,
+          ms: window.events.find((e) => e[0] >= last)[1],
+          match: match[0].slice(-135),
+        };
+      },
+      { rx: rx.source, offset },
+    );
+    if (!found) throw Error(await page.locator(status).innerText());
+    return found;
+  }
+  async function line(cmd) {
+    await page.locator(".xterm-helper-textarea").focus();
+    await page.keyboard.insertText(cmd);
+    const state = await page.evaluate(() => ({
+      offset: window.serial.length,
+      ms: performance.now() - window.start,
+    }));
+    await page.keyboard.press("Enter");
+    return state;
+  }
+  async function cmd(script, rx) {
+    const s = await line(script + " && echo END''OK || echo END''BAD");
+    const m = await marker(/END(OK|BAD)/, s.offset, 125000);
+    const result = await page.evaluate(
+      ([i, j]) => window.serial.slice(i, j),
+      [s.offset, m.end],
+    );
+    assert.equal(m.match, "ENDOK", result.slice(-195));
+    assert.match(result, rx);
+    return Math.round(m.ms - s.ms);
+  }
+  try {
+    await page.goto(
+      arm
+        ? "https://unoci.dev/?image=docker.io/library/" + image
+        : "https://playground.wasys.dev/run/",
+      { waitUntil: "domcontentloaded", timeout: 45000 },
+    );
+    await page.waitForSelector(".xterm-helper-textarea", {
+      state: "attached",
+      timeout: 17000,
+    });
+    await page.fill(name, arm ? "docker.io/library/" + image : image);
+    if (!arm) {
+      await page
+        .locator("details")
+        .first()
+        .evaluate((e) => (e.open = true));
+      await page.fill("#args", '["/bin/sh","-l"]');
+    }
+    await page.click(launch);
+    const sh = await marker(/# (?:\x1b\[[0-9;?]*[a-zA-Z])?/);
+    row.shellMs = Math.round(sh.ms);
+    row.prepMs = await page.evaluate(() => window.prepared);
+    row.status = await page.locator(status).innerText();
+    console.log("SHELL", JSON.stringify(row), sh.match);
+    row.firstMs = await cmd(smoke, test);
+    row.totalMs = Math.round(
+      await page.evaluate(() => window.events.at(-1)[1]),
+    );
+    row.proof = await page.evaluate(() => window.serial.slice(-220));
+    console.log("FIRST", JSON.stringify(row));
+    await cmd("uname -m", arm ? /aarch64/ : /x86_64/);
+    row.repeatMs = [];
+    for (let i = 0; i < (round === 1 ? 3 : 1); i++)
+      row.repeatMs.push(
+        await cmd(
+          key === "redis" ? "redis-server --version" : smoke,
+          key === "redis" ? /Redis server v=8\.0\./ : test,
+        ),
+      );
+    if (work && round === 1) {
+      row.workMs = [];
+      for (let i = 0; i < 3; i++) row.workMs.push(await cmd(work, check));
+    }
+    if (key === "redis") await cmd("redis-cli shutdown nosave", /ENDOK/);
+    if (arm) {
+      row.read = await page.locator("#range-meta").innerText();
+      await line("exit");
+      row.closed = "PTY exit requested, browser page closed";
+    } else {
+      await line("exit");
+      await page.waitForSelector(
+        "#stage[data-mode=off],#stage[data-mode=error]",
+        { timeout: 65000 },
+      );
+      assert.equal(await page.locator(status).innerText(), "Exited 0");
+      assert.ok(
+        shutdown?.compilerClosed &&
+          shutdown.installed > 0 &&
+          !shutdown.active &&
+          shutdown.installed === shutdown.released,
+      );
+      Object.assign(row, {
+        digest: shutdown.id,
+        cache: shutdown.cache,
+        received: shutdown.received,
+        read: shutdown.read,
+        slots: shutdown.installed,
+        closed: true,
+      });
+    }
+    ok.add(site + round);
+  } catch (e) {
+    row.error = e.message.slice(0, 280);
+    row.tail = await page
+      .evaluate(() => [
+        document.querySelector("#status-text,#stage")?.textContent,
+        window.serial?.slice(-340),
+      ])
+      .catch(() => []);
+    await page
+      .screenshot({ path: site + "-failed.png", timeout: 3500 })
+      .catch(() => {});
+    bad.add(site);
+  } finally {
+    await page.close();
+    log(row);
+  }
+}
+try {
+  for (const round of [1, 2])
+    for (const arm of round === 1 ? [true, false] : [false, true]) {
+      if (!bad.has(arm ? "unoci" : "wasys")) await run(arm, round);
+    }
+} finally {
+  await browser.close();
+}
+assert.equal(ok.size, 4);
