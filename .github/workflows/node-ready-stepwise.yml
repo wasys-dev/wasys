@@ -35,7 +35,7 @@ jobs:
           cd "$GITHUB_WORKSPACE/_ci/unkernel"
           test "$(git rev-parse HEAD)" = "$UNKERNEL_SOURCE"
           corepack enable
-          pnpm install --frozen-lockfile
+          pnpm install --no-frozen-lockfile
           pnpm build
           mkdir -p "$RUNNER_TEMP/unkernel-package"
           package=$(npm pack --pack-destination "$RUNNER_TEMP/unkernel-package" --silent)
