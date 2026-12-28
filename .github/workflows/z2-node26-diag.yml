@@ -3,160 +3,81 @@ name: Z2 node:26-alpine npm diagnostic
 on:
   push:
     branches: [codex/agy-z2-node26-npm]
-    paths:
-      - 'playground/bench/z2-pt.c'
-      - 'playground/bench/z2-libtrap.c'
-      - 'playground/bench/z2-node26-pt.mjs'
-      - '.github/workflows/z2-node26-diag.yml'
+    paths: ['.github/workflows/z2-node26-diag.yml']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  pt:
+  disasm:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
-    strategy:
-      fail-fast: false
-      max-parallel: 2
-      matrix:
-        mode: [pt-eval, ld-trap]
-    defaults:
-      run:
-        working-directory: playground
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '25.9.0'
-      - name: Install musl-tools for tiny static ptrace catcher & libtrap.so
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools binutils
-      - run: npm ci --ignore-scripts
-      - run: npm run build
-      - name: Apply disposable wafex #144 compiler.wasm + inject /tmp/pt and /tmp/libtrap.so into dist/ initrd
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Pull node:26-alpine and disassemble file_off=0x122dd6e
+        run: |
+          docker create --name n26 node:26-alpine >/dev/null
+          docker cp n26:/usr/local/bin/node /tmp/node
+          docker rm n26 >/dev/null
+          ls -lh /tmp/node
+          readelf -lW /tmp/node | head -n 20
+          file /tmp/node || true
+          python3 - <<'PY'
+          import subprocess, re
+          # Convert file_off 0x122dd6e to virtual address via LOAD segment
+          out = subprocess.check_output(['readelf', '-lW', '/tmp/node'], text=True)
+          vaddr = None
+          for line in out.splitlines():
+              m = re.match(r'\s*LOAD\s+(0x[0-9a-f]+)\s+(0x[0-9a-f]+)\s+0x[0-9a-f]+\s+(0x[0-9a-f]+)', line)
+              if m:
+                  off, va, fsz = int(m.group(1), 16), int(m.group(2), 16), int(m.group(3), 16)
+                  if off <= 0x122dd6e < off + fsz:
+                      vaddr = va + (0x122dd6e - off)
+                      print(f'MAP LOAD off=0x{off:x} va=0x{va:x} fsz=0x{fsz:x} -> vaddr=0x{vaddr:x}')
+          assert vaddr is not None
+          # Verify exact bytes at 0x122dd6e
+          with open('/tmp/node', 'rb') as f:
+              f.seek(0x122dd6e - 16)
+              b = f.read(64)
+          print('NODE_BYTES:', b.hex())
+          expected = '00c745c800000000e99801000048ffcf488b070fb7400ba9a0ff00007513488b46ff0fb7400ba9a0ff00000f842bfdffff488b070fb7400b0fb7c03d80000000'
+          print('EXACT_MATCH:', b.hex() == expected)
+          # Disassemble surrounding region
+          start = vaddr - 0x450
+          stop = vaddr + 0x200
+          print(f'=== OBJDUMP 0x{start:x}..0x{stop:x} (FAULT=0x{vaddr:x}) ===')
+          subprocess.run(['objdump', '-d', '-M', 'intel',
+                          f'--start-address=0x{start:x}',
+                          f'--stop-address=0x{stop:x}', '/tmp/node'], check=True)
+          # Also check if symbols exist
+          sym = subprocess.run(['nm', '-C', '--defined-only', '/tmp/node'], capture_output=True, text=True)
+          print('NM_LINES:', len(sym.stdout.splitlines()))
+          PY
+      - name: Also find nearest function / strings near vaddr
         run: |
           python3 - <<'PY'
-          from hashlib import sha256
-          from io import BytesIO
-          from pathlib import Path
-          from subprocess import check_output
-          from zipfile import ZipFile
-
-          revision = '871ed2268e057abe89309b9a15c77f345f70fcf6'
-          fex = 'd53d985827bc07ebd995d61b30ab57377ffb419c'
-          digest = 'ea2d046439bea1b9adf45274d1d4c3452e3b9c59b20a3e7e61cfdd69aceb2dc2'
-          stock = '09ae9acda3fec91e190d33751b8595dc8f7b4f05e0eeec035a3ffea75c559d45'
-          data = check_output(['gh', 'api', 'repos/wasys-dev/wafex/actions/artifacts/18045520194/zip'])
-          if sha256(data).hexdigest() != 'd6ed0db55341e054abf678eec802d0051b22897c0d0d77ccab31818372ec452d':
-              raise ValueError('Unexpected artifact for run 52281215452')
-          with ZipFile(BytesIO(data)) as archive:
-              if archive.read('revisions.txt').decode().splitlines() != [revision, fex]:
-                  raise ValueError('Unexpected source pair')
-              compiler = archive.read('compiler.wasm')
-          if sha256(compiler).hexdigest() != digest:
-              raise ValueError('Compiler checksum mismatch')
-          backend = Path('dist/modules/@wasys-dev/unkernel/dist/core/wasys-backend.js')
-          text = backend.read_text()
-          if text.count(stock) != 1:
-              raise ValueError(f'Unexpected stock pin count: {text.count(stock)}')
-          backend.write_text(text.replace(stock, digest))
-          Path('dist/v0.1.0/x86_64/wafex/compiler.wasm').write_bytes(compiler)
-          print('DISPOSABLE_WAFEX144_OK', digest, len(compiler))
+          import subprocess, re
+          out = subprocess.check_output(['readelf', '-lW', '/tmp/node'], text=True)
+          vaddr = None
+          for line in out.splitlines():
+              m = re.match(r'\s*LOAD\s+(0x[0-9a-f]+)\s+(0x[0-9a-f]+)\s+0x[0-9a-f]+\s+(0x[0-9a-f]+)', line)
+              if m:
+                  off, va, fsz = int(m.group(1), 16), int(m.group(2), 16), int(m.group(3), 16)
+                  if off <= 0x122dd6e < off + fsz:
+                      vaddr = va + (0x122dd6e - off)
+          # Check strings referenced in rodata by RIP-relative lea/mov in vaddr-0x500..vaddr+0x200
+          dis = subprocess.check_output(['objdump', '-d', '-M', 'intel',
+                                         f'--start-address=0x{vaddr-0x500:x}',
+                                         f'--stop-address=0x{vaddr+0x200:x}', '/tmp/node'], text=True)
+          # Print dynamic symbol / eh_frame function start
+          eh = subprocess.check_output(['readelf', '-wf', '/tmp/node'], text=True, stderr=subprocess.DEVNULL)
+          for m in re.finditer(r'pc=([0-9a-f]+)\.\.([0-9a-f]+)', eh):
+              a, b = int(m.group(1), 16), int(m.group(2), 16)
+              if a <= vaddr < b:
+                  print(f'EH_FRAME_FUNC: 0x{a:x}..0x{b:x} (size=0x{b-a:x}, offset_in_func=0x{vaddr-a:x})')
+                  print(f'=== FULL FUNC 0x{a:x}..0x{vaddr+0x60:x} ===')
+                  d2 = subprocess.check_output(['objdump', '-d', '-M', 'intel',
+                                                f'--start-address=0x{a:x}',
+                                                f'--stop-address=0x{min(b, vaddr+0x60):x}', '/tmp/node'], text=True)
+                  for line in d2.splitlines()[:180]:
+                      print(line)
+                  break
           PY
-
-          # Compile tiny static ptrace helper & musl LD_PRELOAD fallback (disposable dist/ only)
-          musl-gcc -static -O2 -s -o dist/run/z2-pt bench/z2-pt.c
-          musl-gcc -shared -fPIC -O2 -s -o dist/run/z2-libtrap.so bench/z2-libtrap.c
-          ls -lh dist/run/z2-pt dist/run/z2-libtrap.so
-
-          # Build disposable dist/run/init.bin that copies /pt and /libtrap.so into /tmp right after mounting tmpfs
-          python3 - <<'PY'
-          from pathlib import Path
-          src = Path('runner/init.c').read_text()
-          hook = '''
-          static void copy_in(int sfd, const char *dst) {
-              if (sfd < 0) return;
-              long dfd = sys(openat, -100, dst, 01101, 0755, 0, 0);
-              if (dfd < 0) { sys(close, sfd, 0, 0, 0, 0, 0); return; }
-              char cb[4096];
-              for (;;) {
-                  long n = sys(read, sfd, cb, sizeof(cb), 0, 0, 0);
-                  if (n <= 0) break;
-                  long off = 0;
-                  while (off < n) {
-                      long w = sys(write, dfd, cb + off, n - off, 0, 0, 0);
-                      if (w <= 0) break;
-                      off += w;
-                  }
-              }
-              sys(close, dfd, 0, 0, 0, 0, 0);
-              sys(close, sfd, 0, 0, 0, 0, 0);
-          }
-          '''
-          target1 = '    mountfs("devtmpfs", "/dev");\n'
-          assert src.count(target1) == 2
-          src = src.replace(
-              'static void mountfs(char *type, char *path) {\n    if (sys(mount, type, path, type, 0, 0, 0)) fail(path);\n}\n',
-              'static void mountfs(char *type, char *path) {\n    if (sys(mount, type, path, type, 0, 0, 0)) fail(path);\n}\n' + hook,
-              1,
-          )
-          old_boot = '    mountfs("devtmpfs", "/dev");\n    if (sys(mount, "/dev/wda", "/root", "erofs", 1, 0, 0)) fail("EROFS mount");'
-          new_boot = '    long _pt_fd = sys(openat, -100, "/pt", 0, 0, 0, 0);\n    long _lt_fd = sys(openat, -100, "/libtrap.so", 0, 0, 0, 0);\n' + old_boot
-          assert src.count(old_boot) == 1
-          src = src.replace(old_boot, new_boot, 1)
-          old_tmp = '    mountfs("tmpfs", "/tmp");\n'
-          new_tmp = old_tmp + '    copy_in((int)_pt_fd, "/tmp/pt");\n    copy_in((int)_lt_fd, "/tmp/libtrap.so");\n'
-          assert src.count(old_tmp) == 1
-          src = src.replace(old_tmp, new_tmp, 1)
-          Path('/tmp/init_z2.c').write_text(src)
-
-          ir = Path('dist/run/initrd.mjs').read_text()
-          old_ir = "  add('config', 0o100400, data);\n"
-          new_ir = (
-              "  const _z2pt = new Uint8Array(await (await fetch('/run/z2-pt')).arrayBuffer());\n"
-              "  const _z2lt = new Uint8Array(await (await fetch('/run/z2-libtrap.so')).arrayBuffer());\n"
-              "  add('pt', 0o100755, _z2pt);\n"
-              "  add('libtrap.so', 0o100755, _z2lt);\n"
-              + old_ir
-          )
-          assert ir.count(old_ir) == 1
-          Path('dist/run/initrd.mjs').write_text(ir.replace(old_ir, new_ir, 1))
-          PY
-          gcc -nostdlib -static -O2 -fno-stack-protector -o dist/run/init.bin /tmp/init_z2.c
-          ls -lh dist/run/init.bin
-      - run: node bench/z2-node26-pt.mjs "${{ matrix.mode }}"
-      - name: Disassemble any captured BYTES_AT_RIP hex
-        if: always()
-        run: |
-          python3 - <<'PY'
-          import json, re, subprocess
-          from pathlib import Path
-          p = Path('z2-node26-pt.jsonl')
-          if not p.exists():
-              raise SystemExit(0)
-          seen = set()
-          for line in p.read_text().splitlines():
-              r = json.loads(line)
-              out = r.get('out', '')
-              for m in re.finditer(r'BYTES_AT_RIP rip=(0x[0-9a-f]+) rel=([+\-0-9.]+) hex=([0-9a-f?]+)', out):
-                  rip, rel, hx = m.groups()
-                  if (rip, hx) in seen:
-                      continue
-                  seen.add((rip, hx))
-                  print(f'=== DISASM rip={rip} rel={rel} ===')
-                  raw = bytes(int(hx[i:i+2], 16) if '?' not in hx[i:i+2] else 0x90 for i in range(0, len(hx), 2))
-                  Path('/tmp/rip.bin').write_bytes(raw)
-                  base = int(rip, 16) - 16
-                  subprocess.run(['objdump', '-D', '-b', 'binary', '-m', 'i386:x86-64',
-                                  f'--adjust-vma=0x{base:x}', '/tmp/rip.bin'], check=False)
-          PY
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: z2-node26-pt-${{ matrix.mode }}
-          path: |
-            playground/z2-node26-pt.jsonl
-            playground/z2-node26-pt-*.png
