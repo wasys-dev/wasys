@@ -434,8 +434,15 @@ try {
   if (diagnosticArm === 'seedcapture') {
     const shim = process.env.C3_SEED_SHIM_BASE64 ?? '';
     assert.match(shim, /^[A-Za-z0-9+/=]+$/, 'captured musl getrandom shim is present');
-    await send("printf '%s' '" + shim + "' | base64 -d > /tmp/c3-getrandom.so && chmod 700 /tmp/c3-getrandom.so && printf 'C3SEEDSHIM_READY\\n'");
-    await marker('C3SEEDSHIM_READY');
+    await send(": > /tmp/c3-getrandom.b64; printf 'C3SHIM_START%s\\n' 'READY'");
+    await marker('C3SHIM_STARTREADY');
+    for (let at = 0, part = 0; at < shim.length; at += 400, part++) {
+      const chunk = shim.slice(at, at + 400);
+      await send("printf '%s' '" + chunk + "' >> /tmp/c3-getrandom.b64; printf 'C3SHIM_PART%s_%s\\n' 'READY' " + part);
+      await marker('C3SHIM_PARTREADY_' + part);
+    }
+    await send("base64 -d /tmp/c3-getrandom.b64 > /tmp/c3-getrandom.so && chmod 700 /tmp/c3-getrandom.so && printf 'C3SHIM_READY%s\\n' 'OK'");
+    await marker('C3SHIM_READYOK');
   }
 
   for (let i = 0; i < launchCount; i++) {
@@ -604,6 +611,21 @@ try {
       guestSerialTail: window.serial.slice(-12000),
       stageText: document.querySelector('#stage')?.innerText ?? null,
     }));
+  } catch {}
+  try {
+    const stageBeforeCleanup = await page.locator('#stage').innerText();
+    if (stageBeforeCleanup === 'Running') {
+      await page.locator('.xterm-helper-textarea').focus();
+      await page.keyboard.press('Control+C');
+      await page.keyboard.insertText('exit');
+      await page.keyboard.press('Enter');
+      await page.waitForSelector('#stage[data-mode=off],#stage[data-mode=error]', { timeout: 90000 });
+      const serialAfterCleanup = await page.evaluate(() => window.serial);
+      guestCleanExit = await page.locator('#stage').innerText() === 'Exited 0' &&
+        serialAfterCleanup.includes('WASYS_EXIT=0') &&
+        serialAfterCleanup.includes('reboot: Power down') &&
+        shutdown?.compilerClosed === true && shutdown.active === 0 && shutdown.installed === shutdown.released;
+    }
   } catch {}
   report ??= {
       startedAt,
