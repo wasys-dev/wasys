@@ -1,5 +1,7 @@
 # Wasys system architecture
 
+> Historical workspace documentation. For the published 0.1.0 package, see the [current quick start](QUICKSTART.md).
+
 Wasys is an operating system platform built around WebAssembly. WebAssembly
 provides the execution environment for the kernel and native user programs.
 The kernel supplies operating system services. A host application can start
@@ -95,7 +97,7 @@ record the process, signal, pipe and child-reaping checks for each image.
 ## Following a command through the system
 
 Consider the [`uname -m` example](../README.md#run-a-command) with
-`arch: "arm64"`. You can also run it from the [CLI](QUICKSTART.md#nodejs).
+`arch: "arm64"`. You can also run it from the [CLI](OFFLINE-KIT.md#nodejs).
 
 1. The host calls `createKernel`. The default backend loads the Linux kernel
    and the arm64 initial filesystem. The filesystem includes the Wasm

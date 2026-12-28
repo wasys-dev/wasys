@@ -1,6 +1,6 @@
 # Testing the SDK candidate
 
-The root package is the private development workspace. The public 0.1.0 entry point lives in release/wasys. Its only API subpath is wasys/unkernel. Node exports createKernel and fetchDistro. The browser export provides createKernel.
+The root package is the private development workspace. The public 0.1.0 entry point lives in release/wasys. Its only API subpath is `@wasys-dev/wasys/unkernel`. Node exports createKernel and fetchDistro. The browser export provides createKernel.
 
 Use Node 24.20 or newer and a clean checkout of wasys-dev/unkernel at the commit in revisions.json. From the wasys repository root, run
 
@@ -25,7 +25,7 @@ power down, close the compiler and release every module slot.
 * `draft` reads the unpublished runtime assets using an isolated download step with a push-capable
   token that runs no downloaded code. Only this mode substitutes local response bodies for Node downloads.
 * `public` exercises public release downloads using the exact candidate tarballs.
-* `registry` installs the unscoped package from npm in a fresh directory and
+* `registry` installs `@wasys-dev/wasys@0.1.0` from npm in a fresh directory and
   checks all three package versions and SHA-512 identities against that build.
 
 Chrome always uses a loopback HTTP mirror with byte ranges, COOP and COEP.

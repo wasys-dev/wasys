@@ -1,5 +1,7 @@
 # Source and license map
 
+> Historical workspace documentation. For the published 0.1.0 package, see the [current quick start](QUICKSTART.md).
+
 Wasys combines a kernel, user space and a host runtime. The v0.1.0 candidate pairs Linux on WebAssembly with wafex for x86_64 and arm64 programs. The [architecture guide](ARCHITECTURE.md) traces both execution paths and explains how the unkernel compatibility API relates to backend selection.
 
 | Repository | Role |
