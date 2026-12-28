@@ -75,7 +75,7 @@ const send = (type, value) => postMessage({ type, value });`;
                 const input = new Uint8Array(imports.env.memory.buffer, inputPtr, inputLength);
                 inputHash = c3Hash(input);
                 inputHead = Array.from(input.subarray(0, 32), b => b.toString(16).padStart(2, '0')).join('');
-                if (c3TraceTotal < 16)
+                if (c3TraceTotal < 2048)
                   inputHex = Array.from(input, b => b.toString(16).padStart(2, '0')).join('');
               } catch {}
             }
@@ -225,7 +225,7 @@ try {
     await send("printf 'C3TRACE_BEG%s_%s\\n' 'IN' " + i);
     await marker(begin);
     const offset = await page.evaluate(() => window.serial.length);
-    const command = "ruby -e 'p (0...100000).sum{|i|i*i}'";
+    const command = "ruby -e 'p (0...100000).sum{|i|i*i}; puts \"C3MAP_BEGIN\"; print File.read(\"/proc/self/maps\"); puts \"C3MAP_END\"'";
     await send(command + "; rc=$?; printf 'RC=%s C3RES%s_%s\\n' \"$rc\" 'ULT' " + i);
     await marker('C3RESULT_' + i);
     const text = await page.evaluate((start) => window.serial.slice(start), offset);
@@ -236,7 +236,10 @@ try {
     await page.waitForFunction((index) => window.diagnostics.some((row) => row.invocation === index), i, { timeout: 30000 });
     const trace = await page.evaluate((index) => window.diagnostics.find((row) => row.invocation === index), i);
     const bug = text.match(/undefined optimized method: ([^\s\r\n]+)/)?.[1] ?? null;
-    const row = { invocation: i, pass, rc: rc ? Number(rc[1]) : null, bug, text, trace };
+    const successMap = text.match(/C3MAP_BEGIN\n([\s\S]*?)\nC3MAP_END/);
+    const crashMap = text.match(/\* Process memory map:\n([\s\S]*?)\n\n+Aborted/);
+    const processMap = successMap?.[1] ?? crashMap?.[1] ?? null;
+    const row = { invocation: i, pass, rc: rc ? Number(rc[1]) : null, bug, text, processMap, trace };
     results.push(row);
     diagnostics.push(trace);
     console.log('RUBY_TRACE_CASE', i, pass, 'rc=' + row.rc, 'bug=' + (bug ?? '-'), 'compileCalls=' + trace.total);
@@ -276,7 +279,7 @@ try {
     compilerSha256: compiler,
     image,
     shellMs,
-    outcomes: results.map(({ invocation, pass, rc, bug, text, trace }) => ({ invocation, pass, rc, bug, outputTail: text.slice(-6000), compilerCalls: trace.total })),
+    outcomes: results.map(({ invocation, pass, rc, bug, text, processMap, trace }) => ({ invocation, pass, rc, bug, outputTail: pass ? '' : text.slice(-6000), processMap, compilerCalls: trace.total })),
     firstDifferences,
     shutdown,
     diagnostics,
@@ -285,7 +288,7 @@ try {
   console.log('RUBY_TRACE_SUMMARY', JSON.stringify({
     source: report.compilerSource,
     compiler,
-    outcomes: report.outcomes,
+    outcomes: report.outcomes.map(({ invocation, pass, rc, bug, compilerCalls, processMap }) => ({ invocation, pass, rc, bug, compilerCalls, mapChars: processMap?.length ?? 0 })),
     firstDifferences,
     shutdown,
     guestCleanExit,
@@ -298,7 +301,7 @@ try {
       compilerSource: process.env.PREVIEW_SOURCE,
       compilerSha256: compiler,
       image,
-      outcomes: results.map(({ invocation, pass, rc, bug, text, trace }) => ({ invocation, pass, rc, bug, outputTail: text.slice(-6000), compilerCalls: trace?.total ?? 0 })),
+      outcomes: results.map(({ invocation, pass, rc, bug, text, processMap, trace }) => ({ invocation, pass, rc, bug, outputTail: pass ? '' : text.slice(-6000), processMap, compilerCalls: trace?.total ?? 0 })),
       firstDifferences: [],
       diagnostics,
       shutdown,
