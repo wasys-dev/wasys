@@ -2,7 +2,7 @@
 name: Node readiness stepwise
 on:
   push:
-    branches: [codex/node-ready-stepwise, codex/module-hot-index-ab]
+    branches: [codex/node-ready-stepwise, codex/replay-linux-ab]
   workflow_dispatch:
 permissions:
   contents: read
@@ -24,12 +24,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: wasys-dev/unkernel
-          ref: 01d96cea99aff86c45ac857a7c7a9303d0212503
+          ref: 4a75261056011a8b89dc95dd60d8075f8fb56d0e
           path: _ci/unkernel
           persist-credentials: false
       - name: Build and install the pinned Unkernel source
         env:
-          UNKERNEL_SOURCE: 01d96cea99aff86c45ac857a7c7a9303d0212503
+          UNKERNEL_SOURCE: 4a75261056011a8b89dc95dd60d8075f8fb56d0e
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE/_ci/unkernel"
@@ -59,38 +59,36 @@ jobs:
           sed -i "s/^const source = .*/const source = '$SOURCE';/;s/^const digest = .*/const digest = '$digest';/" runner/preview.mjs
           node runner/preview.mjs "$RUNNER_TEMP/compiler.wasm"
       - name: Run paired Node eval and real npm -v workloads
-        if: github.ref_name != 'codex/module-hot-index-ab'
+        if: github.ref_name != 'codex/replay-linux-ab'
         run: node runner/node-ready-stepwise.mjs
       - uses: actions/checkout@v4
-        if: github.ref_name == 'codex/module-hot-index-ab'
+        if: github.ref_name == 'codex/replay-linux-ab'
         with:
           repository: wasys-dev/unkernel
-          ref: c61691a949e2384175f14dec4746c9a182690c6d
+          ref: 2e2e93fd1b8b2ed6332a3f60cadb540316bdf6fb
           fetch-depth: 2
           path: _ci/candidate
           persist-credentials: false
-      - name: Compare exact module lookup in fresh Chrome processes (ABBA)
-        if: github.ref_name == 'codex/module-hot-index-ab'
+      - name: Compare snapshot replay in fresh Chrome processes (ABBA)
+        if: github.ref_name == 'codex/replay-linux-ab'
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE/_ci/candidate"
-          node --test test/{bounded-module-reuse,linked-memo,module-ghost}.test.mjs
+          node --test test/{bounded-module-reuse,linked-memo,same-bytes,module-ghost}.test.mjs
           cd "$GITHUB_WORKSPACE/playground"
-          target=dist/modules/@wasys-dev/unkernel/dist/trackb/bounded-module-reuse.mjs
-          test "$(git -C ../_ci/candidate rev-parse HEAD^)" = 4a75261056011a8b89dc95dd60d8075f8fb56d0e
-          git -C ../_ci/candidate show HEAD^:js/trackb/bounded-module-reuse.mjs > "$RUNNER_TEMP/original.mjs"
+          test "$(git -C ../_ci/candidate rev-parse HEAD^)" = a0aed22286f5bc23ba3c239ed5f2a4b93cb1c348
           for variant in baseline candidate candidate baseline; do
             if [[ "$variant" == baseline ]]; then
-              cp "$RUNNER_TEMP/original.mjs" "$target"
+              MEMO_SOURCE=../_ci/unkernel node runner/memo.mjs
             else
-              cp ../_ci/candidate/js/trackb/bounded-module-reuse.mjs "$target"
+              MEMO_SOURCE=../_ci/candidate node runner/replay-candidate.mjs
             fi
-            sha256sum "$target"
+            sha256sum dist/run/{same-bytes,linked-memo}.mjs
             LOOKUP_ARM="$variant" node runner/node-ready-stepwise.mjs | tee -a "$RUNNER_TEMP/lookup.log"
           done
       - uses: actions/upload-artifact@v4
-        if: always() && github.ref_name == 'codex/module-hot-index-ab'
+        if: always() && github.ref_name == 'codex/replay-linux-ab'
         with:
-          name: module-hot-index-ab
+          name: replay-linux-ab
           path: ${{ runner.temp }}/lookup.log
           retention-days: 7

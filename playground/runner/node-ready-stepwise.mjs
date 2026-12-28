@@ -290,11 +290,11 @@ try {
     const d = r.profile.windowDelta;
     const step = r.steps.at(-1);
     assert.equal(d.boundedModuleReuse.lookupFailures, 0);
-    assert.equal(d.boundedModuleReuse.hintHits > 0, variant === 'candidate');
+    assert.equal(d.boundedModuleReuse.hintHits, 0);
     assert.ok(d.boundedModuleReuse.hintHits <= d.boundedModuleReuse.hits);
     console.log('LOOKUP_RESULT', JSON.stringify({variant, readyMs:r.readyMs,
       wallMs:step.wallMs, guestMs:Number(step.ns) / 1e6, sum:step.sum,
-      hintHits:d.boundedModuleReuse.hintHits, comparisonBytes:d.boundedModuleReuse.comparisonBytes,
+      memoMs:d.linkedMemoNonCompilerCallbackTimeMs, memoHits:d.memoHits, memoMisses:d.memoMisses,
       hits:d.boundedModuleReuse.hits, misses:d.boundedModuleReuse.misses,
       modules:d.externalModuleConstructs, instances:d.externalInstanceConstructs,
       installed:r.shutdown.installed, released:r.shutdown.released,
