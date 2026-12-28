@@ -26,16 +26,15 @@ def fetch():
     api = 'repos/wasys-dev/wafex/actions/'
     for name, pin in pins.items():
         run = json.loads(subprocess.check_output(['gh', 'api', api + 'runs/' + str(pin['run'])]))
-        # This branch diagnoses one pinned trial artifact. Its host test did
-        # not compile; no row is candidate or release evidence.
+        # One failed host job: diagnostic only, never candidate evidence.
         expected = 'success'
         if name == 'prera':
-            assert pin['run'] == 52204138366 and pin['id'] == 18013646866
+            assert pin['run'] == 52206994697 and pin['head'].startswith('105d51f7')
             expected = 'failure'
-            job = json.loads(subprocess.check_output(['gh','api',api+'jobs/161432646181']))
+            job = json.loads(subprocess.check_output(['gh','api',api+'jobs/161441754513']))
             assert job['run_id'] == pin['run'] and job['head_sha'] == pin['head']
             assert job['name'] == 'Build Wasm64 (wafex + wafex-server)' and job['conclusion'] == 'success'
-            print('Diagnostic only: host test build failed. Verified Wasm producer job.',flush=True)
+            print('Diagnostic only: host test failed. Verified Wasm producer job.',flush=True)
         if not (run['event'] == 'pull_request' and run['conclusion'] == expected
                 and run['head_repository']['full_name'] == 'wasys-dev/wafex'
                 and run['path'] == '.github/workflows/ci.yml' and run['head_sha'] == pin['head']):
@@ -120,6 +119,22 @@ def run(group):
             rows.append(row)
     ORDERS[group] = ' '.join(modes)
     check(rows,group)
+    if group == 'codegen0' and 'trace' in SDK:
+        # A separate fresh boot outside the measured, rotated four-arm rounds.
+        # Comparing compiler inputs can require copies and distort timings.
+        assert Path('packed/trace/unkernel.sha').read_text().strip() == SDK['trace']
+        subprocess.run(['cp','--reflink=auto','clean.ext4','fixed/test.ext4'],check=True)
+        trace = json.loads(subprocess.check_output([
+            'timeout','160','node','consumer/trace/run.mjs','runtime','fixed','candidate'],
+            env=dict(os.environ, PAIR_MODE='hybrid', PAIR_COMPILER='prera',
+                     WAFEX_CI_COLD_PAIRING='1'),text=True))
+        assert trace['compiler'] == pins['prera']['sha'] and trace['kernel']==rows[0]['kernel']
+        assert trace['executables']==rows[0]['executables'] and trace['closed'] and trace['exit']==0
+        assert trace['execution']['preRA']['mode']==3 and trace['execution']['cold']['compileThrows']==0
+        pairs = trace['execution']['pairing']
+        print('Outside timing: immediate fallback pairs',pairs,flush=True)
+        Path('pairing.json').write_text(json.dumps(pairs,indent=2)+'\n')
+        assert pairs['pairs'] > 0
     for row in rows:
         if row['arm'] == 'shadow':
             fork = row['execution']['cold']['forkPC']
