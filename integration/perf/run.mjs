@@ -365,6 +365,31 @@ printf 'CIR_LAUNCH_%s\n' READY`;
   return results;
 }
 
+// No host acknowledgements, sleeps or host-side iteration within the timed block.
+async function runExecBatch(vm) {
+  const setup = String.raw`__codex_batch() {
+  for n in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    v=$(printf 'ACACIA\nCEDAR\nMAPLE\n' | /bin/busybox cksum)
+    if [ "$?" -ne 0 ] || [ "$v" != '${USERLAND_CHECKSUM}' ]; then
+      printf 'EXEC_BATCH_%s %s\n' FAIL "$n"
+      return 1
+    fi
+  done
+  printf 'EXEC_BATCH_%s 12\n' DONE
+}
+printf 'EXEC_BATCH_%s\n' READY`;
+  const ready = armUserlandLine('EXEC_BATCH_READY', 'EXEC_BATCH_FAIL', 15000);
+  vm.write(setup + '\n');
+  await ready.promise;
+  const done = armUserlandLine('EXEC_BATCH_DONE 12', 'EXEC_BATCH_FAIL', 45000);
+  const before = compileCallCounts();
+  const start = performance.now();
+  vm.write('__codex_batch\n');
+  const completion = await done.promise;
+  return {count:12, elapsedMs:completion.receivedAt-start,
+    compileCalls:compileCallDelta(before,compileCallCounts())};
+}
+
 const kernelPath = mode ? resolve('development', stock ? 'upstream32.wasm' : 'kernel32.wasm')
   : resolve(runtime,'kernel32.wasm');
 const compilerPath = mode ? resolve('development', (process.env.PAIR_COMPILER || 'compiler') + '.wasm') : asset('compiler.wasm');
@@ -449,6 +474,8 @@ vm = await createKernel({
     assert(userlandPipeline.every(result => result.exitStatus === 0 && result.correct &&
       result.output === USERLAND_PIPELINE_RESULT));
   }
+  stage = 'exec_batch';
+  const batch = cirLaunch ? await runExecBatch(vm) : null;
   stage = 'fixed_probes';
   vm.write(programs.filter(p => p !== 'div').map(p => '/fixed-' + p).join(' && ') + ' && echo PROBES_OK; sync; poweroff -f\n');
   stage = 'shutdown';
@@ -547,7 +574,7 @@ vm = await createKernel({
   const {maxRSS, userCPUTime, systemCPUTime} = process.resourceUsage();
   console.log(JSON.stringify({name, node:process.version,
     resources:{peakKiB:maxRSS, userUs:userCPUTime, systemUs:systemCPUTime},
-    ...(launch ? {launch} : {}),
+    ...(launch ? {launch, batch} : {}),
     ...(userland ? {userland} : {}),
     ...(userlandPipeline ? {userlandPipeline} : {}),
     ...(cirSimd ? {simdProbe} : {}),

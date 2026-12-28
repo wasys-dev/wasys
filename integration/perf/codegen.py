@@ -57,7 +57,7 @@ def run(group):
     # Each SDK revision is built once, then used from its own offline consumer.
     # All four arms see the same kernel, executables and clean filesystem.
     assert list(pins) == ['control', 'trial']
-    variants = {'base':('off','memo'), 'short':('on','memo'),
+    variants = {'base':('on','memo'), 'hint':('hint','memo'),
                 'hybrid':('off','hybrid'), 'hybrid_short':('on','hybrid')}
     assert len(variants) == 4
     arms = [list(variants)[(int(group[-1]) + i) % 4] for i in (0,1,3,2)]
@@ -88,10 +88,12 @@ def run(group):
                 assert ex['coldMemo']['storageBytes'] <= 16 * 1024 * 1024
                 assert not ex.get('modules') and not ex.get('declines')
             link = row['execution']['linked']
+            assert link['branchHintsEnabled'] == (arm != 'base')
+            assert row['batch']['count'] == 12 and row['batch']['elapsedMs'] > 0
             assert link['moduleOutputs'] > 0
             assert link['moduleOutputs'] + link['branchRequests'] <= row['execution']['calls']
-            assert link.get('shortBlocks', False) == (source == 'on')
-            assert (link.get('shortHits', 0) > 0) == (source == 'on')
+            assert link.get('shortBlocks', False) == (source != 'off')
+            assert (link.get('shortHits', 0) > 0) == (source != 'off')
             assert link['bytes'] <= (32 if mode == 'hybrid' else 8)*1024*1024
             assert [r['round'] for r in row['launch']] == list('ABCD')
             assert all(r['correct'] and r['exitStatus']==0 for r in row['launch'])

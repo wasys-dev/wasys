@@ -184,7 +184,7 @@ def main(root):
         key = f'codegen{i}'
         path, = root.glob(f'*-{key}/results.jsonl')
         group = load(path)
-        modes = {'base':'memo', 'short':'memo', 'hybrid':'hybrid', 'hybrid_short':'hybrid'}
+        modes = {'base':'memo', 'hint':'memo', 'hybrid':'hybrid', 'hybrid_short':'hybrid'}
         assert set(group) == set(modes)
         ORDERS[key] = ' '.join(modes[arm] for arm in group)
         assert len({group[k]['compiler'] for k in group}) == 1
@@ -198,8 +198,16 @@ def main(root):
     for arm in groups[0]:
         if len({(g[arm]['compiler'], g[arm]['sdk'], g[arm]['kernel']) for g in groups}) != 1:
             raise ValueError('Compiler or SDK changed between rounds')
-    for base, trial in [('base','short'), ('hybrid','hybrid_short')]:
+    for base, trial in [('base','hint'), ('hybrid','hybrid_short')]:
         print(render([{k:g[k] for k in (base, trial)} for g in groups], base))
+    print('### Twelve consecutive BusyBox checksums per boot (four runner medians)')
+    data = []
+    for arm in groups[0]:
+        batches = [g[arm]['batch'] for g in groups]
+        data.append([arm,fmt(statistics.median(b['elapsedMs'] for b in batches),1),
+                     *(fmt(statistics.median(b['compileCalls'][k] for b in batches),1)
+                       for k in ('jit','moduleOutputs','branchRequests','coldCompiles','shortHits','evictions'))])
+    print(table(['Arm','ms','Requests','Modules','Page requests','Cold compiles','Short hits','Evictions'], data))
     print('### BusyBox exec per invocation (four runner medians)')
     data = []
     for arm in groups[0]:
