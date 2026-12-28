@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Wasys Playground · x86-64 Alpine Linux</title>
+    <meta
+      name="description"
+      content="Try an x86-64 Alpine Linux shell in your browser. A WebAssembly Linux kernel runs BusyBox with the FEX-based wafex JIT."
+    />
+    <link rel="icon" href="/mark.svg" />
+    <link rel="stylesheet" href="/xterm.css" />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/app.mjs"></script>
+  </head>
+  <body>
+    <header>
+      <nav>
+        <div class="brand"><img width="35" height="28" alt="" src="/mark.svg" />Wasys</div>
+        <span class="slash">/</span><strong>Playground</strong>
+        <a class="version" href="https://github.com/wasys-dev/wasys/releases/tag/v0.1.0">v0.1.0</a>
+        <a
+          class="docs"
+          href="https://github.com/wasys-dev/wasys#start-in-nodejs"
+          target="_blank"
+          rel="noopener"
+          >Docs <i data-icon="external"></i
+        ></a>
+        <a
+          class="github"
+          href="https://github.com/wasys-dev/wasys"
+          target="_blank"
+          rel="noopener"
+          aria-label="GitHub"
+          ><i data-icon="github"></i><span>GitHub</span></a
+        >
+      </nav>
+    </header>
+    <main>
+      <div class="intro">
+        <div>
+          <h1>Alpine Linux <span>3.21.3</span></h1>
+          <p>Run x86-64 binaries right in your browser with WebAssembly.</p>
+        </div>
+        <canvas id="mountains" width="278" height="58" aria-hidden="true"></canvas>
+      </div>
+      <div class="workspace">
+        <section class="console" aria-label="Linux terminal">
+          <div class="bar">
+            <i data-icon="terminal"></i><b>Terminal</b>
+            <span class="status" role="status" id="status">Booting</span>
+            <button id="log" title="Boot log" aria-label="Boot log"><i data-icon="log"></i></button>
+            <button id="restart" title="Restart with a fresh disk" aria-label="Restart">
+              <i data-icon="restart"></i>
+            </button>
+            <button id="power" title="Power off" aria-label="Power off" disabled>
+              <i data-icon="power"></i>
+            </button>
+            <button id="expand" title="Expand terminal" aria-label="Expand terminal">
+              <i data-icon="expand"></i>
+            </button>
+          </div>
+          <div class="screen">
+            <div id="tty"></div>
+            <div id="splash" role="status">
+              <div id="loader"></div>
+              <b id="stage">Checking browser support</b>
+              <p id="detail">First boot loads about 42 MiB of runtime files.</p>
+              <button id="retry" hidden>Try again</button>
+            </div>
+          </div>
+          <div class="keys" aria-label="Special keys">
+            <button>Esc</button><button>Tab</button><button>Ctrl C</button><button>Ctrl D</button>
+            <button>←</button><button>↑</button><button>↓</button><button>→</button>
+          </div>
+          <div class="meter">
+            <span><i data-icon="cpu"></i>x86_64</span><span>1 vCPU</span><span>512 MiB</span>
+            <span title="Wasm modules successfully installed by the JIT host" id="jit"
+              >0 JIT installs</span
+            >
+          </div>
+        </section>
+        <aside>
+          <h2>Quick commands</h2>
+          <p>Click to run in the terminal.</p>
+          <div id="commands"></div>
+          <button id="how">How it works <i data-icon="arrow"></i></button>
+        </aside>
+      </div>
+      <footer>
+        <span><i data-icon="local"></i>Local session · /tmp resets on restart</span>
+        <a href="https://github.com/pithings/unkernel">unkernel</a>
+        <a href="https://github.com/wasys-dev/wafex">wafex</a>
+        <a href="https://github.com/wasys-dev/wasys/releases/tag/v0.1.0">Runtime sources</a>
+        <a href="/licenses.txt">Licenses</a>
+      </footer>
+    </main>
+    <dialog id="info">
+      <form method="dialog">
+        <button aria-label="Close"><i data-icon="close"></i></button>
+      </form>
+      <h2 id="heading"></h2>
+      <pre id="bootlog"></pre>
+      <div id="explanation">
+        <p>
+          This tab runs a Linux kernel compiled to WebAssembly. The shell and tools on its Alpine disk
+          are ordinary x86-64 Linux binaries. Try <code>uname -m</code>, then inspect the running
+          processes with <code>ps</code>.
+        </p>
+        <p>
+          <a href="https://github.com/wasys-dev/wafex">wafex</a> translates x86-64 code through FEX’s
+          intermediate representation into WebAssembly.
+          <a href="https://github.com/wasys-dev/kwfex">kwfex</a> connects it to Linux memory and system
+          calls. The counter tracks successful JIT module installations, including reinstalls.
+        </p>
+        <p>
+          Wasys builds on <a href="https://github.com/pithings/unkernel">unkernel</a> and
+          <a href="https://github.com/FEX-Emu/FEX">FEX</a>. This early preview has one virtual CPU, no
+          guest networking and a read-only root disk. Write temporary files under <code>/tmp</code> (64
+          MiB). Some instructions are incomplete. Use trusted commands only.
+        </p>
+        <a href="https://github.com/wasys-dev/wasys/releases/tag/v0.1.0"
+          >Release notes and source archives ↗</a
+        >
+      </div>
+    </dialog>
+    <noscript>Enable JavaScript to run the Linux terminal.</noscript>
+  </body>
+</html>

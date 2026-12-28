@@ -1,6 +1,12 @@
 # Wasys
 
-Wasys runs operating systems on WebAssembly. Version 0.1.0 boots an **x86-64 Alpine Linux 3.21.3** system in Node.js or a browser. The Linux kernel runs as WebAssembly. [wafex](https://github.com/wasys-dev/wafex) translates x86-64 user programs, and [kwfex](https://github.com/wasys-dev/kwfex) connects execution to the kernel.
+[**Open the Linux playground →**](https://playground.wasys.dev/) · [How it works](docs/RUNTIME.md) · [npm](https://www.npmjs.com/package/@wasys-dev/wasys) · [Release and sources](https://github.com/wasys-dev/wasys/releases/tag/v0.1.0)
+
+Wasys runs **x86-64 Alpine Linux 3.21.3** in a browser tab or Node.js. The Linux kernel runs as WebAssembly. The programs on the disk are x86-64 Linux binaries.
+
+Version 0.1.0 builds on [unkernel](https://github.com/pithings/unkernel) and its experimental x86 support. [wafex](https://github.com/wasys-dev/wafex) translates user programs to WebAssembly using the [FEX](https://github.com/FEX-Emu/FEX) decoder and IR. [kwfex](https://github.com/wasys-dev/kwfex) connects this execution engine to Linux memory and system calls.
+
+Try `ps` or `sh -c 'exit 42'; echo $?` in the [playground](https://playground.wasys.dev/). Use a recent desktop Chrome or Edge with JSPI and Memory64. The first boot loads about 42 MiB of runtime files. Commands run locally, guest networking is off and files in `/tmp` disappear on restart. This preview has [known instruction limitations](docs/RUNTIME.md#preview-limits).
 
 ## Start in Node.js
 

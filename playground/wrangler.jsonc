@@ -1,0 +1,8 @@
+{
+  "name": "wasys-playground",
+  "compatibility_date": "2026-08-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "playground.wasys.dev", "custom_domain": true }],
+  "assets": { "directory": "./dist" }
+}
