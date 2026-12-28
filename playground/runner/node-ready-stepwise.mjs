@@ -39,6 +39,34 @@ void (async () => {
 // same source in each arm. Shell quoting preserves the JS double quotes.
 const evalSource = source.replaceAll('\n', ' ');
 const quote = s => "'" + s.replaceAll("'", "'\\''") + "'";
+const summarizeProfile = profile => {
+  if (!profile) return null;
+  const sum = profile.sum100000 ?? {};
+  const hot = sum.hotPageEvidence ?? {};
+  return {
+    singleStepExactBytesEnabled: profile.singleStepExactBytesEnabled,
+    points: {
+      sum100000Start: Boolean(profile.points?.sum100000Start),
+      sum100000End: Boolean(profile.points?.sum100000End),
+    },
+    windowDelta: profile.windowDelta,
+    sum100000: {
+      compileCalls: sum.compileCalls,
+      linkedMemoRequests: sum.linkedMemoRequests,
+      emitted: sum.emitted,
+      translationCallbackTimeMs: sum.translationCallbackTimeMs,
+      hotPageEvidence: {
+        hotPage: hot.hotPage,
+        discoveryCandidatePage: hot.discoveryCandidatePage,
+        sampledCallbackCount: hot.sampledCallbackCount,
+        hottestSampledPageCount: hot.hottestSampledPageCount,
+        procMapsEntry: hot.procMapsEntry,
+        sampledSingleStepCallbacks: hot.sampledSingleStepCallbacks,
+        samples: hot.samples?.slice(0, 8) ?? [],
+      },
+    },
+  };
+};
 
 const server = serve(0, async (req, res) => {
   const response = await registry.fetch(
@@ -65,6 +93,7 @@ async function run({jitless = false, singleStepExactBytes = false} = {}) {
   await page.addInitScript((enableSingleStepExactBytes) => {
     window.serial = '';
     window.events = [];
+    window.nodeReadyProfiles = [];
     const Native = Worker;
     window.Worker = class extends Native {
       constructor(script, ...args) {
@@ -76,6 +105,8 @@ async function run({jitless = false, singleStepExactBytes = false} = {}) {
           if (data.type === 'output') {
             window.serial += data.value.replaceAll('\r', '');
             window.events.push([window.serial.length, performance.now()]);
+          } else if (data.type === 'nodeReadyProfile') {
+            window.nodeReadyProfiles.push(data.value);
           }
         });
       }
@@ -131,6 +162,11 @@ async function run({jitless = false, singleStepExactBytes = false} = {}) {
       const step = { n, sum, ns, wallMs: Number((hit.ms - begin.ms).toFixed(3)) };
       row.steps.push(step);
       console.log('NODE_STEP_END', mode, JSON.stringify(step));
+      if (n === 100000) {
+        await page.waitForFunction(() => window.nodeReadyProfiles.length > 0, undefined, {timeout:10000});
+        row.profile = summarizeProfile(await page.evaluate(() => window.nodeReadyProfiles.at(-1)));
+        console.log('NODE_STEP_PROFILE_POINT', mode, JSON.stringify(row.profile));
+      }
     }
     hit = await wait('^WASYS_NODE_STEP_DONE 3$', hit.end);
     hit = await wait('^WASYS_NODE_EXIT [0-9]+$', hit.end);
@@ -150,14 +186,14 @@ async function run({jitless = false, singleStepExactBytes = false} = {}) {
     };
     assert.ok(shutdown?.compilerClosed && !shutdown.active && shutdown.installed > 0 &&
       shutdown.installed === shutdown.released);
-    row.profile = shutdown.nodeReadyProfile;
+    row.profile ??= summarizeProfile(shutdown.nodeReadyProfile);
     assert.ok(row.profile?.sum100000 && row.profile.points.sum100000Start &&
       row.profile.points.sum100000End, 'missing 100000-step compiler profile');
     if (singleStepExactBytes) {
       assert.equal(row.profile.singleStepExactBytesEnabled, true);
       assert.ok(row.profile.windowDelta.memoHits > 0, 'opt-in arm did not hit linkedMemo');
     }
-    console.log('NODE_STEP_PROFILE', mode, JSON.stringify(row.profile));
+    console.log('NODE_STEP_SHUTDOWN', mode, JSON.stringify(row.shutdown));
     row.correct = true;
   } catch (err) {
     row.error = err.message.slice(0, 300);

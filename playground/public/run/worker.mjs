@@ -183,6 +183,7 @@ async function boot({ name, command, cols, rows }) {
         profile.points.sum100000End = profilePoint();
         profile.scopes.sum100000 = profile.active;
         profile.active = null;
+        send('nodeReadyProfile', profileSummary());
       }
     };
     const profileOutput = (part) => {
