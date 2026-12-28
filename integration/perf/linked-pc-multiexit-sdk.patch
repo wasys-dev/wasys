@@ -63,10 +63,10 @@ index 94d3f14..de182b6 100644
  function counters() {
    return {lookups:0, hits:0, misses:0, invalidKeys:0, invalidValues:0,
 diff --git a/js/trackb/linked-pc-shadow.mjs b/js/trackb/linked-pc-shadow.mjs
-index e5e31df..b3f2083 100644
+index e5e31df..84c1457 100644
 --- a/js/trackb/linked-pc-shadow.mjs
 +++ b/js/trackb/linked-pc-shadow.mjs
-@@ -14,22 +14,47 @@ function stable(bytes) {
+@@ -14,22 +14,80 @@ function stable(bytes) {
  function counters() {
    return {calls:0, hits:0, matches:0, misses:0, samePCChecks:0, samePCMatches:0,
      mismatches:0, invalid:0, unretained:0,
@@ -96,6 +96,39 @@ index e5e31df..b3f2083 100644
 +      ((op === 0x81 || op === 0x83) && i < input.length && (input[i] & 0xc0) === 0xc0))
 +    return 'regImmediate';
 +  return 'other';
++}
++// Diagnostic mirror of the register-only literal subset, followed by one
++// 64-bit RIP-relative LEA. This only counts candidates; it grants no proof.
++function leaTailCandidate(input, bytes, instructions) {
++  if (!Number.isSafeInteger(bytes) || !Number.isSafeInteger(instructions) ||
++      bytes < 8 || bytes > input.length || instructions < 2) return false;
++  const end = bytes - 7;
++  if ((input[end] & 0xf8) !== 0x48 || input[end + 1] !== 0x8d ||
++      (input[end + 2] & 0xc7) !== 0x05) return false;
++  let i = 0, count = 0;
++  while (i < end) {
++    ++count;
++    let op = input[i++], wide = false, rex = false;
++    if ((op & 0xf0) === 0x40) {
++      rex = true; wide = !!(op & 8);
++      if (i >= end) return false;
++      op = input[i++];
++    }
++    if (op >= 0xb8 && op <= 0xbf) {
++      if (wide) return false;
++      i += 4;
++    } else if (op === 0x81 || op === 0x83) {
++      if (i >= end || (input[i] & 0xc0) !== 0xc0 || ![0,1,4,5,6,7].includes((input[i] >> 3) & 7))
++        return false;
++      i += op === 0x81 ? 5 : 2;
++    } else if ([0x05,0x0d,0x25,0x2d,0x35,0x3d,0xa9].includes(op)) {
++      i += 4;
++    } else if ([0x89,0x8b,0x01,0x03,0x09,0x0b,0x21,0x23,0x29,0x2b,0x31,0x33,0x39,0x3b,0x85].includes(op)) {
++      if (i >= end || (input[i++] & 0xc0) !== 0xc0) return false;
++    } else if (rex || op !== 0x90) return false;
++    if (i > end) return false;
++  }
++  return i === end && count + 1 === instructions;
  }
  function normalize(key, value, maxBytes) {
    const {pc, input, limit, pages} = key ?? {};
@@ -118,7 +151,7 @@ index e5e31df..b3f2083 100644
  }
 
  // Diagnostic only: compare independently compiled outputs. The caller proves
-@@ -39,6 +64,79 @@ function normalize(key, value, maxBytes) {
+@@ -39,6 +97,82 @@ function normalize(key, value, maxBytes) {
  export function createLinkedPCShadow({maxBytes = 4194304, maxEntries = 2048} = {}) {
    const limits = {maxBytes, maxEntries};
    let index = createLinkedPCIndex(limits), stats = counters();
@@ -129,9 +162,9 @@ index e5e31df..b3f2083 100644
 +  // authority. A hash selects a bucket; only a full byte comparison counts.
 +  const rejectBuckets = new Map(), rejectLRU = new Map();
 +  const newRejectStats = () => ({entries:0, bytes:0, evictions:0, bucketDrops:0,
-+    crossPC:0, inconsistent:0, byOp:{}, byStatus:{}, byOpEntry:{}});
++    crossPC:0, inconsistent:0, leaTail:0, byOp:{}, byStatus:{}, byOpEntry:{}});
 +  let rejected = newRejectStats();
-+  function recordRejected(key, shape) {
++  function recordRejected(key, shape, bytes, instructions) {
 +    if (shape.status === 'proven' || !key || typeof key.pc !== 'bigint' ||
 +        !(key.input instanceof Uint8Array) || !key.input.length || key.input.length > 4096 ||
 +        !Number.isSafeInteger(key.limit) || !Number.isSafeInteger(key.pages)) return;
@@ -143,7 +176,8 @@ index e5e31df..b3f2083 100644
 +    if (bucket) for (const entry of bucket) {
 +      if (!sameBytes(entry.input, input)) continue;
 +      rejectLRU.delete(entry); rejectLRU.set(entry, true);
-+      if (entry.status !== shape.status || entry.op !== shape.op) {
++      if (entry.status !== shape.status || entry.op !== shape.op ||
++          entry.decodedBytes !== bytes || entry.instructions !== instructions) {
 +        if (entry.pc !== key.pc) ++rejected.inconsistent;
 +        return;
 +      }
@@ -157,6 +191,7 @@ index e5e31df..b3f2083 100644
 +          const kind = entryClass(input);
 +          group[kind] = (group[kind] ?? 0) + 1;
 +        }
++        if (shape.op === 'EntrypointOffset' && leaTailCandidate(input, bytes, instructions)) ++rejected.leaTail;
 +      }
 +      return;
 +    }
@@ -172,17 +207,18 @@ index e5e31df..b3f2083 100644
 +    }
 +    bucket = rejectBuckets.get(id);
 +    if (!bucket) rejectBuckets.set(id, bucket = new Set());
-+    const entry = {id, pc:key.pc, input:new Uint8Array(input), status:shape.status, op:shape.op};
++    const entry = {id, pc:key.pc, input:new Uint8Array(input), status:shape.status, op:shape.op,
++      decodedBytes:bytes, instructions};
 +    bucket.add(entry); rejectLRU.set(entry, true);
 +    ++rejected.entries; rejected.bytes += entry.input.length;
 +  }
-+  function recordShape(s, minExit, maxExit, key) {
++  function recordShape(s, minExit, maxExit, key, bytes, instructions) {
 +    if (!s || !['notChecked','proven','invalidExtent','notSingleBlock','unsupportedIR','unsafeExit'].includes(s.status) ||
 +        typeof s.op !== 'string' || !/^[A-Za-z0-9_]{1,63}$/.test(s.op))
 +      throw new TypeError('invalid linked PC shape');
 +    for (const field of ['blocks','jumps','conditionalJumps','exits','calls','returns'])
 +      if (!Number.isSafeInteger(s[field]) || s[field] < 0) throw new TypeError('invalid linked PC shape count');
-+    recordRejected(key, s);
++    recordRejected(key, s, bytes, instructions);
 +    ++shapes.calls;
 +    if (s.status === 'proven') {
 +      if (typeof minExit !== 'bigint' || typeof maxExit !== 'bigint' || minExit > maxExit)
@@ -198,7 +234,7 @@ index e5e31df..b3f2083 100644
 
    function compare(key, value) {
      ++stats.calls;
-@@ -67,7 +165,7 @@ export function createLinkedPCShadow({maxBytes = 4194304, maxEntries = 2048} = {
+@@ -67,7 +201,7 @@ export function createLinkedPCShadow({maxBytes = 4194304, maxEntries = 2048} = {
      const a = hit.value, b = current.value;
      const different = [];
      if (!sameBytes(a.wasm, b.wasm)) different.push('wasm');
@@ -207,7 +243,7 @@ index e5e31df..b3f2083 100644
        if (a[field] !== b[field]) different.push(field);
      if (different.length) {
        ++stats.mismatches;
-@@ -83,6 +181,7 @@ export function createLinkedPCShadow({maxBytes = 4194304, maxEntries = 2048} = {
+@@ -83,6 +217,7 @@ export function createLinkedPCShadow({maxBytes = 4194304, maxEntries = 2048} = {
        return false;
      }
      ++stats.matches;
@@ -215,7 +251,7 @@ index e5e31df..b3f2083 100644
      // Retaining a second origin allows the first PC to be checked against it
      // on a later call. The index bounds all retained payload and entries.
      if (!index.remember(current.key, current.value)) ++stats.unretained;
-@@ -92,13 +191,18 @@ export function createLinkedPCShadow({maxBytes = 4194304, maxEntries = 2048} = {
+@@ -92,13 +227,18 @@ export function createLinkedPCShadow({maxBytes = 4194304, maxEntries = 2048} = {
    function snapshot() {
      const s = index.snapshot();
      return {...stats, mismatchFields:{...stats.mismatchFields},
@@ -236,7 +272,7 @@ index e5e31df..b3f2083 100644
 +  return {compare, recordShape, snapshot, clear};
  }
 diff --git a/js/trackb/snapshot-compiler.mjs b/js/trackb/snapshot-compiler.mjs
-index cbfdde3..b407ef5 100644
+index cbfdde3..6f77ab5 100644
 --- a/js/trackb/snapshot-compiler.mjs
 +++ b/js/trackb/snapshot-compiler.mjs
 @@ -83,7 +83,7 @@ export async function createSnapshotCompiler(module, {dispatch=false,externalMM=
@@ -323,11 +359,12 @@ index cbfdde3..b407ef5 100644
      if (timing) {
        const elapsed = performance.now() - compileStarted;
        if (key) { ++timing.compileEligibleCalls; timing.compileEligibleMs += elapsed; }
-@@ -521,15 +541,19 @@ export function createSnapshotImports(compiler, getMemory, {traceBranches=true,
+@@ -521,15 +541,20 @@ export function createSnapshotImports(compiler, getMemory, {traceBranches=true,
        requested = result.needBranchPage;
        return 5;
      }
-+    if (key && shadow) shadow.recordShape(result.linkedPCShape, result.minExit, result.maxExit, key);
++    if (key && shadow) shadow.recordShape(result.linkedPCShape, result.minExit, result.maxExit, key,
++      compiler.getLastDecodedBytes(), result.telemetry.decoded);
      if (result.block.length > offset(capacity)) return 0;
      let consumed = 0, provenValue;
      if (key && result.exitOffset) {

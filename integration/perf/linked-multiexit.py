@@ -77,6 +77,7 @@ def check(row, arm, build):
         r = s['rejectedPairs']
         assert 0 <= r['entries'] <= 4096 and 0 <= r['bytes'] <= 4194304
         assert 0 <= r['crossPC'] <= s['shapes']['calls']
+        assert 0 <= r['leaTail'] <= r['byOp'].get('EntrypointOffset', 0)
         assert sum(r['byOp'].values()) == sum(r['byStatus'].values()) == r['crossPC']
         for op, counts in r['byOpEntry'].items():
             assert op in ('InlineConstant', 'EntrypointOffset')
