@@ -445,75 +445,26 @@ try {
     console.log('RUBY_TRACE_CASE', i, pass, 'rc=' + row.rc, 'bug=' + (bug ?? '-'), 'compileCalls=' + trace.total, 'arm=' + trace.arm, 'rubyBase=0x' + trace.rubyBase);
   }
 
-  const rubyMapEnd = (processMap, rubyBaseHex) => {
-    const base = BigInt('0x' + rubyBaseHex);
-    let end = base + 0x887000n; // Fallback for the pinned Ruby 4.0.10 Alpine image.
-    for (const line of (processMap ?? '').split('\n')) {
-      if (!line.includes('/libruby.so')) continue;
-      const range = line.match(/^([0-9a-f]+)-([0-9a-f]+)/i);
-      if (range) end = BigInt('0x' + range[2]) > end ? BigInt('0x' + range[2]) : end;
-    }
-    return end.toString(16);
-  };
-  const normalizeModulePcConstants = (moduleHex, rubyBaseHex, rubyMapEndHex) => {
-    if (!moduleHex || !rubyBaseHex) return moduleHex;
-    const bytes = Buffer.from(moduleHex, 'hex');
-    const normalized = Buffer.from(bytes);
-    const base = BigInt('0x' + rubyBaseHex);
-    const low = base;
-    const high = rubyMapEndHex ? BigInt('0x' + rubyMapEndHex) : base + 0x887000n;
-    for (let i = 0; i < bytes.length; i++) {
-      if (bytes[i] !== 0x42) continue; // Wasm i64.const
-      const start = i + 1;
-      let value = 0n, shift = 0n, end = start, last = 0, complete = false;
-      for (; end < bytes.length && end < start + 10; end++) {
-        last = bytes[end];
-        value |= BigInt(last & 0x7f) << shift;
-        shift += 7n;
-        if ((last & 0x80) === 0) {
-          end++;
-          complete = true;
-          break;
-        }
-      }
-      if (!complete) continue;
-      if (last & 0x40) value |= (-1n) << shift;
-      if (value < low || value >= high) continue;
-      let relative = value - base;
-      for (let offset = 0; offset < end - start; offset++) {
-        let part = Number(relative & 0x7fn);
-        relative >>= 7n;
-        if (offset + 1 < end - start) part |= 0x80;
-        normalized[start + offset] = part;
-      }
-      i = end - 1;
-    }
-    return normalized.toString('hex');
-  };
-  const compareTraces = (failed, good) => {
+  const compareInputs = (failed, good) => {
     const left = failed.trace.records
       .map((record, allIndex) => ({record, allIndex}))
       .filter(({record}) => record[16] === 'libruby');
     const right = good.trace.records
       .map((record, allIndex) => ({record, allIndex}))
       .filter(({record}) => record[16] === 'libruby');
-    const fields = [0, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25, 26];
-    const failedMapEnd = rubyMapEnd(failed.processMap, failed.trace.rubyBase);
-    const goodMapEnd = rubyMapEnd(good.processMap, good.trace.rubyBase);
-    const same = (a, b) => fields.every((field) => a.record[field] === b.record[field]) &&
-      normalizeModulePcConstants(a.record[14], failed.trace.rubyBase, failedMapEnd) ===
-      normalizeModulePcConstants(b.record[14], good.trace.rubyBase, goodMapEnd);
+    const fields = [0, 2, 3, 4, 5, 6, 13, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25, 26];
+    const same = (a, b) => fields.every((field) => a.record[field] === b.record[field]);
     const count = Math.min(left.length, right.length);
     let index = 0;
     while (index < count && same(left[index], right[index])) index++;
-    if (index < count) return { failedInvocation: failed.invocation, successfulInvocation: good.invocation, recordClass: 'libruby', index, failedTraceIndex: left[index].allIndex, successfulTraceIndex: right[index].allIndex, failed: left[index].record, successful: right[index].record, recordsComplete: failed.trace.recordsComplete && good.trace.recordsComplete };
+    if (index < count) return { failedInvocation: failed.invocation, successfulInvocation: good.invocation, recordClass: 'libruby-input', differenceKind: 'compiler-input', index, failedTraceIndex: left[index].allIndex, successfulTraceIndex: right[index].allIndex, failed: left[index].record, successful: right[index].record, recordsComplete: failed.trace.recordsComplete && good.trace.recordsComplete };
     if (left.length !== right.length || !failed.trace.recordsComplete || !good.trace.recordsComplete)
-      return { failedInvocation: failed.invocation, successfulInvocation: good.invocation, recordClass: 'libruby', index, failedRecords: left.length, successfulRecords: right.length, failedTotal: failed.trace.total, successfulTotal: good.trace.total, recordsComplete: false };
-    return { failedInvocation: failed.invocation, successfulInvocation: good.invocation, recordClass: 'libruby', identical: true, records: left.length, recordsComplete: true };
+      return { failedInvocation: failed.invocation, successfulInvocation: good.invocation, recordClass: 'libruby-input', differenceKind: 'compiler-input', index, failedRecords: left.length, successfulRecords: right.length, failedTotal: failed.trace.total, successfulTotal: good.trace.total, recordsComplete: false };
+    return { failedInvocation: failed.invocation, successfulInvocation: good.invocation, recordClass: 'libruby-input', identical: true, records: left.length, recordsComplete: true };
   };
   const successful = results.find((row) => row.pass);
   firstDifferences = successful
-    ? results.filter((row) => !row.pass).map((row) => compareTraces(row, successful))
+    ? results.filter((row) => !row.pass).map((row) => compareInputs(row, successful))
     : [];
   console.log('RUBY_TRACE_FIRST_DIFFERENCES', JSON.stringify(firstDifferences.map((row) => ({
     failedInvocation: row.failedInvocation,
