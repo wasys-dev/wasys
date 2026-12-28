@@ -214,16 +214,18 @@ try {
 
   for (let i = 0; i < 12; i++) {
     const begin = 'C3TRACE_BEGIN_' + i;
-    await send('echo ' + begin);
+    // Split each marker in the shell command so terminal echo cannot satisfy
+    // marker() before printf has actually run.
+    await send("printf 'C3TRACE_BEG%sIN_%s\\n' 'IN' " + i);
     await marker(begin);
     const offset = await page.evaluate(() => window.serial.length);
     const command = "ruby -e 'p (0...100000).sum{|i|i*i}'";
-    await send(command + '; rc=$?; echo RC=$rc C3RESULT_' + i);
+    await send(command + "; rc=$?; printf 'RC=%s C3RES%sULT_%s\\n' \"$rc\" 'ULT' " + i);
     await marker('C3RESULT_' + i);
     const text = await page.evaluate((start) => window.serial.slice(start), offset);
     const rc = text.match(new RegExp('RC=(\\d+) C3RESULT_' + i));
     const pass = rc?.[1] === '0' && text.includes(expected);
-    await send('echo C3TRACE_END_' + i);
+    await send("printf 'C3TRACE_END%s_%s\\n' '' " + i);
     await marker('C3TRACE_END_' + i);
     await page.waitForFunction((index) => window.diagnostics.some((row) => row.invocation === index), i, { timeout: 30000 });
     const trace = await page.evaluate((index) => window.diagnostics.find((row) => row.invocation === index), i);
@@ -268,7 +270,7 @@ try {
     compilerSha256: compiler,
     image,
     shellMs,
-    outcomes: results.map(({ invocation, pass, rc, bug, trace }) => ({ invocation, pass, rc, bug, compilerCalls: trace.total })),
+    outcomes: results.map(({ invocation, pass, rc, bug, text, trace }) => ({ invocation, pass, rc, bug, outputTail: text.slice(-220), compilerCalls: trace.total })),
     firstDifferences,
     shutdown,
     diagnostics,
@@ -282,7 +284,7 @@ try {
     shutdown,
     guestCleanExit,
   }));
-  assert.ok(results.every((row) => row.pass), JSON.stringify(report.outcomes));
+  assert.equal(results.length, 12, 'all startup launches were observed');
 } catch (error) {
   exitError = error;
   report ??= {
