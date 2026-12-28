@@ -35,7 +35,7 @@ diff --git a/js/trackb/cir-bridge.mjs b/js/trackb/cir-bridge.mjs
 diff --git a/js/trackb/execution.mjs b/js/trackb/execution.mjs
 --- a/js/trackb/execution.mjs
 +++ b/js/trackb/execution.mjs
-@@ -23,0 +24,13 @@
+@@ -23,0 +24,40 @@
 +  // This patch is staged only in the disposable CI SDK checkout.
 +  const env = typeof process !== 'undefined' ? process.env : {};
 +  const threshold = env.WAFEX_CI_CIR_PROMOTE_THRESHOLD == null ? 128 :
@@ -43,13 +43,40 @@ diff --git a/js/trackb/execution.mjs b/js/trackb/execution.mjs
 +  if (![128, 512].includes(threshold)) throw Error('Unexpected CI promotion threshold');
 +  const causes = env.WAFEX_CI_JIT_CAUSES === '1' ? Object.create(null) : null;
 +  const seen = causes ? new Set() : null;
++  const byPc = causes ? new Map() : null, byHash = causes ? new Map() : null;
++  let inputBytes = 0;
++  function classifyInput(args) {
++    const [pc, bytes, limit, pages, options] = args;
++    if (!(bytes instanceof Uint8Array) || bytes.length > 4096) return 'inputUntracked';
++    const context = [limit, pages, options?.tailChaining, options?.multiblock,
++      options?.hoistFastMem, options?.inlineTlb, options?.mem32Table32,
++      String(options?.branchPage ?? '')].join('|');
++    const equal = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
++    const old = byPc.get(pc);
++    if (old) {
++      if (!equal(old.bytes, bytes)) return 'samePcChangedBytes';
++      return old.context === context ? 'samePcSameInput' : 'samePcChangedContext';
++    }
++    let hash = 2166136261;
++    for (const b of bytes) hash = Math.imul(hash ^ b, 16777619) >>> 0;
++    const chain = byHash.get(hash) ?? [];
++    const match = chain.some(x => equal(x.bytes, bytes));
++    if (byPc.size >= 65536 || inputBytes + bytes.length > 16 * 1024 * 1024 ||
++        chain.length >= 8) return 'inputUntracked';
++    const record = {bytes:Uint8Array.from(bytes), context};
++    byPc.set(pc, record);
++    if (!byHash.has(hash)) byHash.set(hash, chain);
++    chain.push(record);
++    inputBytes += bytes.length;
++    return match ? 'sameBytesOtherPc' : 'newBytes';
++  }
 +  let activeCause = 'direct';
 +  function observeFallback(reason, detail, pc, run) {
 +    const previous = activeCause;
 +    activeCause = reason + (detail ? '/' + detail : '');
 +    try { return run(); } finally { activeCause = previous; }
 +  }
-@@ -25 +38,22 @@
+@@ -25 +65,24 @@
 -    compile: {value: (...args) => { ++calls; return compiler.compile(...args); }},
 +    compile: {value: (...args) => {
 +      ++calls;
@@ -61,7 +88,9 @@ diff --git a/js/trackb/execution.mjs b/js/trackb/execution.mjs
 +        else untracked = true;
 +      }
 +      const bucket = causes[activeCause] ??= {calls:0, firstPc:0, repeats:0, untracked:0,
-+        elapsedMs:0, firstPcMs:0};
++        elapsedMs:0, firstPcMs:0, samePcSameInput:0, samePcChangedBytes:0,
++        samePcChangedContext:0, sameBytesOtherPc:0, newBytes:0, inputUntracked:0};
++      ++bucket[classifyInput(args)];
 +      const started = performance.now();
 +      try { return compiler.compile(...args); }
 +      finally {
@@ -73,12 +102,12 @@ diff --git a/js/trackb/execution.mjs b/js/trackb/execution.mjs
 +        bucket.elapsedMs += elapsed;
 +      }
 +    }},
-@@ -37,0 +72 @@
+@@ -37,0 +101 @@
 +    observeFallback:causes ? observeFallback : null,
-@@ -51 +86 @@
+@@ -51 +115 @@
 -          if (kernelExports().kwfex_abi10_cir_set_enabled(1,128) !== 1)
 +          if (kernelExports().kwfex_abi10_cir_set_enabled(1,threshold) !== 1)
-@@ -66 +101,3 @@
+@@ -66 +130,3 @@
 -      return {mode, calls, preRA:compiler.getPreRAColdStats?.() ?? null,
 +      return {mode, calls, promotionThreshold:threshold,
 +        ...(causes ? {jitCauses:Object.fromEntries(Object.entries(causes).map(([k,v]) => [k,{...v}]))} : {}),

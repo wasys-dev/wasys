@@ -109,7 +109,17 @@ def run(group):
                        "calls": r["execution"]["calls"], "causes": r["execution"]["jitCauses"],
                        "cold": r["execution"]["cold"]["fallbackReasons"],
                        "promotions": r["execution"]["stats"]["promoteRequests"],
-                       "fallbackJit": r["execution"]["stats"]["fallbackJit"]}
+                       "fallbackJit": r["execution"]["stats"]["fallbackJit"],
+                       "phases": {phase: [{"round": x["round"],
+                           "jit": x["compileCalls"]["jit"],
+                           "kernel": {k:x["compileCalls"][k] for k in
+                                      ("promotionRequests", "fallbackJit", "authRejects", "invalidatedBeforeExec")},
+                           "cold": {k:v for k,v in x["compileCalls"].items()
+                                    if k.startswith(("coldReason:", "declineKind:"))},
+                           "causes": {k.removeprefix("jitCause:"):v
+                                      for k,v in x["compileCalls"].items() if k.startswith("jitCause:")}}
+                           for x in r[phase]]
+                           for phase in ("launch", "userland", "userlandPipeline")}}
             for r in diagnostics}, indent=2) + "\n")
 
 
@@ -167,6 +177,14 @@ def report(root):
                for name,v in sorted(diag[arm]["causes"].items())]
         print(cc.table(["Cause", "Calls", "First PC", "Repeats", "Untracked",
                         "Compiler ms", "First PC ms"], out), "\n")
+        print("Input matches compare exact bytes; different PC does not establish image identity. "
+              "Context includes requested limit, memory pages and JIT options. "
+              "Authorization counters are kernel totals, not per-compile attribution.\n")
+        for phase, rounds in diag[arm]["phases"].items():
+            for r in rounds:
+                causes = r["causes"]
+                print(phase, r["round"], "JIT", r["jit"], "kernel", r["kernel"],
+                      "cold", r["cold"], "causes", json.dumps(causes, separators=(",", ":")))
         print("Cold fallbacks:", diag[arm]["cold"], "promotion requests:",
               diag[arm]["promotions"], "fallback JIT:", diag[arm]["fallbackJit"], "\n")
 

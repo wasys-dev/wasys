@@ -158,11 +158,21 @@ function noteUserlandOutput(text) {
 function compileCallCounts() {
   if (mode) {
     if (stock) return {jit:vm.stats().jit.compiled};
-    const {calls, cold, linked, modules, stats, preRA} = vm.executionStats;
-    return {jit:calls, cold:cold?.attempts ?? 0, coldCompiles:cold?.compileCalls ?? 0,
+    const {calls, cold, linked, modules, stats, preRA, jitCauses} = vm.executionStats;
+    return {jit:calls, ...(jitCauses ? Object.fromEntries([
+      ...Object.entries(cold?.fallbackReasons ?? {}).map(([k,v]) => ['coldReason:' + k,v]),
+      ...Object.entries(cold?.declineKinds ?? {}).map(([k,v]) => ['declineKind:' + k,v]),
+    ]) : {}), ...(jitCauses ? Object.fromEntries(Object.entries(jitCauses).flatMap(
+      ([cause, v]) => ['calls','firstPc','repeats','untracked','elapsedMs','firstPcMs',
+          'samePcSameInput','samePcChangedBytes','samePcChangedContext','sameBytesOtherPc',
+          'newBytes','inputUntracked']
+        .map(key => ['jitCause:' + cause + ':' + key, v[key]]))) : {}),
+      cold:cold?.attempts ?? 0, coldCompiles:cold?.compileCalls ?? 0,
       hints:linked?.branchHintHits ?? 0, twoPage:linked?.twoPageHits ?? 0,
       moduleHits:modules?.hits ?? 0, moduleMisses:modules?.misses ?? 0,
-      promotions:stats.promotedEntries, irEvictions:stats.evictions,
+      promotions:stats.promotedEntries, promotionRequests:stats.promoteRequests,
+      fallbackJit:stats.fallbackJit, authRejects:stats.authRejects,
+      invalidatedBeforeExec:stats.invalidatedBeforeExec, irEvictions:stats.evictions,
       relocations:cold?.relocationHits ?? 0, shadowChecks:cold?.relocationShadowChecks ?? 0,
       ...(preRA ? {
         frontendDecodes:preRA.totalFrontendDecodes, raRuns:preRA.totalRARuns,
@@ -175,7 +185,8 @@ function compileCallCounts() {
 }
 
 function compileCallDelta(before, after) {
-  return Object.fromEntries(Object.keys(before).map(key => [key, after[key] - before[key]]));
+  return Object.fromEntries([...new Set([...Object.keys(before), ...Object.keys(after)])]
+    .map(key => [key, (after[key] ?? 0) - (before[key] ?? 0)]));
 }
 
 async function runCirUserland(vm) {
