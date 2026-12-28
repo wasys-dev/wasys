@@ -8,14 +8,14 @@ on:
 permissions:
   contents: read
 jobs:
-  ab:
+  r4:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 12
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 2
       matrix:
-        mode: [stock-010, wafex144-seq, wafex144-npm-raw, wafex144-npm-jitless]
+        mode: [st-threads, task-syscall]
     defaults:
       run:
         working-directory: playground
@@ -28,8 +28,7 @@ jobs:
           node-version: '25.9.0'
       - run: npm ci --ignore-scripts
       - run: npm run build
-      - if: startsWith(matrix.mode, 'wafex144')
-        env:
+      - env:
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 - <<'PY'
@@ -58,13 +57,13 @@ jobs:
               raise ValueError(f'Unexpected stock pin count: {text.count(stock)}')
           backend.write_text(text.replace(stock, digest))
           Path('dist/v0.1.0/x86_64/wafex/compiler.wasm').write_bytes(compiler)
-          print('DISPOSABLE_WAFEX144_OK', revision, fex, digest, len(compiler))
+          print('DISPOSABLE_WAFEX144_OK', digest, len(compiler))
           PY
       - run: node bench/z2-node26-ab.mjs "${{ matrix.mode }}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: z2-node26-ab-${{ matrix.mode }}
+          name: z2-node26-r4-${{ matrix.mode }}
           path: |
-            playground/z2-node26-ab.jsonl
-            playground/z2-node26-ab-*.png
+            playground/z2-node26-r4.jsonl
+            playground/z2-node26-r4-*.png
