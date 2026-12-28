@@ -57,8 +57,10 @@ async function run(jitless) {
     window.events = [];
     const Native = Worker;
     window.Worker = class extends Native {
-      constructor(...args) {
-        super(...args);
+      constructor(script, ...args) {
+        const url = new URL(script, location.href);
+        url.searchParams.set('nodeReadyProfile', '1');
+        super(url, ...args);
         this.addEventListener('message', ({ data }) => {
           if (data.type === 'output') {
             window.serial += data.value.replaceAll('\r', '');
@@ -131,6 +133,10 @@ async function run(jitless) {
     assert.equal(await page.locator('#stage').innerText(), 'Exited 0');
     assert.ok(shutdown?.compilerClosed && !shutdown.active && shutdown.installed > 0 &&
       shutdown.installed === shutdown.released);
+    row.profile = shutdown.nodeReadyProfile;
+    assert.ok(row.profile?.sum100000 && row.profile.points.sum100000Start &&
+      row.profile.points.sum100000End, 'missing 100000-step compiler profile');
+    console.log('NODE_STEP_PROFILE', mode, JSON.stringify(row.profile));
     row.correct = true;
   } catch (err) {
     row.error = err.message.slice(0, 300);
