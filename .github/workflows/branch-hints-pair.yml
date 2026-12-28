@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
-name: Short trace repeated exec
+name: Exact branch hints repeated exec
 on:
   push:
-    branches: [codex/short-trace-pair]
+    branches: [codex/branch-hints-pair]
 permissions:
   contents: read
   actions: read
@@ -24,15 +24,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: wasys-dev/unkernel
-          ref: abc8c6c648451aa0b6ce5af1b66265f624291a8b
+          ref: 18b1a90127be942f61f8a294ca351d9ac9efce9a
           persist-credentials: false
-          path: sdk-off
-      - uses: actions/checkout@v4
-        with:
-          repository: wasys-dev/unkernel
-          ref: 6498ff3084a8b6d904704e96082aad53d0b95bd3
-          persist-credentials: false
-          path: sdk-on
+          path: sdk-source
       - uses: actions/setup-node@v4
         with:
           node-version: '25.9.0'
@@ -43,18 +37,15 @@ jobs:
         run: |
           python3 integration/perf/pair-fetch.py
           python3 integration/perf/codegen.py fetch
-      - name: Prepare SDKs and identical Linux fixtures
+      - name: Prepare SDK and identical Linux fixtures
         run: |
           set -euo pipefail
           npm ci --ignore-scripts --no-audit --no-fund
           mkdir runtime packed consumer
-          for arm in off on; do
-            bash integration/check-packages.sh "$PWD/sdk-$arm" "$PWD/packed/$arm"
-            mkdir "consumer/$arm"
-            cp integration/perf/{run,observed-compiler,linked-run}.mjs "consumer/$arm/"
-            (cd "consumer/$arm" && echo '{"private":true,"type":"module"}' >package.json &&
-              npm install --offline --ignore-scripts --no-fund --no-audit "../../packed/$arm/"*.tgz)
-          done
+          bash integration/check-packages.sh "$PWD/sdk-source" "$PWD/packed/sdk"
+          cp integration/perf/{run,observed-compiler,linked-run}.mjs consumer/
+          (cd consumer && echo '{"private":true,"type":"module"}' >package.json &&
+            npm install --offline --ignore-scripts --no-fund --no-audit ../packed/sdk/*.tgz)
           for file in alpine.ext4 initramfs-alpine-rc.cpio; do
             curl --fail -L --retry 3 "https://github.com/wasys-dev/wasys/releases/download/v0.1.0/$file" -o "runtime/$file"
             grep -F "  $file" integration/runtime.sha256 | (cd runtime && sha256sum -c -)
@@ -66,16 +57,15 @@ jobs:
       - name: Run real true and Python processes
         run: |
           ulimit -c 0
-          python3 integration/perf/short-trace-pair.py run "${{ matrix.round }}"
+          python3 integration/perf/branch-hints-pair.py run "${{ matrix.round }}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: short-trace-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.round }}
+          name: branch-hints-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.round }}
           path: |
             results.jsonl
             development/build.json
-            packed/off/unkernel.sha
-            packed/on/unkernel.sha
+            packed/sdk/unkernel.sha
             fixed/python-image.txt
             fixed/python-fixture.sha256
           if-no-files-found: warn
@@ -88,7 +78,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          pattern: short-trace-${{ github.run_id }}-${{ github.run_attempt }}-*
+          pattern: branch-hints-${{ github.run_id }}-${{ github.run_attempt }}-*
           path: results
       - name: Compare same-runner rounds
-        run: python3 integration/perf/short-trace-pair.py report results >> "$GITHUB_STEP_SUMMARY"
+        run: python3 integration/perf/branch-hints-pair.py report results >> "$GITHUB_STEP_SUMMARY"

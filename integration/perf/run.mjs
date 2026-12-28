@@ -470,12 +470,15 @@ async function pairedOptions() {
   const linkedPC = process.env.WAFEX_LINKED_PC ?? 'off';
   assert(['off','shadow','replay','replay-fast','replay-fast-hints','replay-indexed-hints','replay-offset-observe'].includes(linkedPC), 'unknown linked PC experiment');
   const linkedPCTiming = process.env.WAFEX_LINKED_TIMING === '1';
+  const memoPolicy = process.env.WAFEX_MEMO_POLICY || undefined;
+  assert(memoPolicy === undefined || (mode === 'memo' && ['large','reuse'].includes(memoPolicy)));
   assert(!linkedPCTiming || ['replay','replay-fast','replay-fast-hints','replay-indexed-hints','replay-offset-observe'].includes(linkedPC));
   assert(!stock || linkedPC === 'off', 'stock has no linked PC compiler');
   return {initrd, cpus:1, cmdline:'console=hvc0 rdinit=/init', jit:true,
     ...(stock ? {kernel} : {wafexRuntime:{kernel,compiler,mode,
       ...(linkedPC === 'off' ? {} : {linkedPC}),
-      ...(linkedPCTiming ? {linkedPCTiming:true} : {})}})};
+      ...(linkedPCTiming ? {linkedPCTiming:true} : {}),
+      ...(memoPolicy ? {memoPolicy} : {})}})};
 }
 try {
 vm = await createKernel({
