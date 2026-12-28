@@ -92,20 +92,19 @@ jobs:
           if-no-files-found: warn
 
   paired:
-    if: github.repository == 'wasys-dev/wasys' && startsWith(github.ref, 'refs/heads/codex/paired-')
+    if: github.repository == 'wasys-dev/wasys' && github.ref == 'refs/heads/codex/paired-cold-start'
     permissions:
       contents: read
       actions: read
     strategy:
       fail-fast: false
       matrix:
-        group: [codegen0, codegen1, codegen2, codegen3, exceptions, chrome]
+        group: [start0, start1, start2, start3]
     runs-on: ubuntu-24.04
     timeout-minutes: 28
     env:
       BUILD_RUN: ${{ inputs.build_run }}
       GROUP: ${{ matrix.group }}
-      CIR_REMAP: '1'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -114,7 +113,7 @@ jobs:
         with:
           repository: wasys-dev/unkernel
           ref: c847e14e907324cabb938ecfa26d11eaa2a9eed7
-          fetch-depth: 16
+          fetch-depth: 1
           persist-credentials: false
           path: sdk-source
       - uses: actions/setup-node@v4
@@ -126,50 +125,24 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 integration/perf/pair-fetch.py
-          python3 integration/perf/codegen.py fetch
-      - name: Install SDK tarballs and prepare real x86-64 executables
+      - name: Install the pinned SDK and verify Alpine inputs
         run: |
           set -euo pipefail
           npm ci --ignore-scripts --no-audit --no-fund
-          mkdir runtime consumer packed
-          # Each revision is built into a separate offline consumer. Never patch
-          # installed modules or expose benchmark-only switches to applications.
-          while read -r arm rev; do
-            if [[ $GROUP != codegen* && $arm != current ]]; then continue; fi
-            git -C sdk-source checkout --quiet --detach "$rev"
-            bash integration/check-packages.sh "$PWD/sdk-source" "$PWD/packed/$arm"
-            mkdir "consumer/$arm"
-            cp integration/perf/{run,observed-compiler}.mjs "consumer/$arm/"
-            (cd "consumer/$arm" && echo '{"private":true,"type":"module"}' >package.json &&
-              npm install --offline --ignore-scripts --no-fund --no-audit "../../packed/$arm/"*.tgz)
-          done < integration/perf/codegen-sdk.txt
+          mkdir -p runtime consumer/current packed
+          bash integration/check-packages.sh "$PWD/sdk-source" "$PWD/packed/current"
+          cp integration/perf/{startup,warm-compiler}.mjs consumer/current/
+          (cd consumer/current && echo '{"private":true,"type":"module"}' >package.json &&
+            npm install --offline --ignore-scripts --no-fund --no-audit ../../packed/current/*.tgz)
           for file in alpine.ext4 initramfs-alpine-rc.cpio; do
             curl --fail -L --retry 3 "https://github.com/wasys-dev/wasys/releases/download/v0.1.0/$file" -o "runtime/$file"
             grep -F "  $file" integration/runtime.sha256 | (cd runtime && sha256sum -c -)
           done
-          if [[ $GROUP == chrome ]]; then
-            npm ci --ignore-scripts --no-audit --no-fund --prefix integration/acceptance
-            cp development/{compiler,kernel32}.wasm runtime/
-            exit 0
-          elif [[ $GROUP == exceptions ]]; then
-            flags=(CIR_DIV=1 CIR_SIMD=1 CIR_ALIGN=1)
-          else
-            flags=(PAIR_ISA=1 CIR_USERLAND=1 CIR_USERLAND_PIPELINE=1)
-          fi
-          printf '%s\n' "${flags[@]}" >> "$GITHUB_ENV"
-          env "${flags[@]}" bash integration/perf/build.sh runtime fixed
-          cp --reflink=auto fixed/test.ext4 clean.ext4
-      - name: Check hybrid execution in both browser entries
-        if: matrix.group == 'chrome'
-        run: |
-          set -euo pipefail
-          PAIR_CHROME=1 timeout 430 node integration/acceptance/chrome.mjs "$PWD/consumer/current" "$PWD/runtime" | tee results.jsonl
-          jq -es 'length == 4 and all(.[]; .stats.insnsExecuted>0 and .compilerClosed and .code==0)' results.jsonl
-      - name: Boot each engine in its own Node process
-        if: matrix.group != 'chrome'
+      - name: Record startup requests and boot the four variants in both orders
         run: |
           ulimit -c 0
-          python3 integration/perf/codegen.py "$GROUP"
+          node --test integration/perf/warm-compiler.test.mjs
+          python3 integration/perf/startup.py "$GROUP"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -179,7 +152,4 @@ jobs:
             development/build.json
             packed/*/*.sha
             packed/*/SHA256SUMS
-            fixed/*.log
-            fixed/*.asm
-            fixed/hashes.txt
           if-no-files-found: warn
