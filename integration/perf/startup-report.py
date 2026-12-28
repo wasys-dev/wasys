@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Read four unpacked start{0,1,2,3}/ Linux job artifacts; all times in ms."""
+"""Read six unpacked start{0..5}/ Linux job artifacts; all times in ms."""
 import json
 from pathlib import Path
 from statistics import median
@@ -8,22 +8,24 @@ from startup import ARMS, sequence, validate
 
 
 def report(root):
-    dirs = [root / f'start{i}' for i in range(4)]
+    dirs = [root / f'start{i}' for i in range(6)]
     for proof in ('development/build.json', 'packed/current/SHA256SUMS', 'packed/current/unkernel.sha'):
         assert len({(d / proof).read_bytes() for d in dirs}) == 1, proof
     groups = []
     for index, d in enumerate(dirs):
-        training, *rows = [json.loads(line) for line in (d / 'results.jsonl').read_text().splitlines()]
+        training, diagnostic, *rows = [json.loads(line) for line in (d / 'results.jsonl').read_text().splitlines()]
         assert training['arm'] == 'record'
+        assert diagnostic['arm']=='diagnose'
+        print('trace matches', diagnostic['matches'])
         assert [r['arm'] for r in rows] == sequence(index)
-        for r in [training, *rows]:
+        for r in [training, diagnostic, *rows]:
             validate(r)
             assert r['sdk'] == (d / 'packed/current/unkernel.sha').read_text().strip()
             assert r['trainDigest'] == training['trainDigest']
             if r['arm'] in ('warm','cached'):
                 assert r['traceLength'] == training['traceLength']
-        groups.extend({r['arm']:r for r in rows[j:j+4]} for j in (0,4))
-    print('median of eight boots per arm across four runner jobs')
+        groups.append({r['arm']:r for r in rows})
+    print('median of six boots per arm across six runner jobs')
     print('metric', *ARMS)
     fields = ['times.prepare','times.prompt','times.allIn','times.kernelCompile',
               'times.compilerRead','times.compilerCompile','times.modulesReady',

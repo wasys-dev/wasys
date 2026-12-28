@@ -2,17 +2,17 @@
 """Counterbalanced fresh Node processes. Training bytes never leave a runner."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 
-ARMS = ['cold', 'module', 'warm', 'cached']
+ARMS = ['cold', 'short', 'medium', 'long', 'warm', 'cached']
 
 
 def sequence(index):
-    # Williams order and its reverse. Each arm gets each position twice over four jobs.
-    row = [ARMS[(index + i) % 4] for i in (0, 1, 3, 2)]
-    return row + row[::-1]
+    # Each treatment occurs once at each position across six jobs.
+    return [ARMS[(index + i) % 6] for i in (0, 1, 5, 2, 4, 3)]
 
 
 def sha(path):
@@ -26,7 +26,7 @@ def validate(row):
     c = row['firstCompile']
     assert c['calls'] + c['hits'] > 0
     if row['arm'] == 'cached':
-        assert c['coldHits'] > 0 and c['jitHits'] > 0
+        assert c['entries'] > 0 and c['bytes'] > 0
     else:
         assert c['hits'] == 0
     if row['arm'] in ('warm','cached'):
@@ -43,7 +43,7 @@ def run(index):
     disk = 'runtime/alpine.ext4'
     training = Path('training.bin')
     with open('results.jsonl','x') as out:
-        for arm in ['record', *sequence(index)]:
+        for arm in ['record', 'diagnose', *([] if os.environ.get('CIR_OUTPUT_AUDIT') else sequence(index))]:
             subprocess.run(['cp','--reflink=auto',disk,'disk.ext4'], check=True)
             r = json.loads(subprocess.check_output(['timeout','100','node','consumer/current/startup.mjs',arm]))
             assert r['arm'] == arm
@@ -53,10 +53,14 @@ def run(index):
                 trace = sha(training)
             if arm in ('warm','cached'):
                 assert r['traceLength'] == length and sha(training) == trace
+            if arm in ('short','medium','long'):
+                assert r['traceLength'] == dict(short=32,medium=128,long=512)[arm]
             r.update(trainDigest=trace,sdk=sdk)
             print(json.dumps(r,separators=(',',':')),file=out,flush=True)
             print(arm,round(r['times']['prompt'],1),r['firstCompile']['hits'],r['closed'],flush=True)
     training.unlink()
+    for size in (32,128,512):
+        Path(f'training-{size}.bin').unlink()
 
 
 if __name__ == '__main__':
