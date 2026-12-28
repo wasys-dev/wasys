@@ -158,8 +158,18 @@ function noteUserlandOutput(text) {
 function compileCallCounts() {
   if (mode) {
     if (stock) return {jit:vm.stats().jit.compiled};
-    const {calls, cold, linked, modules, stats, preRA} = vm.executionStats;
-    return {jit:calls, cold:cold?.attempts ?? 0, coldCompiles:cold?.compileCalls ?? 0,
+    const {calls, cold, linked, modules, stats, preRA, pcCoverage} = vm.executionStats;
+    const counts = {};
+    if (pcCoverage) {
+      for (const [key,value] of Object.entries(pcCoverage)) {
+        if (typeof value === 'number') counts['pc_'+key] = value;
+      }
+      for (const [i,row] of pcCoverage.byStatus.entries()) {
+        counts['pc_seen_'+i] = row.records;
+        counts['pc_moved_'+i] = row.otherPC;
+      }
+    }
+    return {...counts, jit:calls, cold:cold?.attempts ?? 0, coldCompiles:cold?.compileCalls ?? 0,
       shortHits:linked?.shortHits ?? 0, moduleOutputs:linked?.moduleOutputs ?? 0, branchRequests:linked?.branchRequests ?? 0,
       shortOutputs:linked?.shortOutputs ?? 0, stepOutputs:linked?.stepOutputs ?? 0,
       linkedHits:linked?.hits ?? 0, evictions:linked?.capacityEvictions ?? 0,

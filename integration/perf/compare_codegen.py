@@ -180,45 +180,30 @@ def check_rotation(groups):
 
 def main(root):
     groups = []
-    for i in range(4):
+    names = ['base', 'observe', 'hybrid', 'coverage']
+    for i in range(2):
         key = f'codegen{i}'
         path, = root.glob(f'*-{key}/results.jsonl')
         group = load(path)
-        modes = {'base':'memo', 'hint':'memo', 'hybrid':'hybrid', 'hybrid_short':'hybrid'}
-        assert set(group) == set(modes)
-        ORDERS[key] = ' '.join(modes[arm] for arm in group)
-        assert len({group[k]['compiler'] for k in group}) == 1
-        assert len({group[k]['kernel'] for k in group}) == 1
+        assert list(group) == (names if not i else names[::-1])
+        ORDERS[key] = ' '.join('hybrid' if name in ('hybrid', 'coverage') else 'memo' for name in group)
         check(list(group.values()), key)
         groups.append(group)
-    check_rotation([list(group.values()) for group in groups])
-    for field_name in ('executables', 'node'):
-        if len({json.dumps(r[field_name]) for g in groups for r in g.values()}) != 1:
-            raise ValueError('Inconsistent ' + field_name)
-    for arm in groups[0]:
-        if len({(g[arm]['compiler'], g[arm]['sdk'], g[arm]['kernel']) for g in groups}) != 1:
-            raise ValueError('Compiler or SDK changed between rounds')
-    for base, trial in [('base','hint'), ('hybrid','hybrid_short')]:
-        print(render([{k:g[k] for k in (base, trial)} for g in groups], base))
-    print('### Twelve consecutive BusyBox checksums per boot (four runner medians)')
+    for k in ('executables','node','kernel'):
+        assert len({json.dumps(r[k]) for g in groups for r in g.values()}) == 1
+    for name in names:
+        assert len({(g[name]['compiler'], g[name]['sdk']) for g in groups}) == 1
+    print('### Twelve consecutive checksums per boot')
+    print('Diagnostics perform extra comparisons. Do not compare these times as an optimization.')
     data = []
-    for arm in groups[0]:
-        batches = [g[arm]['batch'] for g in groups]
-        data.append([arm,fmt(statistics.median(b['elapsedMs'] for b in batches),1),
-                     *(fmt(statistics.median(b['compileCalls'][k] for b in batches),1)
-                       for k in ('jit','moduleOutputs','branchRequests','coldCompiles','shortHits','evictions'))])
-    print(table(['Arm','ms','Requests','Modules','Page requests','Cold compiles','Short hits','Evictions'], data))
-    print('### BusyBox exec per invocation (four runner medians)')
-    data = []
-    for arm in groups[0]:
-        for i in range(4):
-            launches = [g[arm]['launch'][i] for g in groups]
-            med = statistics.median
-            def metric(k):
-                return med(x['compileCalls'][k] for x in launches)
-            data.append([arm, 'ABCD'[i], fmt(med(x['elapsedMs'] for x in launches),1),
-                         *(fmt(metric(k),1) for k in ('jit','moduleOutputs','branchRequests','shortHits','evictions'))])
-    print(table(['Arm','Round','ms','JIT requests','Module outputs','Branch requests','Short hits','Evictions'], data))
+    for i,g in enumerate(groups):
+        for name,r in g.items():
+            c = r['batch']['compileCalls']
+            data.append([str(i),name,*(str(c.get(k,'—')) for k in
+                ('moduleOutputs','pc_records','pc_stagedSkipped','pc_otherPC','pc_otherPCWasmEqual','pc_otherPCBoth1')),
+                ' / '.join(str(c.get(f'pc_moved_{k}','—')) for k in range(6))])
+    print(table(['Runner','Arm','Outputs','Observed','Page 2','Other PC','Equal output','Both proven',
+                 'Unobserved / proven / extent / multiblock / IR / exit'],data))
 
 
 if __name__ == '__main__':

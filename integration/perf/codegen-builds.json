@@ -14,5 +14,13 @@
     "revision": "0cd058b475c9ffd05af21548be54b2a86f93ded4",
     "zip": "3ec202eeb5d566d9e7c5e826a51aaeb20f6cea65d1d2120ed377a97f6b3628b3",
     "sha": "a27b8fba1808fe7fd4d9b3f6bb374a6702daa899a4502ee92979645f9fcb9d69"
+  },
+  "observe": {
+    "run": 52235076176,
+    "head": "2c04ee28905ebd14923e5d6a7839f43a366cc251",
+    "id": 18025094159,
+    "revision": "9b630b288536a949826edeba467e3d678c365a42",
+    "zip": "82df0c44f1850129e71951f79cd2aadd199bc077c1337e144ef8adfa52eb5d96",
+    "sha": "0646371311fa07adfdafa493d604415beacd91ad9145cfb4fade323cdbb3e34b"
   }
 }

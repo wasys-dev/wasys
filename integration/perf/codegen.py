@@ -56,18 +56,19 @@ def run(group):
     assert pins == json.loads(PINS.read_text())
     # Each SDK revision is built once, then used from its own offline consumer.
     # All four arms see the same kernel, executables and clean filesystem.
-    assert list(pins) == ['control', 'trial']
-    variants = {'base':('on','memo'), 'hint':('hint','memo'),
-                'hybrid':('off','hybrid'), 'hybrid_short':('on','hybrid')}
-    assert len(variants) == 4
-    arms = [list(variants)[(int(group[-1]) + i) % 4] for i in (0,1,3,2)]
+    assert list(pins) == ['control', 'trial', 'observe']
+    variants = {'base':('off','memo'), 'observe':('on','memo'),
+                'hybrid':('off','hybrid'), 'coverage':('on','hybrid')}
+    arms = list(variants)
+    if group == 'codegen1':
+        arms.reverse()
     modes = [variants[a][1] for a in arms]
     rows = []
     with open('results.jsonl','x') as out:
         for arm, mode in zip(arms, modes, strict=True):
             source, expected = variants[arm]
             assert expected == mode
-            codegen = 'trial'
+            codegen = 'observe' if source == 'on' else 'trial'
             rev = Path('packed',source,'unkernel.sha').read_text().strip()
             assert rev == SDK[source]
             subprocess.run(['cp','--reflink=auto','clean.ext4','fixed/test.ext4'],check=True)
@@ -88,12 +89,21 @@ def run(group):
                 assert ex['coldMemo']['storageBytes'] <= 16 * 1024 * 1024
                 assert not ex.get('modules') and not ex.get('declines')
             link = row['execution']['linked']
-            assert link['branchHintsEnabled'] == (arm != 'base')
+            assert link['branchHintsEnabled'] == (mode == 'hybrid')
             assert row['batch']['count'] == 12 and row['batch']['elapsedMs'] > 0
             assert link['moduleOutputs'] > 0
             assert link['moduleOutputs'] + link['branchRequests'] <= row['execution']['calls']
-            assert link.get('shortBlocks', False) == (source != 'off')
-            assert (link.get('shortHits', 0) > 0) == (source != 'off')
+            assert link['shortBlocks'] and link['shortHits'] > 0
+            coverage = row['execution'].get('pcCoverage')
+            if source == 'on':
+                assert coverage['bytes'] <= 16*1024*1024 and coverage['records'] > 0
+                assert coverage['storageDrops'] == coverage['invalid'] == 0
+                assert sum(c['records'] for c in coverage['byStatus']) == coverage['records']
+                assert coverage['records'] + coverage['stagedSkipped'] + coverage['singleStep'] + coverage['pageDeclined'] == link['moduleOutputs']
+                assert coverage['otherPC'] > 0 and row['batch']['compileCalls']['pc_otherPC'] > 0
+                assert coverage['records'] > coverage['byStatus'][0]['records']
+            else:
+                assert coverage is None
             assert link['bytes'] <= (32 if mode == 'hybrid' else 8)*1024*1024
             assert [r['round'] for r in row['launch']] == list('ABCD')
             assert all(r['correct'] and r['exitStatus']==0 for r in row['launch'])
