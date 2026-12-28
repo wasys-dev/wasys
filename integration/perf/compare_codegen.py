@@ -184,7 +184,7 @@ def main(root):
         key = f'codegen{i}'
         path, = root.glob(f'*-{key}/results.jsonl')
         group = load(path)
-        modes = dict.fromkeys(('base','short','both','step'), 'hybrid')
+        modes = dict.fromkeys(('base','short','both','policy'), 'hybrid')
         assert set(group) == set(modes)
         ORDERS[key] = ' '.join(modes[arm] for arm in group)
         assert len({group[k]['compiler'] for k in group}) == 1
@@ -208,8 +208,8 @@ def main(root):
             def metric(k):
                 return med(x['compileCalls'][k] for x in launches)
             data.append([arm, 'ABCD'[i], fmt(med(x['elapsedMs'] for x in launches),1),
-                         *(fmt(metric(k),1) for k in ('jit','coldCompiles','shortHits','stepHits','evictions'))])
-    print(table(['Arm','Round','ms','JIT requests','Cold compiles','Short hits','Step hits','Evictions'], data))
+                         *(fmt(metric(k),1) for k in ('jit','coldCompiles','shortHits','movedHints','evictions'))])
+    print(table(['Arm','Round','ms','JIT requests','Cold compiles','Short hits','Cross-PC hints','Evictions'], data))
 
 
 if __name__ == '__main__':

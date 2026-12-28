@@ -57,7 +57,7 @@ def run(group):
     # Each SDK revision is built once, then used from its own offline consumer.
     # All four arms see the same kernel, executables and clean filesystem.
     assert list(pins) == ['control', 'trial']
-    variants = {name:(name,'hybrid') for name in ('base', 'short', 'both', 'step')}
+    variants = {name:(name,'hybrid') for name in ('base', 'short', 'both', 'policy')}
     assert len(variants) == 4
     arms = [list(variants)[(int(group[-1]) + i) % 4] for i in (0,1,3,2)]
     modes = [variants[a][1] for a in arms]
@@ -90,7 +90,13 @@ def run(group):
                 assert pre['mode'] == 1 and pre['exportHits'] > 0 and pre['reuseHits'] == 0
                 link = ex['linked']
                 assert link['shortBlocks'] == (arm in ('short', 'both'))
-                assert link['singleStep'] == (arm in ('step', 'both'))
+                assert not link['singleStep']
+                hints = ex.get('probeHints')
+                if arm in ('policy', 'both'):
+                    assert hints['hits'] >= hints['moved'] > 0 and hints['bytesHeld'] <= 8*1024*1024
+                    assert hints['hits'] == ex['cold']['fallbackReasons']['remembered_decline']
+                else:
+                    assert hints is None
                 assert link['bytes'] <= 32*1024*1024
                 assert link['shortBlocks'] or not link['shortHits']
                 assert link['singleStep'] or not link['stepHits']
