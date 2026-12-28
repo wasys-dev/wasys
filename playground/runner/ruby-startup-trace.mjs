@@ -134,7 +134,7 @@ const send = (type, value) => postMessage({ type, value });`;
         c3TraceInvocation = null;
         c3TraceRecords = [];
       }
-      serial = (serial + part).slice(-4096);`);
+      serial = (serial + part).slice(-65536);`);
   return source;
 }
 
