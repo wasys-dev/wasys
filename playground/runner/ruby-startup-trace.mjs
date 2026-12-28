@@ -30,7 +30,7 @@ await once(server, 'listening');
 
 const diagnosticArm = process.env.C3_DIAG_ARM ?? 'default64';
 const launchCount = Number(process.env.C3_LAUNCHES ?? 30);
-assert.ok(['default64', 'all1', 'nocache', 'noaslr', 'fixedseed', 'nostage16a4d6', 'pc1_16a4d6', 'pc1_pair', 'pc1_three'].includes(diagnosticArm), 'known diagnostic arm');
+assert.ok(['default64', 'all1', 'nocache', 'noaslr', 'fixedseed', 'nostage16a4d6', 'pc1_16a4d6', 'pc1_pair', 'pc1_three', 'pc1_four'].includes(diagnosticArm), 'known diagnostic arm');
 assert.ok(Number.isInteger(launchCount) && launchCount >= 1 && launchCount <= 30, 'launch count is between 1 and 30');
 
 function instrumentWorker(source, arm) {
@@ -148,11 +148,12 @@ const send = (type, value) => postMessage({ type, value });`;
                   } catch {}
                 }
               }
-              const cap = c3DiagArm === 'all1' || (c3DiagArm === 'pc1_16a4d6' &&
-                moduleClass === 'libruby' && c3RubyBase !== null && pcValue - c3RubyBase === 0x16a4d6n) ||
-                ((c3DiagArm === 'pc1_pair' || c3DiagArm === 'pc1_three') && moduleClass === 'libruby' && c3RubyBase !== null &&
-                  (pcValue - c3RubyBase === 0x16a4d6n || pcValue - c3RubyBase === 0x394009n ||
-                    (c3DiagArm === 'pc1_three' && pcValue - c3RubyBase === 0x394072n)));
+              const relativePc = c3RubyBase === null ? null : pcValue - c3RubyBase;
+              const targetedPc = c3DiagArm === 'pc1_16a4d6' && relativePc === 0x16a4d6n ||
+                c3DiagArm === 'pc1_pair' && (relativePc === 0x16a4d6n || relativePc === 0x394009n) ||
+                c3DiagArm === 'pc1_three' && (relativePc === 0x16a4d6n || relativePc === 0x394009n || relativePc === 0x394072n) ||
+                c3DiagArm === 'pc1_four' && (relativePc === 0x16a4d6n || relativePc === 0x394009n || relativePc === 0x394072n || relativePc === 0x18d099n);
+              const cap = c3DiagArm === 'all1' || (moduleClass === 'libruby' && targetedPc);
               // Keep an existing one-instruction request at one; never inflate it.
               if (cap && requestedLimit > 1) {
                 args[limitIndex] = typeof args[limitIndex] === 'bigint' ? 1n : 1;
@@ -542,7 +543,7 @@ try {
     image,
     shellMs,
     armConfig: {
-      instructionLimit: diagnosticArm === 'all1' ? 1 : diagnosticArm === 'pc1_16a4d6' ? '1 at libruby+0x16a4d6' : diagnosticArm === 'pc1_pair' ? '1 at libruby+0x16a4d6 and +0x394009' : diagnosticArm === 'pc1_three' ? '1 at libruby+0x16a4d6, +0x394009, and +0x394072' : 64,
+      instructionLimit: diagnosticArm === 'all1' ? 1 : diagnosticArm === 'pc1_16a4d6' ? '1 at libruby+0x16a4d6' : diagnosticArm === 'pc1_pair' ? '1 at libruby+0x16a4d6 and +0x394009' : diagnosticArm === 'pc1_three' ? '1 at libruby+0x16a4d6, +0x394009, and +0x394072' : diagnosticArm === 'pc1_four' ? '1 at libruby+0x16a4d6, +0x394009, +0x394072, and +0x18d099' : 64,
       tailChaining: diagnosticArm !== 'all1',
       linkedMemo: diagnosticArm === 'nocache' ? 'bypassed' : diagnosticArm === 'all1' ? 'enabled but limit=1 bypasses entries' : 'enabled',
       aslr: diagnosticArm === 'noaslr' ? aslrPreflight : 'unchanged',
@@ -594,7 +595,7 @@ try {
       compilerSha256: compiler,
       image,
       armConfig: {
-        instructionLimit: diagnosticArm === 'all1' ? 1 : diagnosticArm === 'pc1_16a4d6' ? '1 at libruby+0x16a4d6' : diagnosticArm === 'pc1_pair' ? '1 at libruby+0x16a4d6 and +0x394009' : diagnosticArm === 'pc1_three' ? '1 at libruby+0x16a4d6, +0x394009, and +0x394072' : 64,
+        instructionLimit: diagnosticArm === 'all1' ? 1 : diagnosticArm === 'pc1_16a4d6' ? '1 at libruby+0x16a4d6' : diagnosticArm === 'pc1_pair' ? '1 at libruby+0x16a4d6 and +0x394009' : diagnosticArm === 'pc1_three' ? '1 at libruby+0x16a4d6, +0x394009, and +0x394072' : diagnosticArm === 'pc1_four' ? '1 at libruby+0x16a4d6, +0x394009, +0x394072, and +0x18d099' : 64,
         tailChaining: diagnosticArm !== 'all1',
         linkedMemo: diagnosticArm === 'nocache' ? 'bypassed' : diagnosticArm === 'all1' ? 'enabled but limit=1 bypasses entries' : 'enabled',
         aslr: diagnosticArm === 'noaslr' ? aslrPreflight : 'unchanged',
