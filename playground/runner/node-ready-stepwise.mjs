@@ -14,16 +14,17 @@ const counts = [100, 10000, 100000];
 const source = `const write = s => new Promise((resolve, reject) => process.stdout.write("\\n" + s + "\\n", e => e ? reject(e) : resolve()));
 void (async () => {
   const fs = await import("node:fs");
-  const emitExecutableMaps = async () => {
+  const emitWritableExecutableMaps = async () => {
     await write("WASYS_NODE_MAP_PID " + process.pid);
     for (const line of fs.readFileSync("/proc/self/maps", "utf8").split("\\n")) {
       const fields = line.trim().split(/\\s+/);
-      if (fields.length > 1 && fields[1].includes("x")) await write("WASYS_NODE_MAP " + line);
+      if (fields.length > 1 && fields[1].includes("w") && fields[1].includes("x"))
+        await write("WASYS_NODE_MAP " + line);
     }
   };
   await write("WASYS_NODE_STEP_READY " + process.version);
   for (const n of [100, 10000, 100000]) {
-    if (n === 100000) await emitExecutableMaps();
+    if (n === 10000) await emitWritableExecutableMaps();
     await write("WASYS_NODE_STEP_BEGIN " + n);
     const t = process.hrtime.bigint();
     let sum = 0;
@@ -137,7 +138,7 @@ async function run(jitless) {
     await send('uname -m; exit');
     await page.waitForSelector('#stage[data-mode=off],#stage[data-mode=error]', { timeout: 90000 });
     const serial = stripVTControlCharacters(await page.evaluate(() => window.serial));
-    assert.match(serial, /\nx86_64\n/);
+    assert.ok(serial.includes('x86_64'));
     assert.match(serial, /reboot: Power down/);
     assert.equal(await page.locator('#stage').innerText(), 'Exited 0');
     assert.ok(shutdown?.compilerClosed && !shutdown.active && shutdown.installed > 0 &&

@@ -29,7 +29,7 @@ async function boot({ name, command, cols, rows }) {
     const profile = profileEnabled
       ? { active: null, points: {}, lineBuffer: '', scopes: {}, nodePid: null, maps: [] }
       : null;
-    const newProfileScope = () => ({
+    const newProfileScope = ({sampleEnabled = false, samplePage = null} = {}) => ({
       calls: 0,
       requests: 0,
       emitted: 0,
@@ -38,9 +38,11 @@ async function boot({ name, command, cols, rows }) {
       maxCompileMs: 0,
       uniquePages: new Set(),
       pageCalls: new Map(),
+      pcPageCalls: new Map(),
       entries: new Set(),
       repeatedPcCompiles: 0,
-      samplePage: null,
+      samplePage,
+      sampleEnabled,
       samplePageCalls: 0,
       preferWritableExecutable: profile.maps.some(line => {
         const match = line.match(/^[0-9a-f]+-[0-9a-f]+\s+(\S+)/i);
@@ -90,6 +92,7 @@ async function boot({ name, command, cols, rows }) {
         scope.uniquePages.add(page);
         scope.pageCalls.set(page, (scope.pageCalls.get(page) ?? 0) + 1);
       }
+      scope.pcPageCalls.set(input.pcPage, (scope.pcPageCalls.get(input.pcPage) ?? 0) + 1);
       if (input.maxInsns === 1) scope.singleInstructionRawCalls++;
       const key = input.pc.toString(16);
       if (scope.entries.has(key)) scope.repeatedPcCompiles++;
@@ -224,9 +227,27 @@ async function boot({ name, command, cols, rows }) {
         profile.nodePid = clean.slice('WASYS_NODE_MAP_PID '.length);
       } else if (clean.startsWith('WASYS_NODE_MAP ')) {
         profile.maps.push(clean.slice('WASYS_NODE_MAP '.length));
+      } else if (clean === 'WASYS_NODE_STEP_BEGIN 10000') {
+        profile.active = newProfileScope();
+      } else if (clean.startsWith('WASYS_NODE_STEP_END 10000 ')) {
+        const scope = profile.active;
+        profile.scopes.sum10000 = scope;
+        const writablePages = [...(scope?.pcPageCalls ?? new Map()).entries()]
+          .map(([page, compileCalls]) => ({page: '0x' + page + '000', compileCalls}))
+          .filter(({page}) => {
+            const mapEntry = mapEntryForPage(BigInt(page));
+            const permissions = mapEntry?.match(/^[0-9a-f]+-[0-9a-f]+\s+(\S+)/i)?.[1];
+            return permissions?.includes('w') && permissions.includes('x');
+          })
+          .sort((a, b) => b.compileCalls - a.compileCalls);
+        profile.discoveryPage = writablePages[0]?.page ?? null;
+        profile.active = null;
       } else if (clean === 'WASYS_NODE_STEP_BEGIN 100000') {
         profile.points.sum100000Start = profilePoint();
-        profile.active = newProfileScope();
+        profile.active = newProfileScope({
+          sampleEnabled: true,
+          samplePage: profile.discoveryPage ? BigInt(profile.discoveryPage) : null,
+        });
       } else if (clean.startsWith('WASYS_NODE_STEP_END 100000 ')) {
         profile.points.sum100000End = profilePoint();
         profile.scopes.sum100000 = profile.active;
@@ -272,6 +293,13 @@ async function boot({ name, command, cols, rows }) {
       return {
         schema: 'node-ready-profile-v2',
         points: profile.points,
+        hotPageDiscovery: {
+          step: 10000,
+          writableExecutablePage: profile.discoveryPage,
+          candidateCalls: profile.discoveryPage
+            ? profile.scopes.sum10000?.pcPageCalls.get(profile.discoveryPage.slice(2, -3)) ?? null
+            : null,
+        },
         windowDelta: {
           webAssemblyCompileMs: delta('jit', 'compileMs'),
           webAssemblyBlocksCompiled: delta('jit', 'blocksCompiled'),
@@ -393,7 +421,7 @@ async function boot({ name, command, cols, rows }) {
               if (limit === 1) {
                 scope.singleInstructionRequests++;
               }
-              if (scope.samplePage === null && limit === 1) {
+              if (scope.sampleEnabled && scope.samplePage === null && limit === 1) {
                 pc = pcValue(args[0]);
                 const pageBase = (pc >> 12n) << 12n;
                 const mapEntry = scope.preferWritableExecutable ? mapEntryForPage(pageBase) : null;
@@ -401,7 +429,7 @@ async function boot({ name, command, cols, rows }) {
                 const writableExecutable = permissions?.includes('w') && permissions.includes('x');
                 if (!scope.preferWritableExecutable || writableExecutable) scope.samplePage = pageBase;
               }
-              if (scope.samplePage !== null) {
+              if (scope.sampleEnabled && scope.samplePage !== null) {
                 if (pc === 0n) pc = pcValue(args[0]);
                 const pageBase = (pc >> 12n) << 12n;
                 if (pageBase === scope.samplePage) {
