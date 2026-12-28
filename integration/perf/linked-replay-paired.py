@@ -76,7 +76,15 @@ def run(group):
 def report(root):
     groups = []
     for group in ORDERS:
-        path, = root.glob(f'*-{group}/results.jsonl')
+        paths = list(root.glob(f'*-{group}/results.jsonl'))
+        if not paths:
+            raise ValueError('missing Linux round: ' + group)
+        # Retry artifacts have distinct names. Select the latest attempt for
+        # this group, including groups that succeeded on the first attempt.
+        def attempt(path):
+            parts = path.parent.name.split('-')
+            return int(parts[-2]) if len(parts) == 5 and parts[-2].isdigit() else 0
+        path = max(paths, key=attempt)
         rows = [json.loads(line) for line in path.read_text().splitlines()]
         assert [r['arm'] for r in rows] == list(ORDERS[group])
         build = json.loads((path.parent / 'development/build.json').read_text())

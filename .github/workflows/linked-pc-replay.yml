@@ -65,7 +65,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: linked-pc-${{ github.run_id }}-${{ matrix.group }}
+          name: linked-pc-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.group }}
           path: |
             results.jsonl
             development/build.json
