@@ -35,6 +35,12 @@ let c3TraceInvocation = null;
 let c3TraceTotal = 0;
 let c3TraceRecords = [];
 let c3RawCalls = 0;
+const c3ExactHashes = new Set([
+  '456d0292e4334202', '7f8b59cb7a6eafdb', '92143def186f053f',
+  '5a1f130917b136a7', '236d23a71a2e6079', 'fe95a7de19b42583',
+  'd232609ae4f681ce', '9d5581c51aab071b', 'a2cafad86ddfa586',
+  '95c18db1eb424733',
+]);
 function c3Number(value) { return typeof value === 'bigint' ? Number(value) : Number(value); }
 function c3Hash(bytes) {
   let a = 0x811c9dc5, b = 0x9e3779b9;
@@ -75,7 +81,7 @@ const send = (type, value) => postMessage({ type, value });`;
                 const input = new Uint8Array(imports.env.memory.buffer, inputPtr, inputLength);
                 inputHash = c3Hash(input);
                 inputHead = Array.from(input.subarray(0, 32), b => b.toString(16).padStart(2, '0')).join('');
-                if (c3TraceTotal < 2048)
+                if (c3TraceTotal < 2048 || c3ExactHashes.has(inputHash))
                   inputHex = Array.from(input, b => b.toString(16).padStart(2, '0')).join('');
               } catch {}
             }
@@ -90,14 +96,14 @@ const send = (type, value) => postMessage({ type, value });`;
                   const moduleBytes = new Uint8Array(memory, outputPtr, moduleLength);
                   moduleHash = c3Hash(moduleBytes);
                   moduleHead = Array.from(moduleBytes.subarray(0, 24), b => b.toString(16).padStart(2, '0')).join('');
-                  if (c3TraceTotal < 16 || inputHash === '456d0292e4334202')
+                  if (c3TraceTotal < 16 || c3ExactHashes.has(inputHash))
                     moduleHex = Array.from(moduleBytes, b => b.toString(16).padStart(2, '0')).join('');
                   if (countPtr >= 0 && countPtr <= memory.byteLength - 4)
                     decoded = new DataView(memory).getUint32(countPtr, true);
                 }
               } catch {}
               c3TraceTotal++;
-              const scalarArgs = inputHash === '456d0292e4334202'
+              const scalarArgs = c3ExactHashes.has(inputHash)
                 ? args.map((value) => typeof value === 'bigint'
                   ? '0x' + value.toString(16)
                   : typeof value === 'number' ? '0x' + Math.trunc(value).toString(16) : String(value))
