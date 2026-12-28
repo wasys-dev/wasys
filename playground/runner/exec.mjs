@@ -4,6 +4,7 @@ import { strict as assert } from 'node:assert';
 import { once } from 'node:events';
 import { Readable } from 'node:stream';
 import { readFile } from 'node:fs/promises';
+import { stripVTControlCharacters } from 'node:util';
 import registry from '../registry.mjs';
 
 const app = process.argv[2];
@@ -117,7 +118,11 @@ async function run(mode) {
       const t = await send(cmd + "; echo RC=$? EN''D_" + i + "_DONE");
       const elapsed = Math.round((await marker('END_' + i + '_DONE', 180000)) - t);
       const text = await page.evaluate(n => window.serial.slice(n), off);
-      const good = text.includes('RC=0 END_' + i + '_DONE') && text.includes(app === 'ruby' ? '\n333328333350000\n' : '\n42\n');
+      // Node prints numbers with ANSI colors on a PTY. Match complete output
+      // lines and the per-invocation exit marker after removing formatting.
+      const lines = stripVTControlCharacters(text).split('\n');
+      const good = lines.includes('RC=0 END_' + i + '_DONE') &&
+        lines.includes(app === 'ruby' ? '333328333350000' : '42');
       console.log('CASE', app, i, good, elapsed, good ? '' : text.slice(0,330));
       times.push(elapsed);
       outcomes.push(good);

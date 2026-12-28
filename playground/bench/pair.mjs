@@ -9,6 +9,7 @@ import { serve } from "../server.mjs";
 import { appendFileSync } from "node:fs";
 import { strict as assert } from "node:assert";
 import { cpus } from "node:os";
+import { stripVTControlCharacters } from "node:util";
 const batch = process.argv[2].startsWith("batch-");
 const diag = batch || process.argv[2].startsWith("split-");
 const key = process.argv[2].replace(/^(split|batch)-/, "");
@@ -196,7 +197,7 @@ async function run(arm, round) {
       [s.offset, m.end],
     );
     assert.equal(m.match, "ENDOK", result.slice(-195));
-    assert.match(result, rx);
+    assert.match(stripVTControlCharacters(result), rx);
     return Math.round(m.ms - s.ms);
   }
   try {
