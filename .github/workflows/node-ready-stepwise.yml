@@ -2,7 +2,7 @@
 name: Node readiness stepwise
 on:
   push:
-    branches: [codex/node-ready-stepwise, codex/replay-linux-ab]
+    branches: [codex/node-ready-stepwise, codex/module-successor-ab]
   workflow_dispatch:
 permissions:
   contents: read
@@ -59,38 +59,39 @@ jobs:
           sed -i "s/^const source = .*/const source = '$SOURCE';/;s/^const digest = .*/const digest = '$digest';/" runner/preview.mjs
           node runner/preview.mjs "$RUNNER_TEMP/compiler.wasm"
       - name: Run paired Node eval and real npm -v workloads
-        if: github.ref_name != 'codex/replay-linux-ab'
+        if: github.ref_name != 'codex/module-successor-ab'
         run: node runner/node-ready-stepwise.mjs
       - uses: actions/checkout@v4
-        if: github.ref_name == 'codex/replay-linux-ab'
+        if: github.ref_name == 'codex/module-successor-ab'
         with:
           repository: wasys-dev/unkernel
-          ref: 2e2e93fd1b8b2ed6332a3f60cadb540316bdf6fb
-          fetch-depth: 2
+          ref: 322b62a66c748488d26b3a36063e0ba675e3c596
+          fetch-depth: 3
           path: _ci/candidate
           persist-credentials: false
-      - name: Compare snapshot replay in fresh Chrome processes (ABBA)
-        if: github.ref_name == 'codex/replay-linux-ab'
+      - name: Compare successor lookup in fresh Chrome processes (ABBA)
+        if: github.ref_name == 'codex/module-successor-ab'
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE/_ci/candidate"
           node --test test/{bounded-module-reuse,linked-memo,same-bytes,module-ghost}.test.mjs
           cd "$GITHUB_WORKSPACE/playground"
-          test "$(git -C ../_ci/candidate rev-parse HEAD^)" = a0aed22286f5bc23ba3c239ed5f2a4b93cb1c348
+          test "$(git -C ../_ci/candidate rev-parse HEAD^^)" = 4a75261056011a8b89dc95dd60d8075f8fb56d0e
+          target=dist/modules/@wasys-dev/unkernel/dist/trackb/bounded-module-reuse.mjs
           export PAIRED_OCI="$RUNNER_TEMP/paired-node-image"
           for variant in baseline candidate candidate baseline; do
             if [[ "$variant" == baseline ]]; then
-              MEMO_SOURCE=../_ci/unkernel node runner/memo.mjs
+              cp ../_ci/unkernel/js/trackb/bounded-module-reuse.mjs "$target"
             else
-              MEMO_SOURCE=../_ci/candidate node runner/replay-candidate.mjs
+              cp ../_ci/candidate/js/trackb/bounded-module-reuse.mjs "$target"
             fi
-            sha256sum dist/run/{same-bytes,linked-memo}.mjs
+            sha256sum "$target"
             LOOKUP_ARM="$variant" node runner/node-ready-stepwise.mjs | tee -a "$RUNNER_TEMP/lookup.log"
             export PAIRED_OFFLINE=1
           done
       - uses: actions/upload-artifact@v4
-        if: always() && github.ref_name == 'codex/replay-linux-ab'
+        if: always() && github.ref_name == 'codex/module-successor-ab'
         with:
-          name: replay-linux-ab
+          name: module-successor-ab
           path: ${{ runner.temp }}/lookup.log
           retention-days: 7
