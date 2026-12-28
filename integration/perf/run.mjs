@@ -411,9 +411,9 @@ async function pairedOptions() {
   assert.equal(WebAssembly.Module.imports(kernel).some(i=>i.module==='wafex'), !stock);
   const initrd = readFileSync(asset('initramfs-alpine-rc.cpio'));
   const linkedPC = process.env.WAFEX_LINKED_PC ?? 'off';
-  assert(['off','shadow','replay','replay-fast'].includes(linkedPC), 'unknown linked PC experiment');
+  assert(['off','shadow','replay','replay-fast','replay-fast-hints'].includes(linkedPC), 'unknown linked PC experiment');
   const linkedPCTiming = process.env.WAFEX_LINKED_TIMING === '1';
-  assert(!linkedPCTiming || ['replay','replay-fast'].includes(linkedPC));
+  assert(!linkedPCTiming || ['replay','replay-fast','replay-fast-hints'].includes(linkedPC));
   assert(!stock || linkedPC === 'off', 'stock has no linked PC compiler');
   return {initrd, cpus:1, cmdline:'console=hvc0 rdinit=/init', jit:true,
     ...(stock ? {kernel} : {wafexRuntime:{kernel,compiler,mode,
