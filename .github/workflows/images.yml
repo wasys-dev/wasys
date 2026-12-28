@@ -25,22 +25,43 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run build
       - run: node runner/browser.mjs
-      - name: Check the hosted version when the runner assets match
-        env:
-          PLAYGROUND_URL: https://playground.wasys.dev
-        run: |
-          for asset in dist/run/*; do
-            url="$PLAYGROUND_URL/${asset#dist/}"
-            if [[ "$asset" == dist/run/index.html ]]; then url="$PLAYGROUND_URL/run/"; fi
-            if ! curl --fail --silent --show-error --max-time 25 "$url" | cmp -s - "$asset"; then
-              echo "Hosted assets differ. Only local results apply."
-              exit 0
-            fi
-          done
-          echo "Hosted assets verified"
-          node runner/browser.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: runner-chrome
+          path: playground/*run.png
+
+  hosted:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      PLAYGROUND_URL: https://playground.wasys.dev
+    defaults:
+      run:
+        working-directory: playground
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '25.9.0'
+          cache: npm
+          cache-dependency-path: playground/package-lock.json
+      - run: npm ci --ignore-scripts
+      - name: Verify the deployed bundle independently of the CI compiler
+        run: |
+          mkdir -p live/run
+          while read -r hash asset; do
+            [[ "$asset" =~ ^run/[a-z0-9-]+[.](bin|css|html|mjs|wasm)$ ]]
+            url="$PLAYGROUND_URL/$asset"
+            if [[ "$asset" == run/index.html ]]; then url="$PLAYGROUND_URL/run/"; fi
+            curl --fail --silent --show-error --retry 2 --max-time 30 "$url" -o "live/$asset"
+          done < runner/hosted.sha256
+          (cd live && sha256sum -c ../runner/hosted.sha256)
+      - run: node runner/browser.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hosted-chrome
           path: playground/*run.png
