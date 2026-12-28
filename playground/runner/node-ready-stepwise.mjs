@@ -186,8 +186,13 @@ async function run({jitless = false, singleStepExactBytes = false,
       const npmRc = Number(npmHit.match.split(' ')[1]);
       const npmVersion = npmText.split('\n').map(line => line.trim())
         .find(line => /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(line)) ?? null;
+      // Alpine's BusyBox timeout reports a child it terminated with 143 and
+      // prints "Terminated"; GNU timeout reports 124. Accept both only when
+      // the corresponding timeout evidence is present in the guest output.
+      const timedOut = npmRc === 124 ||
+        (npmRc === 143 && /(?:^|\n)Terminated(?:\n|$)/.test(npmText));
       row.npm = {rc:npmRc, version:npmVersion, wallMs:Number((npmHit.ms - npmStart.ms).toFixed(3)),
-        timedOut:npmRc === 124, output:npmText.slice(-500)};
+        timedOut, output:npmText.slice(-500)};
       console.log('NODE_STEP_NPM', mode, JSON.stringify(row.npm));
     }
     await send('uname -m; exit');
@@ -226,7 +231,7 @@ async function run({jitless = false, singleStepExactBytes = false,
         row.profile.windowDelta.boundedModuleReuse.maxEntries, 'module LRU exceeded its hard entry cap');
     }
     if (row.npm) {
-      assert.ok(row.npm.rc === 0 || row.npm.rc === 124, 'npm -v failed outside its bounded timeout');
+      assert.ok(row.npm.rc === 0 || row.npm.timedOut, 'npm -v failed outside its bounded timeout');
       if (row.npm.rc === 0) assert.match(row.npm.version ?? '', /^\d+\.\d+\.\d+/);
       assert.ok(row.profile.npm, 'missing npm -v callback/cache profile');
       console.log('NODE_STEP_NPM_PROFILE', mode, JSON.stringify(row.profile.npm));
