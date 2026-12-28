@@ -54,15 +54,22 @@ and then `exit`. This only connects processes inside this VM.
 ### Playground compiler preview
 
 The hosted site uses the 0.1.0 kernel and a
-[wafex backport](https://github.com/wasys-dev/wafex/commit/54a716cadc34a7fb96494528bc27d3cdd968eff4)
-that keeps linked calls within the remaining instruction budget. It keeps
+[wafex backport](https://github.com/wasys-dev/wafex/commit/827a8f86cdc8e3f239143db28dc6fd3becc45bab)
+that keeps linked calls within the remaining instruction budget and preserves
+register writes when combining arithmetic instructions. It keeps
 the original FEX revision. After a normal build, run
 `node runner/preview.mjs /path/to/compiler.wasm` to stage the same preview.
 The script checks the compiler digest and updates only generated files.
 The compiler is available at the content-addressed path in
 `runner/preview.sha256` under https://playground.wasys.dev/ and in the
-[original build](https://github.com/wasys-dev/wafex/actions/runs/52297503959).
+[original build](https://github.com/wasys-dev/wafex/actions/runs/52309472892).
 The npm packages and the immutable release downloads remain unchanged.
+
+To exercise Node.js, run `node:26-alpine` with **Override CMD** set to
+`["/bin/sh","-l"]`. Run `node -e 'console.log(6*7)'` and expect `42`.
+Starting a fresh process can take about a minute. Ruby 4.0 on Alpine can
+still abort at startup. A successful version check alone does not establish
+that an interpreter can run scripts.
 
 ## Run locally
 

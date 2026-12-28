@@ -2,7 +2,7 @@
 name: Linux loopback with the compiler preview
 on:
   push:
-    branches: [codex/oci-loopback]
+    branches: [codex/oci-loopback, codex/oci-application-compat]
     paths: ['playground/runner/init.c', 'playground/runner/preview.mjs', 'playground/runner/exec.mjs', '.github/workflows/loopback.yml']
   workflow_dispatch:
 permissions:
@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: [redis, terminal, images]
+        app: [node, redis, terminal, images]
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     defaults:
@@ -31,13 +31,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api repos/wasys-dev/wafex/actions/artifacts/18052051240/zip > "$RUNNER_TEMP/compiler.zip"
-          echo "13db8d449910b51ebac899cf07ac1a7fcd51a1bb45b21ebb2add760fb15eb271  $RUNNER_TEMP/compiler.zip" | sha256sum -c -
+          gh api repos/wasys-dev/wafex/actions/artifacts/18057420391/zip > "$RUNNER_TEMP/compiler.zip"
+          echo "6804c98ea7d22408543515f0a4d21cb042367cebf40742787eb4dfdf3f91d8db  $RUNNER_TEMP/compiler.zip" | sha256sum -c -
           unzip -p "$RUNNER_TEMP/compiler.zip" compiler.wasm > "$RUNNER_TEMP/compiler.wasm"
           node runner/preview.mjs "$RUNNER_TEMP/compiler.wasm"
       - if: matrix.app == 'redis'
         run: node runner/exec.mjs redis
+      - if: matrix.app == 'node'
+        run: node runner/exec.mjs node
       - if: matrix.app == 'terminal'
         run: for round in 1 2 3; do npm test; done
       - if: matrix.app == 'images'
-        run: node runner/browser.mjs
+        run: |
+          node --test ../test/playground-registry.test.mjs
+          node runner/browser.mjs
