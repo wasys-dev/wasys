@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: MIT
+name: Playground
+on:
+  pull_request:
+    paths: ['playground/**', 'integration/runtime.sha256', '.github/workflows/playground.yml']
+  push:
+    branches: [main]
+    paths: ['playground/**', 'integration/runtime.sha256', '.github/workflows/playground.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: playground
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '25.9.0'
+          cache: npm
+          cache-dependency-path: playground/package-lock.json
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - run: npm test
