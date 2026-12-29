@@ -1,0 +1,87 @@
+# SPDX-License-Identifier: MIT
+name: C3 Ruby startup failing interval block analysis
+on:
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+jobs:
+  analyze-failing-interval:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download the pinned deterministic failing interval artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: '52454165975'
+        run: |
+          set -euo pipefail
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/$SOURCE_RUN/artifacts" > "$RUNNER_TEMP/artifacts.json"
+          read -r artifact_id digest < <(jq -er '.artifacts[] | select(.name=="ruby-startup-trace-seedpairverify-range-partition" and .expired==false) | [.id,.digest] | @tsv' "$RUNNER_TEMP/artifacts.json")
+          gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/$artifact_id/zip" > "$RUNNER_TEMP/range4.zip"
+          echo "${digest#sha256:}  $RUNNER_TEMP/range4.zip" | sha256sum -c -
+          unzip -p "$RUNNER_TEMP/range4.zip" results.json > "$RUNNER_TEMP/results.json"
+          jq -e '.wasysCommit=="1ca6e0b4a42d2412fa8a253a14d25ce73e0e9dcd" and .compilerSource=="827a8f86cdc8e3f239143db28dc6fd3becc45bab" and .outcomes[0].pass==true and .outcomes[1].pass==false and .outcomes[1].bug=="*" and .outcomes[0].replayStatus=="matched" and .outcomes[1].replayStatus=="matched"' "$RUNNER_TEMP/results.json"
+          echo "C3_SOURCE_ARTIFACT=$artifact_id" >> "$GITHUB_ENV"
+      - name: Disassemble the twelve reached blocks against all2 records
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUBY_IMAGE: 'ruby@sha256:116b27bdc5453ebb6f185d635b64cda3ab95415035b9467f8f21622762fbfe2f'
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y wabt
+          mkdir -p ruby-startup-block-analysis
+          docker pull "$RUBY_IMAGE"
+          library=$(docker run --rm --entrypoint sh "$RUBY_IMAGE" -lc "find /usr -type f -name 'libruby*.so*' -print -quit")
+          container=$(docker create "$RUBY_IMAGE")
+          trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
+          docker cp "$container:$library" "$RUNNER_TEMP/libruby.so"
+          printf 'pc\tinput_hash\tall2_decoded\trange4_decoded\tall2_wasm_bytes\trange4_wasm_bytes\tall2_module_hash\trange4_module_hash\n' > ruby-startup-block-analysis/summary.tsv
+          while IFS= read -r record_b64; do
+            range4_record=$(printf '%s' "$record_b64" | base64 -d)
+            pc=$(jq -er '.[26]' <<< "$range4_record")
+            input_hash=$(jq -er '.[3]' <<< "$range4_record")
+            all2_record=$(jq -cer --arg pc "$pc" --arg hash "$input_hash" '[.diagnostics[] | select(.offsetMode=="all2") | .records[]? | select(.[26]==$pc and .[3]==$hash and .[18]==2)] | first' "$RUNNER_TEMP/results.json")
+            jq -n --argjson all2 "$all2_record" --argjson range4 "$range4_record" '{all2:$all2,range4:$range4}' \
+              > "ruby-startup-block-analysis/$pc-records.json"
+            for mode in all2 range4; do
+              if [ "$mode" = all2 ]; then record="$all2_record"; else record="$range4_record"; fi
+              input=$(jq -er '.[13]' <<< "$record")
+              wasm=$(jq -er '.[14]' <<< "$record")
+              decoded=$(jq -er '.[8]' <<< "$record")
+              prefix="ruby-startup-block-analysis/$pc-$mode"
+              printf '%s' "$input" | xxd -r -p > "$prefix-input.bin"
+              printf '%s' "$wasm" | xxd -r -p > "$prefix.wasm"
+              objdump -D -b binary -m i386:x86-64 "$prefix-input.bin" > "$prefix-x86-full.txt"
+              objdump -D -b binary -m i386:x86-64 "$prefix-input.bin" | awk -v n="$decoded" '
+                { print }
+                /^[[:space:]]*[0-9a-f]+:/ { count++; if (count >= n) exit }
+              ' > "$prefix-x86-block.txt"
+              wasm2wat --enable-all "$prefix.wasm" > "$prefix.wat"
+              printf '%s\n' "$record" > "$prefix-record.json"
+            done
+            all2_decoded=$(jq -er '.[8]' <<< "$all2_record")
+            range4_decoded=$(jq -er '.[8]' <<< "$range4_record")
+            all2_wasm_bytes=$(jq -er '.[9]' <<< "$all2_record")
+            range4_wasm_bytes=$(jq -er '.[9]' <<< "$range4_record")
+            all2_hash=$(jq -er '.[10]' <<< "$all2_record")
+            range4_hash=$(jq -er '.[10]' <<< "$range4_record")
+            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$pc" "$input_hash" "$all2_decoded" "$range4_decoded" "$all2_wasm_bytes" "$range4_wasm_bytes" "$all2_hash" "$range4_hash" >> ruby-startup-block-analysis/summary.tsv
+            symbol_file="ruby-startup-block-analysis/$pc-symbol.txt"
+            addr2line -f -C -e "$RUNNER_TEMP/libruby.so" "0x$pc" > "$symbol_file" 2>&1 || true
+            start=$(printf '0x%x' "$((16#$pc - 0x20))")
+            stop=$(printf '0x%x' "$((16#$pc + 0x80))")
+            objdump -d -C --start-address="$start" --stop-address="$stop" "$RUNNER_TEMP/libruby.so" >> "$symbol_file" 2>&1 || true
+          done < <(jq -r '.diagnostics[] | select(.invocation==1 and .offsetMode=="range4") | .records[]? | select(.[26]!=null and .[13]!=null and .[14]!=null) | @base64' "$RUNNER_TEMP/results.json")
+          sha256sum ruby-startup-block-analysis/* > ruby-startup-block-analysis/SHA256SUMS
+          cat ruby-startup-block-analysis/summary.tsv
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ruby-startup-failing-interval-fex-comparison
+          path: ruby-startup-block-analysis/
+          if-no-files-found: error
+          retention-days: 14
