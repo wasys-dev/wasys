@@ -6,6 +6,7 @@ import {createCirMemo} from './cir-memo.mjs';
 import {createPortableCir} from './h3-portable.mjs';
 import {createFixedPcMemo} from './h3-fixed-pc.mjs';
 import {createJitMemo,matchesJitBlock,isBoundaryJitRequest} from './h3-jit-memo.mjs';
+import {createDemandMemo,isDemandRequest} from './h3-demand-memo.mjs';
 
 const u32 = value => typeof value === 'bigint' ? Number(value) : Number(value) >>> 0;
 const asPC = value => typeof value === 'bigint' ? value : BigInt(value);
@@ -97,6 +98,17 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     else throw Error('Unexpected cold global phase '+coldGlobalPhase+' -> '+next);
   };
   const jitMemo=globalThis.h3PcMode ? createJitMemo({frame:frameBinding,boundary}) : null;
+  const demandMode=globalThis.h3Demand??null;
+  if (demandMode!==null && (!['verify','replay'].includes(demandMode) || !enabled || globalThis.h3Diagnostic))
+    throw Error('Invalid instruction demand mode');
+  const demand=demandMode ? createDemandMemo() : null;
+  function demandPhase() { return phase+':'+coldGlobalPhase; }
+  function observeDemand(kind,p,pc,bytes,limit,pages,hit,result) {
+    if (!hit && result?.needPage===undefined) return;
+    const noBranch=compiler.getUsedBranchPage()===0n;
+    if (hit) demand.verify(pc,bytes,result,noBranch);
+    else demand.remember(kind,p,pc,bytes,limit,pages,result,noBranch);
+  }
   const rollingFlag=globalThis.h3Rolling??false;
   if (typeof rollingFlag!=='boolean' || (rollingFlag && (!enabled || globalThis.h3Diagnostic ||
       (!portable && !coldGlobalMemo && !jitMemo) || (jitMemo && !portable))))
@@ -247,7 +259,20 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       replayLength=priorFixed.consumed;
       return copyResult(mem,output,capacity,countPtr,priorFixed.result);
     }
+    // This probe is strictly after the existing JIT memo decisions. A hit
+    // requests a new fetch from the dispatcher; it never supplies a page.
+    const jitDemand=demand && branchPage===undefined && !hit && !priorFixed &&
+      isDemandRequest(pc,bytes,limit,pages);
+    const dp=jitDemand ? demandPhase() : null;
+    const demandHit=jitDemand && demand.lookup('jit',dp,pc,bytes,limit,pages);
+    if (demandHit && demandMode==='replay') {
+      demand.replay('jit'); replayLength=0;
+      if (cacheable) ++m.unavailable;
+      ++m.needPage;
+      return -1;
+    }
     const result=compiler.compile(pc,bytes,limit,pages,options);
+    if (jitDemand) observeDemand('jit',dp,pc,bytes,limit,pages,demandHit,result);
     if (branchPage!==undefined) ++m[branchPage ? 'withBranch' : 'secondPage'];
     if (cacheable) {
       let eligible=!!result.block && result.block.length<=u32(capacity) &&
@@ -446,6 +471,16 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
             }
           }
         }
+        // The live can_attempt decision and all prior memo/stage decisions
+        // have already run. Never bypass a candidate that needs fresh proof.
+        const coldDemand=demand && !coldGlobalHit && !candidate && !fromMemo && !warmCandidate &&
+          isDemandRequest(pc,bytes,limit,pages);
+        const dp=coldDemand ? demandPhase() : null;
+        const demandHit=coldDemand && demand.lookup('cold',dp,pc,bytes,limit,pages);
+        if (demandHit && demandMode==='replay') {
+          demand.replay('cold'); replayLength=0; ++m.needPage;
+          return -1;
+        }
         ++m.coldCalls;
         // SB3 retains the normal tail/hoist options in its single-block
         // trial. SB2 emits a provisional unchained block and retries on decline.
@@ -454,6 +489,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
           multiblock:false, tailChaining:config.coldSB===3, hoistFastMem:config.coldSB===3,
           inlineTlb:false, mem32Table32:true,
         });
+        if (coldDemand) observeDemand('cold',dp,pc,bytes,limit,pages,demandHit,cold);
         if (coldGlobalMemo) {
           if (coldGlobalMode==='verify' && coldGlobalPhase!=='idle') {
             const cause=cold.coldIR ? compiler.postRaReason() :
@@ -582,7 +618,9 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     const memoStats=memo ? memo.snapshot() : null;
     const coldMemo=memoStats ? {...memoStats,...memoEvents,
       invalidations:memoStats.replacements} : null;
-    return {mode, config, calls:m.coldCalls+m.jitCalls-jitProof.replayed-m.fixedReplay, preRA, stats, linked:null, coldMemo,
+    const demandStats=demand?.snapshot();
+    return {mode, config, calls:m.coldCalls+m.jitCalls-jitProof.replayed-m.fixedReplay-(demandStats?.jitReplayed??0), preRA, stats, linked:null, coldMemo,
+      ...(demandStats ? {demand:demandStats} : {}),
       rolling:rolling ? {...rolling,phase,coldGlobalPhase} : null,
       jitProof:jitMemo ? {...jitMemo.snapshot(),...jitProof} : null,
       ...(boundaryProof ? {boundary:{...boundaryProof}} : {}),
@@ -660,6 +698,10 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
               (c && (c.entries || c.bytes || c.blockedEntries)))
             throw Error('Rolling memo release failed');
           rolling.released=true;
+        }
+        if (demand) {
+          demand.clear();
+          if (demand.snapshot().entries || demand.snapshot().bytes) throw Error('Instruction demand release failed');
         }
         final=snapshot();
         globalThis.readH3Stats=() => final;

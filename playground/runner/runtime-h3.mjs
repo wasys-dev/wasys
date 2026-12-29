@@ -2,6 +2,8 @@
 // Browser-only experiment. Compare two compiler builds with the same Linux CPU.
 export async function runtimePair(profile) {
   const requestedProfile = profile;
+  globalThis.h3Demand=profile.startsWith('need-') ? (profile.endsWith('-proof')?'verify':'replay') : null;
+  if (globalThis.h3Demand) profile=profile.slice(5);
   const reference=profile.startsWith('ref-');
   if (reference) profile=profile.slice(4);
   globalThis.h3Boundary=profile.startsWith('edge-');
@@ -168,6 +170,13 @@ export async function runtimePair(profile) {
       }
       if (globalThis.h3PcMode) {
         const last=globalThis.readPcModules(), memo=globalThis.readH3Stats().jitProof;
+        if (globalThis.h3Demand) {
+          const d=globalThis.readH3Stats().demand;
+          console.log('H3_DEMAND', JSON.stringify({mode:requestedProfile,...d}));
+          if (!d?.released || d.entries || d.bytes || !d.hits || d.hits!==d.verified+d.replayed ||
+              d.mismatched || (globalThis.h3Demand==='verify' ? d.replayed : d.verified))
+            throw Error('Missing instruction demand proof '+JSON.stringify(d));
+        }
         if (globalThis.h3Boundary) {
           const b=globalThis.readH3Stats().boundary;
           console.log('H3_BOUNDARY',JSON.stringify({mode:requestedProfile,...b}));
