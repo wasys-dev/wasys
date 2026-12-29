@@ -2,6 +2,9 @@
 // Browser-only experiment. Use the identical compiler and CPU for both arms.
 export async function runtimePair(profile) {
   const requestedProfile = profile;
+  const lease=/^retain(8192|16384)-/.exec(profile);
+  globalThis.h3InstanceLimit=lease ? Number(lease[1]) : undefined;
+  if (lease) profile=profile.slice(lease[0].length);
   globalThis.h3Joint=profile.startsWith('joint-');
   if (globalThis.h3Joint) profile=profile.slice(6);
   globalThis.h3Protect=profile.startsWith('protect-');
@@ -163,6 +166,13 @@ export async function runtimePair(profile) {
             last.plainExact.installedHits!==last.plainExact.hits ||
             last.plainExact.installedHits+last.plainExact.misses!==last.plain))
           throw Error('Invalid exact module counts '+JSON.stringify(last));
+        if (globalThis.h3InstanceLimit) {
+          const policy=last.residentPolicy;
+          if (policy?.limit!==globalThis.h3InstanceLimit || !policy.hits ||
+              policy.hot || policy.idleCold || last.plainExact?.active || last.plainExact?.retained ||
+              samples.some(s=>s.pc.retained>policy.limit))
+            throw Error('Unexpected resident balance '+JSON.stringify(last));
+        }
         if (globalThis.h3Joint) for (const sample of samples) {
           const {jitProof:j,fallback:c}=sample;
           if (j.maxBytes+c.maxBytes!==64*1024*1024 || j.maxEntries+c.maxEntries!==16384 ||
