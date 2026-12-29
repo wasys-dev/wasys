@@ -45,7 +45,7 @@ permissions:
 jobs:
   node-npm-ab:
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 22
     defaults:
       run:
         working-directory: playground
@@ -172,26 +172,38 @@ jobs:
               'kwfex': kw_info,
           }, indent=2))
 
-          # Z2 W586: Non-invasive read-only WebAssembly counter shim in disposable
-          # dist-baseline/ and dist-c1/ worker copies ONLY (zero edits to unkernel or Desktop JS).
-          shim = """// Z2 W586 read-only counter shim (disposable CI staging copy only)
+          # Z2 W587: Non-invasive read-only WebAssembly counter shim with BOTH
+          # event-driven (throttled 1000ms) and interval (2000ms) progress flushes
+          # in disposable dist-baseline/ and dist-c1/ worker copies ONLY.
+          shim = """// Z2 W587 read-only live counter shim (disposable CI staging copy only)
           const __z2C = (globalThis.__z2Counters = { moduleCtors: 0, instanceCtors: 0, compileCalls: 0, instantiateCalls: 0, compileStreamingCalls: 0, instantiateStreamingCalls: 0, compilerCalls: 0 });
           {
+            const _pm = self.postMessage.bind(self);
+            let _lastFlush = 0;
+            const _flush = (force) => {
+              const now = performance.now();
+              if (!force && now - _lastFlush < 1000) return;
+              _lastFlush = now;
+              _pm({ type: 'progress', value: { z2Counters: { ...__z2C }, z2Ts: Math.round(now) } });
+            };
             const _M = WebAssembly.Module;
             const _I = WebAssembly.Instance;
             const _c = WebAssembly.compile.bind(WebAssembly);
             const _i = WebAssembly.instantiate.bind(WebAssembly);
             const _cs = WebAssembly.compileStreaming?.bind(WebAssembly);
             const _is = WebAssembly.instantiateStreaming?.bind(WebAssembly);
-            WebAssembly.Module = new Proxy(_M, { construct(t, a, nt) { __z2C.moduleCtors++; return Reflect.construct(t, a, nt); } });
-            WebAssembly.Instance = new Proxy(_I, { construct(t, a, nt) { __z2C.instanceCtors++; return Reflect.construct(t, a, nt); } });
-            WebAssembly.compile = (...a) => { __z2C.compileCalls++; return _c(...a); };
-            WebAssembly.instantiate = (...a) => { __z2C.instantiateCalls++; return _i(...a); };
-            if (_cs) WebAssembly.compileStreaming = (...a) => { __z2C.compileStreamingCalls++; return _cs(...a); };
-            if (_is) WebAssembly.instantiateStreaming = (...a) => { __z2C.instantiateStreamingCalls++; return _is(...a); };
-            const _pm = self.postMessage.bind(self);
+            WebAssembly.Module = new Proxy(_M, { construct(t, a, nt) { __z2C.moduleCtors++; if ((__z2C.moduleCtors & 255) === 0) _flush(false); return Reflect.construct(t, a, nt); } });
+            WebAssembly.Instance = new Proxy(_I, { construct(t, a, nt) { __z2C.instanceCtors++; if ((__z2C.instanceCtors & 255) === 0) _flush(false); return Reflect.construct(t, a, nt); } });
+            WebAssembly.compile = (...a) => { __z2C.compileCalls++; _flush(false); return _c(...a); };
+            WebAssembly.instantiate = (...a) => { __z2C.instantiateCalls++; _flush(false); return _i(...a); };
+            if (_cs) WebAssembly.compileStreaming = (...a) => { __z2C.compileStreamingCalls++; _flush(false); return _cs(...a); };
+            if (_is) WebAssembly.instantiateStreaming = (...a) => { __z2C.instantiateStreamingCalls++; _flush(false); return _is(...a); };
+            setInterval(() => _flush(true), 2000);
             self.postMessage = (msg, ...rest) => {
-              if (msg && (msg.type === 'done' || msg.type === 'stopped') && msg.value && typeof msg.value === 'object') {
+              if (msg && msg.type === 'progress' && msg.value && typeof msg.value === 'object') {
+                _lastFlush = performance.now();
+                msg = { ...msg, value: { ...msg.value, z2Counters: { ...__z2C }, z2Ts: Math.round(_lastFlush) } };
+              } else if (msg && (msg.type === 'done' || msg.type === 'stopped') && msg.value && typeof msg.value === 'object') {
                 msg = { ...msg, value: { ...msg.value, z2Counters: { ...__z2C } } };
               }
               return _pm(msg, ...rest);
@@ -216,4 +228,4 @@ jobs:
           path: |
             playground/z2-mtrack-pin.json
             playground/z2-mtrack-node-npm-ab.jsonl
-            playground/z2-w586-*.png
+            playground/z2-w587-*.png
