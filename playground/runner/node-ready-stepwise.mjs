@@ -294,6 +294,9 @@ try {
     assert.equal(r.profile.instanceReuseEnabled, true);
     console.log('LOOKUP_RESULT', JSON.stringify({variant, readyMs:r.readyMs,
       wallMs:step.wallMs, guestMs:Number(step.ns) / 1e6, sum:step.sum,
+      compilerCalls:r.profile.sum100000.compileCalls,
+      linkedRequests:d.linkedMemoCallbackCalls, nonCompilerMs:d.linkedMemoNonCompilerCallbackTimeMs,
+      rawMs:d.rawCompilerCallbackTimeMs, memoHits:d.memoHits, memoMisses:d.memoMisses,
       mic:d.instanceReuse?.micResetHits ?? 0, promotions:d.instanceReuse?.micPromotions ?? 0, instanceMs:d.externalInstanceConstructTimeMs,
       hits:d.boundedModuleReuse.hits, misses:d.boundedModuleReuse.misses,
       modules:d.externalModuleConstructs, instances:d.externalInstanceConstructs,

@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
-name: Per-cell vs batched MIC reset on x86-64 Node (ABBA)
+name: Compare pinned SDK and wafex compiler snapshot reuse on x86-64 Node (ABBA)
 on:
   push:
-    branches: [codex/mic-batch-reset-ab]
+    branches: [codex/wafex-memo-owner-ab]
   workflow_dispatch:
 permissions:
   contents: read
@@ -75,8 +75,8 @@ jobs:
           fetch-depth: 2
           path: _ci/runtime
           persist-credentials: false
-      - name: Compare resets with identical CPU, compiler, module cache and memo policy
-        if: github.ref_name == 'codex/mic-batch-reset-ab'
+      - name: Compare memo owners with identical CPU, compiler, MIC and module cache
+        if: github.ref_name == 'codex/wafex-memo-owner-ab'
         run: |
           set -euo pipefail
           rt="$GITHUB_WORKSPACE/_ci/runtime"
@@ -88,7 +88,7 @@ jobs:
           # Use the new slot owner and policy factories for BOTH arms.
           target=dist/modules/@wasys-dev/unkernel/dist/trackb
           cp "$adapter/backends/wafex/wasm/slot_host.mjs" "$target/host-adapter.mjs"
-          cp "$rt"/runtime/{block-reuse,bounded-module-reuse,same-bytes,snapshot-block,fastmem-helpers-wasm}.mjs "$target/"
+          cp "$rt"/runtime/{block-reuse,bounded-module-reuse,instance-reuse,same-bytes,snapshot-block,fastmem-helpers-wasm}.mjs "$target/"
           cat > "$target/slot_host.mjs" <<'EOF'
           export * from './host-adapter.mjs';
           import {createWafexHostRuntime as bind} from './host-adapter.mjs';
@@ -104,16 +104,21 @@ jobs:
           fi
           bash runner/stage-paired-node.sh
           export PAIRED_OFFLINE=1
+          base="$RUNNER_TEMP/sdk-memo"
+          mkdir -p "$base"
+          cp dist/run/{linked-memo,same-bytes}.mjs "$base/"
+          echo "a5b3e0d713e1cf0ba2542a45efb4feeca399125fa7eb19789a3a7e00532f03a2  $base/linked-memo.mjs" | sha256sum -c -
+          echo "55c021deda9bf924624e512d6d154b38fcb7413cbdfe367e9645e74880ab9327  $base/same-bytes.mjs" | sha256sum -c -
           for variant in baseline candidate candidate baseline; do
-            ref=HEAD
-            if [[ "$variant" == baseline ]]; then ref=HEAD^; fi
-            git -C "$rt" show "$ref:runtime/instance-reuse.mjs" > "$target/instance-reuse.mjs"
-            sha256sum "$target"/{slot_host,host-adapter,instance-reuse,bounded-module-reuse}.mjs
+            src="$rt/runtime"
+            if [[ "$variant" == baseline ]]; then src="$base"; fi
+            cp "$src"/{linked-memo,same-bytes}.mjs dist/run/
+            sha256sum dist/run/{linked-memo,same-bytes}.mjs "$target"/{slot_host,host-adapter,instance-reuse,bounded-module-reuse}.mjs
             LOOKUP_ARM="$variant" node runner/node-ready-stepwise.mjs | tee -a "$RUNNER_TEMP/lookup.log"
           done
       - uses: actions/upload-artifact@v4
-        if: always() && github.ref_name == 'codex/mic-batch-reset-ab'
+        if: always() && github.ref_name == 'codex/wafex-memo-owner-ab'
         with:
-          name: mic-batch-reset-abba
+          name: wafex-memo-owner-abba
           path: ${{ runner.temp }}/lookup.log
           retention-days: 7
