@@ -2,6 +2,8 @@
 // Browser-only experiment. Use the identical compiler and CPU for both arms.
 export async function runtimePair(profile) {
   const requestedProfile = profile;
+  globalThis.h3Lean=profile.startsWith('lean-');
+  if (globalThis.h3Lean) profile=profile.slice(5);
   globalThis.h3Online=profile.startsWith('online-');
   if (globalThis.h3Online) profile=profile.slice(7);
   globalThis.h3FirstUse=profile.startsWith('first-');
@@ -168,6 +170,13 @@ export async function runtimePair(profile) {
             last.plainExact.installedHits!==last.plainExact.hits ||
             last.plainExact.installedHits+last.plainExact.misses!==last.plain))
           throw Error('Invalid exact module counts '+JSON.stringify(last));
+        if (globalThis.h3Lean) {
+          const f=last.fastLookup;
+          console.log('H3_HOST_LOOKUP',JSON.stringify(f));
+          if (!f || f.hits+f.fallbacks+f.sharedFallbacks!==vm.slotStats.installed ||
+              (f.supported ? !f.hits || f.sharedFallbacks : f.hits || f.fallbacks))
+            throw Error('Unaccounted entry host lookup');
+        }
         if (globalThis.h3Lease && (!last.plainExact?.stateless || last.plainExact.active ||
             last.plainExact.retained || last.plainExact.reused > last.plainExact.installedHits))
           throw Error('Unexpected lease balance '+JSON.stringify(last));
