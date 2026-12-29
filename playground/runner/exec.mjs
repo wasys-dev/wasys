@@ -7,6 +7,7 @@ import { appendFile, readFile, writeFile, mkdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import registry from '../registry.mjs';
 import {summarizeLinkedResults, summarizeLinkedRuns} from './linked-results.mjs';
+import {sampleChromePss, compareChromePss} from './chrome-pss.mjs';
 
 const app = process.argv[2];
 const images = {
@@ -19,6 +20,9 @@ assert.ok(Object.hasOwn(images, app));
 const hosted = process.env.PLAYGROUND_URL;
 const paired = process.env.OCI_RUNTIME_PAIRS === '1';
 const cliWorkload = process.env.H3_CLI_WORKLOAD === '1';
+const measurePss = process.env.WAFEX_H3_PSS === '1';
+if (measurePss) assert.ok(paired && !hosted && process.env.OCI_H3 === '1',
+  'Chrome PSS requires the local paired H3 workload');
 if (paired) assert.ok(!hosted && app === 'python');
 if (cliWorkload) assert.ok(paired && !hosted && app === 'python' && process.env.OCI_H3 === '1',
   'CLI workload requires the local H3 Python comparison');
@@ -225,6 +229,8 @@ async function run(mode) {
       await marker('HOTPASS');
       assert.ok(hotMs > 0);
     }
+    // Outside all measured workload intervals, while the Linux VM is alive.
+    const pssBefore = measurePss ? await sampleChromePss(chrome, ctx, page) : null;
     await send('uname -m; exit');
     await page.waitForSelector('#stage[data-mode=off],#stage[data-mode=error]', { timeout: 90000 });
     const serial = await page.evaluate(() => window.serial);
@@ -239,6 +245,8 @@ async function run(mode) {
     assert.equal(await page.locator('#stage').innerText(), 'Exited 0');
     assert.equal(result.length, 1);
     const r = result[0];
+    // The VM reported shutdown; keep the same page open for the second sample.
+    const pssAfter = measurePss ? await sampleChromePss(chrome, ctx, page) : null;
     if (compareSingleStep) {
       assert.equal(r.reuse.singleStep, mode === 'memo');
       assert.ok(r.reuse.bytes <= 32 * 1024 * 1024);
@@ -331,6 +339,13 @@ async function run(mode) {
       assert.equal(r.id, digest);
       assert.equal(r.received, 0);
     } else digest = r.id;
+    if (measurePss) {
+      // Publish separately after the normal shutdown and correctness gates.
+      const row = {mode, workload:cliWorkload ? 'json-tool' : 'default',
+        ...compareChromePss(pssBefore, pssAfter)};
+      console.log('H3_CHROME_PSS', JSON.stringify(row));
+      await appendFile('h3-pss.jsonl', JSON.stringify(row) + '\n');
+    }
     if (paired) await appendFile('python.jsonl', JSON.stringify({ mode,
       ...(cliWorkload ? {workload:'json-tool'} : {}), shellMs, times, ...r }) + '\n');
     console.log('EXEC_RESULT', JSON.stringify({ app, mode, shellMs, times, ...r }), serial.slice(-185));
@@ -349,7 +364,7 @@ try {
     const failures = [];
     const linkedRuns = [];
     const variant='edge-online-joint-defer-hot-exact-shared-sets-rolling-prefix-64';
-    const modes = cliWorkload ? ['upstream',...[8192,12288,16384].map(n=>'cap'+n+'-'+variant)] :
+    const modes = cliWorkload ? ['upstream',...['cap8192-','split-cap8192-','cap16384-','split-cap16384-'].map(prefix=>prefix+variant)] :
       process.env.OCI_H3 === '1' ? ['upstream','online-joint-defer-hot-exact-shared-sets-rolling-prefix-64']
       : process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'
       ? ['upstream','linked-base','linked'] : ['upstream', 'drain', 'record'];

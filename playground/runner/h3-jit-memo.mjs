@@ -132,14 +132,20 @@ export function matchesJitBlock(fresh,cached,pc,sourcePC,frame) {
     sameBytes(fresh,cached);
 }
 // Each memo accepts exactly one ABI. Frame blocks read the live entry RIP.
-export function createJitMemo({frame=false,protect=false,room=false,small=false,boundary=false}={}) {
+export function createJitMemo({frame=false,protect=false,room=false,small=false,boundary=false,rebalance=false}={}) {
   if (typeof boundary!=='boolean' || (boundary && frame!==true))
     throw new TypeError('Boundary reuse requires frame binding');
   if (typeof protect!=='boolean' || typeof room!=='boolean' || typeof small!=='boolean' ||
       (room && small)) throw new TypeError('Invalid admission policy');
   // Payload/entry limits are complementary for the two separate domains.
-  const maxEntries=room ? 12288 : small ? 4096 : MAX_ENTRIES;
-  const maxBytes=room ? 48*1024*1024 : small ? 16*1024*1024 : MAX_BYTES;
+  if (typeof rebalance!=='boolean' || (rebalance && !room && !small))
+    throw new TypeError('Rebalancing requires a partitioned memo');
+  // Transfer 8 MiB and 2048 entries between the two existing queues.
+  // The aggregate is unchanged. No translation changes its admission rules.
+  const reserve=rebalance ? 2048 : 4096;
+  const reserveBytes=(rebalance ? 8 : 16)*1024*1024;
+  const maxEntries=room ? 16384-reserve : small ? reserve : MAX_ENTRIES;
+  const maxBytes=room ? 64*1024*1024-reserveBytes : small ? reserveBytes : MAX_BYTES;
   // A second process scans the same working set in almost the same order.
   // Keep proven hits separate from first-use blocks to avoid evicting the
   // next process's hot set before reaching it. Both queues share one budget.

@@ -78,7 +78,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   // below is deliberately separate, even when both use the same compiler.
   const split=!!globalThis.h3Joint;
   if (split && (!coldGlobalMode || !globalThis.h3PcMode)) throw Error('Split requires both translation policies');
-  const coldGlobalMemo=coldGlobalMode ? createJitMemo({frame:frameBinding,small:split}) : null;
+  const coldGlobalMemo=coldGlobalMode ? createJitMemo({frame:frameBinding,small:split,rebalance:globalThis.h3Rebalance}) : null;
   const coldGlobalProof=coldGlobalMemo ? {eligible:0,exact:0,moved:0,replayed:0,
     capacityFallbacks:0,released:false} : null;
   let coldGlobalPhase='idle';
@@ -98,7 +98,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     } else if (coldGlobalPhase==='record' && next==='verify') coldGlobalPhase=next;
     else throw Error('Unexpected cold global phase '+coldGlobalPhase+' -> '+next);
   };
-  const jitMemo=globalThis.h3PcMode ? createJitMemo({frame:frameBinding,boundary,room:split}) : null;
+  const jitMemo=globalThis.h3PcMode ? createJitMemo({frame:frameBinding,boundary,room:split,rebalance:globalThis.h3Rebalance}) : null;
   const rollingFlag=globalThis.h3Rolling??false;
   if (typeof rollingFlag!=='boolean' || (rollingFlag && (!enabled || globalThis.h3Diagnostic ||
       (!portable && !coldGlobalMemo && !jitMemo) || (jitMemo && !portable))))

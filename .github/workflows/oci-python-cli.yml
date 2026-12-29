@@ -2,7 +2,7 @@
 name: Compare H3 reuse on the Python json.tool CLI in Chrome
 on:
   push:
-    branches: [codex/h3-frame-ceiling]
+    branches: [codex/h3-joint-redistribute]
   workflow_dispatch:
 permissions:
   contents: read
@@ -16,6 +16,7 @@ jobs:
     env:
       CPU_PROFILE: ${{ matrix.order }}
       H3_CLI_WORKLOAD: '1'
+      WAFEX_H3_PSS: '1'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -109,5 +110,6 @@ jobs:
           name: chrome-python-cli-${{ github.run_id }}-${{ matrix.order }}
           path: |
             playground/python.jsonl
+            playground/h3-pss.jsonl
             baseline/development/build.json
             baseline/packed/*/unkernel.sha
