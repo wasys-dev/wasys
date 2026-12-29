@@ -2,6 +2,8 @@
 // Browser-only experiment. Use the identical compiler and CPU for both arms.
 export async function runtimePair(profile) {
   const requestedProfile = profile;
+  globalThis.h3Dynamic = profile.startsWith('dyn-');
+  if (globalThis.h3Dynamic) profile=profile.slice(4);
   globalThis.h3ContentSets = profile.startsWith('sets-');
   if (globalThis.h3ContentSets) profile=profile.slice(5);
   globalThis.h3Rolling = profile.startsWith('rolling-');

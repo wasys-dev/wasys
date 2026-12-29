@@ -39,7 +39,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   const memo=enabled && globalThis.h3CirMemo===true
     ? createCirMemo({expanded:true,segmented:true}) : null;
   const portable=globalThis.h3Portable ?
-    createPortableCir({contentSets:globalThis.h3ContentSets,maxBytes:globalThis.h3MaxMiB*1024*1024,maxEntries:globalThis.pageWindows ? 65536 : globalThis.h3MaxMiB*1024,pageWindows:globalThis.pageWindows,allowRel32:globalThis.h3Rel32}) : null;
+    createPortableCir({dynamicExit:!!globalThis.h3Dynamic, contentSets:globalThis.h3ContentSets,maxBytes:globalThis.h3MaxMiB*1024*1024,maxEntries:globalThis.pageWindows ? 65536 : globalThis.h3MaxMiB*1024,pageWindows:globalThis.pageWindows,allowRel32:globalThis.h3Rel32}) : null;
   const warmMode=globalThis.h3WarmRecord??null;
   if (warmMode!==null && (!['verify','replay'].includes(warmMode) || !portable))
     throw Error('Invalid H3 warm record mode');

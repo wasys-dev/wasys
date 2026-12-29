@@ -115,7 +115,7 @@ function readFixups(cir, fixups) {
   }
   return offsets;
 }
-// Accept only the three proof/terminator combinations. Inactive fields must
+// Accept only proven terminators. Inactive fields must
 // be zero, so no old PC can survive in an unrelocated header field.
 // Only the source bytes are read now. A direct rel32 target is an address,
 // not authority to read the next page. The normal Linux fetch/chain guard
@@ -124,7 +124,7 @@ function branchAddress(pc, target, allowRel32) {
   if (!allowRel32) return inPage(pc, target);
   return userPC(target) && target >= pc - 0x80000000n && target <= pc + 0x7fffffffn + 256n;
 }
-function readProof(pc, cir, mask, consumed, allowRel32) {
+function readProof(pc, cir, mask, consumed, allowRel32, dynamicExit) {
   if (!bytesView(cir) || cir.length < HEADER || (cir.length - HEADER) % RECORD !== 0) return null;
   const d = view(cir);
   if (d.getUint32(0, true) !== 0x33524943 || d.getUint32(4, true) !== cir.length ||
@@ -135,6 +135,12 @@ function readProof(pc, cir, mask, consumed, allowRel32) {
   const term = d.getUint8(32), cond = d.getUint8(33);
   if (mask === 1 && term === 4 && cond === 0 && fall === 0n && taken === 0n)
     return {fall, taken};
+  // The Pre-RA exporter captures a full-width target in a temporary slot.
+  // CIR3's indirect terminator carries no literal endpoint: the executor
+  // reads the live slot and checks its canonicality before committing state.
+  if (dynamicExit && mask === 1 && term === 5 && cond >= 16 && cond < 64 &&
+      fall === 0n && taken === 0n)
+    return {fall, taken, dynamicSlot:cond};
   if (mask === 5 && term === 1 && cond === 0 && fall === 0n && branchAddress(pc, taken, allowRel32))
     return {fall, taken};
   if (mask === 7 && term === 2 && cond < 16 && branchAddress(pc, fall, allowRel32) && branchAddress(pc, taken, allowRel32))
@@ -146,15 +152,79 @@ function readProof(pc, cir, mask, consumed, allowRel32) {
   return null;
 }
 
+// Conservatively check the scalar subset used by the Pre-RA indirect exit
+// path. This is an admission check, not execution authorization: the current
+// kernel still validates and stages the entire draft on every hit. Reject
+// unfamiliar records instead of guessing which slots they define or modify.
+function validDynamicBody(cir, slot, pc, consumed, offsets) {
+  const d = view(cir), defined = new Uint8Array(64), capture = new Uint8Array(64);
+  const constantAt = new Int16Array(64), stackDelta = new Array(64).fill(null);
+  defined.fill(1, 0, 16);
+  constantAt.fill(-1);
+  stackDelta[4] = 0n; // x86-64 RSP at entry
+  let stores = 0;
+  for (let at = HEADER; at < cir.length; at += RECORD) {
+    const op = d.getUint8(at), width = d.getUint8(at + 1);
+    const dst = d.getUint8(at + 2), src = d.getUint8(at + 3);
+    const src2 = d.getUint8(at + 4), mode = d.getUint8(at + 5);
+    const imm = d.getBigUint64(at + 8, true);
+    if (dst >= 64 || src >= 64 || src2 >= 64 || d.getUint16(at + 6, true) !== 0)
+      return false;
+    if (mode !== 1 && imm !== 0n) return false;
+    if (op === 13) { // STORE: only the proven push of this CALL's return PC
+      if (width !== 8 || dst !== 0 || (mode !== 0 && mode !== 1) ||
+          !defined[src] || !defined[src2] || ++stores !== 1) return false;
+      const atConst = constantAt[src2];
+      const addressDelta = stackDelta[src] === null ? null :
+        BigInt.asIntN(64, stackDelta[src] + (mode === 1 ? BigInt.asIntN(64, imm) : 0n));
+      if (addressDelta !== -8n || atConst < 0 || !offsets.includes(atConst) ||
+          d.getBigUint64(atConst, true) !== pc + BigInt(consumed)) return false;
+      continue;
+    }
+    if (width !== 4 && width !== 8) return false;
+    let nextCapture = 0, nextConstant = -1, nextStack = null;
+    if (op === 1) { // CONST
+      if (mode !== 1 || src !== 0 || src2 !== 0) return false;
+      if (width === 8) nextConstant = at + 8;
+    } else if (op === 2) { // COPY
+      if (mode !== 0 || src2 !== 0 || !defined[src]) return false;
+      if (width === 8) {
+        nextCapture = src < 16 ? 1 : capture[src];
+        nextConstant = constantAt[src];
+        nextStack = stackDelta[src];
+      }
+    } else if (op === 3 || op === 4) { // ADD/SUB without flag writes
+      if ((mode !== 0 && mode !== 1) || !defined[src] ||
+          (mode === 1 ? src2 !== 0 : !defined[src2])) return false;
+      if (width === 8 && mode === 1 && stackDelta[src] !== null) {
+        const delta = BigInt.asIntN(64, imm);
+        nextStack = BigInt.asIntN(64, stackDelta[src] + (op === 3 ? delta : -delta));
+      }
+    } else if (op === 12) { // LOAD: keep the original checked memory operation
+      if (width !== 8 || (mode !== 0 && mode !== 1) || src2 !== 0 ||
+          !defined[src] || stores) return false;
+      nextCapture = 2;
+    } else {
+      return false;
+    }
+    defined[dst] = 1;
+    capture[dst] = nextCapture;
+    constantAt[dst] = nextConstant;
+    stackDelta[dst] = nextStack;
+  }
+  return !!defined[slot] && capture[slot] !== 0 && (!stores || stackDelta[4] === -8n);
+}
+
 export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096,
-    allowRel32 = false, pageWindows = false, contentSets = false} = {}) {
+    allowRel32 = false, pageWindows = false, contentSets = false, dynamicExit = false} = {}) {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 0 ||
-      !Number.isSafeInteger(maxEntries) || maxEntries < 0 || typeof pageWindows !== 'boolean')
+      !Number.isSafeInteger(maxEntries) || maxEntries < 0 || typeof pageWindows !== 'boolean' ||
+      typeof dynamicExit !== 'boolean')
     throw new RangeError('Invalid portable CIR budget or pageWindows option');
   const buckets = new Map(), shapes = new Map(), lru = new Map(), sourcePages = new Map();
   let bytesHeld = 0, storageHeld = 0, newest = null, frozen = false;
   let pageCount = 0, pageRefs = 0, filledHeld = 0;
-  const counts = {lookups: 0, hits: 0, samePC: 0, diffPC: 0, misses: 0,
+  const counts = {lookups: 0, hits: 0, samePC: 0, diffPC: 0, indirectStored: 0, indirectHits: 0, indirectMoved: 0, misses: 0,
     remembers: 0, recorded: 0, rejected: 0, evictions: 0, bucketEvictions: 0, clears: 0,
     freezes: 0, frozenRejects: 0, farRecorded: 0, farHits: 0, noMask: 0, badHeader: 0, badRequest: 0, badBody: 0,
     pagesCreated: 0, pagesReleased: 0, pageReuses: 0, pageConflicts: 0, pageProbes: 0};
@@ -297,10 +367,13 @@ export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096
         consumed > bytes.length || !bytesView(cir) || maxEntries === 0 ||
         bytes.length + cir.length > maxBytes) { ++counts.badRequest; return reject(); }
     if (!mask) { ++counts.noMask; return reject(); }
-    const proof = readProof(pc, cir, mask, consumed, allowRel32);
+    const proof = readProof(pc, cir, mask, consumed, allowRel32, dynamicExit);
     if (!proof || view(cir).getUint16(34, true) > limit) { ++counts.badHeader; return reject(); }
     const offsets = readFixups(cir, fixups);
-    if (!offsets) { ++counts.badBody; return reject(); }
+    if (!offsets || (proof.dynamicSlot !== undefined &&
+        !validDynamicBody(cir, proof.dynamicSlot, pc, consumed, offsets))) {
+      ++counts.badBody; return reject();
+    }
     // A page plus this entry must fit even after all other entries are gone.
     // Check before removing an older version or evicting anything.
     if (pageWindows && PAGE + cir.length + 2 * offsets.length > maxBytes) {
@@ -379,6 +452,7 @@ export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096
     storageHeld += storage.length;
     if (allowRel32 && ((mask & 4 && !inPage(pc, proof.taken)) ||
         (mask & 2 && !inPage(pc, proof.fall)))) ++counts.farRecorded;
+    if (proof.dynamicSlot !== undefined) ++counts.indirectStored;
     ++counts.recorded;
     return true;
   }
@@ -433,6 +507,10 @@ export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096
               if (allowRel32 && ((entry.mask & 4 && !inPage(pc, taken)) ||
                   (entry.mask & 2 && !inPage(pc, fall)))) ++counts.farHits;
               ++counts.hits;
+              if (cir[32]===5) {
+                ++counts.indirectHits;
+                if (moved) ++counts.indirectMoved;
+              }
               if (moved) ++counts.diffPC; else ++counts.samePC;
             }
             return {cir, consumed:entry.consumed, sourcePC:entry.pc, mask:entry.mask, fixups};

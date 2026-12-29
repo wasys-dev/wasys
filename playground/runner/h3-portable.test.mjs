@@ -233,3 +233,96 @@ test('content sets split same-offset libraries and still enforce the global entr
   assert.equal(cache.lookup(f.pc,code(0),LIMIT,PAGES),null);
   for(let i=1;i<=20;++i) assert.ok(cache.lookup(f.pc,code(i),LIMIT,PAGES));
 });
+
+/* Synthetic CIR3 records model the Pre-RA wire format. The compiler supplies
+ * the proof separately; the target is always obtained from a live slot. */
+function dynamicFixture(kind) {
+  const pc = 0x555500008120n;
+  const code = kind === 'call' ? [0xff, 0xd0] :
+    kind === 'mem' ? [0xff, 0x67, 0x08] : [0xff, 0xe0];
+  const consumed = code.length;
+  const bytes = Uint8Array.from([...code, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90]);
+  // op, width, dst, src, src2, flags, immediate
+  const copy = (dst, src) => [2, 8, dst, src, 0, 0, 0n];
+  const records = kind === 'mem' ? [
+    copy(16, 7), [3, 8, 17, 16, 0, 1, 8n], [12, 8, 18, 17, 0, 0, 0n]
+  ] : kind === 'call' ? [
+    copy(16, 0), [1, 8, 17, 0, 0, 1, pc + BigInt(consumed)],
+    copy(18, 4), [4, 8, 19, 18, 0, 1, 8n],
+    [13, 8, 0, 19, 17, 0, 0n], copy(4, 19)
+  ] : [copy(16, 0)];
+  const cir = new Uint8Array(40 + records.length * 16), d = dv(cir);
+  d.setUint32(0, 0x33524943, true);
+  d.setUint32(4, cir.length, true);
+  d.setBigUint64(8, pc, true);
+  d.setUint8(32, 5);
+  d.setUint8(33, kind === 'mem' ? 18 : 16);
+  d.setUint16(34, 1, true);
+  d.setUint32(36, records.length, true);
+  records.forEach(([op, width, dst, src, src2, mode, imm], i) => {
+    const at = 40 + 16 * i;
+    cir.set([op, width, dst, src, src2, mode], at);
+    d.setBigUint64(at + 8, imm, true);
+  });
+  return {pc, bytes, cir, consumed, fixups:kind === 'call' ? [{offset:64, width:8}] : []};
+}
+function putDynamic(cache, f, mask = 1, fixups = f.fixups) {
+  return cache.remember(f.pc, f.bytes, LIMIT, PAGES, f.cir, f.consumed, mask, fixups);
+}
+
+test('dynamic exits opt in and retain live targets across ASLR', () => {
+  assert.throws(() => createPortableCir({dynamicExit:1}), RangeError);
+  for (const kind of ['reg', 'mem', 'call']) {
+    const f = dynamicFixture(kind), cache = createPortableCir({dynamicExit:true});
+    assert.equal(putDynamic(createPortableCir(), f), false, kind);
+    assert.equal(putDynamic(cache, f), true, kind);
+    const same = cache.lookup(f.pc, f.bytes, LIMIT, PAGES);
+    assert.deepEqual(same.cir, f.cir);
+    const moved = cache.lookup(f.pc + DELTA, f.bytes, LIMIT, PAGES);
+    assert.ok(moved, kind);
+    const expected = new Uint8Array(f.cir), d = dv(expected);
+    d.setBigUint64(8, f.pc + DELTA, true);
+    if (kind === 'call') d.setBigUint64(64, f.pc + DELTA + BigInt(f.consumed), true);
+    // In particular, do not rebase the slot selector, a register value, or
+    // the checked load's address. Only the entry and proven return move.
+    assert.deepEqual(moved.cir, expected, kind);
+    assert.deepEqual(moved.fixups, f.fixups);
+    const changed = new Uint8Array(f.bytes);
+    changed[changed.length - 1] ^= 1;
+    assert.equal(cache.lookup(f.pc + DELTA, changed, LIMIT, PAGES), null);
+    assert.equal(cache.lookup(f.pc + DELTA, f.bytes, LIMIT - 1, PAGES), null);
+  }
+});
+
+test('dynamic proof rejects invalid endpoints, slots and record dependencies', () => {
+  const f = dynamicFixture('reg');
+  for (const mask of [0, 2, 3, 5, 7, undefined]) {
+    const cache = createPortableCir({dynamicExit:true});
+    assert.equal(cache.remember(f.pc, f.bytes, LIMIT, PAGES, f.cir, f.consumed, mask, f.fixups), false);
+  }
+  for (const change of [
+    d => d.setUint8(32, 6),                  // unknown terminator
+    d => d.setUint8(33, 0),                  // not an exported temp
+    d => d.setUint8(33, 64),                 // outside the slot array
+    d => d.setUint8(33, 63),                 // undefined temp
+    d => d.setBigUint64(16, f.pc + 2n, true),
+    d => d.setBigUint64(24, f.pc + 2n, true),
+    d => d.setUint8(41, 4),                  // target truncated
+    d => d.setUint8(43, 63),                 // read before definition
+    d => d.setUint8(44, 64),                 // invalid slot
+    d => d.setUint8(45, 2),                  // unsupported flags mode
+    d => d.setUint16(46, 1, true),
+    d => d.setBigUint64(48, 1n, true),       // inactive immediate
+  ]) {
+    const cir = new Uint8Array(f.cir);
+    change(dv(cir));
+    assert.equal(putDynamic(createPortableCir({dynamicExit:true}), {...f, cir}), false);
+  }
+  const call = dynamicFixture('call');
+  assert.equal(putDynamic(createPortableCir({dynamicExit:true}), call, 1, []), false);
+  assert.equal(putDynamic(createPortableCir({dynamicExit:true}),
+    {...call, consumed:call.consumed + 1}), false);
+  const bad = new Uint8Array(call.cir);
+  dv(bad).setUint8(33, 17);                 // a constant is not a live target
+  assert.equal(putDynamic(createPortableCir({dynamicExit:true}), {...call, cir:bad}), false);
+});
