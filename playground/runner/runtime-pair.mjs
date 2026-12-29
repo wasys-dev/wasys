@@ -48,6 +48,18 @@ export async function runtimePair(profile) {
     ...(stock ? { kernel } : { wafexRuntime: { kernel, compiler, mode } }),
   };
   const samples = [];
+  let readStats;
+  function bind(kernel, memory) {
+    readStats = () => {
+      const e = kernel.exports;
+      const read = (fn) => fn ? Array.from(new BigUint64Array(memory.buffer, Number(fn()), 32), Number) : [];
+      const f = read(e.kwfex_abi10_flush_diag), b = read(e.kwfex_abi10_backend_stats);
+      return { flushAll: f[0], byRange: f[1], byPhys: f[2], totalInvalidations: f[4], stale: f[5],
+        rebind: f[6], asSwitch: f[10], flushAllCalls: f[11], kernelWrite: f[14], signals: f[16],
+        dataFlush: f[17], unbind: f[28], mismatches: f[30], rejects: f[31], hits: b[12], misses: b[13],
+        active: b[15], evictions: b[16], direct: b[26], resolves: b[27], resolved: b[28] };
+    };
+  }
   const t = globalThis.cpuTrace = {
     compilePathMs: 0, compilerMs: 0, adaptMs: 0, installMs: 0, moduleMs: 0, instanceMs: 0,
     freeMs: 0, installs: 0, bytes: 0, calls: 0, single: 0, secondPage: 0, branchRetry: 0,
@@ -118,6 +130,7 @@ export async function runtimePair(profile) {
       const { calls, preRA, cold, stats, linked } = vm.executionStats;
       samples.push({
         stage, timing, jitCalls: calls, decodes: preRA.totalFrontendDecodes, ra: preRA.totalRARuns,
+        backend: stage === 'exit' ? undefined : readStats(),
         evictions: stats.evictions, authRejects: stats.authRejects, invalidated: stats.invalidatedBeforeExec,
         branch: demand?.snapshot(), coverage: coverage?.checkpoint(),
         irCalls: cold?.compileCalls ?? 0, insns: stats.insnsExecuted, promotions: stats.promotedEntries,
@@ -149,5 +162,5 @@ export async function runtimePair(profile) {
     if (profile === 'restage' && !t.bypass) throw Error('Inactive draft policy');
     return { profile, samples, stock };
   }
-  return { createKernel, options, sample, finish, trace };
+  return { createKernel, options, sample, finish, trace, bind };
 }

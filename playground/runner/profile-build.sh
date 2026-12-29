@@ -27,6 +27,6 @@ export CCACHE_DIR="$RUNNER_TEMP/ccache" CCACHE_MAXSIZE=600M WAFEX_SNAPSHOT_CCACH
 export WAFEX_CIR_TRIAL_OUTPUT="$RUNNER_TEMP/profile.wasm" WAFEX_SNAPSHOT_JOBS=3
 python3 ../playground/runner/instrument-fex.py "$PWD"
 scripts/build-fex-sdk-wasm64.sh --sdk-root "$sdk" --build-thunks OFF --software-mappings ON --code-arena ON \
-  --source-dir "$PWD/External/FEX" --build-dir "$RUNNER_TEMP/cmake"
-scripts/snapshot-ci/stage-and-build-snapshot.sh --repo-root "$PWD" --sdk-build-dir "$RUNNER_TEMP/cmake" --output-dir "$RUNNER_TEMP/snapshot"
+  --source-dir "$PWD/External/FEX" --build-dir /tmp/wafex-wasm64-build
+scripts/snapshot-ci/stage-and-build-snapshot.sh --repo-root "$PWD" --sdk-build-dir /tmp/wafex-wasm64-build --output-dir "$RUNNER_TEMP/snapshot"
 sha256sum "$WAFEX_CIR_TRIAL_OUTPUT"
