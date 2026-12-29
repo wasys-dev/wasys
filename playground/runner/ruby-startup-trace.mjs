@@ -755,7 +755,7 @@ try {
     const successMap = text.match(/C3MAP_BEGIN\n([\s\S]*?)\nC3MAP_END/);
     const crashMap = text.match(/\* Process memory map:\n([\s\S]*?)\n\n+Aborted/);
     const processMap = successMap?.[1] ?? crashMap?.[1] ?? null;
-    const row = { invocation: i, pass, rc: rc ? Number(rc[1]) : null, bug, hashWitness: hashWitnessValue, randomBytes, replayStatus, text, processMap, trace };
+    const row = { invocation: i, pass, rc: rc ? Number(rc[1]) : null, applicationOutput: pass ? expected : null, bug, hashWitness: hashWitnessValue, randomBytes, replayStatus, text, processMap, trace };
     results.push(row);
     diagnostics.push(trace);
     if (diagnosticArm === 'seedpairverify') {
@@ -846,6 +846,7 @@ try {
         invocation: entry.invocation,
         pass: entry.pass,
         rc: entry.rc,
+        applicationOutput: entry.applicationOutput,
         bug: entry.bug,
         hashWitness: entry.hashWitness,
         randomBytes: entry.randomBytes,
@@ -1004,7 +1005,7 @@ try {
       hashWitnesses: results.map((row) => row.hashWitness).filter((value) => value !== null),
       fixedSeedHashWitnesses: diagnosticArm === 'fixedseed' ? results.map((row) => row.hashWitness).filter((value) => value !== null) : [],
     },
-    outcomes: results.map(({ invocation, pass, rc, bug, hashWitness, randomBytes, replayStatus, text, processMap, trace }) => ({ invocation, instructionCap: diagnosticArm === 'seedlimitmatrix' ? [2, 3, 4, 5, 6, 64][invocation] : null, pass, rc, bug, hashWitness, randomBytes, replayStatus, outputTail: pass ? '' : text.slice(-6000), processMap, compilerCalls: trace.total })),
+    outcomes: results.map(({ invocation, pass, rc, applicationOutput, bug, hashWitness, randomBytes, replayStatus, text, processMap, trace }) => ({ invocation, instructionCap: diagnosticArm === 'seedlimitmatrix' ? [2, 3, 4, 5, 6, 64][invocation] : null, pass, rc, applicationOutput, bug, hashWitness, randomBytes, replayStatus, outputTail: pass ? '' : text.slice(-6000), processMap, compilerCalls: trace.total })),
     firstDifferences,
     stateTraceComparison,
     offsetSearch,

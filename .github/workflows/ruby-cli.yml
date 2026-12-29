@@ -7,10 +7,21 @@ on:
       - playground/runner/ruby-cli.mjs
       - .github/workflows/ruby-cli.yml
   workflow_dispatch:
+    inputs:
+      wafex_run_id:
+        description: Green Wafex Actions run that published the snapshot artifact
+        required: false
+        type: string
+      wafex_source:
+        description: Exact Wafex source commit in the snapshot artifact
+        required: false
+        type: string
 permissions:
+  actions: read
   contents: read
 jobs:
   ruby-cli:
+    if: github.event_name == 'push' || inputs.wafex_run_id == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 16
     defaults:
@@ -30,5 +41,88 @@ jobs:
         with:
           name: ruby-cli-results
           path: playground/ruby-cli-results/
+          if-no-files-found: warn
+          retention-days: 14
+
+  ruby-startup-acceptance:
+    if: github.event_name == 'workflow_dispatch' && inputs.wafex_run_id != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      C3_DIAG_ARM: default64
+      C3_LAUNCHES: '12'
+    defaults:
+      run:
+        working-directory: playground
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '25.9.0'
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - name: Stage the exact green Wafex snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.wafex_run_id }}
+          SOURCE: ${{ inputs.wafex_source }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          [[ "$SOURCE" =~ ^[a-f0-9]{40}$ ]]
+          gh api "repos/wasys-dev/wafex/actions/runs/$RUN_ID" > "$RUNNER_TEMP/wafex-run.json"
+          jq -e --arg source "$SOURCE" '.head_sha == $source and .status == "completed" and .conclusion == "success"' "$RUNNER_TEMP/wafex-run.json" >/dev/null
+          gh api "repos/wasys-dev/wafex/actions/runs/$RUN_ID/artifacts" > "$RUNNER_TEMP/artifacts.json"
+          read -r artifact_id archive_hash < <(jq -er --arg name "snapshot-$SOURCE" '.artifacts[] | select(.name==$name and .expired==false) | [.id,.digest] | @tsv' "$RUNNER_TEMP/artifacts.json")
+          gh api "repos/wasys-dev/wafex/actions/artifacts/$artifact_id/zip" > "$RUNNER_TEMP/compiler.zip"
+          echo "${archive_hash#sha256:}  $RUNNER_TEMP/compiler.zip" | sha256sum -c -
+          test "$(unzip -p "$RUNNER_TEMP/compiler.zip" revisions.txt | sed -n '1p')" = "$SOURCE"
+          unzip -p "$RUNNER_TEMP/compiler.zip" compiler.wasm > "$RUNNER_TEMP/compiler.wasm"
+          digest=$(sha256sum "$RUNNER_TEMP/compiler.wasm" | cut -d' ' -f1)
+          echo "PREVIEW_SOURCE=$SOURCE" >> "$GITHUB_ENV"
+          echo "PREVIEW_DIGEST=$digest" >> "$GITHUB_ENV"
+          echo "Compiler source $SOURCE, wasm SHA-256 $digest, artifact $artifact_id"
+      - name: Install the exact compiler in the local preview
+        run: node runner/preview.mjs "$RUNNER_TEMP/compiler.wasm"
+      - name: Run repeated Ruby 4.0.10 startup and stdlib acceptance
+        run: node runner/ruby-startup-trace.mjs
+      - name: Verify default settings, application output, and clean closure
+        env:
+          EXPECTED_SOURCE: ${{ inputs.wafex_source }}
+        run: |
+          set -euo pipefail
+          jq -e --arg source "$EXPECTED_SOURCE" --arg compiler "$PREVIEW_DIGEST" '
+            .diagnosticArm == "default64" and
+            .armConfig.instructionLimit == 64 and
+            .launchCount == 12 and
+            (.outcomes | length) == 12 and
+            all(.outcomes[]; .pass == true and .rc == 0 and .applicationOutput == "333328333350000") and
+            .compilerSource == $source and
+            .compilerSha256 == $compiler and
+            .seedPreflight == null and
+            .armConfig.rubyHashSeed == "uncontrolled" and
+            .armConfig.aslr == "unchanged" and
+            .armConfig.tailChaining == true and
+            .armConfig.linkedMemo == "enabled" and
+            .armConfig.branchStage == "unchanged" and
+            (.diagnostics | length) == 12 and
+            all(.diagnostics[]; .branchStageOverrideCount == 0 and ([.limitCounts[]?.overridden] | all(. == 0))) and
+            .guestCleanExit == true and
+            .shutdown.compilerClosed == true and
+            .shutdown.active == 0 and
+            .shutdown.installed > 0 and
+            .shutdown.installed == .shutdown.released and
+            .stdlibSmoke.versionExit == 0 and
+            .stdlibSmoke.smokeExit == 0 and
+            (.stdlibSmoke.rubyVersion | startswith("ruby 4.0.10")) and
+            .stdlibSmoke.output == "C3_STDLIB_OK"
+          ' ruby-startup-trace-results/results.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ruby4-normal-acceptance-${{ github.run_id }}
+          path: playground/ruby-startup-trace-results/
           if-no-files-found: warn
           retention-days: 14
