@@ -8,6 +8,7 @@ on:
       - playground/runner/ruby-startup-trace.mjs
       - playground/runner/getrandom-capture.c
 permissions:
+  actions: read
   contents: read
 jobs:
   ruby-startup-trace:
@@ -15,12 +16,12 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        arm: [seedcapture]
+        arm: [seedreplay]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
       C3_DIAG_ARM: ${{ matrix.arm }}
-      C3_LAUNCHES: '12'
+      C3_LAUNCHES: '1'
     defaults:
       run:
         working-directory: playground
@@ -53,7 +54,7 @@ jobs:
       - name: Install the compiler into the local preview only
         run: node runner/preview.mjs "$RUNNER_TEMP/compiler.wasm"
       - name: Build the transient musl getrandom capture shim
-        if: matrix.arm == 'seedcapture'
+        if: matrix.arm == 'seedcapture' || matrix.arm == 'seedreplay'
         env:
           RUBY_IMAGE: 'ruby@sha256:116b27bdc5453ebb6f185d635b64cda3ab95415035b9467f8f21622762fbfe2f'
         run: |
@@ -63,6 +64,30 @@ jobs:
             -v "$RUNNER_TEMP:/out" \
             "$RUBY_IMAGE" sh -lc 'apk add --no-cache gcc musl-dev >/dev/null && gcc -shared -fPIC -O2 -o /out/c3-getrandom.so /src/getrandom-capture.c'
           echo "C3_SEED_SHIM_BASE64=$(base64 -w0 "$RUNNER_TEMP/c3-getrandom.so")" >> "$GITHUB_ENV"
+      - name: Stage the captured failing Ruby getrandom result for diagnostic replay
+        if: matrix.arm == 'seedreplay'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: '52427382049'
+          ARTIFACT_ID: '18104964766'
+        run: |
+          set -euo pipefail
+          gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/$ARTIFACT_ID" > "$RUNNER_TEMP/seed-artifact.json"
+          digest=$(jq -er '.digest | sub("^sha256:"; "")' "$RUNNER_TEMP/seed-artifact.json")
+          gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/$ARTIFACT_ID/zip" > "$RUNNER_TEMP/seed-artifact.zip"
+          echo "$digest  $RUNNER_TEMP/seed-artifact.zip" | sha256sum -c -
+          unzip -p "$RUNNER_TEMP/seed-artifact.zip" results.json > "$RUNNER_TEMP/seed-results.json"
+          node - "$RUNNER_TEMP/seed-results.json" <<'NODE'
+          const fs = require('node:fs');
+          const report = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+          const failed = report.outcomes.find((row) => !row.pass && row.rc === 134 && row.outputTail);
+          if (!failed) throw new Error('captured seed artifact has no Ruby startup crash');
+          const match = failed.outputTail.match(new RegExp('(?:^|\\n)C3SEED_' + failed.invocation + '=([0-9a-f\\n]+)'));
+          const hex = match?.[1]?.replace(/\n/g, '');
+          if (!/^[0-9a-f]{48}$/.test(hex ?? '')) throw new Error('captured failing getrandom result is not 24 bytes');
+          fs.appendFileSync(process.env.GITHUB_ENV, `C3_REPLAY_HEX=${hex}\nC3_REPLAY_FLAGS=1\n`);
+          console.log(`Loaded one 24-byte failing getrandom result from run ${process.env.SOURCE_RUN}, invocation ${failed.invocation}`);
+          NODE
       - name: Symbolize Ruby startup trace offsets
         env:
           RUBY_IMAGE: 'ruby@sha256:116b27bdc5453ebb6f185d635b64cda3ab95415035b9467f8f21622762fbfe2f'
@@ -94,7 +119,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ruby-startup-trace-${{ matrix.arm }}-n12
+          name: ruby-startup-trace-${{ matrix.arm }}-n1
           path: playground/ruby-startup-trace-results/
           if-no-files-found: warn
           retention-days: 14
