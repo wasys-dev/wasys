@@ -309,6 +309,9 @@ try {
       console.log('REAL_APP_RESULT', JSON.stringify(row));
     } catch (error) {
       row.error = String(error?.message ?? error).slice(0, 600);
+      row.stage = await page.locator('#stage').innerText().catch(() => null);
+      row.bootLog = await page.locator('#boot-log').innerText().catch(() => '');
+      row.digestTitle = await page.locator('#digest').getAttribute('title').catch(() => null);
       row.serialTail = (await page.evaluate(() => window.serial).catch(() => serial)).slice(-12000);
       await Promise.allSettled(responseChecks);
       try {
