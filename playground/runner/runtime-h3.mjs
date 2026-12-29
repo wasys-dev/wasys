@@ -10,6 +10,8 @@ export async function runtimePair(profile) {
   if (globalThis.h3Dynamic) profile=profile.slice(4);
   globalThis.h3Lease=profile.startsWith('lease-');
   if (globalThis.h3Lease) profile=profile.slice(6);
+  globalThis.h3Joint=profile.startsWith('joint-');
+  if (globalThis.h3Joint) profile=profile.slice(6);
   const deferred=profile.startsWith('defer-');
   if (deferred) profile=profile.slice(6);
   globalThis.h3InheritHot = profile.startsWith('hot-');
@@ -171,6 +173,12 @@ export async function runtimePair(profile) {
         if (globalThis.h3Lease && (!last.plainExact?.stateless || last.plainExact.active ||
             last.plainExact.retained || last.plainExact.reused > last.plainExact.installedHits))
           throw Error('Unexpected lease balance '+JSON.stringify(last));
+        if (globalThis.h3Joint) for (const sample of samples) {
+          const {jitProof:j,fallback:c}=sample;
+          if (j.maxBytes+c.maxBytes!==64*1024*1024 || j.maxEntries+c.maxEntries!==16384 ||
+              j.entries+c.entries>16384 || j.bytes+c.bytes>64*1024*1024)
+            throw Error('Joint translation budget exceeded');
+        }
         if (globalThis.h3InheritHot && (!memo.inheritedMoved ||
             memo.inheritedMoved>memo.inherited || memo.inherited>memo.hits))
           throw Error('No authenticated hot code inheritance '+JSON.stringify(memo));

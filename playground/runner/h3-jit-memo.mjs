@@ -124,14 +124,28 @@ export function matchesJitBlock(fresh,cached,pc,sourcePC,frame) {
     sameBytes(fresh,cached);
 }
 // Each memo accepts exactly one ABI. Frame blocks read the live entry RIP.
-export function createJitMemo({frame=false}={}) {
-  const buckets=new Map(), lru=new Map();
+export function createJitMemo({frame=false,protect=false,room=false,small=false}={}) {
+  if (typeof protect!=='boolean' || typeof room!=='boolean' || typeof small!=='boolean' ||
+      (room && small)) throw new TypeError('Invalid admission policy');
+  // Payload/entry limits are complementary for the two separate domains.
+  const maxEntries=room ? 12288 : small ? 4096 : MAX_ENTRIES;
+  const maxBytes=room ? 48*1024*1024 : small ? 16*1024*1024 : MAX_BYTES;
+  // A second process scans the same working set in almost the same order.
+  // Keep proven hits separate from first-use blocks to avoid evicting the
+  // next process's hot set before reaching it. Both queues share one budget.
+  const buckets=new Map(), lru=new Map(), hot=new Map();
+  let hotBytes=0;
+  function detach(entry) {
+    if (hot.delete(entry)) hotBytes-=entry.size;
+    else return lru.delete(entry);
+    return true;
+  }
   let held=0, blocked=0;
   const counts={lookups:0,hits:0,samePC:0,moved:0,misses:0,blockedMisses:0,
     remembers:0,stored:0,duplicates:0,rejected:0,conflicts:0,evictions:0,
     bucketEvictions:0,clears:0};
   function remove(entry) {
-    if (!lru.delete(entry)) return;
+    if (!detach(entry)) return;
     held-=entry.size;
     if (entry.blocked) --blocked;
     const bucket=buckets.get(entry.key);
@@ -139,7 +153,18 @@ export function createJitMemo({frame=false}={}) {
     if (index!==-1) bucket.splice(index,1);
     if (!bucket.length) buckets.delete(entry.key);
   }
-  function touch(entry) { lru.delete(entry); lru.set(entry,true); }
+  function touch(entry,hit=false) {
+    const keep=protect && (hit || hot.has(entry)) && !entry.blocked;
+    detach(entry);
+    if (!keep) { lru.set(entry,true); return; }
+    hot.set(entry,true);
+    hotBytes+=entry.size;
+    while (hot.size>maxEntries*7/8 || hotBytes>maxBytes*7/8) {
+      const demoted=hot.keys().next().value;
+      detach(demoted);
+      lru.set(demoted,true);
+    }
+  }
   function find(bucket,bytes) {
     if (bucket) for (const entry of bucket) if (sameBytes(entry.code,bytes)) return entry;
     return null;
@@ -166,6 +191,7 @@ export function createJitMemo({frame=false}={}) {
           (frame && !sameBytes(entry.meta,meta)) ||
           entry.block.length!==result.block.length ||
           !sameBytes(entry.block,result.block,entry.block.length-8)) {
+        detach(entry);
         held-=entry.size-entry.code.length;
         entry.size=entry.code.length;
         entry.block=null; entry.meta=null; entry.blocked=true;
@@ -178,9 +204,9 @@ export function createJitMemo({frame=false}={}) {
       return true;
     }
     const size=bytes.length+result.block.length+meta.length;
-    if (size>MAX_BYTES) return reject();
-    while (lru.size>=MAX_ENTRIES || held+size>MAX_BYTES) {
-      remove(lru.keys().next().value); ++counts.evictions;
+    if (size>maxBytes) return reject();
+    while (lru.size+hot.size>=maxEntries || held+size>maxBytes) {
+      remove((lru.size ? lru : hot).keys().next().value); ++counts.evictions;
     }
     bucket=buckets.get(key);
     if (bucket && bucket.length>=MAX_BUCKET) {
@@ -204,7 +230,7 @@ export function createJitMemo({frame=false}={}) {
         // This updates only the validated trailer; frame code reads live RIP.
         new DataView(block.buffer).setBigUint64(entry.field,bits,true);
         const meta=JSON.parse(decoder.decode(entry.meta));
-        touch(entry); ++counts.hits;
+        touch(entry,true); ++counts.hits;
         const moved=bits!==entry.pc;
         if (moved) ++counts.moved; else ++counts.samePC;
         return {result:{block,...meta},consumed:entry.consumed,moved,
@@ -215,13 +241,13 @@ export function createJitMemo({frame=false}={}) {
     return null;
   }
   function clear() {
-    buckets.clear(); lru.clear(); held=0; blocked=0; ++counts.clears;
+    buckets.clear(); lru.clear(); hot.clear(); hotBytes=0; held=0; blocked=0; ++counts.clears;
   }
   function snapshot() {
     // bytes counts retained code, Wasm and encoded metadata payloads. Map and
     // object overhead is separately bounded by maxEntries and maxBucket.
-    return {...counts,entries:lru.size,bytes:held,blockedEntries:blocked,
-      maxEntries:MAX_ENTRIES,maxBytes:MAX_BYTES};
+    return {...counts,entries:lru.size+hot.size,bytes:held,blockedEntries:blocked,
+      maxEntries,maxBytes,hotEntries:hot.size,hotBytes};
   }
   return {remember,lookup,clear,snapshot};
 }

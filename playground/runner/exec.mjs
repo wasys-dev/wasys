@@ -18,7 +18,14 @@ const images = {
 assert.ok(Object.hasOwn(images, app));
 const hosted = process.env.PLAYGROUND_URL;
 const paired = process.env.OCI_RUNTIME_PAIRS === '1';
+const cliWorkload = process.env.H3_CLI_WORKLOAD === '1';
 if (paired) assert.ok(!hosted && app === 'python');
+if (cliWorkload) assert.ok(paired && !hosted && app === 'python' && process.env.OCI_H3 === '1',
+  'CLI workload requires the local H3 Python comparison');
+// POSIX shell quoting: the JSON is one single-quoted argument. The pipe
+// supplies stdin without a file, network access, or an extra Python helper.
+const cliTask=String.raw`printf '%s\n' '{"z":3,"a":[true,null,{"b":2,"a":"x"}]}' | NO_COLOR=1 python3 -m json.tool --compact --sort-keys`;
+const cliExpected='{"a":[true,null,{"a":"x","b":2}],"z":3}';
 const compareSingleStep = !hosted && process.env.COMPARE_SINGLE_STEP === '1';
 // Record-only evidence. The first Python launch records, the next two reuse
 // frozen entries, and shutdown must retain the same recording and free slots.
@@ -192,7 +199,7 @@ async function run(mode) {
     }
     const times = [];
     for (let i = 0; i < (app === 'postgres' ? 1 : 3); i++) {
-      const task =
+      const task = cliWorkload ? cliTask :
         app === 'postgres'
           ? 'postgres --version'
           : app === 'python'
@@ -200,10 +207,15 @@ async function run(mode) {
             : 'for j in 1 2 3 4 5 6 7 8 9 10; do /bin/true || { j=0; break; }; done; test "$j" = 10';
       const t = await send(task + " && echo GOOD''" + i + " || echo FAIL''" + i);
       times.push(Math.round((await marker('GOOD' + i)) - t));
+      if (cliWorkload) {
+        const lines=await page.evaluate(()=>window.serial.split('\n'));
+        assert.equal(lines.filter(line=>line===cliExpected).length,i+1,
+          'Unexpected json.tool output after launch '+i);
+      }
       if (paired) await sample('python' + i);
     }
     let hotMs;
-    if (process.env.OCI_H3 === '1') {
+    if (process.env.OCI_H3 === '1' && !cliWorkload) {
       // One more process, with a warm-up outside the interval. Serial timestamps
       // come from the browser. Split markers so terminal echo cannot match.
       const hot = "f=lambda:sum(i*i for i in range(100000)); f(); print(\"HOT\"+\"BEGIN\",flush=True); print(\"HOT\"+\"END\",sum(f() for _ in range(12)),flush=True)";
@@ -219,7 +231,11 @@ async function run(mode) {
     assert.match(serial, /\nx86_64\n/);
     assert.match(serial, /reboot: Power down/);
     if (app === 'postgres') assert.match(serial, /PostgreSQL\) 17\.\d+/);
-    if (app === 'python') assert.equal(serial.match(/333328333350000/g)?.length, 3);
+    if (app === 'python') {
+      if (cliWorkload)
+        assert.equal(serial.split('\n').filter(line=>line===cliExpected).length,3,'Incomplete CLI output');
+      else assert.equal(serial.match(/333328333350000/g)?.length, 3);
+    }
     assert.equal(await page.locator('#stage').innerText(), 'Exited 0');
     assert.equal(result.length, 1);
     const r = result[0];
@@ -245,13 +261,15 @@ async function run(mode) {
         const diff = (a,b,names) => Object.fromEntries(names.map(name => [name,a[name]-b[name]]));
         return {
           ...(end.coldMemo ? diff(end.coldMemo,prev.coldMemo,['lookups','hits','staged','stored']) : {}),
-          ...(end.portable ? diff(end.portable,prev.portable,['lookups','hits','maskEligible','farRecorded','farHits','badRequest','badHeader','badBody','noMask','indirectStored','indirectHits','indirectMoved','bucketEvictions','storageBytes','pageCount','pageReuses','pageConflicts','pageFilledBytes',
+          ...(end.portable ? diff(end.portable,prev.portable,['lookups','hits','maskEligible','farRecorded','farHits','badRequest','badHeader','badBody','noMask','bucketEvictions','storageBytes','pageCount','pageReuses','pageConflicts','pageFilledBytes',
             'recorded','bodyEligible','bodyDifferent','rejected','verified','mismatched','different','replayed','replayRejected']) : {}),
           ...(end.fallback ? {coldJit:diff(end.fallback,prev.fallback,['hits','moved','eligible','exact','replayed','recorded','rejected','bytes']),
             postRA:Object.entries(end.reasons).map(([k,v])=>[k,v-(prev.reasons[k]??0)])
               .sort((a,b)=>b[1]-a[1]).slice(0,16)} : {}),
-          ...(end.pc ? {jit:diff(end.jitProof,prev.jitProof,['inherited','inheritedMoved','hits','eligible','exact','replayed','moved']),
-            exact:end.pc.plainExact ? diff(end.pc.plainExact,prev.pc.plainExact,['hits','installedHits','misses','admissionRejects','entries','held','reused','retained','ineligible','busyFallbacks']) : null,
+          ...(end.pc ? {jit:diff(end.jitProof,prev.jitProof,['evictions','stored','hotEntries','hotBytes','inherited','inheritedMoved','hits','eligible','exact','replayed','moved']),
+            exact:end.pc.plainExact ? diff(end.pc.plainExact,prev.pc.plainExact,['hits','installedHits','misses','admissionRejects','entries','held','reused','busyFallbacks','ineligible']) : null,
+            resident:end.pc.residentPolicy ? diff(end.pc.residentPolicy,prev.pc.residentPolicy,
+              ['hits','admissions','evictions','rejects','promotions','hot','idleCold']) : null,
             modules:diff(end.pc,prev.pc,['hits','moved','misses','plain','evictions','admissionRejects','instances','compiles','reused','movedReuse','stateful','retained'])} : {}),
           ...diff(end.preRA,prev.preRA,['totalFrontendDecodes','totalRARuns','exportHits','lowerCalls']),
           ...(end.warm ? {early:end.early-prev.early,warm:diff(end.warm,prev.warm,['hits','verified','replayed','different'])} : {}),
@@ -262,7 +280,8 @@ async function run(mode) {
           ...diff(end.stats,prev.stats,['promotedEntries','insnsExecuted','authRejects']),
         };
       });
-      console.log('H3_ROUND', JSON.stringify({mode,shellMs,times,hotMs,delta,installed:r.installed,released:r.released}));
+      console.log('H3_ROUND', JSON.stringify({mode,...(cliWorkload ? {workload:'json-tool'} : {}),
+        shellMs,times,hotMs,delta,installed:r.installed,released:r.released}));
     }
     if (paired && !r.stock && !r.h3) {
       for (const key of ['emitted','calls','hits','hints','evicted']) {
@@ -312,7 +331,8 @@ async function run(mode) {
       assert.equal(r.id, digest);
       assert.equal(r.received, 0);
     } else digest = r.id;
-    if (paired) await appendFile('python.jsonl', JSON.stringify({ mode, shellMs, times, ...r }) + '\n');
+    if (paired) await appendFile('python.jsonl', JSON.stringify({ mode,
+      ...(cliWorkload ? {workload:'json-tool'} : {}), shellMs, times, ...r }) + '\n');
     console.log('EXEC_RESULT', JSON.stringify({ app, mode, shellMs, times, ...r }), serial.slice(-185));
     return r;
   } finally {
@@ -328,8 +348,8 @@ try {
   if (paired) {
     const failures = [];
     const linkedRuns = [];
-    const modes = process.env.OCI_H3 === '1' ?
-      ['online-lease-defer-hot-exact-shared-sets-rolling-prefix-proof', 'upstream', 'lease-defer-hot-exact-shared-sets-rolling-prefix-64', 'online-lease-defer-hot-exact-shared-sets-rolling-prefix-64', 'online-lease-defer-hot-exact-shared-sets-rolling-prefix-256']
+    const modes = cliWorkload ? ['upstream', 'online-defer-hot-exact-shared-sets-rolling-prefix-64', 'online-joint-defer-hot-exact-shared-sets-rolling-prefix-64', 'online-joint-defer-hot-exact-shared-sets-rolling-prefix-256'] :
+      process.env.OCI_H3 === '1' ? ['upstream','online-joint-defer-hot-exact-shared-sets-rolling-prefix-64']
       : process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'
       ? ['upstream','linked-base','linked'] : ['upstream', 'drain', 'record'];
     if (process.env.CPU_PROFILE === 'reverse') modes.reverse();
