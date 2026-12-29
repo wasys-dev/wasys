@@ -17,7 +17,7 @@ jobs:
         run: |
           set -euo pipefail
           for attempt in {1..45}; do
-            state=$(gh api repos/wasys-dev/wafex/actions/runs/52521125970 --jq '.conclusion // .status')
+            state=$(gh api repos/wasys-dev/wafex/actions/runs/52524021244 --jq '.conclusion // .status')
             case "$state" in
               success) exit 0 ;;
               queued|pending|in_progress|waiting|requested) sleep 30 ;;
@@ -99,14 +99,14 @@ jobs:
       - name: Fetch the paired frontend compiler
         env:
           GH_TOKEN: ${{ github.token }}
-          FRONTEND_RUN: '52521125970'
-          FRONTEND_SHA: '4082b9eb0a5607b17bd3bfe2b6b785c172b1793e'
+          FRONTEND_RUN: '52524021244'
+          FRONTEND_SHA: 'fcd249df175f1b7e3710f4195f2f79fc78063f51'
         run: python3 playground/runner/import-frontend.py
       - uses: actions/checkout@v4
         if: matrix.order == 'forward'
         with:
           repository: wasys-dev/wafex
-          ref: 4082b9eb0a5607b17bd3bfe2b6b785c172b1793e
+          ref: fcd249df175f1b7e3710f4195f2f79fc78063f51
           path: marker-check
           persist-credentials: false
           sparse-checkout: test/z3-snapshot-dyn-python-reuse.mjs
