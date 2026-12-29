@@ -178,7 +178,7 @@ try {
   if (paired) {
     const failures = [];
     const order = process.env.CPU_PROFILE;
-    const modes = order === 'spans' ? ['spans'] : order.startsWith('cold')
+    const modes = order === 'phases' ? ['playground','pre'] : order === 'spans' ? ['spans'] : order.startsWith('cold')
       ? ['pre', 'restage'] : ['playground', 'demand'];
     if (order.endsWith('reverse')) modes.reverse();
     for (const mode of modes) {

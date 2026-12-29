@@ -9,6 +9,7 @@ for (const arm of ['off', 'session']) {
     assert.equal(src.split(before).length, 2, before);
     await writeFile(dir + file, src.replace(before, after));
   }
+  await replace('snapshot-compiler.mjs', 'pilot:{', 'pilot:{stage:globalThis.compilerStage,');
   await replace('snapshot-compiler.mjs', 'traceBranches && limit > 1);',
     'traceBranches && limit > 1 && (globalThis.branchPolicy?.allow(pc) ?? true));');
   await replace('execution.mjs', 'return bridge.compileSnapshot(...args);',

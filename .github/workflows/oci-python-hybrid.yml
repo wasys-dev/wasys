@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
-name: Chrome Python demand compilation and IR re-entry
+name: FEX compiler stages on Chrome Python
 on:
   push:
-    branches: [codex/oci-python-demand]
+    branches: [codex/oci-python-phases]
 permissions:
   contents: read
   actions: read
@@ -11,11 +11,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        order: [forward, reverse, cold, cold-reverse, spans]
+        order: [phases]
     env:
       CPU_PROFILE: ${{ matrix.order }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 26
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
@@ -35,6 +35,23 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '25.9.0'
+      - uses: actions/checkout@v4
+        with:
+          repository: wasys-dev/wafex
+          ref: 38d80285a6bf70b9055fe84c1441d60afac7fc92
+          persist-credentials: false
+          path: wafex
+      - uses: nixbuild/nix-quick-install-action@v35
+      - uses: actions/cache@v4
+        with:
+          key: sdk-nar-116c85b734dfa83f88c7115b4bafe7820af556406bc23c91580d09aeecd80f3b
+          path: ${{ runner.temp }}/sdk-closure.nar.zst
+      - uses: actions/cache@v4
+        with:
+          key: snapshot-profile-38d80285-${{ github.sha }}
+          restore-keys: snapshot-profile-38d80285-
+          path: ${{ runner.temp }}/ccache
+      - run: bash playground/runner/profile-build.sh
       - name: Verify Linux, compiler and embedded object digests
         working-directory: baseline
         env:
@@ -61,6 +78,7 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           OCI_RUNTIME_PAIRS=1 npm run build
           cp ../baseline/development/{upstream32,kernel32,trial}.wasm dist/
+          cp "$RUNNER_TEMP/profile.wasm" dist/profile.wasm
           node runner/profile-stage.mjs
           cp runner/{translation-coverage,demand-branch}.mjs dist/run/
       - name: Launch the same Python ELF three times per VM and close Linux
@@ -74,3 +92,4 @@ jobs:
             playground/python.jsonl
             baseline/development/build.json
             baseline/packed/*/unkernel.sha
+            playground/dist/profile.wasm

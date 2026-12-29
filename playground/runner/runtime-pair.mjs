@@ -39,7 +39,7 @@ export async function runtimePair(profile) {
   const [{ createKernel }, kernel, compiler] = await Promise.all([
     import('/' + sdk + '/@wasys-dev/unkernel/dist/web.mjs'),
     module(stock ? 'upstream32' : 'kernel32'),
-    stock ? null : module('trial'),
+    stock ? null : module('profile'),
   ]);
   if (WebAssembly.Module.imports(kernel).some((e) => e.module === 'wafex') === stock)
     throw Error('Unexpected CPU backend');
@@ -54,6 +54,23 @@ export async function runtimePair(profile) {
     ir: 0, outputs: 0, instructions: 0, distinctPc: 0, reusedPc: 0, bypass: 0, branchDiscardMs: 0,
   };
   const pcs = new Set();
+  let phase = 0, started = 0;
+  const names = ['', 'generate', 'lower', 'serialize'];
+  for (const name of names.slice(1)) {
+    t[name + 'Ms'] = 0;
+    t[name + 'Calls'] = 0;
+  }
+  globalThis.compilerStage = next => {
+    if (next) {
+      phase = next;
+      started = performance.now();
+    } else {
+      const key = names[phase];
+      t[key + 'Ms'] += performance.now() - started;
+      t[key + 'Calls']++;
+      phase = 0;
+    }
+  };
   function trace(imports) {
     const host = imports.unkernel;
     for (const [name, metric] of [['kw_host_jit_compile', 'installMs'], ['kw_host_jit_free', 'freeMs']]) {
@@ -126,6 +143,7 @@ export async function runtimePair(profile) {
     }
     if (!t.installs || (!stock && (!t.compilerMs || !t.moduleMs || !t.instanceMs || !t.calls)))
       throw Error('Missing trace: ' + JSON.stringify(t));
+    if (phase || !t.generateMs || !t.lowerMs || !t.serializeMs) throw Error('Missing compiler samples');
     if (demand && !demand.snapshot().first) throw Error('Inactive branch policy');
     if (coverage && !samples[1].coverage.observations) throw Error('No observed spans');
     if (profile === 'restage' && !t.bypass) throw Error('Inactive draft policy');
