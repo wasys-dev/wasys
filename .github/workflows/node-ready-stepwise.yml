@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
-name: Node readiness stepwise
+name: Bounded module index on x86-64 Node (ABBA)
 on:
   push:
-    branches: [codex/node-ready-stepwise, codex/mic-recycle-ab]
+    branches: [codex/node-ready-stepwise, codex/module-index-ab]
   workflow_dispatch:
 permissions:
   contents: read
@@ -58,46 +58,57 @@ jobs:
           digest=$(sha256sum "$RUNNER_TEMP/compiler.wasm" | cut -d' ' -f1)
           sed -i "s/^const source = .*/const source = '$SOURCE';/;s/^const digest = .*/const digest = '$digest';/" runner/preview.mjs
           node runner/preview.mjs "$RUNNER_TEMP/compiler.wasm"
-      - name: Run paired Node eval and real npm -v workloads
-        if: github.ref_name != 'codex/mic-recycle-ab'
-        run: node runner/node-ready-stepwise.mjs
       - uses: actions/checkout@v4
-        if: github.ref_name == 'codex/mic-recycle-ab'
         with:
-          repository: wasys-dev/unkernel
-          ref: a0b2c76338418a3e38bb8965842409528f42379e
-          fetch-depth: 5
-          path: _ci/candidate
+          repository: wasys-dev/kwfex
+          ref: 9bac7d1781b719be125b20f87ed99745c3e4832c
+          sparse-checkout: |
+            backends/wafex/wasm
+            test/wafex/runtime
+          path: _ci/adapter
           persist-credentials: false
-      - name: Compare slot-local MIC reset in fresh Chrome processes (ABBA)
-        if: github.ref_name == 'codex/mic-recycle-ab'
+      - uses: actions/checkout@v4
+        with:
+          repository: wasys-dev/wafex
+          ref: fdc2247483c7c1848c0febeff1a13f90c8c750eb
+          sparse-checkout: runtime
+          fetch-depth: 2
+          path: _ci/runtime
+          persist-credentials: false
+      - name: Compare the runtime index with identical CPU, compiler, MIC and memo policy
+        if: github.ref_name == 'codex/module-index-ab'
         run: |
           set -euo pipefail
-          cd "$GITHUB_WORKSPACE/_ci/candidate"
-          node --test test/{bounded-module-reuse,linked-memo,mic-instance-reuse,module-ghost}.test.mjs
-          cd "$GITHUB_WORKSPACE/playground"
-          test "$(git -C ../_ci/candidate rev-parse HEAD~4)" = 4a75261056011a8b89dc95dd60d8075f8fb56d0e
+          rt="$GITHUB_WORKSPACE/_ci/runtime"
+          adapter="$GITHUB_WORKSPACE/_ci/adapter"
+          test "$(git -C "$rt" rev-parse HEAD^)" = 73a543a81fd76d20a3bf793a4cf81da4fc7c4c26
+          test "$(git -C "$rt" diff --name-only HEAD^ HEAD -- runtime)" = runtime/bounded-module-reuse.mjs
+          WAFEX_RUNTIME_DIR="$rt/runtime" node --test "$adapter"/test/wafex/runtime/*.test.mjs
+          # The frozen SDK harness exposes measurement options not in the release.
+          # Use the new slot owner and policy factories for BOTH arms.
           target=dist/modules/@wasys-dev/unkernel/dist/trackb
-          cp ../_ci/candidate/js/trackb/instance-reuse.mjs "$target/"
-          cp ../_ci/candidate/js/trackb/slot_host.mjs "$target/mic-host.mjs"
-          export PAIRED_OCI="$RUNNER_TEMP/paired-node-image"
-          for variant in baseline candidate candidate baseline; do
-            reset=false
-            if [[ "$variant" == candidate ]]; then reset=true; fi
-            cat > "$target/slot_host.mjs" <<EOF
-          export * from './mic-host.mjs';
-          import {createWafexHostRuntime as bind} from './mic-host.mjs';
+          cp "$adapter/backends/wafex/wasm/slot_host.mjs" "$target/host-adapter.mjs"
+          cp "$rt"/runtime/{block-reuse,instance-reuse,same-bytes,snapshot-block,fastmem-helpers-wasm}.mjs "$target/"
+          cat > "$target/slot_host.mjs" <<'EOF'
+          export * from './host-adapter.mjs';
+          import {createWafexHostRuntime as bind} from './host-adapter.mjs';
+          import {createBlockReuse} from './block-reuse.mjs';
           export function createWafexHostRuntime(kernel, opts) {
-            return bind(kernel, {...opts, resetMIC:$reset});
+            return bind(kernel, {...opts, createReuse:createBlockReuse, resetMIC:true});
           }
           EOF
-            sha256sum "$target"/{slot_host,mic-host,instance-reuse}.mjs
+          export PAIRED_OCI="$RUNNER_TEMP/paired-node-image"
+          for variant in baseline candidate candidate baseline; do
+            ref=HEAD
+            if [[ "$variant" == baseline ]]; then ref=HEAD^; fi
+            git -C "$rt" show "$ref:runtime/bounded-module-reuse.mjs" > "$target/bounded-module-reuse.mjs"
+            sha256sum "$target"/{slot_host,host-adapter,instance-reuse,bounded-module-reuse}.mjs
             LOOKUP_ARM="$variant" node runner/node-ready-stepwise.mjs | tee -a "$RUNNER_TEMP/lookup.log"
             export PAIRED_OFFLINE=1
           done
       - uses: actions/upload-artifact@v4
-        if: always() && github.ref_name == 'codex/mic-recycle-ab'
+        if: always() && github.ref_name == 'codex/module-index-ab'
         with:
-          name: mic-recycle-ab
+          name: module-index-abba
           path: ${{ runner.temp }}/lookup.log
           retention-days: 7
