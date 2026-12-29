@@ -19,11 +19,11 @@ on:
       kwfex_sha:
         description: 'Pinned C2 kwfex SHA'
         type: string
-        default: 'd4ac8d91de42e53d288a6733c30d642f2883e6e8'
+        default: 'b2e16f8e49bb0c5eaed99d006994206bb85855b4'
       kwfex_artifact_id:
         description: 'Pinned C2 kwfex hybrid-linux artifact ID'
         type: string
-        default: '18113139797'
+        default: '18125922034'
       baseline_compiler_sha:
         description: 'Baseline wafex compiler SHA (827a8f86)'
         type: string
@@ -63,8 +63,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           WAFEX_SHA: ${{ inputs.wafex_sha || '842ecb33c6c4c60017f69f365f71f96e1a4d6388' }}
           WAFEX_ARTIFACT_ID: ${{ inputs.wafex_snapshot_artifact_id || '18122404029' }}
-          KWFEX_SHA: ${{ inputs.kwfex_sha || 'd4ac8d91de42e53d288a6733c30d642f2883e6e8' }}
-          KWFEX_ARTIFACT_ID: ${{ inputs.kwfex_artifact_id || '18113139797' }}
+          KWFEX_SHA: ${{ inputs.kwfex_sha || 'b2e16f8e49bb0c5eaed99d006994206bb85855b4' }}
+          KWFEX_ARTIFACT_ID: ${{ inputs.kwfex_artifact_id || '18125922034' }}
           BASE_SHA: ${{ inputs.baseline_compiler_sha || '827a8f86cdc8e3f239143db28dc6fd3becc45bab' }}
           BASE_ARTIFACT_ID: ${{ inputs.baseline_artifact_id || '18057420391' }}
           Z2_MTRACK_OPT_IN: ${{ inputs.mtrack_opt_in || '0' }}
@@ -168,6 +168,7 @@ jobs:
               print('DIST_C1_WASMS', json.dumps([str(p) for p in sorted(c1_root.rglob('*.wasm'))]))
 
           Path('z2-mtrack-pin.json').write_text(json.dumps({
+              'parityMode': 'default_off_parity_check' if os.environ.get('Z2_MTRACK_OPT_IN', '0') != '1' else 'mtrack_opt_in_requested',
               'baseline': base_info,
               'c1': c1_info,
               'kwfex': kw_info,
@@ -177,7 +178,7 @@ jobs:
                   'cacheKeyBit': 9,
                   'kernelReadyGate': 'kwfex_abi10_mtrack_set_wafex_barrier_ready(cpu, 1)',
                   'optIn': os.environ.get('Z2_MTRACK_OPT_IN', '0'),
-                  'status': 'default_off' if os.environ.get('Z2_MTRACK_OPT_IN', '0') != '1' else 'pending_c2_turn20_4way_gate',
+                  'status': 'default_off_parity_check' if os.environ.get('Z2_MTRACK_OPT_IN', '0') != '1' else 'pending_c2_turn20_4way_gate',
               },
           }, indent=2))
 
@@ -237,4 +238,4 @@ jobs:
           path: |
             playground/z2-mtrack-pin.json
             playground/z2-mtrack-node-npm-ab.jsonl
-            playground/z2-w590-*.png
+            playground/z2-w591-*.png

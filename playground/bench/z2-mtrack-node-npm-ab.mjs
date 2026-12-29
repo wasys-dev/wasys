@@ -16,6 +16,7 @@ const IMAGE = "node:26-alpine";
 const UPSTREAM = "https://playground.wasys.dev";
 const ROUNDS = Math.max(1, Number(process.env.Z2_ROUNDS || "1"));
 const MTRACK_OPT_IN = process.env.Z2_MTRACK_OPT_IN || "0";
+const PARITY_MODE = MTRACK_OPT_IN === "1" ? "mtrack_opt_in_requested" : "default_off_parity_check";
 const PIN_PATH = resolve("z2-mtrack-pin.json");
 const OUT_JSONL = resolve("z2-mtrack-node-npm-ab.jsonl");
 
@@ -52,7 +53,8 @@ const STEPS = [
   { n: 10000, expected: "333283335000", timeoutMs: 125000 },
   { n: 100000, expected: "333328333350000", timeoutMs: 125000 },
 ];
-const NPM_V_CMD = "echo Z2_NPM_BEGIN; timeout 125 npm -v; echo Z2_NPM_RC=$?";
+const NPM_V_CMD =
+  "echo Z2_NPM_BEGIN; if timeout -k 5 10 true >/dev/null 2>&1; then printf 'Z2_TO_MODE=%s\\n' k5; timeout -k 5 125 npm -v; else printf 'Z2_TO_MODE=%s\\n' kill; timeout -s KILL 125 npm -v; fi; printf 'Z2_NPM_RC=%s\\n' $?";
 const NPM_V_RX = /Z2_NPM_BEGIN[\s\S]*?Z2_NPM_RC=(\d+)/;
 
 const log = (row) => {
@@ -251,6 +253,7 @@ async function runArm(browser, arm, round) {
     round,
     image: IMAGE,
     mtrackOptIn: MTRACK_OPT_IN,
+    parityMode: PARITY_MODE,
     mode: "option_a_stock_uncached_persistent_node",
     wafexSha: arm.meta.wafexSha || null,
     wafexArtifactId: arm.meta.artifactId || null,
@@ -405,30 +408,40 @@ async function runArm(browser, arm, round) {
           .replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "");
         const rcMatch = mn.match.match(/Z2_NPM_RC=(\d+)/);
         const npmRc = rcMatch ? Number(rcMatch[1]) : -1;
+        const toModeMatch = out.match(/Z2_TO_MODE=(\w+)/);
         const verMatch = out.match(/(\d+\.\d+\.\d+)/);
         row.npmMs = Math.round(mn.ms - sn.ms);
         row.npmRc = npmRc;
+        row.npmToMode = toModeMatch ? toModeMatch[1] : "unknown";
         row.npmVersion = verMatch ? verMatch[1] : "";
         row.npmReadMiB = Number(((fn.read - sn.read) / 1048576).toFixed(2));
         row.npmMod = dc.dMod;
         row.npmInst = dc.dInst;
         row.npmOk = npmRc === 0 && !!verMatch;
         if (!row.npmOk) {
-          row.npmTimedOut = npmRc === 143 || npmRc === 124;
-          row.npmError = `rc=${npmRc} wall_ms=${row.npmMs}`;
+          row.npmTimedOut = npmRc === 143 || npmRc === 124 || npmRc === 137;
+          row.npmError = `rc=${npmRc} to_mode=${row.npmToMode} wall_ms=${row.npmMs}`;
         }
         console.log(
-          `Z2_W590_NPM arm=${arm.name} ok=${row.npmOk ? 1 : 0} rc=${npmRc} ms=${row.npmMs} ` +
+          `Z2_W591_NPM arm=${arm.name} ok=${row.npmOk ? 1 : 0} rc=${npmRc} to_mode=${row.npmToMode} ms=${row.npmMs} ` +
             `d_read_mib=${row.npmReadMiB} d_mod=${dc.dMod} d_ict=${dc.dInst} ` +
             `tot_mod=${fn.z2C?.moduleCtors ?? -1} tot_ict=${fn.z2C?.instanceCtors ?? -1} ver="${row.npmVersion}"`,
         );
       } catch (e) {
         const fn = await snapCounters();
         const dc = diffC(fn.z2C, sn.z2C);
+        const tail = await page.evaluate((off) => window.serial.slice(off).slice(-260), sn.offset).catch(() => "");
+        const toModeMatch = tail.match(/Z2_TO_MODE=(\w+)/);
+        row.npmToMode = toModeMatch ? toModeMatch[1] : "unknown";
         row.npmError = e.message.slice(0, 320);
         row.npmMod = dc.dMod;
         row.npmInst = dc.dInst;
         row.npmReadMiB = Number(((fn.read - sn.read) / 1048576).toFixed(2));
+        row.npmTail = tail.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "").replace(/\s+/g, " ").trim();
+        console.log(
+          `Z2_W591_NPM arm=${arm.name} ok=0 rc=HOST_TO to_mode=${row.npmToMode} d_read_mib=${row.npmReadMiB} ` +
+            `d_mod=${dc.dMod} d_ict=${dc.dInst} tail="${row.npmTail}"`,
+        );
         await page.keyboard.press("Control+c").catch(() => {});
         await page.waitForTimeout(1000).catch(() => {});
       }
@@ -465,9 +478,9 @@ async function runArm(browser, arm, round) {
     row.shutdown = shutdown;
     row.z2Counters = shutdown?.z2Counters || liveC || null;
     row.served = srv.getServed();
-    await page.screenshot({ path: `z2-w590-${arm.name}-r${round}-failed.png`, timeout: 5000 }).catch(() => {});
+    await page.screenshot({ path: `z2-w591-${arm.name}-r${round}-failed.png`, timeout: 5000 }).catch(() => {});
   } finally {
-    await page.screenshot({ path: `z2-w590-${arm.name}-r${round}.png`, timeout: 5000 }).catch(() => {});
+    await page.screenshot({ path: `z2-w591-${arm.name}-r${round}.png`, timeout: 5000 }).catch(() => {});
     await page.close();
     await ctx.close();
     srv.server.close();
@@ -475,9 +488,9 @@ async function runArm(browser, arm, round) {
     const zc = row.z2Counters || {};
     const fl = row.shutdown?.wafexFlush || row.shutdown?.flush || null;
     const fmt = (n) => (row.steps[n]?.ok ? `${row.steps[n].wallMs}ms(g=${row.steps[n].guestMs}ms,m=${row.steps[n].dMod})` : (row.steps[n]?.timedOut ? `TO(k=${row.steps[n].kReached}/${n},m=${row.steps[n].dMod})` : (row.steps[n]?.skipped ? "SKIP" : "FAIL")));
-    const npmFmt = row.npmOk ? `${row.npmMs}ms(${row.npmVersion})` : (row.npmRc !== undefined ? `TO(rc=${row.npmRc},ms=${row.npmMs},r=${row.npmReadMiB}MiB,m=${row.npmMod})` : "FAIL");
+    const npmFmt = row.npmOk ? `${row.npmMs}ms(${row.npmVersion})` : (row.npmRc !== undefined ? `TO(rc=${row.npmRc},to=${row.npmToMode || "?"},ms=${row.npmMs},r=${row.npmReadMiB}MiB,m=${row.npmMod})` : "FAIL");
     console.log(
-      `Z2_W590_ARM arm=${row.arm} r=${round} ok=${row.ok ? 1 : 0} ready=${row.readyOk ? row.readyMs : "FAIL"} ` +
+      `Z2_W591_ARM arm=${row.arm} r=${round} ok=${row.ok ? 1 : 0} mode=${PARITY_MODE} ready=${row.readyOk ? row.readyMs : "FAIL"} ` +
         `n100=${fmt(100)} n1k=${fmt(1000)} n10k=${fmt(10000)} n100k=${fmt(100000)} ` +
         `npm=${npmFmt} first_hang=${row.firstHangStep || "none"} ` +
         `closure_ok=${row.closureOk ? 1 : 0} boot_ms=${row.bootMs ?? -1} ` +
@@ -495,7 +508,7 @@ async function runArm(browser, arm, round) {
 
 writeFileSync(OUT_JSONL, "");
 const browser = await chromium.launch({ channel: "chrome" });
-console.log("Z2_W588_ENV", JSON.stringify({ browser: browser.version(), cpu: cpus()[0].model, image: IMAGE, mode: "option_a_stock_uncached_persistent_node", rounds: ROUNDS, mtrackOptIn: MTRACK_OPT_IN, kwfex: pinMeta.kwfex || null }));
+console.log("Z2_W588_ENV", JSON.stringify({ browser: browser.version(), cpu: cpus()[0].model, image: IMAGE, parityMode: PARITY_MODE, mode: "option_a_stock_uncached_persistent_node", rounds: ROUNDS, mtrackOptIn: MTRACK_OPT_IN, kwfex: pinMeta.kwfex || null }));
 const results = [];
 try {
   for (let r = 1; r <= ROUNDS; r++) {
@@ -510,7 +523,7 @@ try {
 
 const allOk = results.length === arms.length * ROUNDS && results.every((r) => r.ok);
 console.log(
-  `Z2_W590_SUMMARY ok=${allOk ? 1 : 0} passed=${results.filter((r) => r.ok).length}/${results.length} ` +
+  `Z2_W591_SUMMARY ok=${allOk ? 1 : 0} mode=${PARITY_MODE} mtrack_opt_in=${MTRACK_OPT_IN} passed=${results.filter((r) => r.ok).length}/${results.length} ` +
     `ready_passed=${results.filter((r) => r.readyOk).length}/${results.length} ` +
     `n100_passed=${results.filter((r) => r.steps[100]?.ok).length}/${results.length} ` +
     `n1k_passed=${results.filter((r) => r.steps[1000]?.ok).length}/${results.length} ` +
@@ -521,4 +534,4 @@ console.log(
     `first_hangs=${results.map((r) => `${r.arm}:${r.firstHangStep || "none"}`).join(",")} ` +
     `kwfex_sha=${(pinMeta.kwfex?.kwfexSha || "").slice(0, 8)} kwfex_wired=${pinMeta.kwfex?.runtimeWired || "unknown"}`,
 );
-assert.ok(allOk, `Z2 W588b failed acceptance: ${results.filter((r) => !r.ok).length} arm(s) failed (timeouts fail acceptance)`);
+assert.ok(allOk, `Z2 W591 (${PARITY_MODE}) failed acceptance: ${results.filter((r) => !r.ok).length} arm(s) failed (timeouts fail acceptance)`);
