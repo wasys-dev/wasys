@@ -53,8 +53,12 @@ const STEPS = [
   { n: 10000, expected: "333283335000", timeoutMs: 125000 },
   { n: 100000, expected: "333328333350000", timeoutMs: 125000 },
 ];
-const NPM_V_CMD =
-  "echo Z2_NPM_BEGIN; if timeout -k 5 10 true >/dev/null 2>&1; then printf 'Z2_TO_MODE=%s\\n' k5; timeout -k 5 125 npm -v; else printf 'Z2_TO_MODE=%s\\n' kill; timeout -s KILL 125 npm -v; fi; printf 'Z2_NPM_RC=%s\\n' $?";
+// In-process 125s watchdog for npm -v: avoids BusyBox `timeout` starvation on single-vCPU
+// uncached execution by checking Date.now() on timer tick, Module._load, fs.readFileSync,
+// and fs.statSync. Exits cleanly (rc=124) for Exited 0 closure while strictly FAILING acceptance.
+const NPM_WD_JS =
+  'const dl=(Number(process.env.Z2_DL_S)*1000)||(Date.now()+125000);let ex=0;const stop=()=>{if(ex)return;ex=1;try{process.stdout.write("Z2_NPM_"+"TIMEOUT\\n");}catch{}process.exit(124);};const chk=()=>{if(Date.now()>=dl)stop();};const t=setTimeout(stop,Math.max(1,dl-Date.now()));if(t.unref)t.unref();const M=require("module");const ol=M._load;M._load=function(){chk();return ol.apply(this,arguments);};const F=require("fs");const or=F.readFileSync;F.readFileSync=function(){chk();return or.apply(this,arguments);};const os=F.statSync;F.statSync=function(){chk();return os.apply(this,arguments);};chk();';
+const NPM_V_CMD = `echo Z2_NPM_BEGIN; printf '%s\\n' '${NPM_WD_JS}' > /tmp/z2-npm-wd.cjs; printf 'Z2_TO_MODE=%s\\n' inproc_wd; Z2_DL_S=$(( $(date +%s) + 125 )) NODE_OPTIONS="--require /tmp/z2-npm-wd.cjs" npm -v; rc=$?; rm -f /tmp/z2-npm-wd.cjs; printf 'Z2_NPM_RC=%s\\n' "$rc"`;
 const NPM_V_RX = /Z2_NPM_BEGIN[\s\S]*?Z2_NPM_RC=(\d+)/;
 
 const log = (row) => {
@@ -409,21 +413,23 @@ async function runArm(browser, arm, round) {
         const rcMatch = mn.match.match(/Z2_NPM_RC=(\d+)/);
         const npmRc = rcMatch ? Number(rcMatch[1]) : -1;
         const toModeMatch = out.match(/Z2_TO_MODE=(\w+)/);
+        const npmWdTimedOut = out.includes("Z2_NPM_TIMEOUT");
         const verMatch = out.match(/(\d+\.\d+\.\d+)/);
         row.npmMs = Math.round(mn.ms - sn.ms);
         row.npmRc = npmRc;
         row.npmToMode = toModeMatch ? toModeMatch[1] : "unknown";
+        row.npmWdTimedOut = npmWdTimedOut;
         row.npmVersion = verMatch ? verMatch[1] : "";
         row.npmReadMiB = Number(((fn.read - sn.read) / 1048576).toFixed(2));
         row.npmMod = dc.dMod;
         row.npmInst = dc.dInst;
-        row.npmOk = npmRc === 0 && !!verMatch;
+        row.npmOk = npmRc === 0 && !!verMatch && !npmWdTimedOut;
         if (!row.npmOk) {
-          row.npmTimedOut = npmRc === 143 || npmRc === 124 || npmRc === 137;
-          row.npmError = `rc=${npmRc} to_mode=${row.npmToMode} wall_ms=${row.npmMs}`;
+          row.npmTimedOut = npmWdTimedOut || npmRc === 143 || npmRc === 124 || npmRc === 137;
+          row.npmError = `rc=${npmRc} to_mode=${row.npmToMode} wd_to=${npmWdTimedOut ? 1 : 0} wall_ms=${row.npmMs}`;
         }
         console.log(
-          `Z2_W591_NPM arm=${arm.name} ok=${row.npmOk ? 1 : 0} rc=${npmRc} to_mode=${row.npmToMode} ms=${row.npmMs} ` +
+          `Z2_W592_NPM arm=${arm.name} ok=${row.npmOk ? 1 : 0} rc=${npmRc} to_mode=${row.npmToMode} wd_to=${npmWdTimedOut ? 1 : 0} ms=${row.npmMs} ` +
             `d_read_mib=${row.npmReadMiB} d_mod=${dc.dMod} d_ict=${dc.dInst} ` +
             `tot_mod=${fn.z2C?.moduleCtors ?? -1} tot_ict=${fn.z2C?.instanceCtors ?? -1} ver="${row.npmVersion}"`,
         );
@@ -439,7 +445,7 @@ async function runArm(browser, arm, round) {
         row.npmReadMiB = Number(((fn.read - sn.read) / 1048576).toFixed(2));
         row.npmTail = tail.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "").replace(/\s+/g, " ").trim();
         console.log(
-          `Z2_W591_NPM arm=${arm.name} ok=0 rc=HOST_TO to_mode=${row.npmToMode} d_read_mib=${row.npmReadMiB} ` +
+          `Z2_W592_NPM arm=${arm.name} ok=0 rc=HOST_TO to_mode=${row.npmToMode} d_read_mib=${row.npmReadMiB} ` +
             `d_mod=${dc.dMod} d_ict=${dc.dInst} tail="${row.npmTail}"`,
         );
         await page.keyboard.press("Control+c").catch(() => {});
@@ -478,9 +484,9 @@ async function runArm(browser, arm, round) {
     row.shutdown = shutdown;
     row.z2Counters = shutdown?.z2Counters || liveC || null;
     row.served = srv.getServed();
-    await page.screenshot({ path: `z2-w591-${arm.name}-r${round}-failed.png`, timeout: 5000 }).catch(() => {});
+    await page.screenshot({ path: `z2-w592-${arm.name}-r${round}-failed.png`, timeout: 5000 }).catch(() => {});
   } finally {
-    await page.screenshot({ path: `z2-w591-${arm.name}-r${round}.png`, timeout: 5000 }).catch(() => {});
+    await page.screenshot({ path: `z2-w592-${arm.name}-r${round}.png`, timeout: 5000 }).catch(() => {});
     await page.close();
     await ctx.close();
     srv.server.close();
@@ -488,9 +494,9 @@ async function runArm(browser, arm, round) {
     const zc = row.z2Counters || {};
     const fl = row.shutdown?.wafexFlush || row.shutdown?.flush || null;
     const fmt = (n) => (row.steps[n]?.ok ? `${row.steps[n].wallMs}ms(g=${row.steps[n].guestMs}ms,m=${row.steps[n].dMod})` : (row.steps[n]?.timedOut ? `TO(k=${row.steps[n].kReached}/${n},m=${row.steps[n].dMod})` : (row.steps[n]?.skipped ? "SKIP" : "FAIL")));
-    const npmFmt = row.npmOk ? `${row.npmMs}ms(${row.npmVersion})` : (row.npmRc !== undefined ? `TO(rc=${row.npmRc},to=${row.npmToMode || "?"},ms=${row.npmMs},r=${row.npmReadMiB}MiB,m=${row.npmMod})` : "FAIL");
+    const npmFmt = row.npmOk ? `${row.npmMs}ms(${row.npmVersion})` : (row.npmRc !== undefined ? `TO(rc=${row.npmRc},to=${row.npmToMode || "?"},wd=${row.npmWdTimedOut ? 1 : 0},ms=${row.npmMs},r=${row.npmReadMiB}MiB,m=${row.npmMod})` : "FAIL");
     console.log(
-      `Z2_W591_ARM arm=${row.arm} r=${round} ok=${row.ok ? 1 : 0} mode=${PARITY_MODE} ready=${row.readyOk ? row.readyMs : "FAIL"} ` +
+      `Z2_W592_ARM arm=${row.arm} r=${round} ok=${row.ok ? 1 : 0} mode=${PARITY_MODE} ready=${row.readyOk ? row.readyMs : "FAIL"} ` +
         `n100=${fmt(100)} n1k=${fmt(1000)} n10k=${fmt(10000)} n100k=${fmt(100000)} ` +
         `npm=${npmFmt} first_hang=${row.firstHangStep || "none"} ` +
         `closure_ok=${row.closureOk ? 1 : 0} boot_ms=${row.bootMs ?? -1} ` +
@@ -523,7 +529,7 @@ try {
 
 const allOk = results.length === arms.length * ROUNDS && results.every((r) => r.ok);
 console.log(
-  `Z2_W591_SUMMARY ok=${allOk ? 1 : 0} mode=${PARITY_MODE} mtrack_opt_in=${MTRACK_OPT_IN} passed=${results.filter((r) => r.ok).length}/${results.length} ` +
+  `Z2_W592_SUMMARY ok=${allOk ? 1 : 0} mode=${PARITY_MODE} mtrack_opt_in=${MTRACK_OPT_IN} passed=${results.filter((r) => r.ok).length}/${results.length} ` +
     `ready_passed=${results.filter((r) => r.readyOk).length}/${results.length} ` +
     `n100_passed=${results.filter((r) => r.steps[100]?.ok).length}/${results.length} ` +
     `n1k_passed=${results.filter((r) => r.steps[1000]?.ok).length}/${results.length} ` +
@@ -534,4 +540,4 @@ console.log(
     `first_hangs=${results.map((r) => `${r.arm}:${r.firstHangStep || "none"}`).join(",")} ` +
     `kwfex_sha=${(pinMeta.kwfex?.kwfexSha || "").slice(0, 8)} kwfex_wired=${pinMeta.kwfex?.runtimeWired || "unknown"}`,
 );
-assert.ok(allOk, `Z2 W591 (${PARITY_MODE}) failed acceptance: ${results.filter((r) => !r.ok).length} arm(s) failed (timeouts fail acceptance)`);
+assert.ok(allOk, `Z2 W592 (${PARITY_MODE}) failed acceptance: ${results.filter((r) => !r.ok).length} arm(s) failed (timeouts fail acceptance)`);

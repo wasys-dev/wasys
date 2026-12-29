@@ -238,4 +238,4 @@ jobs:
           path: |
             playground/z2-mtrack-pin.json
             playground/z2-mtrack-node-npm-ab.jsonl
-            playground/z2-w591-*.png
+            playground/z2-w592-*.png
