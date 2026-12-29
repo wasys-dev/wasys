@@ -56,7 +56,43 @@ function sampledShape(bytes) {
   }
   const funcs=WebAssembly.Module.imports(new WebAssembly.Module(bytes))
     .filter(i=>i.kind==='function');
-  return {size:bytes.length, entries, bodies, imports:funcs.length};
+  return {size:bytes.length, entries, bodies, imports:funcs.length, bytes, funcs};
+}
+
+// Only decode the most heavily sampled generated bodies, after Profiler.stop.
+// Report static opcode counts and edges, not guest bytes, PCs or immediates.
+async function describeRoles(mode, shaped, selectedShapes) {
+  const wabt=await (await import(process.env.WABT_ENTRY)).default();
+  const summaries=[];
+  for (const f of shaped.slice(0,20)) {
+    const shape=selectedShapes.get(f.identity);
+    if (!shape) continue;
+    let mod;
+    try {
+      mod=wabt.readWasm(Uint8Array.from(shape.bytes),{
+        readDebugNames:false, simd:true, threads:true, tail_call:true,
+        memory64:true, multi_memory:true, exceptions:true, reference_types:true
+      });
+      const text=mod.toText({foldExprs:false,inlineExport:false});
+      const body=text.split('\n  (').find(s=>s.startsWith('func (;'+f.index+';)'));
+      if (!body) continue;
+      const counts={}, edges={};
+      for (const line of body.split('\n').slice(1)) {
+        const [op,arg]=line.trim().split(/\s+/);
+        const name=op.replace(/\)+$/,'');
+        if (/\.(?:atomic\.)?(?:load|store)|^(?:if|loop|br_if|call|call_indirect|return_call|return_call_indirect)$/.test(name))
+          counts[name]=(counts[name]??0)+1;
+        if (name==='call' || name==='return_call') {
+          const idx=Number(arg.replace(/\)+$/,''));
+          const target=shape.funcs[idx]?.name ?? ('local#'+idx);
+          edges[target]=(edges[target]??0)+1;
+        }
+      }
+      summaries.push([f.index,f.exported,f.body,f.bytes,f.us,counts,edges]);
+    } finally { mod?.destroy(); }
+  }
+  console.log('H3_BODY_ROLES',JSON.stringify({mode,summaries}));
+  assert.ok(summaries.length,'No hot body disassembled');
 }
 
 export async function profileStartWorker(browser,round,mode) {
@@ -255,6 +291,8 @@ export async function profileStartWorker(browser,round,mode) {
       const all=[...functions.values()].sort(sort);
       const select=(predicate,n)=>all.filter(predicate).slice(0,n);
       const shaped=all.filter(f=>f.body>0);
+      const selectedShapes=new Map([...resolved.values()].filter(x=>x.shape).map(x=>[x.hash,x.shape]));
+      await describeRoles(mode,shaped,selectedShapes);
       assert.ok(shaped.length,'No sampled Wasm body resolved');
       const histogram={};
       for (const f of shaped) {

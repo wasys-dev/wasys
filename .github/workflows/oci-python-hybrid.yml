@@ -2,7 +2,7 @@
 name: Compare Pre-RA single-block interpretation in Chrome on x86-64 Linux
 on:
   push:
-    branches: [codex/h3-sampled-shapes]
+    branches: [codex/h3-sampled-helper]
 permissions:
   contents: read
   actions: read
@@ -101,7 +101,8 @@ jobs:
         working-directory: playground
         run: |
           node --test runner/h3-jit-memo.test.mjs
-          OCI_RUNTIME_PAIRS=1 OCI_H3=1 node runner/exec.mjs python
+          npm install --ignore-scripts --prefix "$RUNNER_TEMP/shape-tools" --no-audit --no-fund wabt@1.0.37
+          WABT_ENTRY="$RUNNER_TEMP/shape-tools/node_modules/wabt/index.js" OCI_RUNTIME_PAIRS=1 OCI_H3=1 node runner/exec.mjs python
       - uses: actions/upload-artifact@v4
         if: always()
         with:
