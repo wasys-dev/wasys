@@ -2,7 +2,7 @@
 name: Compare H3 reuse on the Python json.tool CLI in Chrome
 on:
   push:
-    branches: [codex/h3-session-cli]
+    branches: [codex/h3-cli-samples]
   workflow_dispatch:
 permissions:
   contents: read
@@ -12,9 +12,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        order: [forward, reverse]
+        order: [1, 3]
     env:
-      CPU_PROFILE: ${{ matrix.order }}
+      WAFEX_H3_START_PROFILE: ${{ matrix.order }}
       H3_CLI_WORKLOAD: '1'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
