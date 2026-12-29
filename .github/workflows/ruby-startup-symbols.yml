@@ -34,6 +34,8 @@ jobs:
               addr2line -f -C -e "$RUNNER_TEMP/libruby.so" "$pc" || true
               objdump -d -C --start-address="$start" --stop-address="$stop" "$RUNNER_TEMP/libruby.so" || true
             done
+            echo '=== ruby_fill_random_bytes ==='
+            objdump -d -C --disassemble=ruby_fill_random_bytes "$RUNNER_TEMP/libruby.so" || true
           } | tee "$RUNNER_TEMP/ruby-startup-symbols.txt"
       - uses: actions/upload-artifact@v4
         if: always()
