@@ -21,8 +21,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   // One policy per worker and module memo. Keep the CIR fallback ABI unchanged.
   const normalOptions=Object.freeze({...defaultOptions,
     hoistFastMem:globalThis.h3HelperMode!=='internal',
-    inlineTlb:['single','short','inline'].includes(globalThis.h3HelperMode),
-    multiblock:globalThis.h3HelperMode!=='single'});
+    inlineTlb:['medium','short','inline'].includes(globalThis.h3HelperMode)});
   const enabled=requested!==null;
   if (enabled ? mode!=='hybrid' : mode!=='jit') throw Error('Invalid H3 execution mode');
   if (enabled && (!requested || ![2,3].includes(requested.coldSB) ||
@@ -277,8 +276,9 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       replayLength=priorFixed.consumed;
       return copyResult(mem,output,capacity,countPtr,priorFixed.result);
     }
-    const compileLimit=globalThis.h3HelperMode==='short' && branchPage===undefined ?
-      Math.min(limit,16) : limit;
+    const cap=globalThis.h3HelperMode==='short' ? 16 :
+      globalThis.h3HelperMode==='medium' ? 32 : 64;
+    const compileLimit=branchPage===undefined ? Math.min(limit,cap) : limit;
     const result=compiler.compile(pc,bytes,compileLimit,pages,options);
     if (result.block) {
       ++region.built;
