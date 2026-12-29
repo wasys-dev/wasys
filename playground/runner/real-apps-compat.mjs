@@ -443,7 +443,7 @@ int main(void) {
 C
 gcc -O2 -pthread -std=c11 -msse2 -mfpmath=sse -Wall -Wextra -Werror /tmp/c3-stress.c -o /tmp/c3-stress
 /tmp/c3-stress`,
-  ffmpeg: String.raw`set -eu
+  ffmpeg: String.raw`set -eux
 video_src='testsrc=size=96x64:rate=5:duration=2,format=yuv444p'
 audio_src='sine=frequency=997:sample_rate=48000:duration=2'
 ffmpeg -hide_banner -loglevel error -threads 1 -f lavfi -i "$video_src" -f lavfi -i "$audio_src" \
