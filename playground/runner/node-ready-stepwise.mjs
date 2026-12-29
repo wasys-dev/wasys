@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Compare idle instance policies for the same Node sums on x86-64 Linux.
+// Compare byte-exact snapshot sharing for the same Node sums on x86-64 Linux.
 import { strict as assert } from 'node:assert';
 import { once } from 'node:events';
 import { Readable } from 'node:stream';
@@ -270,8 +270,7 @@ try {
     const [r] = results;
     const d = r.profile.windowDelta;
     const step = r.steps.at(-1);
-    assert.equal(r.shutdown.boundedModuleReuse.protectRepeatModules, false);
-    assert.equal(r.shutdown.instanceReuse.reuseBurstInstances, variant === 'candidate');
+    assert.equal(d.sharingEnabled, variant === 'candidate');
     assert.equal(d.boundedModuleReuse.lookupFailures, 0);
     assert.equal(r.shutdown.instanceReuse?.micFailures ?? 0, 0);
     assert.equal(r.profile.instanceReuseEnabled, true);
@@ -289,8 +288,6 @@ try {
       compilerCalls:r.profile.sum100000.compileCalls,
       linkedRequests:d.linkedMemoCallbackCalls, nonCompilerMs:d.linkedMemoNonCompilerCallbackTimeMs,
       rawMs:d.rawCompilerCallbackTimeMs, memoHits:d.memoHits, memoMisses:d.memoMisses,
-      burstHits:d.instanceReuse.burstHits, burstAdmissions:d.instanceReuse.burstAdmissions,
-      totalBurstHits:r.shutdown.instanceReuse.burstHits, totalBurstAdmissions:r.shutdown.instanceReuse.burstAdmissions,
       reuseHits:d.instanceReuse.hits, evictions:d.instanceReuse.evictions,
       mic:d.instanceReuse?.micResetHits ?? 0, promotions:d.instanceReuse?.micPromotions ?? 0, instanceMs:d.externalInstanceConstructTimeMs,
       hits:d.boundedModuleReuse.hits, misses:d.boundedModuleReuse.misses,

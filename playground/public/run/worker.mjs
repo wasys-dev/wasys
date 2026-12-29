@@ -146,7 +146,8 @@ async function boot({ name, command, cols, rows }) {
           branchHintBypasses: cache.branchHintBypasses,
           capacityEvictions: cache.capacityEvictions,
           sharedPageBytes: cache.sharedPageBytes ?? 0,
-          overlap: cache.overlapSavedBytes ?? 0,
+          overlap: cache.sharedOverlappingInputBytes ?? 0,
+          sharingEnabled: cache.overlappingInputsEnabled,
           sharedInputBytes: cache.sharedInputBytes ?? 0,
           entries: cache.entries,
           twoPageEntries: cache.twoPageEntries,
@@ -280,8 +281,6 @@ async function boot({ name, command, cols, rows }) {
         evictions: after.evictions - before.evictions,
         micPromotions: after.micPromotions - before.micPromotions,
         micResetHits: after.micResetHits - before.micResetHits,
-        burstAdmissions: after.burstAdmissions - before.burstAdmissions,
-        burstHits: after.burstHits - before.burstHits,
         auditedSafe: after.auditedSafe - before.auditedSafe,
         skippedUnsafe: after.skippedUnsafe - before.skippedUnsafe,
         mutablePrivateGlobals: after.mutablePrivateGlobals - before.mutablePrivateGlobals,
@@ -341,6 +340,7 @@ async function boot({ name, command, cols, rows }) {
           memoCapacityEvictions: delta('memo', 'capacityEvictions'),
           memoShare: end?.memo?.sharedPageBytes,
           memoOverlap: end?.memo?.overlap,
+          sharingEnabled: end?.memo?.sharingEnabled,
           memoInputShare: end?.memo?.sharedInputBytes,
           memoEntries: end?.memo?.entries,
           memoBytes: end?.memo?.bytes,
@@ -551,6 +551,7 @@ async function boot({ name, command, cols, rows }) {
           };
         }
         memo = createLinkedMemo(raw, () => imports.env.memory, {
+          reuseOverlappingInputs: false,
           twoPage: true,
           branchHints: true,
           expanded: true,
