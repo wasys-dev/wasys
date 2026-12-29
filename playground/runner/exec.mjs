@@ -251,7 +251,7 @@ async function run(mode) {
             postRA:Object.entries(end.reasons).map(([k,v])=>[k,v-(prev.reasons[k]??0)])
               .sort((a,b)=>b[1]-a[1]).slice(0,16)} : {}),
           ...(end.pc ? {jit:diff(end.jitProof,prev.jitProof,['hits','eligible','exact','replayed','moved']),
-            modules:diff(end.pc,prev.pc,['hits','moved','misses','plain','evictions','admissionRejects','instances','compiles'])} : {}),
+            modules:diff(end.pc,prev.pc,['hits','moved','misses','plain','evictions','admissionRejects','instances','compiles','reused','movedReuse','stateful','retained'])} : {}),
           ...diff(end.preRA,prev.preRA,['totalFrontendDecodes','totalRARuns','exportHits','lowerCalls']),
           ...(end.warm ? {early:end.early-prev.early,warm:diff(end.warm,prev.warm,['hits','verified','replayed','different'])} : {}),
           nr:end.backend.nr,
@@ -328,7 +328,7 @@ try {
     const failures = [];
     const linkedRuns = [];
     const modes = process.env.OCI_H3 === '1' ?
-      ['sets-rolling-prefix-proof','prefix-64','sets-prefix-64','sets-rolling-prefix-64','sets-rolling-prefix-32','prefix-32']
+      ['shared-sets-rolling-prefix-proof','upstream','prefix-64','shared-prefix-64','shared-sets-prefix-64','shared-sets-rolling-prefix-64','shared-sets-rolling-prefix-32']
       : process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'
       ? ['upstream','linked-base','linked'] : ['upstream', 'drain', 'record'];
     if (process.env.CPU_PROFILE === 'reverse') modes.reverse();
