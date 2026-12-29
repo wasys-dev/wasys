@@ -5,10 +5,17 @@
 const twins=new WeakMap();
 const entry=new WebAssembly.Global({value:'i64',mutable:true},0n);
 const helper=new WebAssembly.Global({value:'i64',mutable:true},0n);
+// Addresses are never exported. Private helper state is reset at each
+// block entry and each real fallback. Count first and second distinct MRU
+// hits separately. This only measures locality; it authorizes no access.
+const counter=()=>new WebAssembly.Global({value:'i64',mutable:true},0n);
+const prev=counter(), prev2=counter(), near=counter(), second=counter();
+const bag={_e:entry,_h:helper,_a:prev,_b:prev2,_n:near,_s:second};
+function forget(){prev.value=-1n;prev2.value=-1n;}
 let modules=0, fallbacks=0, links=0;
 globalThis.hotEdges=(reset=false)=>{
-  if(reset){entry.value=0n;helper.value=0n;fallbacks=0;}
-  return {modules,links,entries:Number(entry.value),loads:Number(helper.value),fallbacks};
+  if(reset){entry.value=0n;helper.value=0n;near.value=second.value=0n;forget();fallbacks=0;}
+  return {modules,links,entries:Number(entry.value),loads:Number(helper.value),mru1:Number(near.value),mru2Only:Number(second.value),fallbacks};
 };
 
 function leb(n) {
@@ -38,7 +45,8 @@ function twin(bytes, original) {
     if(id===2) {
       const n=read();
       const countImport=c=>[3,101,110,118,2,95,c,3,0x7e,1]; // env._e / env._h
-      payload=[...leb(n+2),...bytes.subarray(i,end),...countImport(101),...countImport(104)];
+      const extras=Object.keys(bag).flatMap(key=>countImport(key.charCodeAt(1)));
+      payload=[...leb(n+Object.keys(bag).length),...bytes.subarray(i,end),...extras];
     } else if(id===10) {
       if(read()!==2)return;
       payload=[2];
@@ -52,7 +60,18 @@ function twin(bytes, original) {
         }
         // Preserve the original operand stack. Imported globals are private
         // to this instrumented Worker, independent of guest memory.
-        const bump=[0x23,...leb(g+j),0x42,1,0x7c,0x24,...leb(g+j)];
+        const get=x=>[0x23,...leb(g+x)],set=x=>[0x24,...leb(g+x)];
+        const inc=x=>[...get(x),0x42,1,0x7c,...set(x)];
+        // FastMem Load64 address is the first i64 argument. i64.shr_u 12.
+        const page=[0x20,0,0x42,12,0x88];
+        const bump=j===0?[...inc(0),0x42,127,...set(2),0x42,127,...set(3)]:[
+          ...inc(1),...page,...get(2),0x51,0x04,0x40,
+            ...inc(4),
+          0x05,
+            ...page,...get(3),0x51,0x04,0x40,...inc(5),0x0b,
+            ...get(2),...set(3),...page,...set(2),
+          0x0b,
+        ];
         payload.push(...leb(size+bump.length),...bytes.subarray(start,i),...bump,...bytes.subarray(i,stop));
         i=stop;
       }
@@ -76,7 +95,7 @@ export function observeInstance(mod,imports) {
   if(!counted)return new WebAssembly.Instance(mod,imports);
   links++;
   const slow=imports.env.WafexMemoryLoad;
-  const env={...imports.env,_e:entry,_h:helper,
-    WafexMemoryLoad(...args){fallbacks++;return slow(...args);}};
+  const env={...imports.env,...bag,
+    WafexMemoryLoad(...args){fallbacks++;forget();return slow(...args);}};
   return new WebAssembly.Instance(counted,{...imports,env});
 }
