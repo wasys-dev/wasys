@@ -26,30 +26,30 @@ KERNEL = {
     "repo": "wasys-dev/kwfex",
     "repo_id": 1513618541,
     "workflow": ".github/workflows/hybrid.yml",
-    "branch": "codex/h3-pfn-frame",
+    "branch": "codex/h3-frame-w544",
     "event": "workflow_dispatch",
-    "run": 52625850130,
-    "head": "012a4b97c6ec655a77a5a94bc5d782c9aaeeef89",
-    "build": "012a4b97c6ec655a77a5a94bc5d782c9aaeeef89",
-    "artifact": 18190442249,
+    "run": 52628328009,
+    "head": "7d3b89437a2bc5effc2d3763ab7a8cd87027f9d7",
+    "build": "7d3b89437a2bc5effc2d3763ab7a8cd87027f9d7",
+    "artifact": 18191430995,
     "prefix": "experimental-linux-cir",
-    "archive_bytes": 13412407,
-    "wasm_sha": "9d4c07dc7dc97710cc8d0f0d8350eba6ff13e4f243f62d998cfd4a41dff4a9c0",
-    "archive_sha": "e994494939ae4af877b414cb01a4a5c2cb25bf6eaa83806fb0a6f43841cddc80"
+    "archive_bytes": 13416457,
+    "wasm_sha": "e86611b2d512d75726ce5da2be8acecca1df7003c0192e5daf11533cf0f0f5c6",
+    "archive_sha": "a98b62dbcf49b9b9b4c95ca588688e7bd8a9c35b3af8b05129796f90ca64a544"
 }
 COMPILER = {
     "repo": "wasys-dev/wafex",
     "repo_id": 1457269669,
     "workflow": ".github/workflows/ci.yml",
-    "branch": "codex/h3-frame-chain",
-    "run": 52623405191,
-    "head": "db970148e4a1271366dc771b11e4cf6cf186fa4d",
-    "build": "db970148e4a1271366dc771b11e4cf6cf186fa4d",
-    "artifact": 18188557341,
+    "branch": "codex/h3-frame-w544",
+    "run": 52625553116,
+    "head": "5d23da46575daa8d1350cb2557c15120eb035750",
+    "build": "5d23da46575daa8d1350cb2557c15120eb035750",
+    "artifact": 18189312787,
     "prefix": "experimental-cir",
-    "archive_bytes": 1946495,
-    "archive_sha": "c0a302e1100f9d60e9cd616ff56119a13a5094e34ee62b13580a95ab8c5ab8af",
-    "wasm_sha": "f609103fbee08adebae717c51af13747d6796228884af744adeda1609c15dc5c",
+    "archive_bytes": 1950310,
+    "archive_sha": "63834832b6571dedee532bc6772d7b054b8bdd9f84505c5ffe8215bbf6116b2e",
+    "wasm_sha": "0e081a44e6d630b5405e643c172d54c64a96c699dbceb064023ff53e9647df66",
     "event": "workflow_dispatch"
 }
 
@@ -74,9 +74,9 @@ def open_pinned(pin):
          "--jq", "{sha, parents: [.parents[].sha]}"], stderr=subprocess.DEVNULL))
     parents = commit.get("parents", [])
     if pin is KERNEL:
-        if commit.get("sha") != pin["head"] or parents != ["3a6b5d565dd017fc535492407cb51fecb4091673"]:
+        if commit.get("sha") != pin["head"] or parents != ["f9730d37d530fc86526d3f97dfd19f5c5f586086"]:
             raise ValueError("unexpected kernel revision")
-    elif pin is not COMPILER or commit.get("sha") != pin["head"] or parents != ["9148f0019f6b4f011724798ff86b13b9acd4f0c5"]:
+    elif pin is not COMPILER or commit.get("sha") != pin["head"] or parents != ["c899e364e5cffd8345d21d785bc48e699c751f3c"]:
         raise ValueError("unexpected compiler revision")
 
     pages = json.loads(drain.api(f"runs/{pin['run']}/artifacts?per_page=100",
