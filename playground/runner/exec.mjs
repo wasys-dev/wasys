@@ -275,7 +275,7 @@ async function run(mode) {
           ...(end.warm ? {early:end.early-prev.early,warm:diff(end.warm,prev.warm,['hits','verified','replayed','different'])} : {}),
           nr:end.backend.nr,
           cirEvictions:end.portable ? end.portable.evictions-prev.portable.evictions : 0,
-          ...diff(end.backend,prev.backend,['asSwitch','allEvents','kernelWrites','signalRedirect','pfnOverflow','writeOverflow','installed','marked','rebound','rejected','detached','rechecked','evictions','invalidations','dispatches','tailHits','flushAll','rebind',
+          ...diff(end.backend,prev.backend,['asSwitch','allEvents','kernelWrites','signalRedirect','pfnOverflow','writeOverflow','installed','marked','rebound','frameRejected','detached','rechecked','evictions','invalidations','dispatches','tailHits','flushAll','rebind',
             'chainHits','chainHintHits','crossPageHits']),
           ...diff(end.stats,prev.stats,['promotedEntries','insnsExecuted','authRejects']),
         };

@@ -656,8 +656,8 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
             throw Error('Cannot configure frame reuse');
           if (Number(e.kwfex_abi10_batch_recheck(+!!globalThis.h3Batch))!==1)
             throw Error('Cannot configure batch revalidation');
-          if (globalThis.h3WritePolicy || Number(e.kwfex_abi10_cir_preval_set_enabled(1))!==1)
-            throw Error('H3 prevalidation not enabled');
+          if (Number(e.kwfex_abi10_write_policy(globalThis.h3WritePolicy))!==1)
+            throw Error('Could not set write policy');
           if (Number(e.kwfex_abi10_cir_chain_set_enabled(config.chainMode))!==1)
             throw Error('H3 chain mode configuration failed');
           if (diagnostic !== 'diag-fresh' && Number(e.kwfex_abi10_cir_rebind_set_enabled(1))!==1)
