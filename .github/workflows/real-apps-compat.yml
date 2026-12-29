@@ -1,6 +1,11 @@
 # SPDX-License-Identifier: MIT
 name: C3 real Linux application compatibility
 on:
+  push:
+    branches: [codex/c3-real-apps-compat]
+    paths:
+      - .github/workflows/real-apps-compat.yml
+      - playground/runner/real-apps-compat.mjs
   workflow_dispatch:
 permissions:
   actions: read
