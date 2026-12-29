@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createJitMemo,isBoundaryJitRequest} from './h3-jit-memo.mjs';
+import {createJitMemo,isBoundaryJitRequest,isPfnJitRequest,isPfnFrameBlock} from './h3-jit-memo.mjs';
 
 // A module-shaped fixture. No guest code is executed.
 function block(pc,extra=false) {
@@ -142,4 +142,45 @@ test('cross-page frame entries require the complete one-instruction fetch',()=>{
   assert.equal(memo.lookup(pc,code,1,17),null);
   memo.clear();
   assert.equal(memo.lookup(pc,code,1,16),null);
+});
+
+test('PFN eligibility requires the whole live single-page window',()=>{
+  const pc=0x12000n, bytes=new Uint8Array(960);
+  assert.equal(isPfnJitRequest(pc,bytes,64,16),true);
+  assert.equal(isPfnJitRequest(pc,new Uint8Array(961),64,16),false);
+  assert.equal(isPfnJitRequest(0x12fffn,Uint8Array.of(1,2),1,16),false);
+  assert.equal(isPfnJitRequest((1n<<47n)-1n,Uint8Array.of(1,2),1,16),false);
+  assert.equal(isPfnJitRequest(pc,bytes,65,16),false);
+  assert.equal(isPfnJitRequest(pc,bytes,1,0),false);
+  assert.throws(()=>createJitMemo({pfn:true}),TypeError);
+});
+
+test('only a verified ordinary frame result can carry a PFN receipt',()=>{
+  const a=0x12000n, b=0x22000n, code=Uint8Array.from({length:960},(_,i)=>i&255);
+  const frameResult=pc=>{
+    const b=block(pc); b.set([102,112],17);
+    return {block:b,telemetry:{decoded:2}};
+  };
+  const memo=createJitMemo({frame:true,pfn:true}), fresh=frameResult(a);
+  assert.equal(isPfnFrameBlock(fresh.block,a),true);
+  assert.equal(isPfnFrameBlock(block(a),a),false);
+  assert.equal(memo.remember(a,code,8,16,fresh,3),true);
+  assert.equal(memo.lookup(b,code,8,16).pfnCertified,false);
+  assert.equal(memo.certify(a,code,8,16,{...fresh,coldDeclined:true},3),false);
+  assert.equal(memo.certify(a,code,8,16,frameResult(a),4),false);
+  assert.equal(memo.certify(a,code,8,16,{...fresh,block:block(a)},3),false);
+  assert.equal(memo.certify(a,code,8,16,fresh,3),true);
+  assert.equal(memo.lookup(b,code,8,16).pfnCertified,true);
+  const changed=code.slice(); changed[959]^=1; // Beyond the decoded instructions.
+  assert.equal(memo.lookup(b,changed,8,16),null);
+  assert.equal(memo.lookup(b,code.subarray(0,959),8,16),null);
+  assert.equal(memo.lookup(b,code,7,16),null);
+  assert.equal(memo.lookup(b,code,8,17),null);
+  const alternate=block(a,true); alternate.set([102,112],20); // another valid frame body
+  assert.equal(memo.remember(a,code,8,16,
+    {...frameResult(a),block:alternate},3),false);
+  assert.equal(memo.lookup(b,code,8,16),null); // Conflict poisons the receipt.
+  assert.equal(memo.certify(a,code,8,16,fresh,3),false);
+  memo.clear();
+  assert.equal(memo.lookup(b,code,8,16),null);
 });

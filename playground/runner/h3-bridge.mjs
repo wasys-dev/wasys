@@ -5,7 +5,7 @@ import {readCirExecStats} from './cir-bridge.mjs';
 import {createCirMemo} from './cir-memo.mjs';
 import {createPortableCir} from './h3-portable.mjs';
 import {createFixedPcMemo} from './h3-fixed-pc.mjs';
-import {createJitMemo,matchesJitBlock,isBoundaryJitRequest} from './h3-jit-memo.mjs';
+import {createJitMemo,matchesJitBlock,isBoundaryJitRequest,isPfnJitRequest,isPfnFrameBlock} from './h3-jit-memo.mjs';
 
 const u32 = value => typeof value === 'bigint' ? Number(value) : Number(value) >>> 0;
 const asPC = value => typeof value === 'bigint' ? value : BigInt(value);
@@ -68,6 +68,12 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     throw Error('Boundary reuse requires normal frame JIT memo');
   const boundaryProof=boundary ? {lookups:0,hits:0,eligible:0,verified:0,replayed:0,
     rejected:0,stored:0,released:false} : null;
+  const framePfn=globalThis.h3FramePfn??false;
+  if (typeof framePfn!=='boolean' || (framePfn && (!frameBinding ||
+      !['verify','replay'].includes(globalThis.h3PcMode) || typeof compiler.getUsedBranchPage!=='function')))
+    throw Error('Frame PFN proof requires normal frame JIT memo');
+  const pfnProof=framePfn ? {fresh:0,replayed:0,moved:0,memoCertified:0,
+    delivered:0,mismatch:0,rejected:0,discarded:0,released:false} : null;
   function bindFrame() {
     if (frameBinding && compiler.preRAColdControl(8,1n)!==1n)
       throw Error('Missing frame entry control');
@@ -98,7 +104,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     } else if (coldGlobalPhase==='record' && next==='verify') coldGlobalPhase=next;
     else throw Error('Unexpected cold global phase '+coldGlobalPhase+' -> '+next);
   };
-  const jitMemo=globalThis.h3PcMode ? createJitMemo({frame:frameBinding,boundary,room:split}) : null;
+  const jitMemo=globalThis.h3PcMode ? createJitMemo({frame:frameBinding,boundary,room:split,pfn:framePfn}) : null;
   const rollingFlag=globalThis.h3Rolling??false;
   if (typeof rollingFlag!=='boolean' || (rollingFlag && (!enabled || globalThis.h3Diagnostic ||
       (!portable && !coldGlobalMemo && !jitMemo) || (jitMemo && !portable))))
@@ -108,7 +114,11 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   const online=globalThis.h3Online===true;
   if (online && (!rolling || !portable || !coldGlobalMemo || !jitMemo || warm))
     throw Error('Online reuse requires a complete rolling policy');
-  let replayLength=null;
+  let replayLength=null, pfnConsumed=null;
+  function resetRequest() {
+    replayLength=null; requestedPage=0n;
+    if (pfnConsumed!==null) { ++pfnProof.discarded; pfnConsumed=null; }
+  }
   if (portable) {
     if (!enabled || memo || globalThis.h3Diagnostic || config.coldSB!==3)
       throw Error('Unexpected relocation policy');
@@ -220,7 +230,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     return Number(e.kwfex_abi10_cir_stage_draft(
       pc,candidate.consumed,output,candidate.cir.length))===1;
   }
-  function jit(mem, pc, bytes, limit, countPtr, output, capacity, branchPage, prior) {
+  function jit(mem, pc, bytes, limit, countPtr, output, capacity, branchPage, prior, normalPfn=true) {
     ++m.jitCalls;
     const options=branchPage===undefined ? normalOptions : {...normalOptions,branchPage};
     const pages=mem.buffer.byteLength/65536;
@@ -228,17 +238,28 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     // branch-page requests always go through the full two-page interface.
     const cacheable=jitMemo && branchPage===undefined && phase!=='idle';
     const crossing=boundary && cacheable && isBoundaryJitRequest(pc,bytes,limit);
+    const pfnRequest=framePfn && normalPfn && branchPage===undefined &&
+      isPfnJitRequest(pc,bytes,limit,pages);
     const hit=prior ?? (cacheable && (phase==='verify' || globalThis.h3FirstUse) && jitMemo.lookup(pc,bytes,limit,pages));
     if (crossing && (phase==='verify' || globalThis.h3FirstUse)) {
       ++boundaryProof.lookups;
       if (hit) ++boundaryProof.hits;
     }
-    if (hit && globalThis.h3PcMode==='replay' && hit.result.block.length<=u32(capacity)) {
-      replayLength=hit.consumed;
-      ++jitProof.replayed;
-      if (crossing) ++boundaryProof.replayed;
-      if (hit.moved) ++jitProof.moved;
-      return copyResult(mem,output,capacity,countPtr,hit.result);
+    if (hit && globalThis.h3PcMode==='replay' && (!pfnRequest || hit.pfnCertified) &&
+        hit.result.block.length<=u32(capacity)) {
+      const size=copyResult(mem,output,capacity,countPtr,hit.result);
+      if (size>0) {
+        replayLength=hit.consumed;
+        ++jitProof.replayed;
+        if (crossing) ++boundaryProof.replayed;
+        if (hit.moved) ++jitProof.moved;
+        if (pfnRequest && hit.pfnCertified) {
+          pfnConsumed=hit.consumed;
+          ++pfnProof.replayed;
+          if (hit.moved) ++pfnProof.moved;
+        }
+      }
+      return size;
     }
     // Exact reuse applies only to requests that are already going to pure
     // JIT. A fixed-PC hit is not evidence of heat and never skips a CIR trial.
@@ -250,11 +271,17 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       return copyResult(mem,output,capacity,countPtr,priorFixed.result);
     }
     const result=compiler.compile(pc,bytes,limit,pages,options);
+    let pfnFresh=null;
     if (branchPage!==undefined) ++m[branchPage ? 'withBranch' : 'secondPage'];
     if (cacheable) {
       let eligible=!!result.block && result.block.length<=u32(capacity) &&
         compiler.preRAColdControl(5)===1n && compiler.getUsedBranchPage()===0n;
       const consumed=compiler.getLastDecodedBytes();
+      const pfnEligible=pfnRequest && eligible &&
+        result.coldDeclined===undefined && wholeBlock(result,consumed,bytes) &&
+        Number.isSafeInteger(result.telemetry?.decoded) && result.telemetry.decoded>0 &&
+        result.telemetry.decoded<=limit && isPfnFrameBlock(result.block,pc);
+      if (pfnEligible) pfnFresh=consumed;
       if (crossing) {
         eligible=eligible && result.coldDeclined!==true && result.telemetry?.decoded===1 &&
           wholeBlock(result,consumed,bytes) && consumed>4096-Number(pc&4095n);
@@ -297,7 +324,17 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         if (crossing && stored) ++boundaryProof.stored;
       }
     }
-    return copyResult(mem,output,capacity,countPtr,result);
+    const size=copyResult(mem,output,capacity,countPtr,result);
+    if (size>0 && pfnFresh!==null) {
+      const certified=jitMemo.certify(pc,bytes,limit,pages,result,pfnFresh);
+      if (certified===false) ++pfnProof.rejected;
+      else {
+        if (certified) ++pfnProof.memoCertified;
+        pfnConsumed=pfnFresh;
+        ++pfnProof.fresh;
+      }
+    }
+    return size;
   }
   function rollingRequest(pc,bytes,limit,pages) {
     return typeof pc==='bigint' && pc>0n && pc<(1n<<47n) &&
@@ -311,8 +348,8 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       Number.isSafeInteger(consumed) && consumed>0 && consumed<=bytes.length;
   }
   function compileSnapshot(pcArg, ptr, length, countPtr, output, capacity, maxInstructions) {
-    replayLength=null;
-    requestedPage=0n;
+    resetRequest();
+    let normalPfn=true;
     const mem=memory();
     if (!mem) return 0;
     const pc=asPC(pcArg), bytes=new Uint8Array(mem.buffer,u32(ptr),u32(length)).slice();
@@ -538,7 +575,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
             ++m.stageRejected;
           } else ++m.tooLarge;
         }
-        if (cold.coldDeclined) ++m.declined;
+        if (cold.coldDeclined) { ++m.declined; normalPfn=false; }
         if (cold.block && config.coldSB===3) {
           // Node SB3 adopts this already adapted, normally chained block.
           // Count it only after it actually fits and is copied to the kernel.
@@ -551,12 +588,11 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     }
     // A rejected draft never publishes its provisional output. Recompile
     // using the original, owned input and full normal options.
-    return jit(mem,pc,bytes,limit,countPtr,output,capacity);
+    return jit(mem,pc,bytes,limit,countPtr,output,capacity,undefined,undefined,normalPfn);
   }
   function compileSnapshot2Page(pcArg,p1Ptr,p1Len,p2BaseArg,p2Ptr,p2Len,
       countPtr,output,capacity,maxInstructions,flags) {
-    replayLength=null;
-    requestedPage=0n;
+    resetRequest();
     const mem=memory();
     if (!mem) return 0;
     const pc=asPC(pcArg), p2Base=asPC(p2BaseArg), size=u32(p2Len);
@@ -588,6 +624,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       rolling:rolling ? {...rolling,phase,coldGlobalPhase} : null,
       jitProof:jitMemo ? {...jitMemo.snapshot(),...jitProof} : null,
       ...(boundaryProof ? {boundary:{...boundaryProof}} : {}),
+      ...(pfnProof ? {framePfn:{...pfnProof}} : {}),
       fixed:fixed?.snapshot(),reasons:{...reasons},coldGlobal:coldGlobalMemo ? {...coldGlobalMemo.snapshot(),...coldGlobalProof} : null,
       portable:portable ? {...portable.snapshot(),...proof} : null,
       early:globalThis.h3Prefix ? compiler.earlyPrefixCount() : 0,
@@ -602,11 +639,21 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   return {
     imports:{
       ...base,
-      take_consumed_bytes:()=>replayLength ?? base.take_consumed_bytes(),
+      take_consumed_bytes:()=>{
+        const expected=pfnConsumed;
+        pfnConsumed=null;
+        const consumed=replayLength ?? base.take_consumed_bytes();
+        if (expected===null) return consumed;
+        if (consumed!==expected) { ++pfnProof.mismatch; return consumed; }
+        ++pfnProof.delivered;
+        return 0x40000000|expected;
+      },
       mode0_enabled() {
         const e=kernel();
         if (enabled && !checked) throw Error('H3 kernel not checked');
         if (enabled && !controlsReady) {
+          if (Number(e.kwfex_abi10_frame_enable(+!!globalThis.h3FramePfn))!==1)
+            throw Error('Cannot configure frame reuse');
           if (Number(e.kwfex_abi10_batch_recheck(+!!globalThis.h3Batch))!==1)
             throw Error('Cannot configure batch revalidation');
           if (globalThis.h3WritePolicy || Number(e.kwfex_abi10_cir_preval_set_enabled(1))!==1)
@@ -627,6 +674,10 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     },
     release() {
       if (!final) {
+        if (pfnProof) {
+          resetRequest();
+          pfnProof.released=true;
+        }
         if (coldGlobalMemo) {
           coldGlobalMemo.clear();
           const after=coldGlobalMemo.snapshot();

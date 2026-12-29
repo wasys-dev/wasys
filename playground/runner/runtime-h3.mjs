@@ -2,6 +2,8 @@
 // Browser-only experiment. Compare revalidation policies in the same Linux CPU image.
 export async function runtimePair(profile) {
   const requestedProfile = profile;
+  globalThis.h3FramePfn=profile.startsWith('pfn-');
+  if (globalThis.h3FramePfn) profile=profile.slice(4);
   globalThis.h3Batch=profile.startsWith('batch-');
   if (globalThis.h3Batch) profile=profile.slice(6);
   globalThis.h3Boundary=profile.startsWith('edge-');
@@ -93,6 +95,8 @@ export async function runtimePair(profile) {
         return Array.from(new BigUint64Array(memory.buffer, address, 32), Number);
       };
       const b = read(e.kwfex_abi10_backend_stats);
+      const [marked,rebound,rejected]=Array.from(new BigUint64Array(
+        memory.buffer,Number(e.kwfex_abi10_frame_counts()),3),Number);
       const [recheckEnabled,detached,rechecked]=Array.from(new BigUint64Array(
         memory.buffer,Number(e.kwfex_abi10_batch_counts()),3),Number);
       const [chain, chainHits, chainHintHits, crossPageHits] = Array.from(new BigUint64Array(
@@ -104,7 +108,7 @@ export async function runtimePair(profile) {
       return {
         chainHits, chainHintHits, crossPageHits,
         activeSlots:b[6], installed:b[7], released:b[8], hits:b[12], misses:b[13], compiles:b[14],
-        recheckEnabled, detached, rechecked, resident:b[15], evictions:b[16], invalidations:b[18], retired:b[19], multiblock:b[22],
+        marked, rebound, rejected, recheckEnabled, detached, rechecked, resident:b[15], evictions:b[16], invalidations:b[18], retired:b[19], multiblock:b[22],
         directMode:b[23], dispatches:b[25], tailHits:b[26], resolves:b[27], resolved:b[28],
         flushAll:f[0], rebind:f[6], pollOverflows:f[23],
         asSwitch:f[10], allEvents:f[11], kernelWrites:f[14], signalRedirect:f[16],

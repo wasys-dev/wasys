@@ -2,7 +2,7 @@
 name: Compare H3 reuse on the Python json.tool CLI in Chrome
 on:
   push:
-    branches: [codex/h3-recheck-batch]
+    branches: [codex/h3-pfn-frame]
   workflow_dispatch:
 permissions:
   contents: read
@@ -86,6 +86,7 @@ jobs:
           cd playground
           node --test runner/h3-window-storage.test.mjs runner/h3-portable-fast.test.mjs runner/h3-portable.test.mjs runner/h3-jit-memo.test.mjs
           node runner/stage-h3.mjs
+          H3_STAGED_BRIDGE=1 node --test runner/h3-bridge-pfn.test.mjs
           cp runner/runtime-h3.mjs dist/run/runtime-pair.mjs
       - uses: actions/cache@v4
         with:

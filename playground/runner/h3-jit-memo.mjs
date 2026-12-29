@@ -132,9 +132,19 @@ export function matchesJitBlock(fresh,cached,pc,sourcePC,frame) {
     sameBytes(fresh,cached);
 }
 // Each memo accepts exactly one ABI. Frame blocks read the live entry RIP.
-export function createJitMemo({frame=false,protect=false,room=false,small=false,boundary=false}={}) {
-  if (typeof boundary!=='boolean' || (boundary && frame!==true))
-    throw new TypeError('Boundary reuse requires frame binding');
+// This describes the complete live single-page fetch, not a decoded prefix.
+export function isPfnJitRequest(pc,bytes,limit,pages) {
+  return typeof pc==='bigint' && pc>0n && pc<(1n<<47n) && byteView(bytes) &&
+    bytes.length>0 && bytes.length<=960 && Number(pc&4095n)+bytes.length<=4096 &&
+    Number.isSafeInteger(limit) && limit>0 && limit<=64 &&
+    Number.isSafeInteger(pages) && pages>0 && pages<=262144;
+}
+export function isPfnFrameBlock(block,pc) {
+  return typeof pc==='bigint' && pc>0n && pc<(1n<<47n) && pcField(block,pc,true)>=0;
+}
+export function createJitMemo({frame=false,protect=false,room=false,small=false,boundary=false,pfn=false}={}) {
+  if (typeof boundary!=='boolean' || typeof pfn!=='boolean' || ((boundary || pfn) && frame!==true))
+    throw new TypeError('Boundary and PFN reuse require frame binding');
   if (typeof protect!=='boolean' || typeof room!=='boolean' || typeof small!=='boolean' ||
       (room && small)) throw new TypeError('Invalid admission policy');
   // Payload/entry limits are complementary for the two separate domains.
@@ -208,7 +218,7 @@ export function createJitMemo({frame=false,protect=false,room=false,small=false,
         detach(entry);
         held-=entry.size-entry.code.length;
         entry.size=entry.code.length;
-        entry.block=null; entry.meta=null; entry.blocked=true;
+        entry.block=null; entry.meta=null; entry.blocked=true; entry.pfnCertified=false;
         ++blocked; ++counts.conflicts;
         touch(entry);
         return reject();
@@ -248,11 +258,27 @@ export function createJitMemo({frame=false,protect=false,room=false,small=false,
         const moved=bits!==entry.pc;
         if (moved) ++counts.moved; else ++counts.samePC;
         return {result:{block,...meta},consumed:entry.consumed,moved,
-          ...(frame ? {sourcePC:bits} : {})};
+          ...(frame ? {sourcePC:bits} : {}), ...(pfn ? {pfnCertified:entry.pfnCertified===true} : {})};
       }
     }
     ++counts.misses;
     return null;
+  }
+  // Called only after a fresh normal JIT result passed the compiler proof and
+  // was successfully copied. true certifies a resident entry, null means no
+  // resident entry, false rejects a conflict or invalid result.
+  function certify(pc,bytes,limit,pages,result,consumed) {
+    if (!pfn || !isPfnJitRequest(pc,bytes,limit,pages) ||
+        !isPfnFrameBlock(result?.block,pc) || result.coldDeclined!==undefined ||
+        result.coldIR!==undefined || result.needPage!==undefined || result.needBranchPage!==undefined)
+      return false;
+    const bits=pcBits(pc), entry=find(buckets.get(bucketKey(bits,bytes,limit,pages)),bytes);
+    if (!entry) return null;
+    if (entry.blocked || entry.consumed!==consumed ||
+        entry.decoded!==result.telemetry?.decoded || entry.block.length!==result.block.length ||
+        !sameBytes(entry.block,result.block,entry.block.length-8)) return false;
+    entry.pfnCertified=true;
+    return true;
   }
   function clear() {
     buckets.clear(); lru.clear(); hot.clear(); hotBytes=0; held=0; blocked=0; ++counts.clears;
@@ -263,5 +289,5 @@ export function createJitMemo({frame=false,protect=false,room=false,small=false,
     return {...counts,entries:lru.size+hot.size,bytes:held,blockedEntries:blocked,
       maxEntries,maxBytes,hotEntries:hot.size,hotBytes};
   }
-  return {remember,lookup,clear,snapshot};
+  return {remember,lookup,clear,snapshot,...(pfn ? {certify} : {})};
 }
