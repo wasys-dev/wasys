@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
-// Z2 W587: Normal-V8 node:26-alpine Node/npm A/B harness with live 15s
-// WebAssembly counter telemetry (moduleCtors/instanceCtors/compile/instantiate
-// counts & /sec rates) across node -v -> eval1 -> sum1k -> sum10k -> sum100k -> npm -v.
+// Z2 W588b: Normal-V8 node:26-alpine Node/npm A/B harness (Option A: strictly
+// independent of Desktop's experimental JS reuse stack; stock v0.1.0 staging).
+// Uses ONE persistent Node process per fresh boot (READY -> n=100/1k/10k/100k
+// inside the same live process -> quit -> npm -v -> Exited 0 closure).
 // Strict normal V8: zero jitless, zero timeout loosening beyond 125s, timeouts FAIL.
 import { chromium } from "playwright-core";
 import { createServer } from "node:http";
@@ -38,20 +39,21 @@ const arms = [
   { name: "c1_c2_candidate", dir: resolve("dist-c1"), meta: pinMeta.c1 || {}, kwfex: pinMeta.kwfex || null },
 ];
 
-const LADDER = [
-  { key: "eval1", cmd: "node -e 'console.log(1)'", rx: /\b1\b/, timeoutMs: 125000 },
-  { key: "sum1k", cmd: "node -e 'let s=0;for(let i=0;i<1000;i++)s+=i*i;console.log(s)'", rx: /332833500/, timeoutMs: 125000 },
-  { key: "sum10k", cmd: "node -e 'let s=0;for(let i=0;i<10000;i++)s+=i*i;console.log(s)'", rx: /333283335000/, timeoutMs: 125000 },
+// Single persistent Node process using stdin.on('data') (avoids loading readline).
+const NODE_PERSIST_CMD =
+  'node -e \'console.log("Z2_NODE_READY " + process.version); let b = ""; process.stdin.setEncoding("utf8"); process.stdin.on("data", (c) => { b += c; let i; while ((i = b.search(/[\\r\\n]/)) >= 0) { const t = b.slice(0, i).trim(); b = b.slice(i + 1); if (t === "quit") process.exit(0); if (!t) continue; const n = Number(t); if (!Number.isFinite(n)) continue; const t0 = process.hrtime.bigint(); let s = 0; for (let k = 0; k < n; k++) s += k * k; const ns = process.hrtime.bigint() - t0; console.log("Z2_NODE_STEP " + JSON.stringify({ n, sum: String(s), ns: String(ns) })); } });\'';
+
+const STEPS = [
+  { n: 100, expected: "328350", timeoutMs: 125000 },
+  { n: 1000, expected: "332833500", timeoutMs: 125000 },
+  { n: 10000, expected: "333283335000", timeoutMs: 125000 },
+  { n: 100000, expected: "333328333350000", timeoutMs: 125000 },
 ];
-const NODE_V_CMD = "node -v";
-const NODE_V_RX = /v26\.\d+\.\d+/;
-const WORK_CMD = "node -e 'let s=0;for(let i=0;i<100000;i++)s+=i*i;console.log(s)'";
-const WORK_RX = /333328333350000/;
 const NPM_V_CMD = "npm -v";
 const NPM_V_RX = /\d+\.\d+\.\d+/;
 
 const log = (row) => {
-  console.log("Z2_W587_ROW", JSON.stringify(row));
+  console.log("Z2_W588_ROW", JSON.stringify(row));
   appendFileSync(OUT_JSONL, JSON.stringify(row) + "\n");
 };
 
@@ -192,7 +194,7 @@ async function runArm(browser, arm, round) {
           if (ev) ms = ev[1];
         }
         return {
-          matched: m ? { end, ms, match: m[0].slice(-200) } : null,
+          matched: m ? { end, ms, match: m[0].slice(-260) } : null,
           err: errEl ? errEl.textContent : (window.errMsg || null),
           read: window.metrics.read || 0,
           reads: window.metrics.reads || 0,
@@ -217,23 +219,21 @@ async function runArm(browser, arm, round) {
         prevC = { ...c };
         prevT = now;
         console.log(
-          `Z2_W587_HB arm=${arm.name} step=${label} dt_s=${Math.round(dt / 1000)} ` +
+          `Z2_W588_HB arm=${arm.name} step=${label} dt_s=${Math.round(dt / 1000)} ` +
             `read_mib=${(state.read / 1048576).toFixed(2)} dread_kib=${(dRead / 1024).toFixed(1)} reads=${state.reads} ` +
-            `inst=${state.installed} rel=${state.released} ` +
             `mod=${c.moduleCtors}(${Math.round(dc.dMod / sec)}/s) ` +
             `ict=${c.instanceCtors}(${Math.round(dc.dInst / sec)}/s) ` +
             `wcmp=${c.compileCalls} wins=${c.instantiateCalls} ` +
             `serial_len=${state.serialLen} stage="${state.stage}"`,
         );
       }
-      await page.waitForTimeout(1000);
+      await page.waitForTimeout(500);
     }
     throw new Error(`Timeout ${timeoutMs}ms exceeded`);
   }
 
-  async function runCmd(label, script, rx, timeoutMs = 125000) {
-    await page.locator(".xterm-helper-textarea").focus();
-    const s = await page.evaluate(() => ({
+  async function snapCounters() {
+    return page.evaluate(() => ({
       offset: window.serial.length,
       ms: performance.now() - window.start,
       read: window.metrics.read || 0,
@@ -241,54 +241,6 @@ async function runArm(browser, arm, round) {
       installed: window.metrics.installed || 0,
       z2C: window.metrics.z2Counters ? { ...window.metrics.z2Counters } : null,
     }));
-    await page.keyboard.insertText(script + " && echo END''OK || echo END''BAD");
-    await page.keyboard.press("Enter");
-    let m;
-    try {
-      m = await waitMarker(/END(OK|BAD)/, s.offset, timeoutMs, label);
-    } catch (e) {
-      const fin = await page.evaluate((off) => ({
-        tail: window.serial.slice(off).slice(-320),
-        read: window.metrics.read || 0,
-        reads: window.metrics.reads || 0,
-        installed: window.metrics.installed || 0,
-        z2C: window.metrics.z2Counters || null,
-      }), s.offset).catch(() => ({ tail: "", read: 0, reads: 0, installed: 0, z2C: null }));
-      const dc = diffC(fin.z2C, s.z2C);
-      const cleanTail = fin.tail.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "").replace(/\s+/g, " ").trim();
-      throw new Error(
-        `${e.message} d_read_mib=${((fin.read - s.read) / 1048576).toFixed(2)} d_reads=${fin.reads - s.reads} ` +
-          `d_installed=${fin.installed - s.installed} d_mod=${dc.dMod} d_inst=${dc.dInst} d_wcmp=${dc.dCompile} d_wins=${dc.dWasmInst} ` +
-          `mod=${fin.z2C?.moduleCtors ?? -1} ict=${fin.z2C?.instanceCtors ?? -1} serial_tail="${cleanTail}"`,
-      );
-    }
-    const fin = await page.evaluate(([a, b]) => ({
-      out: window.serial.slice(a, b),
-      read: window.metrics.read || 0,
-      reads: window.metrics.reads || 0,
-      installed: window.metrics.installed || 0,
-      z2C: window.metrics.z2Counters || null,
-    }), [s.offset, m.end]);
-    const cleanOut = fin.out.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "");
-    assert.equal(m.match, "ENDOK", `command failed: ${script} tail=${cleanOut.slice(-240)}`);
-    const rm = cleanOut.match(rx);
-    assert.ok(rm, `output mismatch for ${script}: tail=${cleanOut.slice(-240)}`);
-    const dc = diffC(fin.z2C, s.z2C);
-    const out = {
-      elapsedMs: Math.round(m.ms - s.ms),
-      match: rm[0].replace(/\s+/g, " ").trim(),
-      dReadMiB: Number(((fin.read - s.read) / 1048576).toFixed(2)),
-      dReads: fin.reads - s.reads,
-      dInstalled: fin.installed - s.installed,
-      ...dc,
-      totals: fin.z2C || null,
-    };
-    console.log(
-      `Z2_W587_STEP arm=${arm.name} step=${label} ms=${out.elapsedMs} d_read_mib=${out.dReadMiB} ` +
-        `d_inst_slot=${out.dInstalled} d_mod=${out.dMod} d_ict=${out.dInst} d_wcmp=${out.dCompile} d_wins=${out.dWasmInst} ` +
-        `tot_mod=${out.totals?.moduleCtors ?? -1} tot_ict=${out.totals?.instanceCtors ?? -1} out="${out.match}"`,
-    );
-    return out;
   }
 
   const row = {
@@ -296,6 +248,7 @@ async function runArm(browser, arm, round) {
     round,
     image: IMAGE,
     mtrackOptIn: MTRACK_OPT_IN,
+    mode: "option_a_stock_uncached_persistent_node",
     wafexSha: arm.meta.wafexSha || null,
     wafexArtifactId: arm.meta.artifactId || null,
     compilerSha,
@@ -304,8 +257,8 @@ async function runArm(browser, arm, round) {
     kwfexArtifactId: arm.kwfex?.artifactId || null,
     kwfexWired: arm.kwfex?.runtimeWired || "stock_baseline",
     ok: false,
-    nodeOk: false,
-    ladder: {},
+    readyOk: false,
+    steps: {},
     sumOk: false,
     npmOk: false,
     closureOk: false,
@@ -324,59 +277,122 @@ async function runArm(browser, arm, round) {
     row.preparedMs = Math.round(await page.evaluate(() => window.prepared || 0));
     row.bootMs = Math.round(sh.ms);
 
-    const nv = await runCmd("node_v", NODE_V_CMD, NODE_V_RX, 60000);
-    row.nodeMs = nv.elapsedMs;
-    row.nodeVersion = nv.match;
-    row.nodeOk = true;
+    // 1. Start ONE persistent normal-V8 Node process and wait for Z2_NODE_READY.
+    const s0 = await snapCounters();
+    await page.locator(".xterm-helper-textarea").focus();
+    await page.keyboard.insertText(NODE_PERSIST_CMD + " ; echo Z2_NODE_EXIT=$?");
+    await page.keyboard.press("Enter");
+    try {
+      const mReady = await waitMarker(/Z2_NODE_READY (v26\.\d+\.\d+)/, s0.offset, 125000, "node_ready");
+      const f0 = await snapCounters();
+      const dc0 = diffC(f0.z2C, s0.z2C);
+      row.readyMs = Math.round(mReady.ms - s0.ms);
+      row.nodeVersion = mReady.match.replace("Z2_NODE_READY ", "").trim();
+      row.readyCounters = { dMod: dc0.dMod, dInst: dc0.dInst, dReadMiB: Number(((f0.read - s0.read) / 1048576).toFixed(2)), totals: f0.z2C };
+      row.readyOk = true;
+      console.log(
+        `Z2_W588_STEP arm=${arm.name} step=node_ready ms=${row.readyMs} d_read_mib=${row.readyCounters.dReadMiB} ` +
+          `d_mod=${dc0.dMod} d_ict=${dc0.dInst} tot_mod=${f0.z2C?.moduleCtors ?? -1} tot_ict=${f0.z2C?.instanceCtors ?? -1} out="${row.nodeVersion}"`,
+      );
+    } catch (e) {
+      row.firstHangStep = "node_ready";
+      row.readyError = e.message.slice(0, 320);
+    }
 
-    for (const step of LADDER) {
-      if (row.firstHangStep) {
-        row.ladder[step.key] = { ok: false, skipped: row.firstHangStep };
-        continue;
+    // 2. Execute n=100, 1000, 10000, 100000 INSIDE the SAME live Node process!
+    if (row.readyOk) {
+      for (const st of STEPS) {
+        if (row.firstHangStep) {
+          row.steps[st.n] = { ok: false, skipped: row.firstHangStep };
+          continue;
+        }
+        const sa = await snapCounters();
+        await page.locator(".xterm-helper-textarea").focus();
+        await page.keyboard.insertText(String(st.n));
+        await page.keyboard.press("Enter");
+        try {
+          const rx = new RegExp(`Z2_NODE_STEP \\{"n":${st.n},"sum":"(\\d+)","ns":"(\\d+)"\\}`);
+          const m = await waitMarker(rx, sa.offset, st.timeoutMs, `sum_${st.n}`);
+          const fa = await snapCounters();
+          const dc = diffC(fa.z2C, sa.z2C);
+          const parsed = JSON.parse(m.match.slice("Z2_NODE_STEP ".length));
+          assert.equal(parsed.sum, st.expected, `sum mismatch for n=${st.n}: ${parsed.sum} != ${st.expected}`);
+          const rec = {
+            ok: true,
+            n: st.n,
+            sum: parsed.sum,
+            guestNs: Number(parsed.ns),
+            guestMs: Number((Number(parsed.ns) / 1e6).toFixed(2)),
+            wallMs: Math.round(m.ms - sa.ms),
+            dReadMiB: Number(((fa.read - sa.read) / 1048576).toFixed(2)),
+            dMod: dc.dMod,
+            dInst: dc.dInst,
+            totMod: fa.z2C?.moduleCtors ?? -1,
+            totInst: fa.z2C?.instanceCtors ?? -1,
+          };
+          row.steps[st.n] = rec;
+          console.log(
+            `Z2_W588_STEP arm=${arm.name} step=sum_${st.n} wall_ms=${rec.wallMs} guest_ms=${rec.guestMs} ` +
+              `d_read_mib=${rec.dReadMiB} d_mod=${rec.dMod} d_ict=${rec.dInst} ` +
+              `tot_mod=${rec.totMod} tot_ict=${rec.totInst} sum=${rec.sum}`,
+          );
+          if (st.n === 100000) row.sumOk = true;
+        } catch (e) {
+          const fa = await snapCounters();
+          const dc = diffC(fa.z2C, sa.z2C);
+          const tail = await page.evaluate((off) => window.serial.slice(off).slice(-260), sa.offset).catch(() => "");
+          row.steps[st.n] = {
+            ok: false,
+            error: e.message.slice(0, 260),
+            dMod: dc.dMod,
+            dInst: dc.dInst,
+            dReadMiB: Number(((fa.read - sa.read) / 1048576).toFixed(2)),
+            tail: tail.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "").replace(/\s+/g, " ").trim(),
+          };
+          row.firstHangStep = `sum_${st.n}`;
+        }
       }
-      try {
-        row.ladder[step.key] = { ok: true, ...(await runCmd(step.key, step.cmd, step.rx, step.timeoutMs)) };
-      } catch (e) {
-        row.ladder[step.key] = { ok: false, error: e.message.slice(0, 480) };
-        row.firstHangStep = step.key;
+      // Ask persistent Node to exit cleanly (or Ctrl-C if hung)
+      if (!row.firstHangStep) {
+        const sq = await snapCounters();
+        await page.locator(".xterm-helper-textarea").focus();
+        await page.keyboard.insertText("quit");
+        await page.keyboard.press("Enter");
+        await waitMarker(/Z2_NODE_EXIT=0/, sq.offset, 30000, "node_quit").catch(() => {});
+      } else {
+        await page.keyboard.press("Control+c").catch(() => {});
+        await page.waitForTimeout(1000).catch(() => {});
       }
     }
 
-    if (!row.firstHangStep) {
-      try {
-        const work1 = await runCmd("sum100k_1", WORK_CMD, WORK_RX, 125000);
-        row.workStartupMs = work1.elapsedMs;
-        row.sum1 = work1.match;
-        const work2 = await runCmd("sum100k_2", WORK_CMD, WORK_RX, 125000);
-        row.workSteadyMs = work2.elapsedMs;
-        row.sum2 = work2.match;
-        row.sumOk = true;
-      } catch (e) {
-        row.sumError = e.message.slice(0, 480);
-        row.firstHangStep = "sum100k";
-      }
-    } else {
-      row.sumError = `skipped_after_${row.firstHangStep}_hang`;
-    }
-
+    // 3. npm -v (only if sum100k passed)
     if (row.sumOk) {
+      const sn = await snapCounters();
+      await page.locator(".xterm-helper-textarea").focus();
+      await page.keyboard.insertText(NPM_V_CMD + " && echo END''OK || echo END''BAD");
+      await page.keyboard.press("Enter");
       try {
-        const npmv = await runCmd("npm_v", NPM_V_CMD, NPM_V_RX, 125000);
-        row.npmMs = npmv.elapsedMs;
-        row.npmVersion = npmv.match;
+        const mn = await waitMarker(/END(OK|BAD)/, sn.offset, 125000, "npm_v");
+        const fn = await snapCounters();
+        const out = (await page.evaluate(([a, b]) => window.serial.slice(a, b), [sn.offset, mn.end]))
+          .replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "");
+        assert.equal(mn.match, "ENDOK", `npm -v failed: ${out.slice(-200)}`);
+        const vm = out.match(NPM_V_RX);
+        assert.ok(vm, `npm -v version missing: ${out.slice(-200)}`);
+        row.npmMs = Math.round(mn.ms - sn.ms);
+        row.npmVersion = vm[0];
         row.npmOk = true;
       } catch (e) {
-        row.npmError = e.message.slice(0, 480);
+        row.npmError = e.message.slice(0, 320);
         row.firstHangStep = "npm_v";
+        await page.keyboard.press("Control+c").catch(() => {});
+        await page.waitForTimeout(1000).catch(() => {});
       }
     } else {
       row.npmError = `skipped_after_${row.firstHangStep}_hang`;
     }
 
-    if (row.firstHangStep) {
-      await page.keyboard.press("Control+c").catch(() => {});
-      await page.waitForTimeout(1000).catch(() => {});
-    }
+    // 4. Clean VM exit & capture shutdown + flush counters
     await page.locator(".xterm-helper-textarea").focus();
     await page.keyboard.insertText("exit");
     await page.keyboard.press("Enter");
@@ -397,7 +413,7 @@ async function runArm(browser, arm, round) {
       !shutdown?.active &&
       shutdown?.installed === shutdown?.released &&
       row.served.servedCompilerSha === compilerSha;
-    row.ok = row.nodeOk && row.sumOk && row.npmOk && row.closureOk;
+    row.ok = row.readyOk && row.sumOk && row.npmOk && row.closureOk;
   } catch (e) {
     const liveC = await page.evaluate(() => window.metrics.z2Counters || null).catch(() => null);
     row.error = e.message.slice(0, 400);
@@ -405,31 +421,27 @@ async function runArm(browser, arm, round) {
     row.shutdown = shutdown;
     row.z2Counters = shutdown?.z2Counters || liveC || null;
     row.served = srv.getServed();
-    await page.screenshot({ path: `z2-w587-${arm.name}-r${round}-failed.png`, timeout: 5000 }).catch(() => {});
+    await page.screenshot({ path: `z2-w588b-${arm.name}-r${round}-failed.png`, timeout: 5000 }).catch(() => {});
   } finally {
-    await page.screenshot({ path: `z2-w587-${arm.name}-r${round}.png`, timeout: 5000 }).catch(() => {});
+    await page.screenshot({ path: `z2-w588b-${arm.name}-r${round}.png`, timeout: 5000 }).catch(() => {});
     await page.close();
     await ctx.close();
     srv.server.close();
     log(row);
     const zc = row.z2Counters || {};
+    const fl = row.shutdown?.wafexFlush || row.shutdown?.flush || null;
+    const fmt = (n) => (row.steps[n]?.ok ? `${row.steps[n].wallMs}ms(g=${row.steps[n].guestMs}ms,m=${row.steps[n].dMod})` : (row.steps[n]?.skipped ? "SKIP" : "FAIL"));
     console.log(
-      `Z2_W587_ARM arm=${row.arm} r=${round} ok=${row.ok ? 1 : 0} node_ok=${row.nodeOk ? 1 : 0} ` +
-        `eval1=${row.ladder.eval1?.ok ? row.ladder.eval1.elapsedMs : "FAIL"} ` +
-        `sum1k=${row.ladder.sum1k?.ok ? row.ladder.sum1k.elapsedMs : (row.ladder.sum1k?.skipped ? "SKIP" : "FAIL")} ` +
-        `sum10k=${row.ladder.sum10k?.ok ? row.ladder.sum10k.elapsedMs : (row.ladder.sum10k?.skipped ? "SKIP" : "FAIL")} ` +
-        `sum100k=${row.sumOk ? `${row.workStartupMs}/${row.workSteadyMs}` : (row.firstHangStep && row.firstHangStep !== "sum100k" ? "SKIP" : "FAIL")} ` +
-        `npm=${row.npmOk ? row.npmMs : (row.firstHangStep && row.firstHangStep !== "npm_v" ? "SKIP" : "FAIL")} ` +
-        `first_hang=${row.firstHangStep || "none"} closure_ok=${row.closureOk ? 1 : 0} ` +
-        `boot_ms=${row.bootMs ?? -1} node_ms=${row.nodeMs ?? -1} ` +
+      `Z2_W588_ARM arm=${row.arm} r=${round} ok=${row.ok ? 1 : 0} ready=${row.readyOk ? row.readyMs : "FAIL"} ` +
+        `n100=${fmt(100)} n1k=${fmt(1000)} n10k=${fmt(10000)} n100k=${fmt(100000)} ` +
+        `npm=${row.npmOk ? row.npmMs : "SKIP/FAIL"} first_hang=${row.firstHangStep || "none"} ` +
+        `closure_ok=${row.closureOk ? 1 : 0} boot_ms=${row.bootMs ?? -1} ` +
         `wafex=${(row.wafexSha || "").slice(0, 8)} kwfex=${(row.kwfexSha || "stock").slice(0, 8)} kwfex_wired=${row.kwfexWired} ` +
         `exit="${row.stageText || ""}" closed=${row.shutdown?.compilerClosed ? 1 : 0} active=${row.shutdown?.active ?? -1} ` +
         `installed=${row.shutdown?.installed ?? -1} released=${row.shutdown?.released ?? -1} ` +
         `mod_ctors=${zc.moduleCtors ?? -1} inst_ctors=${zc.instanceCtors ?? -1} ` +
-        `wasm_compile=${zc.compileCalls ?? -1} wasm_inst=${zc.instantiateCalls ?? -1}` +
-        (row.firstHangStep && row.ladder[row.firstHangStep]?.error ? ` hang_err="${row.ladder[row.firstHangStep].error}"` : "") +
-        (row.sumError && row.firstHangStep === "sum100k" ? ` sum_err="${row.sumError}"` : "") +
-        (row.error ? ` err="${row.error.replace(/\n/g, " ")}"` : ""),
+        `wasm_compile=${zc.compileCalls ?? -1} wasm_inst=${zc.instantiateCalls ?? -1} ` +
+        `wafex_flush=${fl ? JSON.stringify(fl) : "unavailable_in_v0.1.0"}`,
     );
   }
   return row;
@@ -437,7 +449,7 @@ async function runArm(browser, arm, round) {
 
 writeFileSync(OUT_JSONL, "");
 const browser = await chromium.launch({ channel: "chrome" });
-console.log("Z2_W587_ENV", JSON.stringify({ browser: browser.version(), cpu: cpus()[0].model, image: IMAGE, rounds: ROUNDS, mtrackOptIn: MTRACK_OPT_IN, kwfex: pinMeta.kwfex || null }));
+console.log("Z2_W588_ENV", JSON.stringify({ browser: browser.version(), cpu: cpus()[0].model, image: IMAGE, mode: "option_a_stock_uncached_persistent_node", rounds: ROUNDS, mtrackOptIn: MTRACK_OPT_IN, kwfex: pinMeta.kwfex || null }));
 const results = [];
 try {
   for (let r = 1; r <= ROUNDS; r++) {
@@ -452,15 +464,15 @@ try {
 
 const allOk = results.length === arms.length * ROUNDS && results.every((r) => r.ok);
 console.log(
-  `Z2_W587_SUMMARY ok=${allOk ? 1 : 0} passed=${results.filter((r) => r.ok).length}/${results.length} ` +
-    `node_passed=${results.filter((r) => r.nodeOk).length}/${results.length} ` +
-    `eval1_passed=${results.filter((r) => r.ladder.eval1?.ok).length}/${results.length} ` +
-    `sum1k_passed=${results.filter((r) => r.ladder.sum1k?.ok).length}/${results.length} ` +
-    `sum10k_passed=${results.filter((r) => r.ladder.sum10k?.ok).length}/${results.length} ` +
-    `sum_passed=${results.filter((r) => r.sumOk).length}/${results.length} ` +
+  `Z2_W588_SUMMARY ok=${allOk ? 1 : 0} passed=${results.filter((r) => r.ok).length}/${results.length} ` +
+    `ready_passed=${results.filter((r) => r.readyOk).length}/${results.length} ` +
+    `n100_passed=${results.filter((r) => r.steps[100]?.ok).length}/${results.length} ` +
+    `n1k_passed=${results.filter((r) => r.steps[1000]?.ok).length}/${results.length} ` +
+    `n10k_passed=${results.filter((r) => r.steps[10000]?.ok).length}/${results.length} ` +
+    `sum100k_passed=${results.filter((r) => r.sumOk).length}/${results.length} ` +
     `npm_passed=${results.filter((r) => r.npmOk).length}/${results.length} ` +
     `closure_passed=${results.filter((r) => r.closureOk).length}/${results.length} ` +
     `first_hangs=${results.map((r) => `${r.arm}:${r.firstHangStep || "none"}`).join(",")} ` +
     `kwfex_sha=${(pinMeta.kwfex?.kwfexSha || "").slice(0, 8)} kwfex_wired=${pinMeta.kwfex?.runtimeWired || "unknown"}`,
 );
-assert.ok(allOk, `Z2 W587 failed acceptance: ${results.filter((r) => !r.ok).length} arm(s) failed (timeouts fail acceptance)`);
+assert.ok(allOk, `Z2 W588b failed acceptance: ${results.filter((r) => !r.ok).length} arm(s) failed (timeouts fail acceptance)`);
