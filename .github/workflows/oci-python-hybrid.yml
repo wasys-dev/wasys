@@ -2,7 +2,7 @@
 name: Compare Pre-RA single-block interpretation in Chrome on x86-64 Linux
 on:
   push:
-    branches: [codex/h3-ioctl-proof]
+    branches: [codex/h3-tty-pending]
 permissions:
   contents: read
   actions: read
