@@ -79,7 +79,7 @@ jobs:
           echo "Verified Wafex $SOURCE run=$RUN_ID artifact=$ARTIFACT_ID archive=$EXPECTED_ARCHIVE_SHA256 compiler=$compiler_sha"
       - name: Install the exact compiler into the ephemeral local preview
         run: node runner/preview.mjs "$RUNNER_TEMP/compiler.wasm"
-      - name: Run OpenSSL, SQLite, Git, Ruby, and GCC functional workloads
+      - name: Run OpenSSL, SQLite, Git, Ruby, and Perl functional workloads
         run: node runner/real-apps-compat.mjs
       - name: Assert normal settings, exact outputs, and balanced clean shutdowns
         run: |

@@ -112,22 +112,15 @@ raise 'fiber yield' unless fiber.resume == :ready
 raise 'fiber result' unless fiber.resume == :done
 puts "RUBY_OK version=#{RUBY_VERSION} sha256=verified hmac=verified gcm=roundtrip json=roundtrip zlib=roundtrip thread=#{thread_sum} fiber=done ripper=ok"
 RUBY`,
-  gcc: String.raw`set -eu
-cat >/tmp/c3-app.c <<'C'
-#include <stdint.h>
-#include <stdio.h>
-
-int main(void) {
-  uint64_t sum = 0;
-  for (uint64_t i = 0; i < 100000; ++i) sum += i * i;
-  const uint32_t bits = (UINT32_C(0x12345678) << 8) | UINT32_C(0x5a);
-  if (sum != UINT64_C(333328333350000) || bits != UINT32_C(0x3456785a)) return 1;
-  printf("GCC_OK version=%s sum=%llu bits=%08x\n", __VERSION__, (unsigned long long)sum, bits);
-  return 0;
-}
-C
-gcc -O2 -std=c11 -Wall -Wextra -Werror /tmp/c3-app.c -o /tmp/c3-app
-/tmp/c3-app`,
+  perl: String.raw`set -eu
+perl -MDigest::SHA=sha256_hex -e '
+use integer;
+my $sum = 0;
+$sum += $_ * $_ for 0 .. 99999;
+my $sha = sha256_hex("abc");
+die "wrong result\n" unless $sum == 333328333350000 && $sha eq "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+printf "PERL_OK version=%s sum=%d sha256=verified\n", $^V, $sum;
+'`,
 };
 
 const expectedMarkers = {
@@ -135,7 +128,7 @@ const expectedMarkers = {
   sqlite: /^SQLITE_OK version=\S+ rows=500 sum=375750 groups=5 rollback=ok integrity=ok$/m,
   git: /^GIT_OK version=\S+ commits=2 diff=verified gc=ok fsck=ok$/m,
   ruby: /^RUBY_OK version=\S+ sha256=verified hmac=verified gcm=roundtrip json=roundtrip zlib=roundtrip thread=7998000 fiber=done ripper=ok$/m,
-  gcc: /^GCC_OK version=.+ sum=333328333350000 bits=3456785a$/m,
+  perl: /^PERL_OK version=\S+ sum=333328333350000 sha256=verified$/m,
 };
 
 const server = (await import('../server.mjs')).serve(0, async (req, res) => {
