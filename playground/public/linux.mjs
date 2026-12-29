@@ -24,12 +24,17 @@ async function alpine() {
 
 async function boot({ file, app, cols, rows }) {
   const startedAt = performance.now();
-  const memoParam = new URL(self.location.href).searchParams.get('gimpMemo');
+  const params = new URL(self.location.href).searchParams;
+  const memoParam = params.get('gimpMemo');
   if (memoParam !== null && !['0', '1', '2'].includes(memoParam))
     throw Error('gimpMemo must be 0, 1, or 2');
+  const reuseParam = params.get('gimpReuse');
+  if (reuseParam !== null && !['0', '1', '2'].includes(reuseParam))
+    throw Error('gimpReuse must be 0, 1, or 2');
   const measure = app === 'gimp';
   const memoMode = measure ? Number(memoParam ?? '0') : 0;
   const memoEnabled = memoMode !== 0;
+  const reuseMode = measure ? Number(reuseParam ?? '0') : 0;
   // The optional module is supplied by the cache A/B build. A missing module
   // must fail the enabled run rather than silently falling back to raw calls.
   const createLinkedMemo = memoEnabled ? (await import('./run/linked-memo.mjs')).createLinkedMemo : null;
@@ -96,7 +101,10 @@ async function boot({ file, app, cols, rows }) {
       display: app === 'x11' || app === 'gimp' ? { width: 640, height: 400 } : false,
       net: false,
       vsock: false,
-      ...(measure ? { allowModuleReuse: false, allowInstanceReuse: false } : {}),
+      ...(measure ? {
+        allowModuleReuse: reuseMode >= 1, allowInstanceReuse: reuseMode === 2,
+        resetMIC: reuseMode === 2,
+      } : {}),
       log: () => {},
       extraImports(imports) {
         const { unkernel } = imports;
@@ -153,6 +161,18 @@ async function boot({ file, app, cols, rows }) {
       throw Error('Incomplete shutdown (exit ' + code + ', ' + active + ' active slots)');
     let gimp;
     if (measure) {
+      // The CI host wrapper exposes counters only after the host has closed
+      // and released its caches. Never accept an uninstrumented enabled run.
+      const reuse = typeof globalThis.__gimpReuseStats === 'function'
+        ? globalThis.__gimpReuseStats() : null;
+      const modules = reuse?.boundedModuleReuse ?? null;
+      const instances = reuse?.instanceReuse ?? null;
+      if ((reuseMode >= 1 && (!modules?.enabled || !modules.hits || !modules.clears)) ||
+          (reuseMode === 2 && (!instances?.enabled || !instances.hits || !instances.clears)) ||
+          (reuseMode < 2 && instances && (instances.hits || instances.misses || instances.entries)) ||
+          (reuseMode === 0 && modules && (modules.lookups || modules.hits || modules.constructs || modules.entries)) ||
+          (modules && (modules.entries || modules.bytes)) || (instances && instances.entries))
+        throw Error('GIMP reuse policy, hits, or cleanup failed');
       if (memoEnabled !== !!memo) throw Error('GIMP memo switch was not applied');
       const snapshot = memo?.snapshot;
       if (memoEnabled && (!snapshot.expandedEnabled || !snapshot.missBreakdownEnabled ||
@@ -175,7 +195,8 @@ async function boot({ file, app, cols, rows }) {
           bytesAfterClear || entriesAfterClear || (memoEnabled && (!hits || !bytesBeforeClear)))
         throw Error('GIMP memo accounting failed');
       gimp = {
-        memoMode, memoEnabled, compileRequests, compilerCalls, emitted, hits, hints,
+        memoMode, memoEnabled, reuseMode, reuse: { modules, instances },
+        compileRequests, compilerCalls, emitted, hits, hints,
         bytesBeforeClear, entriesBeforeClear, bytesAfterClear, entriesAfterClear,
         maxPayloadBytes, jitMissAfterEviction, capacityEvictions, adaptiveLevel, adaptiveGrowths,
         wallMs: stages.closed, stages, stageStats,

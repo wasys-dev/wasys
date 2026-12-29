@@ -36,7 +36,15 @@ jobs:
           sparse-checkout: runtime
           path: _ci/runtime
           persist-credentials: false
-      - name: Stage identical memo code for both configurations
+      - uses: actions/checkout@v4
+        if: matrix.app == 'gimp-fixed'
+        with:
+          repository: wasys-dev/kwfex
+          ref: 9bac7d1781b719be125b20f87ed99745c3e4832c
+          sparse-checkout: backends/wafex/wasm
+          path: _ci/adapter
+          persist-credentials: false
+      - name: Stage identical memo code for all configurations
         run: |
           mkdir -p dist/run
           cp ../_ci/runtime/runtime/{linked-memo,same-bytes}.mjs dist/run/
@@ -58,7 +66,7 @@ jobs:
         env:
           APP: '${{ matrix.app }}'
       - if: matrix.app == 'gimp-fixed'
-        name: Compare two clean Chrome boots on the same GIMP disk
+        name: Compare fresh Chrome boots with no reuse, module reuse and instance reuse
         run: |
           set -euo pipefail
           if ! command -v convert >/dev/null; then
@@ -66,8 +74,28 @@ jobs:
             sudo apt-get install -y --no-install-recommends imagemagick
           fi
           sha256sum dist/lab/apps.ext4 dist/v0.1.0/x86_64/wafex/compiler.wasm
-          for enabled in 1 2; do
-            GIMP_MEMO="$enabled" timeout 2150 node x11/browser.mjs gimp 2>&1 | tee "gimp-$enabled.log"
+          target=dist/modules/@wasys-dev/unkernel/dist/trackb
+          cp ../_ci/adapter/backends/wafex/wasm/slot_host.mjs "$target/host-adapter.mjs"
+          cp ../_ci/runtime/runtime/{block-reuse,bounded-module-reuse,instance-reuse,same-bytes,snapshot-block,fastmem-helpers-wasm}.mjs "$target/"
+          cat > "$target/slot_host.mjs" <<'EOF'
+          export * from './host-adapter.mjs';
+          import {createWafexHostRuntime as bind} from './host-adapter.mjs';
+          import {createBlockReuse} from './block-reuse.mjs';
+          export function createWafexHostRuntime(kernel, opts) {
+            const mode = new URL(self.location.href).searchParams.get('gimpReuse');
+            if (!['0','1','2'].includes(mode)) throw Error('Missing GIMP reuse mode');
+            const createReuse = config => {
+              const reuse = createBlockReuse(config);
+              globalThis.__gimpReuseStats = () => reuse.stats();
+              return reuse;
+            };
+            return bind(kernel, {...opts, createReuse, allowModuleReuse: mode !== '0',
+              allowInstanceReuse: mode === '2', resetMIC: mode === '2'});
+          }
+          EOF
+          sha256sum "$target"/{slot_host,host-adapter,block-reuse,bounded-module-reuse,instance-reuse}.mjs
+          for enabled in 0 1 2; do
+            GIMP_MEMO=2 GIMP_REUSE="$enabled" timeout 1350 node x11/browser.mjs gimp 2>&1 | tee "gimp-$enabled.log"
             mv app.png "app-$enabled.png"
             mv gimp-edited.png "gimp-edited-$enabled.png"
           done
@@ -76,8 +104,8 @@ jobs:
           # GIMP may write time metadata. Compare decoded RGBA, not the PNG container.
           def rgba(arm):
               return subprocess.check_output(['convert', f'gimp-edited-{arm}.png', '-depth', '8', 'RGBA:-'])
-          raw = rgba(1)
-          if len(raw) != 640*400*4 or raw != rgba(2):
+          raw = rgba(0)
+          if len(raw) != 640*400*4 or raw != rgba(1) or raw != rgba(2):
               raise SystemExit('GIMP image dimensions or decoded pixels differ')
           print('GIMP_RGBA_EQUAL', len(raw))
           PY

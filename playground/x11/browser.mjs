@@ -8,8 +8,12 @@ import { serve } from '../server.mjs';
 import { inspectFrame } from './assert-frame.mjs';
 const app = process.argv[2];
 assert.ok(['x11', 'blender', 'oci', 'gimp'].includes(app));
-const gimpMemo = process.env.GIMP_MEMO ?? '0';
+const gimpReuse = process.env.GIMP_REUSE ?? '0';
+const gimpMemo = process.env.GIMP_MEMO ?? (process.env.GIMP_REUSE === undefined ? '0' : '2');
 assert.ok(['0', '1', '2'].includes(gimpMemo), 'GIMP_MEMO must be 0, 1, or 2');
+assert.ok(['0', '1', '2'].includes(gimpReuse), 'GIMP_REUSE must be 0, 1, or 2');
+if (process.env.GIMP_REUSE !== undefined)
+  assert.equal(gimpMemo, '2', 'Reuse comparisons require GIMP_MEMO=2');
 const server = serve();
 await once(server, 'listening');
 const browser = await chromium.launch({ channel: 'chrome' });
@@ -23,7 +27,7 @@ page.on('console', (msg) => {
 page.on('pageerror', (e) => errors.push(e.message));
 try {
   await page.goto('http://127.0.0.1:' + server.address().port + '/desktop/' +
-    (app === 'gimp' ? '?gimpMemo=' + gimpMemo : ''));
+    (app === 'gimp' ? '?gimpMemo=' + gimpMemo + '&gimpReuse=' + gimpReuse : ''));
   await page.locator('#' + app).click();
   await page.locator('#file').setInputFiles('dist/lab/apps.ext4');
   const runStarted = Date.now();
@@ -120,6 +124,29 @@ try {
     assert.ok(g, 'Missing GIMP cache accounting');
     assert.equal(g.memoMode, Number(gimpMemo));
     assert.equal(g.memoEnabled, gimpMemo !== '0');
+    assert.equal(g.reuseMode, Number(gimpReuse));
+    const { modules, instances } = g.reuse;
+    if (gimpReuse === '0') {
+      assert.ok(!modules || (!modules.lookups && !modules.hits && !modules.constructs));
+      assert.ok(!instances || (!instances.hits && !instances.misses));
+    } else {
+      assert.ok(modules?.enabled && modules.lookups > 0 && modules.hits > 0 && modules.clears > 0,
+        'Module reuse did not hit or clear');
+    }
+    if (gimpReuse === '2') {
+      assert.ok(instances?.enabled && instances.hits > 0 && instances.clears > 0,
+        'Instance reuse did not hit or clear');
+      assert.equal(instances.micFailures, 0);
+      assert.ok(instances.micResetHits > 0 && instances.micResetHits <= instances.hits,
+        'MIC reset reuse did not hit');
+    } else {
+      assert.ok(!instances || (!instances.hits && !instances.misses));
+    }
+    if (modules) {
+      assert.equal(modules.entries, 0);
+      assert.equal(modules.bytes, 0);
+    }
+    if (instances) assert.equal(instances.entries, 0);
     assert.ok(g.compilerCalls > 0 && g.compileRequests > 0 && g.emitted > 0);
     assert.equal(g.compileRequests, g.compilerCalls + g.hits);
     assert.equal(g.bytesAfterClear, 0);

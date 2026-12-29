@@ -177,8 +177,13 @@ function launch() {
     $('time').textContent = Math.floor((performance.now() - started) / 1000) + ' s';
   }, 500);
   pending = displayOpen = launched = connected = stopping = false;
-  const memo = new URL(location.href).searchParams.get('gimpMemo');
-  const workerUrl = '/linux.mjs' + (app === 'gimp' && memo !== null ? '?gimpMemo=' + encodeURIComponent(memo) : '');
+  const params = new URL(location.href).searchParams;
+  const workerParams = new URLSearchParams();
+  if (app === 'gimp')
+    for (const key of ['gimpMemo', 'gimpReuse'])
+      if (params.has(key)) workerParams.set(key, params.get(key));
+  const query = workerParams.toString();
+  const workerUrl = '/linux.mjs' + (query ? '?' + query : '');
   const current = (worker = new Worker(workerUrl, { type: 'module' }));
   current.onerror = (e) => {
     if (worker === current) stop(false, 'Worker error', e.message);
