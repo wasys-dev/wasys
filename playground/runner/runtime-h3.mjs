@@ -4,6 +4,10 @@ export async function runtimePair(profile) {
   const requestedProfile = profile;
   const reference=profile.startsWith('ref-');
   if (reference) profile=profile.slice(4);
+  globalThis.h3Boundary=profile.startsWith('edge-');
+  if (globalThis.h3Boundary) profile=profile.slice(5);
+  globalThis.h3Fixed=profile.startsWith('fixed-');
+  if (globalThis.h3Fixed) profile=profile.slice(6);
   globalThis.h3Online=profile.startsWith('online-');
   if (globalThis.h3Online) profile=profile.slice(7);
   globalThis.h3FirstUse=profile.startsWith('first-');
@@ -166,6 +170,13 @@ export async function runtimePair(profile) {
       }
       if (globalThis.h3PcMode) {
         const last=globalThis.readPcModules(), memo=globalThis.readH3Stats().jitProof;
+        if (globalThis.h3Boundary) {
+          const b=globalThis.readH3Stats().boundary;
+          console.log('H3_BOUNDARY',JSON.stringify({mode:requestedProfile,...b}));
+          if (!b.released || !b.hits || !b.stored || b.verified+b.replayed!==b.hits ||
+              (globalThis.h3PcMode==='verify' ? b.replayed : b.verified))
+            throw Error('Boundary reauthorization proof missing '+JSON.stringify(b));
+        }
         if (!last.enabled || last.invalid || last.instances+last.reused!==vm.slotStats.installed ||
             last.instances+last.reused!==last.hits+last.compiles+(last.plainExact?.installedHits??0)) throw Error('Invalid production host counts '+JSON.stringify(last));
         if (globalThis.h3Plain && (!last.plainExact || last.plainExact.entries || last.plainExact.held ||

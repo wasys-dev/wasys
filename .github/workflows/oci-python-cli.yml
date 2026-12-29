@@ -2,7 +2,7 @@
 name: Compare H3 reuse on the Python json.tool CLI in Chrome
 on:
   push:
-    branches: [codex/h3-cli-moved]
+    branches: [codex/h3-cli-boundary]
   workflow_dispatch:
 permissions:
   contents: read
@@ -94,6 +94,7 @@ jobs:
       - name: Run the same json.tool input three times, then close Linux
         working-directory: playground
         run: |
+          node --test runner/h3-jit-memo.test.mjs
           OCI_RUNTIME_PAIRS=1 OCI_H3=1 node runner/exec.mjs python
       - uses: actions/upload-artifact@v4
         if: always()
