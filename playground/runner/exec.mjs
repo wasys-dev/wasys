@@ -348,7 +348,8 @@ try {
   if (paired) {
     const failures = [];
     const linkedRuns = [];
-    const modes = cliWorkload ? ['upstream', 'online-joint-defer-hot-exact-shared-sets-rolling-prefix-64', 'edge-online-joint-defer-hot-exact-shared-sets-rolling-prefix-64', 'edge-online-joint-defer-hot-exact-shared-sets-rolling-prefix-proof'] :
+    const variant='edge-online-joint-defer-hot-exact-shared-sets-rolling-prefix-64';
+    const modes = cliWorkload ? ['upstream','ref-'+variant,variant] :
       process.env.OCI_H3 === '1' ? ['upstream','online-joint-defer-hot-exact-shared-sets-rolling-prefix-64']
       : process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'
       ? ['upstream','linked-base','linked'] : ['upstream', 'drain', 'record'];
