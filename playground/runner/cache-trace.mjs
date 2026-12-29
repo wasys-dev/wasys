@@ -28,6 +28,10 @@ function instrument() {
       }
       events[size++] = entry.traceId;
       events[size++] = (module ? entry.bytes.length : entry.payloadBytes) | (hit ? 0x80000000 : 0);
+      if (module && (size === 32768 || size === 262144 || size === 1048576 || size === events.length)) {
+        const caches = globalThis.traceCaches;
+        postMessage({type:'trace',memo:caches.memo.end(),module:caches.module.end()});
+      }
     }
     return {record, end() {return events.slice(0,size);}};
   };

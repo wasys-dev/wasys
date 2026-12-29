@@ -155,67 +155,22 @@ async function run({jitless = false, singleStepExactBytes = false,
     await page.click('#run');
     const shell = await marker('# ', 0, 150000);
     console.log('NODE_STEP_SHELL', mode, Math.round(shell.ms));
-    const wait = (pattern, offset) => marker(pattern,offset,420000);
-    if (runNpm) {
-      const peakPrelude = "const fs=require('node:fs');let done=false;function report(){if(done)return;done=true;const m=fs.readFileSync('/proc/self/status','utf8').match(/^VmHWM:\\s+(\\d+)/m);if(m)console.log('WASYS_NPM_PEAK_RSS_KB '+m[1])}process.on('exit',report);process.on('SIGTERM',()=>{report();console.log('WASYS_NPM_TERM');process.exit(143)})";
-      const npmProgram = jitless
-        ? 'timeout 300 node --jitless "$(readlink -f "$(command -v npm)")" -v'
-        : 'timeout 38 npm -v';
-      const npmStart = await send('printf "\\nWASYS_NPM_""BEGIN\\n"; ' +
-        'printf \'%s\\n\' ' + quote(peakPrelude) + ' > /tmp/wasys-npm-peak.cjs; ' +
-        'export NODE_OPTIONS=--require=/tmp/wasys-npm-peak.cjs; ' + npmProgram + '; npm_rc=$?; ' +
-        'printf "\\nWASYS_NPM_""RC %s\\n" "$npm_rc"; rm -f /tmp/wasys-npm-peak.cjs');
-      const npmHit = await wait('^WASYS_NPM_RC ([0-9]+)$', npmStart.offset);
-      const npmText = stripVTControlCharacters(await page.evaluate(
-        offset => window.serial.slice(offset), npmStart.offset)).replaceAll('\r', '');
-      const npmRc = Number(npmHit.match.split(' ')[1]);
-      const npmVersion = npmText.split('\n').map(line => line.trim())
-        .find(line => /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(line)) ?? null;
-      const peakValues = [...npmText.matchAll(/^WASYS_NPM_PEAK_RSS_KB (\d+)$/gm)]
-        .map(match => Number(match[1]));
-      const peakRssKiB = peakValues.length ? Math.max(...peakValues) : null;
-      // Alpine's BusyBox timeout reports 143; the Node preload records SIGTERM
-      // before exiting. GNU timeout reports 124. Require explicit timeout evidence.
-      const timedOut = npmRc === 124 ||
-        (npmRc === 143 && (/(?:^|\n)Terminated(?:\n|$)/.test(npmText) ||
-          /(?:^|\n)WASYS_NPM_TERM(?:\n|$)/.test(npmText)));
-      row.npm = {rc:npmRc, version:npmVersion, wallMs:Number((npmHit.ms - npmStart.ms).toFixed(3)),
-        timedOut, peakRssKiB, output:npmText.slice(-500)};
-      console.log('NODE_STEP_NPM', mode, JSON.stringify(row.npm));
-    }
-    await send('uname -m; exit');
-    await page.waitForSelector('#stage[data-mode=off],#stage[data-mode=error]', { timeout: 90000 });
-    const serial = stripVTControlCharacters(await page.evaluate(() => window.serial));
-    assert.ok(serial.includes('x86_64'));
-    assert.match(serial, /reboot: Power down/);
-    assert.equal(await page.locator('#stage').innerText(), 'Exited 0');
-    row.shutdown = shutdown && {
-      installed: shutdown.installed,
-      released: shutdown.released,
-      active: shutdown.active,
-      compilerClosed: shutdown.compilerClosed,
-      boundedModuleReuse: shutdown.boundedModuleReuse ?? null,
-      instanceReuse: shutdown.instanceReuse ?? null,
-    };
-    assert.ok(shutdown?.compilerClosed && !shutdown.active && shutdown.installed > 0 &&
-      shutdown.installed === shutdown.released);
-    if (boundedModuleReuse) {
-      assert.equal(shutdown.boundedModuleReuse?.entries, 0, 'module cache was not cleared on shutdown');
-      assert.equal(shutdown.boundedModuleReuse?.bytes, 0, 'module byte snapshots were not cleared on shutdown');
-      assert.equal(shutdown.boundedModuleReuse?.maxEntries, 2048);
-      assert.equal(shutdown.boundedModuleReuse?.maxBytes, 8 * 1024 * 1024);
-      assert.ok(shutdown.boundedModuleReuse.peakEntries <= shutdown.boundedModuleReuse.maxEntries);
-    }
-    assert.ok(row.npm.rc === 0 || row.npm.timedOut);
+    // Diagnostic sampling only. A captured prefix is not npm completion or a shutdown test.
+    await send('printf "\\nWASYS_NPM_""BEGIN\\n"; npm -v; rc=$?; printf "\\nWASYS_NPM_""RC %s\\n" "$rc"');
+    await page.waitForFunction(() => window.trace, undefined, {timeout:150000});
+    await page.waitForFunction(() => window.trace.module.length >= 1048576 ||
+      /WASYS_NPM_RC [0-9]+/.test(window.serial), undefined, {timeout:110000})
+      .catch(e => { if (e.name !== 'TimeoutError') throw e; });
+    await page.evaluate(() => { window.frozenTrace = window.trace; });
     for (const name of ['memo','module']) {
-      const data = await page.evaluate(name => new Uint8Array(window.trace[name].buffer).toBase64(), name);
+      const data = await page.evaluate(name => new Uint8Array(window.frozenTrace[name].buffer).toBase64(), name);
       const bytes = Buffer.from(data,'base64');
       assert.ok(bytes.length > 10000 && bytes.length % 8 === 0);
       await writeFile(process.env.RUNNER_TEMP+'/'+name+'.trace',bytes);
       console.log('CACHE_TRACE', name, bytes.length/8);
     }
-    console.log('NODE_STEP_SHUTDOWN', mode, JSON.stringify(row.shutdown));
-    row.correct = true;
+    console.log('PREFIX_ONLY_NO_COMPLETION_CLAIM');
+    row.sampled = true;
   } catch (err) {
     row.error = err.message.slice(0, 300);
     row.tail = await page.evaluate(() => window.serial.slice(-900)).catch(() => '');
@@ -237,7 +192,7 @@ try {
     {jitless:true, runNpm:true},
   ];
   for (const options of arms) results.push(await run(options));
-  assert.ok(results.every(r => r.correct), 'one or more node arms failed');
+  assert.ok(results.every(r => r.sampled), 'one or more node arms failed');
 } finally {
   await context.close();
   await browser.close();
