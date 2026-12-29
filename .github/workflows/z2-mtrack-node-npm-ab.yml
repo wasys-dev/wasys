@@ -45,7 +45,7 @@ permissions:
 jobs:
   node-npm-ab:
     runs-on: ubuntu-24.04
-    timeout-minutes: 22
+    timeout-minutes: 25
     defaults:
       run:
         working-directory: playground
@@ -67,6 +67,7 @@ jobs:
           KWFEX_ARTIFACT_ID: ${{ inputs.kwfex_artifact_id || '18113139797' }}
           BASE_SHA: ${{ inputs.baseline_compiler_sha || '827a8f86cdc8e3f239143db28dc6fd3becc45bab' }}
           BASE_ARTIFACT_ID: ${{ inputs.baseline_artifact_id || '18057420391' }}
+          Z2_MTRACK_OPT_IN: ${{ inputs.mtrack_opt_in || '0' }}
         run: |
           python3 - <<'PY'
           import json, os, shutil
@@ -170,6 +171,14 @@ jobs:
               'baseline': base_info,
               'c1': c1_info,
               'kwfex': kw_info,
+              'mtrackContract': {
+                  'compilerFlag': 'WAFEX_SNAPSHOT_FLAG_EXTERNALMM_MTRACK_CODEGEN',
+                  'compilerFlagHex': '0x02000000',
+                  'cacheKeyBit': 9,
+                  'kernelReadyGate': 'kwfex_abi10_mtrack_set_wafex_barrier_ready(cpu, 1)',
+                  'optIn': os.environ.get('Z2_MTRACK_OPT_IN', '0'),
+                  'status': 'default_off' if os.environ.get('Z2_MTRACK_OPT_IN', '0') != '1' else 'pending_c2_turn20_4way_gate',
+              },
           }, indent=2))
 
           # Z2 W587: Non-invasive read-only WebAssembly counter shim with BOTH
@@ -228,4 +237,4 @@ jobs:
           path: |
             playground/z2-mtrack-pin.json
             playground/z2-mtrack-node-npm-ab.jsonl
-            playground/z2-w589-*.png
+            playground/z2-w590-*.png

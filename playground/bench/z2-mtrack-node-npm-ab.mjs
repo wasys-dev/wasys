@@ -52,8 +52,8 @@ const STEPS = [
   { n: 10000, expected: "333283335000", timeoutMs: 125000 },
   { n: 100000, expected: "333328333350000", timeoutMs: 125000 },
 ];
-const NPM_V_CMD = "npm -v";
-const NPM_V_RX = /\d+\.\d+\.\d+/;
+const NPM_V_CMD = "echo Z2_NPM_BEGIN; timeout 125 npm -v; echo Z2_NPM_RC=$?";
+const NPM_V_RX = /Z2_NPM_BEGIN[\s\S]*?Z2_NPM_RC=(\d+)/;
 
 const log = (row) => {
   console.log("Z2_W588_ROW", JSON.stringify(row));
@@ -390,31 +390,50 @@ async function runArm(browser, arm, round) {
       }
     }
 
-    // 3. npm -v (only if sum100k passed)
-    if (row.sumOk) {
+    // 3. npm -v (ALWAYS run on its own bounded 125s watchdog even after sum100k timeout!)
+    const canRunNpm = row.readyOk && (!row.firstHangStep || Object.values(row.steps).some((v) => v?.timedOut));
+    if (canRunNpm) {
       const sn = await snapCounters();
       await page.locator(".xterm-helper-textarea").focus();
-      await page.keyboard.insertText(NPM_V_CMD + " && echo END''OK || echo END''BAD");
+      await page.keyboard.insertText(NPM_V_CMD);
       await page.keyboard.press("Enter");
       try {
-        const mn = await waitMarker(/END(OK|BAD)/, sn.offset, 125000, "npm_v");
+        const mn = await waitMarker(/Z2_NPM_RC=(\d+)/, sn.offset, 145000, "npm_v");
         const fn = await snapCounters();
+        const dc = diffC(fn.z2C, sn.z2C);
         const out = (await page.evaluate(([a, b]) => window.serial.slice(a, b), [sn.offset, mn.end]))
           .replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "");
-        assert.equal(mn.match, "ENDOK", `npm -v failed: ${out.slice(-200)}`);
-        const vm = out.match(NPM_V_RX);
-        assert.ok(vm, `npm -v version missing: ${out.slice(-200)}`);
+        const rcMatch = mn.match.match(/Z2_NPM_RC=(\d+)/);
+        const npmRc = rcMatch ? Number(rcMatch[1]) : -1;
+        const verMatch = out.match(/(\d+\.\d+\.\d+)/);
         row.npmMs = Math.round(mn.ms - sn.ms);
-        row.npmVersion = vm[0];
-        row.npmOk = true;
+        row.npmRc = npmRc;
+        row.npmVersion = verMatch ? verMatch[1] : "";
+        row.npmReadMiB = Number(((fn.read - sn.read) / 1048576).toFixed(2));
+        row.npmMod = dc.dMod;
+        row.npmInst = dc.dInst;
+        row.npmOk = npmRc === 0 && !!verMatch;
+        if (!row.npmOk) {
+          row.npmTimedOut = npmRc === 143 || npmRc === 124;
+          row.npmError = `rc=${npmRc} wall_ms=${row.npmMs}`;
+        }
+        console.log(
+          `Z2_W590_NPM arm=${arm.name} ok=${row.npmOk ? 1 : 0} rc=${npmRc} ms=${row.npmMs} ` +
+            `d_read_mib=${row.npmReadMiB} d_mod=${dc.dMod} d_ict=${dc.dInst} ` +
+            `tot_mod=${fn.z2C?.moduleCtors ?? -1} tot_ict=${fn.z2C?.instanceCtors ?? -1} ver="${row.npmVersion}"`,
+        );
       } catch (e) {
+        const fn = await snapCounters();
+        const dc = diffC(fn.z2C, sn.z2C);
         row.npmError = e.message.slice(0, 320);
-        row.firstHangStep = "npm_v";
+        row.npmMod = dc.dMod;
+        row.npmInst = dc.dInst;
+        row.npmReadMiB = Number(((fn.read - sn.read) / 1048576).toFixed(2));
         await page.keyboard.press("Control+c").catch(() => {});
         await page.waitForTimeout(1000).catch(() => {});
       }
     } else {
-      row.npmError = `skipped_after_${row.firstHangStep}_hang`;
+      row.npmError = `skipped_after_${row.firstHangStep || "not_ready"}`;
     }
 
     // 4. Clean VM exit & capture shutdown + flush counters
@@ -446,9 +465,9 @@ async function runArm(browser, arm, round) {
     row.shutdown = shutdown;
     row.z2Counters = shutdown?.z2Counters || liveC || null;
     row.served = srv.getServed();
-    await page.screenshot({ path: `z2-w589-${arm.name}-r${round}-failed.png`, timeout: 5000 }).catch(() => {});
+    await page.screenshot({ path: `z2-w590-${arm.name}-r${round}-failed.png`, timeout: 5000 }).catch(() => {});
   } finally {
-    await page.screenshot({ path: `z2-w589-${arm.name}-r${round}.png`, timeout: 5000 }).catch(() => {});
+    await page.screenshot({ path: `z2-w590-${arm.name}-r${round}.png`, timeout: 5000 }).catch(() => {});
     await page.close();
     await ctx.close();
     srv.server.close();
@@ -456,11 +475,13 @@ async function runArm(browser, arm, round) {
     const zc = row.z2Counters || {};
     const fl = row.shutdown?.wafexFlush || row.shutdown?.flush || null;
     const fmt = (n) => (row.steps[n]?.ok ? `${row.steps[n].wallMs}ms(g=${row.steps[n].guestMs}ms,m=${row.steps[n].dMod})` : (row.steps[n]?.timedOut ? `TO(k=${row.steps[n].kReached}/${n},m=${row.steps[n].dMod})` : (row.steps[n]?.skipped ? "SKIP" : "FAIL")));
+    const npmFmt = row.npmOk ? `${row.npmMs}ms(${row.npmVersion})` : (row.npmRc !== undefined ? `TO(rc=${row.npmRc},ms=${row.npmMs},r=${row.npmReadMiB}MiB,m=${row.npmMod})` : "FAIL");
     console.log(
-      `Z2_W589_ARM arm=${row.arm} r=${round} ok=${row.ok ? 1 : 0} ready=${row.readyOk ? row.readyMs : "FAIL"} ` +
+      `Z2_W590_ARM arm=${row.arm} r=${round} ok=${row.ok ? 1 : 0} ready=${row.readyOk ? row.readyMs : "FAIL"} ` +
         `n100=${fmt(100)} n1k=${fmt(1000)} n10k=${fmt(10000)} n100k=${fmt(100000)} ` +
-        `npm=${row.npmOk ? row.npmMs : "SKIP/FAIL"} first_hang=${row.firstHangStep || "none"} ` +
+        `npm=${npmFmt} first_hang=${row.firstHangStep || "none"} ` +
         `closure_ok=${row.closureOk ? 1 : 0} boot_ms=${row.bootMs ?? -1} ` +
+        `mtrack_opt_in=${MTRACK_OPT_IN} mtrack_flag=0x02000000 ` +
         `wafex=${(row.wafexSha || "").slice(0, 8)} kwfex=${(row.kwfexSha || "stock").slice(0, 8)} kwfex_wired=${row.kwfexWired} ` +
         `exit="${row.stageText || ""}" closed=${row.shutdown?.compilerClosed ? 1 : 0} active=${row.shutdown?.active ?? -1} ` +
         `installed=${row.shutdown?.installed ?? -1} released=${row.shutdown?.released ?? -1} ` +
@@ -489,7 +510,7 @@ try {
 
 const allOk = results.length === arms.length * ROUNDS && results.every((r) => r.ok);
 console.log(
-  `Z2_W589_SUMMARY ok=${allOk ? 1 : 0} passed=${results.filter((r) => r.ok).length}/${results.length} ` +
+  `Z2_W590_SUMMARY ok=${allOk ? 1 : 0} passed=${results.filter((r) => r.ok).length}/${results.length} ` +
     `ready_passed=${results.filter((r) => r.readyOk).length}/${results.length} ` +
     `n100_passed=${results.filter((r) => r.steps[100]?.ok).length}/${results.length} ` +
     `n1k_passed=${results.filter((r) => r.steps[1000]?.ok).length}/${results.length} ` +
