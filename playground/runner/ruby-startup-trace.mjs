@@ -40,6 +40,8 @@ let c3TraceInvocation = ${arm === 'startuptrace' ? -1 : 'null'};
 let c3TraceTotal = 0;
 let c3TraceStored = 0;
 let c3TraceRecords = [];
+let c3TracePrefixRecords = [];
+let c3TracePrefixSent = 0;
 let c3TraceLimitCounts = {};
 let c3BranchStageOverrideCount = 0;
 let c3RubyBase = null;
@@ -409,7 +411,7 @@ const send = (type, value) => postMessage({ type, value });`;
                   : typeof value === 'number' ? '0x' + Math.trunc(value).toString(16) : String(value))
                 : null;
               if (keepRecord) {
-                c3TraceRecords.push([
+                const traceRecord = [
                   name === 'compile_snapshot_2page' ? 2 : 1,
                   pc,
                   inputLength,
@@ -439,15 +441,20 @@ const send = (type, value) => postMessage({ type, value });`;
                   moduleClass === 'libruby' && c3RubyBase !== null
                     ? (BigInt('0x' + pc) - c3RubyBase).toString(16)
                     : null,
-                ]);
+                ];
+                c3TraceRecords.push(traceRecord);
+                if (c3StartupTrace && c3TracePrefixRecords.length < 10000) c3TracePrefixRecords.push(traceRecord);
                 c3TraceStored++;
                 if (c3StartupTrace && c3TraceRecords.length > 128) c3TraceRecords.shift();
               }
               if (captureFullBlock || (c3StartupTrace && c3TraceTotal % 32 === 0)) {
+                const prefix = c3StartupTrace ? c3TracePrefixRecords.slice(c3TracePrefixSent) : [];
+                c3TracePrefixSent += prefix.length;
                 send('diagnostic-batch', {
                   invocation: c3TraceInvocation,
                   total: c3TraceTotal,
                   records: c3TraceRecords.slice(),
+                  prefix,
                   recordsComplete: !c3StartupTrace && (!c3DetailedTrace || c3TraceTotal === c3TraceStored),
                   recordsCollected: c3DetailedTrace || c3StartupTrace,
                   startupRing: c3StartupTrace,
@@ -469,7 +476,10 @@ const send = (type, value) => postMessage({ type, value });`;
   assert.equal(source.split(serialLine).length, 2, 'worker output handler');
   source = source.replace(serialLine, `      const begin = part.match(/C3TRACE_BEGIN_(\\d+)/);
       if (begin && c3DiagArm === 'startuptrace' && c3TraceInvocation === -1) {
+        const prefix = c3TracePrefixRecords.slice(c3TracePrefixSent);
+        c3TracePrefixSent += prefix.length;
         send('diagnostic', {invocation: -1, total: c3TraceTotal, records: c3TraceRecords.slice(),
+          prefix,
           recordsComplete: false, recordsCollected: true, startupRing: true, arm: c3DiagArm,
           rubyAnchorPc: c3RubyAnchorPc, rubyBase: c3RubyBase === null ? null : c3RubyBase.toString(16),
           limitCounts: c3TraceLimitCounts, branchStageOverrideCount: c3BranchStageOverrideCount});
@@ -479,6 +489,8 @@ const send = (type, value) => postMessage({ type, value });`;
         c3TraceTotal = 0;
         c3TraceStored = 0;
         c3TraceRecords = [];
+        c3TracePrefixRecords = [];
+        c3TracePrefixSent = 0;
         c3TraceLimitCounts = {};
         c3BranchStageOverrideCount = 0;
         c3RubyBase = null;
@@ -496,7 +508,10 @@ const send = (type, value) => postMessage({ type, value });`;
       }
       const end = part.match(/C3TRACE_END_(\\d+)/);
       if (end && c3TraceInvocation === Number(end[1])) {
+        const prefix = c3StartupTrace ? c3TracePrefixRecords.slice(c3TracePrefixSent) : [];
+        c3TracePrefixSent += prefix.length;
         send('diagnostic', {invocation: c3TraceInvocation, total: c3TraceTotal, records: c3TraceRecords,
+          prefix,
           startupRing: c3StartupTrace,
           recordsComplete: !c3StartupTrace && (!c3DetailedTrace || c3TraceTotal === c3TraceStored),
           recordsCollected: c3DetailedTrace || c3StartupTrace,
@@ -615,13 +630,14 @@ await page.addInitScript(() => {
         if (data.type === 'diagnostic-before' || data.type === 'diagnostic-batch') {
           let partial = window.c3PartialDiagnostics.find((row) => row.invocation === data.value.invocation);
           if (!partial) {
-            partial = { invocation: data.value.invocation, total: 0, records: [], preCompile: [], arm: data.value.arm };
+            partial = { invocation: data.value.invocation, total: 0, records: [], prefix: [], preCompile: [], arm: data.value.arm };
             window.c3PartialDiagnostics.push(partial);
           }
           if (data.type === 'diagnostic-before') partial.preCompile.push(data.value);
           else if (data.value.startupRing) {
             partial.total = data.value.total;
             partial.records = data.value.records.slice(-128);
+            partial.prefix.push(...(data.value.prefix ?? []));
             partial.rubyAnchorPc = data.value.rubyAnchorPc;
             partial.rubyBase = data.value.rubyBase;
             partial.limitCounts = data.value.limitCounts;
@@ -640,6 +656,7 @@ await page.addInitScript(() => {
             data.value.records = data.value.startupRing
               ? partial.records.slice(-128)
               : partial.records.concat(data.value.records);
+            data.value.prefix = partial.prefix.concat(data.value.prefix ?? []);
             data.value.preCompile = partial.preCompile;
             data.value.rubyAnchorPc ??= partial.rubyAnchorPc;
             data.value.rubyBase ??= partial.rubyBase;
