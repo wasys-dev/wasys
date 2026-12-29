@@ -451,6 +451,7 @@ try {
     const probeOffset = await send("rm -f /tmp/c3-getrandom-probe.log; LD_PRELOAD=/tmp/c3-getrandom.so C3_GETRANDOM_LOG=/tmp/c3-getrandom-probe.log ruby -e 'puts 1'; rc=$?; printf 'C3_PROBE_RC=%s C3_PROBE_LOG=' \"$rc\"; if [ -r /tmp/c3-getrandom-probe.log ]; then cat /tmp/c3-getrandom-probe.log; else printf 'none'; fi; printf 'C3SEEDPROBE_READY%s\\n' 'OK'");
     await marker('C3SEEDPROBE_READYOK');
     seedPreflight = await page.evaluate((start) => window.serial.slice(start), probeOffset);
+    assert.match(seedPreflight, /C3_PROBE_RC=0 C3_PROBE_LOG=[\s\S]*hex=[0-9a-f]+/, 'preflight must observe Ruby getrandom bytes before the seed diagnostic');
   }
 
   for (let i = 0; i < launchCount; i++) {
