@@ -85,7 +85,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       (!portable && !coldGlobalMemo && !jitMemo) || (jitMemo && !portable))))
     throw Error('Invalid H3 rolling mode');
   const rolling=rollingFlag ? {cirWrites:0,jitWrites:0,coldWrites:0,released:false} : null;
-  const jitProof={eligible:0,exact:0,moved:0,replayed:0,released:false};
+  const jitProof={inherited:0,inheritedMoved:0,eligible:0,exact:0,moved:0,replayed:0,released:false};
   let replayLength=null;
   if (portable) {
     if (!enabled || memo || globalThis.h3Diagnostic || config.coldSB!==3)
@@ -198,14 +198,14 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     return Number(e.kwfex_abi10_cir_stage_draft(
       pc,candidate.consumed,output,candidate.cir.length))===1;
   }
-  function jit(mem, pc, bytes, limit, countPtr, output, capacity, branchPage) {
+  function jit(mem, pc, bytes, limit, countPtr, output, capacity, branchPage, prior) {
     ++m.jitCalls;
     const options=branchPage===undefined ? normalOptions : {...normalOptions,branchPage};
     const pages=mem.buffer.byteLength/65536;
     // Only the single-page, fixed JIT policy is eligible. Explicitly staged
     // branch-page requests always go through the full two-page interface.
     const cacheable=jitMemo && branchPage===undefined && phase!=='idle';
-    const hit=cacheable && phase==='verify' && jitMemo.lookup(pc,bytes,limit,pages);
+    const hit=prior ?? (cacheable && phase==='verify' && jitMemo.lookup(pc,bytes,limit,pages));
     if (hit && globalThis.h3PcMode==='replay' && hit.result.block.length<=u32(capacity)) {
       replayLength=hit.consumed;
       ++jitProof.replayed;
@@ -277,6 +277,19 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         configured=true;
       }
       if (Number(e.kwfex_abi10_cir_can_attempt(pc))!==0) {
+        // A previously promoted translation is a better heat hint than
+        // starting a new counter at zero. Only the ordinary single-page JIT
+        // memo participates. The separate cold fallback namespace is not a
+        // promotion. Inputs include the exact bytes, limit and page geometry.
+        // The kernel still installs and authorizes the returned block afresh.
+        if (globalThis.h3InheritHot && jitMemo && phase==='verify') {
+          const prior=jitMemo.lookup(pc,bytes,limit,pages);
+          if (prior) {
+            ++jitProof.inherited;
+            if (prior.moved) ++jitProof.inheritedMoved;
+            return jit(mem,pc,bytes,limit,countPtr,output,capacity,undefined,prior);
+          }
+        }
         ++m.attempts;
         const coldLimit=Math.min(32,limit);
         let fromMemo=false;

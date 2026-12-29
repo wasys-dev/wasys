@@ -2,6 +2,8 @@
 // Browser-only experiment. Use the identical compiler and CPU for both arms.
 export async function runtimePair(profile) {
   const requestedProfile = profile;
+  globalThis.h3InheritHot = profile.startsWith('hot-');
+  if (globalThis.h3InheritHot) profile=profile.slice(4);
   globalThis.h3Plain = profile.startsWith('exact-');
   if (globalThis.h3Plain) profile=profile.slice(6);
   globalThis.h3FrameBinding=profile.startsWith('frame-') || profile.startsWith('shared-');
@@ -155,6 +157,9 @@ export async function runtimePair(profile) {
             last.plainExact.installedHits!==last.plainExact.hits ||
             last.plainExact.installedHits+last.plainExact.misses!==last.plain))
           throw Error('Invalid exact module counts '+JSON.stringify(last));
+        if (globalThis.h3InheritHot && (!memo.inheritedMoved ||
+            memo.inheritedMoved>memo.inherited || memo.inherited>memo.hits))
+          throw Error('No authenticated hot code inheritance '+JSON.stringify(memo));
         if (last.retained || (globalThis.h3Share ? !last.movedReuse : last.reused))
           throw Error('Unexpected shared entry lifetime: '+JSON.stringify(last));
         if (!last.closed || last.held || last.entries || !memo.released || memo.bytes || memo.entries ||
