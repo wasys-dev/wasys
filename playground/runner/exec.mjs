@@ -7,6 +7,7 @@ import { appendFile, readFile, writeFile, mkdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import registry from '../registry.mjs';
 import {summarizeLinkedResults, summarizeLinkedRuns} from './linked-results.mjs';
+import {installUpstreamHotRegistry} from './worker-hot-profile.mjs';
 
 const app = process.argv[2];
 const images = {
@@ -115,7 +116,11 @@ const chrome = await chromium.launch({ channel: 'chrome' });
 const ctx = await chrome.newContext();
 console.log(chrome.version(), app);
 let digest;
-async function run(mode) {
+async function run(requestedMode) {
+  // This diagnostic boot never affects the original upstream or H3 timings.
+  const upstreamProfile=requestedMode==='upstream-profile';
+  const mode=upstreamProfile ? 'upstream' : requestedMode;
+  const sampleHot=hotAttribution && (mode!=='upstream' || upstreamProfile);
   const page = await ctx.newPage();
   const result = [];
   page.on('console', (m) => {
@@ -134,14 +139,17 @@ async function run(mode) {
       : worker.replace('imports.wafex = memo.imports;', 'imports.wafex = raw;');
     assert.notEqual(control, worker);
     if (hotAttribution) assert.ok(worker.includes("const profile = 'release';"));
-    await page.route('**/run/worker.mjs', async (route) =>
-      route.fulfill({
-        response: await route.fetch(),
-        body: paired ? worker.replace("const profile = 'release';", "const profile = '" + mode + "';" +
-          (hotAttribution ? ' globalThis.h3HotAttribution=true;' : ''))
-          : mode === 'base' ? control : worker,
-      }),
-    );
+    await page.route('**/run/worker.mjs', async (route) => {
+      let body=paired ? worker.replace("const profile = 'release';", "const profile = '" + mode + "';" +
+        (sampleHot && !upstreamProfile ? ' globalThis.h3HotAttribution=true;' : ''))
+        : mode === 'base' ? control : worker;
+      if (upstreamProfile) {
+        const anchor='extraImports(imports, kernel) {';
+        assert.equal(body.split(anchor).length,2,'Missing upstream import hook');
+        body=body.replace(anchor,anchor+'\n        ('+installUpstreamHotRegistry.toString()+')(imports);');
+      }
+      await route.fulfill({response:await route.fetch(),body});
+    });
   }
   await page.addInitScript(() => {
     window.serial = '';
@@ -214,13 +222,18 @@ async function run(mode) {
       // The optional probe prints only executable file names and mapping
       // ranges for this guest process, before the sampled interval.
       const mapsProbe='import os,json; _maps=[[*p[0].split("-"),p[2],os.path.basename(p[5].strip())] for l in open("/proc/self/maps") if len(p:=l.split(None,5))==6 and "x" in p[1] and p[5].startswith("/")][:256]; print("H3"+"MAPS "+json.dumps(_maps,separators=(",",":")),flush=True); ';
-      const hot = hotAttribution ?
-        mapsProbe + 'f=lambda:sum(i*i for i in range(100000)); f(); print("WAIT"+"PROFILE",flush=True); input(); print("HOT"+"BEGIN",flush=True); print("HOT"+"END",sum(f() for _ in range(12)),flush=True); input()' :
+      // Time the original interval first, then sample the identical second
+      // interval. Profiler overhead is excluded from hotMs.
+      const hot = sampleHot ?
+        'f=lambda:sum(i*i for i in range(100000)); f(); print("HOT"+"BEGIN",flush=True); print("HOT"+"END",sum(f() for _ in range(12)),flush=True); ' +
+          mapsProbe + 'print("WAIT"+"PROFILE",flush=True); input(); print("PROF"+"BEGIN",flush=True); print("PROF"+"END",sum(f() for _ in range(12)),flush=True); input()' :
         "f=lambda:sum(i*i for i in range(100000)); f(); print(\"HOT\"+\"BEGIN\",flush=True); print(\"HOT\"+\"END\",sum(f() for _ in range(12)),flush=True)";
       await send("python3 -c '" + hot + "' && echo HOT''PASS");
       let profiler, maps;
       try {
-        if (hotAttribution) {
+        const startHot = await marker('HOTBEGIN');
+        hotMs = Math.round((await marker('HOTEND 3999940000200000')) - startHot);
+        if (sampleHot) {
           await marker('WAITPROFILE');
           const line=await page.evaluate(()=>{
             const i=window.serial.lastIndexOf('H3MAPS ');
@@ -232,13 +245,11 @@ async function run(mode) {
             maps.every(r=>Array.isArray(r) && r.length===4 &&
               r.slice(0,3).every(v=>typeof v==='string' && /^[0-9a-f]+$/i.test(v)) &&
               typeof r[3]==='string'),'Invalid guest executable mappings');
-          profiler=await (await import('./worker-hot-profile.mjs')).profileHotWorker(chrome,mode);
+          profiler=await (await import('./worker-hot-profile.mjs')).profileHotWorker(chrome,mode,
+            upstreamProfile ? 'upstream-profile' : mode);
           await profiler.start();
           await page.keyboard.press('Enter');
-        }
-        const startHot = await marker('HOTBEGIN');
-        hotMs = Math.round((await marker('HOTEND 3999940000200000')) - startHot);
-        if (profiler) {
+          await marker('PROFEND 3999940000200000');
           await profiler.stop(maps);
           await page.keyboard.press('Enter');
         }
@@ -270,7 +281,11 @@ async function run(mode) {
     if (mode !== 'upstream')
       assert.ok(r.compilerClosed && !r.active && r.installed > 0 && r.installed === r.released);
     if (paired && mode === 'record') checkRecordGate(r);
-    if (process.env.OCI_H3 === '1') {
+    if (upstreamProfile) {
+      assert.equal(r.h3,true);
+      assert.equal(r.code,0,'Linux guest exit');
+    }
+    if (process.env.OCI_H3 === '1' && !upstreamProfile) {
       assert.equal(r.h3, true);
       assert.equal(r.code, 0, 'Linux guest exit');
       r.hotMs = hotMs;
@@ -346,8 +361,8 @@ async function run(mode) {
       assert.equal(r.id, digest);
       assert.equal(r.received, 0);
     } else digest = r.id;
-    if (paired) await appendFile('python.jsonl', JSON.stringify({ mode, shellMs, times, ...r }) + '\n');
-    console.log('EXEC_RESULT', JSON.stringify({ app, mode, shellMs, times, ...r }), serial.slice(-185));
+    if (paired && !upstreamProfile) await appendFile('python.jsonl', JSON.stringify({ mode, shellMs, times, ...r }) + '\n');
+    if (!upstreamProfile) console.log('EXEC_RESULT', JSON.stringify({ app, mode, shellMs, times, ...r }), serial.slice(-185));
     return r;
   } finally {
     console.log(
@@ -366,6 +381,7 @@ try {
       ['upstream','prefix-64']
       : process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'
       ? ['upstream','linked-base','linked'] : ['upstream', 'drain', 'record'];
+    if (hotAttribution) modes.push('upstream-profile');
     if (process.env.CPU_PROFILE === 'reverse') modes.reverse();
     for (const mode of modes) {
       try {
