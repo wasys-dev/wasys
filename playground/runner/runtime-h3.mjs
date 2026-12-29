@@ -4,17 +4,22 @@ export async function runtimePair(profile) {
   const trace = profile.startsWith('diag-');
   globalThis.h3Diagnostic = trace ? profile : null;
   const stock = profile === 'upstream';
+  const xpage = ['xpage256','xpage256-CIR-replay','xpage256-JITproof','xpage256-JITreplay'].includes(profile);
+  const chainMode = xpage ? 2 : 0;
   globalThis.h3CirMemo = profile === 'h3-exact';
-  globalThis.h3PcMode = profile==='h3-global-proof' ? 'verify' : profile==='h3-global-replay' ? 'replay' : null;
-  globalThis.h3Replay = profile === 'h3-replay' || profile==='h3-body-replay' || globalThis.h3PcMode==='replay';
-  globalThis.h3BodyProof = profile === 'h3-body-proof' || profile==='h3-body-replay' || !!globalThis.h3PcMode;
+  globalThis.h3PcMode = profile==='h3-global-proof' || profile==='xpage256-JITproof' ? 'verify' :
+    profile==='h3-global-replay' || profile==='xpage256-JITreplay' ? 'replay' : null;
+  globalThis.h3Replay = profile === 'h3-replay' || profile==='h3-body-replay' ||
+    profile==='xpage256-CIR-replay' || globalThis.h3PcMode==='replay';
+  globalThis.h3BodyProof = profile === 'h3-body-proof' || profile==='h3-body-replay' ||
+    profile==='xpage256-CIR-replay' || !!globalThis.h3PcMode;
   globalThis.h3Portable = profile === 'h3-proof' || globalThis.h3Replay || globalThis.h3BodyProof;
-  const experiment = /^h3-sb([23])-t(16|32|64)$/.exec(trace ? 'h3-sb2-t64' :
-    globalThis.h3CirMemo || globalThis.h3Portable ? 'h3-sb3-t64' : profile);
-  if (!stock && profile !== 'h3-base' && !experiment) throw Error('Unknown execution profile');
+  const experiment = /^h3-sb([23])-t(16|32|64|128|256)$/.exec(trace ? 'h3-sb2-t64' :
+    xpage ? 'h3-sb3-t256' : globalThis.h3CirMemo || globalThis.h3Portable ? 'h3-sb3-t64' : profile);
+  if (!stock && profile !== 'h3-base' && profile !== 'x86-exp' && !experiment) throw Error('Unknown execution profile');
   const mode = experiment ? 'hybrid' : 'jit';
   globalThis.h3Config = experiment ?
-    Object.freeze({ coldSB: Number(experiment[1]), threshold: Number(experiment[2]), ac: 0 }) : null;
+    Object.freeze({ coldSB: Number(experiment[1]), threshold: Number(experiment[2]), ac: 0, chainMode }) : null;
   async function load(file) {
     const response = await fetch('/' + file + '.wasm');
     if (!response.ok) throw Error('Missing ' + file);
@@ -42,8 +47,14 @@ export async function runtimePair(profile) {
         return Array.from(new BigUint64Array(memory.buffer, address, 32), Number);
       };
       const b = read(e.kwfex_abi10_backend_stats);
+      const [chain, chainHits, chainHintHits, crossPageHits] = Array.from(new BigUint64Array(
+        memory.buffer, Number(e.kwfex_abi10_cir_chain_stats()), 4), Number);
+      if (chain!==chainMode || (chainMode===0 && chainHits!==0) ||
+          (chainMode<2 && (chainHintHits!==0 || crossPageHits!==0)))
+        throw Error('Unexpected CIR chain mode');
       const f = e.kwfex_abi10_flush_diag ? read(e.kwfex_abi10_flush_diag) : [];
       return {
+        chainHits, chainHintHits, crossPageHits,
         activeSlots:b[6], installed:b[7], released:b[8], hits:b[12], misses:b[13], compiles:b[14],
         resident:b[15], evictions:b[16], invalidations:b[18], retired:b[19], multiblock:b[22],
         directMode:b[23], dispatches:b[25], tailHits:b[26], resolves:b[27], resolved:b[28],
@@ -60,7 +71,7 @@ export async function runtimePair(profile) {
     const { calls, preRA, stats, cold, coldMemo, h3, portable } = vm.executionStats;
     const backend = stage === 'exit' ? undefined : readBackend();
     if (backend && (backend.activeSlots + backend.released !== backend.installed ||
-        !backend.multiblock || backend.directMode !== 3))
+        !backend.multiblock || backend.directMode !== 3 || backend.pollOverflows !== 0))
       throw Error('Unexpected runtime configuration or slots ' + JSON.stringify(backend));
     samples.push({ stage, backend, calls, preRA, stats, cold, coldMemo, bridge:h3, portable,
       pc:globalThis.readPcModules?.(), jitProof:globalThis.readH3Stats().jitProof });
@@ -107,6 +118,15 @@ export async function runtimePair(profile) {
         if (!after.released || after.entries || after.storageBytes || !after.staged ||
             after.invalidCandidates || after.hits !== after.staged+after.stageRejected)
           throw Error('Invalid exact CIR reuse or cleanup '+JSON.stringify(after));
+      }
+      if (chainMode===2) {
+        for (const i of [1,2,3]) {
+          const prev=samples[i-1].backend, now=samples[i].backend;
+          if (!(now.chainHits>prev.chainHits && now.chainHintHits>prev.chainHintHits &&
+                now.crossPageHits>prev.crossPageHits))
+            throw Error('No fresh W536 cross-page chain evidence for '+samples[i].stage+
+              ': '+JSON.stringify({prev,now}));
+        }
       }
       const s = exec.stats;
       if (exec.mode !== mode || exec.preRA?.mode !== (experiment && profile !== 'diag-post' ? 1 : 0) || !exec.preRA.lowerCalls || !(exec.calls > 0) || s.rollbackFailed !== 0 ||

@@ -13,17 +13,19 @@ const normalOptions = Object.freeze({
 });
 const kernelNames = [
   'set_enabled', 'rebind_set_enabled', 'anti_churn_set_enabled',
-  'can_attempt', 'stage_draft', 'exec_stats',
+  'can_attempt', 'stage_draft', 'exec_stats', 'chain_set_enabled', 'chain_stats',
 ];
 
 export function createH3Execution(mode, compiler, createImports, memory, kernelExports, requested) {
   const enabled=requested!==null;
   if (enabled ? mode!=='hybrid' : mode!=='jit') throw Error('Invalid H3 execution mode');
   if (enabled && (!requested || ![2,3].includes(requested.coldSB) ||
-      ![0,1].includes(requested.ac) || ![16,32,64].includes(requested.threshold)))
-    throw Error('H3 requires coldSB=2/3, ac=0/1, threshold=16/32/64');
+      ![0,1].includes(requested.ac) || ![16,32,64,128,256].includes(requested.threshold) ||
+      ![0,1,2].includes(requested.chainMode ?? 0)))
+    throw Error('Invalid H3 cold policy');
   const config=enabled ? Object.freeze({
     coldSB:requested.coldSB, ac:requested.ac, threshold:requested.threshold,
+    chainMode:requested.chainMode ?? 0,
   }) : null;
   if (typeof compiler.preRAColdControl!=='function' ||
       typeof compiler.getPreRAColdStats!=='function') throw Error('Missing H3 compiler controls');
@@ -241,7 +243,12 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
               ++m.staged;
               m.stagedBytes+=candidate.cir.length;
               ++proof.replayed;
-              if (candidate.sourcePC!==pc) ++proof.different;
+              if (candidate.sourcePC!==pc) {
+                ++proof.different;
+                // This was an authorized replay of a compiler-proven body fixup,
+                // not a fresh comparison. replayed and verified remain separate.
+                if (candidate.fixups.length) ++proof.bodyDifferent;
+              }
               return -5;
             }
           }
@@ -351,6 +358,8 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         const e=kernel();
         if (enabled && !checked) throw Error('H3 kernel not checked');
         if (enabled && !controlsReady) {
+          if (Number(e.kwfex_abi10_cir_chain_set_enabled(config.chainMode))!==1)
+            throw Error('H3 chain mode configuration failed');
           if (diagnostic !== 'diag-fresh' && Number(e.kwfex_abi10_cir_rebind_set_enabled(1))!==1)
             throw Error('H3 execution-page revalidation unavailable');
           if (config.ac && Number(e.kwfex_abi10_cir_anti_churn_set_enabled(1))!==1)
