@@ -40,6 +40,11 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     ? createCirMemo({expanded:true,segmented:true}) : null;
   const portable=globalThis.h3Portable ?
     createPortableCir({maxBytes:globalThis.h3MaxMiB*1024*1024,maxEntries:globalThis.pageWindows ? 65536 : globalThis.h3MaxMiB*1024,pageWindows:globalThis.pageWindows,allowRel32:globalThis.h3Rel32}) : null;
+  const warmMode=globalThis.h3WarmRecord??null;
+  if (warmMode!==null && (!['verify','replay'].includes(warmMode) || !portable))
+    throw Error('Invalid H3 warm record mode');
+  const warm=warmMode ? {lookups:0,hits:0,verified:0,mismatched:0,different:0,
+    bodyDifferent:0,replayed:0,stageRejected:0,released:false} : null;
   const proof={verified:0, mismatched:0, different:0, bodyDifferent:0, bodyEligible:0, maskEligible:0, released:false,
     replayed:0, replayRejected:0};
   let phase='idle';
@@ -61,6 +66,8 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       if (compiler.preRAColdControl(4,1n)!==1n) throw Error('No cold global PC binding');
       if (compiler.preRAColdControl(6,1n)!==1n || (coldGlobalMode==='verify' && compiler.preRAColdControl(7,1n)!==1n))
         throw Error('Missing cold entry control');
+      if (globalThis.h3Prefix && compiler.preRAColdControl(9,1n)!==1n)
+        throw Error('Missing early prefix support');
       coldGlobalPhase=next;
     } else if (coldGlobalPhase==='record' && next==='verify') coldGlobalPhase=next;
     else throw Error('Unexpected cold global phase '+coldGlobalPhase+' -> '+next);
@@ -85,24 +92,25 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   function sameFixups(a,b) {
     return a.length===b.length && a.every((f,i)=>f.offset===b[i].offset && f.width===b[i].width);
   }
-  function compareFresh(candidate,pc,cold) {
+  function compareFresh(candidate,pc,cold,target=proof) {
     const expected=candidate.cir, actual=cold.coldIR;
     const {mask,fixups}=currentProof(), consumed=Number(compiler.getLastDecodedBytes());
     const diff=actual ? expected.findIndex((v,i)=>actual[i]!==v) : -1;
     if (actual?.length!==expected.length || diff!==-1 ||
         mask!==candidate.mask || !sameFixups(fixups,candidate.fixups) || consumed!==candidate.consumed) {
-      if (!proof.mismatched++) console.error('H3_MISMATCH '+JSON.stringify({
-        pc:pc.toString(16),source:candidate.sourcePC.toString(16),diff,mask,consumed,
+      if (!target.mismatched++) console.error('H3_MISMATCH '+JSON.stringify({
+        warm:target===warm,pc:pc.toString(16),source:candidate.sourcePC.toString(16),diff,mask,consumed,
         priorMask:candidate.mask,priorBytes:candidate.consumed,fixups,priorFixups:candidate.fixups,
         expected:expected.length,actual:actual?.length,old:expected[diff],now:actual?.[diff],
       }));
-    } else {
-      ++proof.verified;
-      if (candidate.sourcePC!==pc) {
-        ++proof.different;
-        if (candidate.fixups.length) ++proof.bodyDifferent;
-      }
+      return false;
     }
+    ++target.verified;
+    if (candidate.sourcePC!==pc) {
+      ++target.different;
+      if (candidate.fixups.length) ++target.bodyDifferent;
+    }
+    return true;
   }
   if (memo && globalThis.h3Diagnostic)
     throw Error('CIR memo requires the normal H3 authorization policy');
@@ -165,6 +173,13 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     new Uint8Array(mem.buffer,u32(output),result.block.byteLength).set(result.block);
     new DataView(mem.buffer).setUint32(u32(countPtr),result.telemetry.decoded,true);
     return result.block.byteLength;
+  }
+  function stagePortable(e,candidate,pc,mem,output,capacity) {
+    if (candidate.cir.length>u32(capacity) || candidate.consumed<1 || candidate.consumed>256)
+      return false;
+    new Uint8Array(mem.buffer,u32(output),candidate.cir.length).set(candidate.cir);
+    return Number(e.kwfex_abi10_cir_stage_draft(
+      pc,candidate.consumed,output,candidate.cir.length))===1;
   }
   function jit(mem, pc, bytes, limit, countPtr, output, capacity, branchPage) {
     ++m.jitCalls;
@@ -259,21 +274,15 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         // require a live authorization and the same per-dispatch draft checks.
         const candidate=phase==='verify' && portable.lookup(pc,bytes,coldLimit,pages);
         if (candidate && globalThis.h3Replay) {
-          if (candidate.cir.length<=u32(capacity) && candidate.consumed<=256) {
-            new Uint8Array(mem.buffer,u32(output),candidate.cir.length).set(candidate.cir);
-            if (Number(e.kwfex_abi10_cir_stage_draft(
-                pc,candidate.consumed,output,candidate.cir.length))===1) {
-              ++m.staged;
-              m.stagedBytes+=candidate.cir.length;
-              ++proof.replayed;
-              if (candidate.sourcePC!==pc) {
-                ++proof.different;
-                // This was an authorized replay of a compiler-proven body fixup,
-                // not a fresh comparison. replayed and verified remain separate.
-                if (candidate.fixups.length) ++proof.bodyDifferent;
-              }
-              return -5;
+          if (stagePortable(e,candidate,pc,mem,output,capacity)) {
+            ++m.staged;
+            m.stagedBytes+=candidate.cir.length;
+            ++proof.replayed;
+            if (candidate.sourcePC!==pc) {
+              ++proof.different;
+              if (candidate.fixups.length) ++proof.bodyDifferent;
             }
+            return -5;
           }
           ++proof.replayRejected;
         }
@@ -295,6 +304,26 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
               return size;
             }
           } else ++coldGlobalProof.capacityFallbacks;
+        }
+        let warmCandidate=null;
+        if (warm && phase==='record') {
+          ++warm.lookups;
+          warmCandidate=portable.lookupRecord(pc,bytes,coldLimit,pages);
+          if (warmCandidate) {
+            ++warm.hits;
+            if (warmMode==='replay') {
+              if (stagePortable(e,warmCandidate,pc,mem,output,capacity)) {
+                ++m.staged; m.stagedBytes+=warmCandidate.cir.length; ++warm.replayed;
+                if (warmCandidate.sourcePC!==pc) {
+                  ++warm.different;
+                  if (warmCandidate.fixups.length) ++warm.bodyDifferent;
+                }
+                return -5;
+              }
+              // A rejected draft must use a fresh compile, just as in verify.
+              ++warm.stageRejected;
+            }
+          }
         }
         ++m.coldCalls;
         // SB3 retains the normal tail/hoist options in its single-block
@@ -342,6 +371,8 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
             },consumed);
           }
         }
+        if (warmCandidate && !compareFresh(warmCandidate,pc,cold,warm))
+          throw Error('Warm record disagrees with fresh CIR at '+pc.toString(16));
         if (candidate && !globalThis.h3Replay) compareFresh(candidate,pc,cold);
         if (cold.needBranchPage!==undefined) {
           requestedPage=asPC(cold.needBranchPage);
@@ -424,6 +455,8 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       jitProof:jitMemo ? {...jitMemo.snapshot(),...jitProof} : null,
       reasons:{...reasons},coldGlobal:coldGlobalMemo ? {...coldGlobalMemo.snapshot(),...coldGlobalProof} : null,
       portable:portable ? {...portable.snapshot(),...proof} : null,
+      early:globalThis.h3Prefix ? compiler.earlyPrefixCount() : 0,
+      warmRecord:warm ? {...warm} : null,
       cold:enabled ? {compileCalls:m.coldCalls, attempts:m.attempts, hits:m.staged,
         fallbacks:m.fallbacks, declined:m.declined, gateRejected:m.gateRejected,
         stageRejected:m.stageRejected, tooLarge:m.tooLarge, directBlocks:m.directBlocks, needPage:m.needPage,
@@ -472,6 +505,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         if (portable) {
           portable.clear();
           proof.released=true;
+          if (warm) warm.released=true;
           delete globalThis.setPortablePhase;
         }
         if (memo) {

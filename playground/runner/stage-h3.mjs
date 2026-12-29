@@ -57,7 +57,11 @@ snapshot=replace(snapshot, 'return {block,telemetry:result.telemetry};',
   'return {block,telemetry:result.telemetry,\n'+
   '          ...(coldTrial && coldDecline ? {coldDeclined:true, ...coldDecline} : {})};');
 snapshot=replace(snapshot,'    getLastDecodedBytes() {',
-  `    postRaReason() {
+  `    earlyPrefixCount() {
+      assert(!closed && !busy);
+      return Number(e.WafexPreRAColdStats(140));
+    },
+    postRaReason() {
       assert(!closed && !busy);
       const part = base => {
         let s = '';

@@ -2,10 +2,15 @@
 // Browser-only experiment. Use the identical compiler and CPU for both arms.
 export async function runtimePair(profile) {
   const requestedProfile = profile;
+  globalThis.h3Prefix = profile.startsWith('prefix-');
+  const combined = /^(prefix|record)-(proof|16|32|64|128|256)$/.exec(profile);
+  if (combined) profile='decline-'+combined[2];
   const heat = /^decline-(16|32|64|128|256)$/.exec(profile);
   if (heat) profile='decline-replay';
   globalThis.h3ColdGlobal = profile === 'decline-proof' ? 'verify' : profile==='decline-replay' ? 'replay' : null;
   if (globalThis.h3ColdGlobal) profile=globalThis.h3ColdGlobal==='verify' ? 'pages-proof' : 'pages-replay';
+  globalThis.h3WarmRecord = combined ? (combined[2]==='proof' ? 'verify' : 'replay') : profile==='warm-proof' ? 'verify' : profile==='warm-replay' ? 'replay' : null;
+  if (globalThis.h3WarmRecord && !combined) profile='pages-replay';
   globalThis.pageWindows = profile==='pages-proof' || profile==='pages-replay';
   if (globalThis.pageWindows) profile=profile==='pages-proof' ? 'rel32-proof' : 'rel32-replay';
   globalThis.h3WritePolicy = profile==='wide-w1' ? 1 : profile==='wide-w3' ? 3 : 0;
@@ -92,7 +97,7 @@ export async function runtimePair(profile) {
       pc:globalThis.readPcModules?.(), jitProof:globalThis.readH3Stats().jitProof });
     if (globalThis.h3ColdGlobal) {
       const snap = globalThis.readH3Stats();
-      Object.assign(samples.at(-1), {fallback:snap.coldGlobal, reasons:snap.reasons});
+      Object.assign(samples.at(-1), {fallback:snap.coldGlobal, reasons:snap.reasons, early:snap.early, warm:snap.warmRecord});
       if (stage === 'shell') globalThis.setColdGlobalPhase('record');
       if (stage === 'python0') globalThis.setColdGlobalPhase('verify');
     }
@@ -114,6 +119,8 @@ export async function runtimePair(profile) {
       if (globalThis.h3ColdGlobal) {
         const s=globalThis.readH3Stats();
         const f=s.coldGlobal;
+        if (globalThis.h3Prefix && !(samples[1].early>samples[0].early))
+          throw Error('Missing prefix retries');
         console.log('COLD_MEMO_END '+JSON.stringify(f));
         if (!f.released || f.bytes || f.entries || f.capacityFallbacks || f.hits!==f.exact+f.replayed ||
             !f.moved || (globalThis.h3ColdGlobal==='verify' ? f.replayed : f.exact))
@@ -122,6 +129,14 @@ export async function runtimePair(profile) {
           if (samples[i].fallback.moved<=samples[i-1].fallback.moved)
             throw Error('Missing relocated SB3 hit');
         }
+      }
+      if (globalThis.h3WarmRecord) {
+        const w=globalThis.readH3Stats().warmRecord;
+        console.log('RECORD_RESULT '+JSON.stringify(w));
+        if (!w.released || !w.hits || w.mismatched || w.stageRejected ||
+            w.hits!==w.verified+w.replayed ||
+            (globalThis.h3WarmRecord==='verify' ? w.replayed : w.verified))
+          throw Error('Record replay validation failed '+JSON.stringify(w));
       }
       if (globalThis.h3PcMode) {
         const last=globalThis.readPcModules(), memo=globalThis.readH3Stats().jitProof;
