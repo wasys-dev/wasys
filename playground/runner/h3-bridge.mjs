@@ -4,6 +4,7 @@
 import {readCirExecStats} from './cir-bridge.mjs';
 import {createCirMemo} from './cir-memo.mjs';
 import {createPortableCir} from './h3-portable.mjs';
+import {createJitMemo} from './h3-jit-memo.mjs';
 
 const u32 = value => typeof value === 'bigint' ? Number(value) : Number(value) >>> 0;
 const asPC = value => typeof value === 'bigint' ? value : BigInt(value);
@@ -40,13 +41,17 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   const proof={verified:0, mismatched:0, different:0, bodyDifferent:0, bodyEligible:0, maskEligible:0, released:false,
     replayed:0, replayRejected:0};
   let phase='idle';
+  const jitMemo=globalThis.h3PcMode ? createJitMemo() : null;
+  const jitProof={eligible:0,exact:0,moved:0,replayed:0,released:false};
+  let replayLength=null;
   if (portable) {
-    if (!enabled || memo || globalThis.h3Diagnostic || config.coldSB!==3 ||
-        (globalThis.h3BodyProof && globalThis.h3Replay))
+    if (!enabled || memo || globalThis.h3Diagnostic || config.coldSB!==3)
       throw Error('Unexpected relocation policy');
     globalThis.setPortablePhase=next=>{
       if ((phase==='idle' && next==='record') || (phase==='record' && next==='verify')) phase=next;
       else throw Error('Unexpected phase transition '+phase+' -> '+next);
+      if (jitMemo && next==='record' && compiler.preRAColdControl(4,1n)!==1n)
+        throw Error('No PC binding control');
     };
   }
   function currentProof() {
@@ -139,10 +144,38 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   function jit(mem, pc, bytes, limit, countPtr, output, capacity, branchPage) {
     ++m.jitCalls;
     const options=branchPage===undefined ? normalOptions : {...normalOptions,branchPage};
-    const result=compiler.compile(pc,bytes,limit,mem.buffer.byteLength/65536,options);
+    const pages=mem.buffer.byteLength/65536;
+    // Only the single-page, fixed JIT policy is eligible. Explicitly staged
+    // branch-page requests always go through the full two-page interface.
+    const cacheable=jitMemo && branchPage===undefined && phase!=='idle';
+    const hit=cacheable && phase==='verify' && jitMemo.lookup(pc,bytes,limit,pages);
+    if (hit && globalThis.h3PcMode==='replay' && hit.result.block.length<=u32(capacity)) {
+      replayLength=hit.consumed;
+      ++jitProof.replayed;
+      if (hit.moved) ++jitProof.moved;
+      return copyResult(mem,output,capacity,countPtr,hit.result);
+    }
+    const result=compiler.compile(pc,bytes,limit,pages,options);
+    if (cacheable) {
+      const eligible=!!result.block && result.block.length<=u32(capacity) &&
+        compiler.preRAColdControl(5)===1n && compiler.getUsedBranchPage()===0n;
+      if (eligible) ++jitProof.eligible;
+      const consumed=compiler.getLastDecodedBytes();
+      if (hit) {
+        if (!eligible || consumed!==hit.consumed ||
+            result.telemetry.decoded!==hit.result.telemetry.decoded ||
+            result.block.length!==hit.result.block.length ||
+            !result.block.every((v,i)=>v===hit.result.block[i]))
+          throw Error('Relocated JIT disagrees with fresh compilation at '+pc.toString(16));
+        ++jitProof.exact;
+        if (hit.moved) ++jitProof.moved;
+      }
+      if (eligible && phase==='record') jitMemo.remember(pc,bytes,limit,pages,result,consumed);
+    }
     return copyResult(mem,output,capacity,countPtr,result);
   }
   function compileSnapshot(pcArg, ptr, length, countPtr, output, capacity, maxInstructions) {
+    replayLength=null;
     requestedPage=0n;
     const mem=memory();
     if (!mem) return 0;
@@ -271,6 +304,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   }
   function compileSnapshot2Page(pcArg,p1Ptr,p1Len,p2BaseArg,p2Ptr,p2Len,
       countPtr,output,capacity,maxInstructions,flags) {
+    replayLength=null;
     requestedPage=0n;
     const mem=memory();
     if (!mem) return 0;
@@ -299,7 +333,8 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     const memoStats=memo ? memo.snapshot() : null;
     const coldMemo=memoStats ? {...memoStats,...memoEvents,
       invalidations:memoStats.replacements} : null;
-    return {mode, config, calls:m.coldCalls+m.jitCalls, preRA, stats, linked:null, coldMemo,
+    return {mode, config, calls:m.coldCalls+m.jitCalls-jitProof.replayed, preRA, stats, linked:null, coldMemo,
+      jitProof:jitMemo ? {...jitMemo.snapshot(),...jitProof} : null,
       portable:portable ? {...portable.snapshot(),...proof} : null,
       cold:enabled ? {compileCalls:m.coldCalls, attempts:m.attempts, hits:m.staged,
         fallbacks:m.fallbacks, declined:m.declined, gateRejected:m.gateRejected,
@@ -311,6 +346,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   return {
     imports:{
       ...base,
+      take_consumed_bytes:()=>replayLength ?? base.take_consumed_bytes(),
       mode0_enabled() {
         const e=kernel();
         if (enabled && !checked) throw Error('H3 kernel not checked');
@@ -329,6 +365,10 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     },
     release() {
       if (!final) {
+        if (jitMemo) {
+          jitMemo.clear();
+          jitProof.released=true;
+        }
         if (portable) {
           portable.clear();
           proof.released=true;
