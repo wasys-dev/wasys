@@ -2,6 +2,8 @@
 // Browser-only experiment. Use the identical compiler and CPU for both arms.
 export async function runtimePair(profile) {
   const requestedProfile = profile;
+  globalThis.h3Plain = profile.startsWith('exact-');
+  if (globalThis.h3Plain) profile=profile.slice(6);
   globalThis.h3FrameBinding=profile.startsWith('frame-') || profile.startsWith('shared-');
   globalThis.h3Share=profile.startsWith('shared-');
   if (globalThis.h3FrameBinding) profile=profile.slice(profile.indexOf('-')+1);
@@ -148,7 +150,11 @@ export async function runtimePair(profile) {
       if (globalThis.h3PcMode) {
         const last=globalThis.readPcModules(), memo=globalThis.readH3Stats().jitProof;
         if (!last.enabled || last.invalid || last.instances+last.reused!==vm.slotStats.installed ||
-            last.instances+last.reused!==last.hits+last.compiles) throw Error('Invalid production host counts '+JSON.stringify(last));
+            last.instances+last.reused!==last.hits+last.compiles+(last.plainExact?.installedHits??0)) throw Error('Invalid production host counts '+JSON.stringify(last));
+        if (globalThis.h3Plain && (!last.plainExact || last.plainExact.entries || last.plainExact.held ||
+            last.plainExact.installedHits!==last.plainExact.hits ||
+            last.plainExact.installedHits+last.plainExact.misses!==last.plain))
+          throw Error('Invalid exact module counts '+JSON.stringify(last));
         if (last.retained || (globalThis.h3Share ? !last.movedReuse : last.reused))
           throw Error('Unexpected shared entry lifetime: '+JSON.stringify(last));
         if (!last.closed || last.held || last.entries || !memo.released || memo.bytes || memo.entries ||

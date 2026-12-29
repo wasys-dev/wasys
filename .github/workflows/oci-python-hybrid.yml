@@ -2,7 +2,7 @@
 name: Compare Pre-RA single-block interpretation in Chrome on x86-64 Linux
 on:
   push:
-    branches: [codex/h3-shared-prefix]
+    branches: [codex/h3-install-styles]
 permissions:
   contents: read
   actions: read
@@ -35,7 +35,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: wasys-dev/kwfex
-          ref: f9c3a1b92b65740a5d9f189a71e6626e86400c49
+          ref: a84c3eaec9ffac214e0f41df95db178b9b820e34
           path: kw-host
           persist-credentials: false
           sparse-checkout: backends/wafex/wasm
