@@ -5,6 +5,8 @@ import { readZ2, diffZ2 } from './extract-z2.mjs';
 export async function runtimePair(profile) {
   const stock = profile === 'upstream';
   globalThis.frontendJitOnly = !stock;
+  globalThis.linkedExperiment = profile === 'linked' || profile === 'linked-base';
+  globalThis.useLinkedBlockReuse = profile === 'linked';
   globalThis.frontendPublicPythonImage = true;
   globalThis.useFrontendReuse = ['reuse','verify','seed'].includes(profile);
   globalThis.verifyFrontendReuse = profile === 'verify';
@@ -21,7 +23,7 @@ export async function runtimePair(profile) {
   const [{ createKernel }, kernel, compiler] = await Promise.all([
     import('/' + sdk + '/@wasys-dev/unkernel/dist/web.mjs'),
     module(stock ? 'upstream32' : 'drain'),
-    stock ? null : module('reuse-compiler'),
+    stock ? null : module(globalThis.linkedExperiment ? 'linked-compiler' : 'reuse-compiler'),
   ]);
   if (WebAssembly.Module.imports(kernel).some((e) => e.module === 'wafex') === stock)
     throw Error('Unexpected CPU backend');
@@ -68,8 +70,9 @@ export async function runtimePair(profile) {
         backend: stage === 'exit' ? undefined : readStats(),
         evictions: stats.evictions, staged: stats.draftStaged, authRejects: stats.authRejects,
         stage, jitCalls: calls, decodes: preRA?.totalFrontendDecodes, ra: preRA?.totalRARuns,
-        frontend:globalThis.readFrontendReuse(), memo, emitted: memo.emitted,
+        frontend:globalThis.linkedExperiment ? undefined : globalThis.readFrontendReuse(), memo, emitted: memo.emitted,
         irCalls: cold?.compileCalls ?? 0, insns: stats.insnsExecuted, promotions: stats.promotedEntries,
+        linkedBlock: profile === 'linked' ? globalThis.readLinkedBlockStats() : undefined,
         linkedHits: linked?.hits ?? 0, preRA: preRA?.mode, reuse: preRA?.reuseHits,
       });
       // Sample messages and subsequent shell input use the same Worker port.
@@ -104,6 +107,12 @@ export async function runtimePair(profile) {
         throw Error('Upstream execution failed');
     } else {
       await vm.close();
+      if (globalThis.linkedExperiment) {
+        const cache=globalThis.readLinkedBlockStats();
+        if (profile === 'linked' ? (!cache || !cache.hits || cache.entries !== 0 || cache.bytes !== 0)
+                                 : cache !== null)
+          throw Error('Invalid linked cache after close: '+JSON.stringify(cache));
+      }
       const exec = vm.executionStats;
       const s = exec.stats;
       if (exec.mode !== 'jit' || !(exec.calls > 0) || (exec.preRA && exec.preRA.mode !== 0) ||
@@ -113,23 +122,25 @@ export async function runtimePair(profile) {
         throw Error('Invalid execution evidence: ' + JSON.stringify(samples));
       if (samples.length !== 5)
         throw Error('Premature Linux exit: ' + JSON.stringify(samples.at(-1)));
-      const f = samples[3].frontend;
-      if (globalThis.useFrontendReuse ?
-          (!f.configured || !f.lookups || !f.hits || !f.inv_ok || f.verify_mismatch ||
-           f.diffPC + f.samePC !== f.hits ||
-           (globalThis.verifyFrontendReuse && !f.verify_exact)) :
-          (f.configured || f.hits || f.lookups))
-        throw Error('Invalid frontend evidence: ' + JSON.stringify(f));
-      if (profile === 'record') {
-        const first = samples[1].frontend;
-        if (!first.recorded || f.recorded !== first.recorded || f.diffPC <= first.diffPC ||
-            samples[4].frontend.recorded !== first.recorded)
-          throw Error('No different-PC reuse from the frozen recording: ' + JSON.stringify([first,f]));
-      }
-      if (profile === 'seed') {
-        const first = samples[1].frontend;
-        if (!first.recorded || first.recorded !== f.recorded || f.diffPC <= first.diffPC)
-          throw Error('No different-PC reuse from the frozen seed: ' + JSON.stringify([first,f]));
+      if (!globalThis.linkedExperiment) {
+        const f = samples[3].frontend;
+        if (globalThis.useFrontendReuse ?
+            (!f.configured || !f.lookups || !f.hits || !f.inv_ok || f.verify_mismatch ||
+             f.diffPC + f.samePC !== f.hits ||
+             (globalThis.verifyFrontendReuse && !f.verify_exact)) :
+            (f.configured || f.hits || f.lookups))
+          throw Error('Invalid frontend evidence: ' + JSON.stringify(f));
+        if (profile === 'record') {
+          const first = samples[1].frontend;
+          if (!first.recorded || f.recorded !== first.recorded || f.diffPC <= first.diffPC ||
+              samples[4].frontend.recorded !== first.recorded)
+            throw Error('No different-PC reuse from the frozen recording: ' + JSON.stringify([first,f]));
+        }
+        if (profile === 'seed') {
+          const first = samples[1].frontend;
+          if (!first.recorded || first.recorded !== f.recorded || f.diffPC <= first.diffPC)
+            throw Error('No different-PC reuse from the frozen seed: ' + JSON.stringify([first,f]));
+        }
       }
     }
     const branch = globalThis.branchPolicy?.snapshot();

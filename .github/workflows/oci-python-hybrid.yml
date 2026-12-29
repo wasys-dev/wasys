@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-name: Compare first-process IR replay under validated wildcard rebind
+name: Compare exact linked Wasm reuse in Chrome on x86-64 Linux
 on:
   push:
     branches: [codex/oci-record-only]
@@ -7,41 +7,7 @@ permissions:
   contents: read
   actions: read
 jobs:
-  linked-memo:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          repository: wasys-dev/wafex
-          ref: ad537dba5886011f381362fed7bad3028a6eee0f
-          persist-credentials: false
-          sparse-checkout: |
-            runtime
-            test
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '25.9.0'
-      - run: node --test test/linked-memo.test.mjs
-  producer:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 24
-    steps:
-      - name: Require the pinned compiler job to finish successfully
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          for attempt in {1..45}; do
-            state=$(gh api repos/wasys-dev/wafex/actions/runs/52524021244 --jq '.conclusion // .status')
-            case "$state" in
-              success) exit 0 ;;
-              queued|pending|in_progress|waiting|requested) sleep 30 ;;
-              *) echo "Compiler result $state"; exit 1 ;;
-            esac
-          done
-          exit 1
   python:
-    needs: producer
     strategy:
       fail-fast: false
       matrix:
@@ -103,7 +69,6 @@ jobs:
           OCI_RUNTIME_PAIRS=1 npm run build
           cp ../baseline/development/{upstream32,kernel32,trial}.wasm dist/
           node runner/stage-demand.mjs
-          node runner/stage-frontend.mjs
           cp runner/extract-z2.mjs dist/run/
           cp ../policy/runtime/demand-translation.mjs dist/run/
       - name: Import the pinned multi-batch kernel from the same CPU build
@@ -112,21 +77,14 @@ jobs:
           DRAIN_RUN: '52519348444'
           DRAIN_SHA: '7a4ab9058c496b1bd7b6314225dec99907270b1b'
         run: python3 playground/runner/import-drain.py
-      - name: Fetch the paired frontend compiler
+      - name: Import the compiler and the matching JavaScript runtime
         env:
           GH_TOKEN: ${{ github.token }}
-          FRONTEND_RUN: '52524021244'
-          FRONTEND_SHA: 'fcd249df175f1b7e3710f4195f2f79fc78063f51'
-        run: python3 playground/runner/import-frontend.py
-      - uses: actions/checkout@v4
-        if: matrix.order == 'forward'
-        with:
-          repository: wasys-dev/wafex
-          ref: fcd249df175f1b7e3710f4195f2f79fc78063f51
-          path: marker-check
-          persist-credentials: false
-          sparse-checkout: test/z3-snapshot-dyn-python-reuse.mjs
-          sparse-checkout-cone-mode: false
+          LINKED_RUN: '52546005650'
+          LINKED_SHA: 'd83d066985c07d82899e0e7aaac3da0d13bce902'
+        run: |
+          python3 playground/runner/import-linked.py
+          cd playground && node runner/stage-linked.mjs
       - uses: actions/cache@v4
         with:
           path: playground/.oci-python
@@ -134,13 +92,7 @@ jobs:
       - name: Launch the same Python ELF three times per VM and close Linux
         working-directory: playground
         run: |
-          OCI_RUNTIME_PAIRS=1 node runner/exec.mjs python
-      - name: Compare compact markers for verified, plain and cached dynamic ELF blocks
-        if: always() && matrix.order == 'forward'
-        run: |
-          git -C marker-check apply ../playground/runner/frontend-selective.patch
-          node marker-check/test/z3-snapshot-dyn-python-reuse.mjs \
-            playground/dist/frontend-baseline-compiler.wasm playground/dist/reuse-compiler.wasm
+          OCI_RUNTIME_PAIRS=1 OCI_LINKED=1 node runner/exec.mjs python
       - uses: actions/upload-artifact@v4
         if: always()
         with:

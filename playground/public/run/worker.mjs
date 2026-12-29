@@ -41,7 +41,7 @@ async function boot({ name, command, cols, rows }) {
       log: (line) => { if (pair && /abort|error|panic|trap|fail/i.test(line)) console.error(String(line).slice(0, 1024)); },
       extraImports(imports, kernel) {
         if (pair) pair.bind(kernel, imports.env.memory);
-        if (pair && !['drain','reuse','verify','seed','record'].includes(profile)) return;
+        if (pair && !['drain','reuse','verify','seed','record','linked','linked-base'].includes(profile)) return;
         const raw = { ...imports.wafex };
         for (const name of ['compile_snapshot', 'compile_snapshot_2page']) {
           const compile = raw[name];

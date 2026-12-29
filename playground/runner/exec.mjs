@@ -6,6 +6,7 @@ import { Readable } from 'node:stream';
 import { appendFile, readFile, writeFile, mkdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import registry from '../registry.mjs';
+import {summarizeLinkedResults, summarizeLinkedRuns} from './linked-results.mjs';
 
 const app = process.argv[2];
 const images = {
@@ -250,7 +251,10 @@ async function run(mode) {
           diffPC:delta(prev.frontend?.diffPC, s.frontend?.diffPC),
           reservedBytes:s.frontend?.reservedBytes ?? null }));
       }
-      console.log('PYTHON_COMPILE_DELTA', mode, JSON.stringify(r.samples.slice(1,4).map((s,i) => {
+      if (mode === 'linked' || mode === 'linked-base') {
+        r.linkedSummary = summarizeLinkedResults(r, times);
+        console.log('LINKED_BLOCK_RESULTS', mode, JSON.stringify(r.linkedSummary));
+      } else console.log('PYTHON_COMPILE_DELTA', mode, JSON.stringify(r.samples.slice(1,4).map((s,i) => {
         const prev = r.samples[i];
         return { stage:s.stage, ms:times[i], calls:s.jitCalls-prev.jitCalls,
           emitted:s.emitted-prev.emitted, memoHits:s.memo.hits-prev.memo.hits,
@@ -276,17 +280,22 @@ async function run(mode) {
 try {
   if (paired) {
     const failures = [];
-    const modes = ['upstream', 'drain', 'record'];
+    const linkedRuns = [];
+    const modes = process.env.OCI_LINKED === '1'
+      ? ['upstream','linked-base','linked'] : ['upstream', 'drain', 'record'];
     if (process.env.CPU_PROFILE === 'reverse') modes.reverse();
     for (const mode of modes) {
       try {
-        await run(mode);
+        const record = await run(mode);
+        if (record.linkedSummary) linkedRuns.push(record.linkedSummary);
       } catch (e) {
         console.error('FAILED', mode, e.message);
         failures.push(e);
       }
     }
     if (failures.length) throw new AggregateError(failures, 'Incomplete comparison');
+    if (process.env.OCI_LINKED === '1')
+      console.log('LINKED_BLOCK_COMPARISON', JSON.stringify(summarizeLinkedRuns(linkedRuns)));
   } else if (hosted) {
     const r = await run('hosted');
     assert.ok(r.reuse.emitted > 0 && r.reuse.hits > 0);
