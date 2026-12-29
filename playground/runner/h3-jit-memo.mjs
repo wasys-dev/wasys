@@ -24,10 +24,18 @@ function pcBits(pc) {
   if (typeof pc!=='bigint' || pc<-(1n<<63n) || pc>0xffffffffffffffffn) return null;
   return BigInt.asUintN(64,pc);
 }
-function request(pc,bytes,limit,pages) {
+// Only the dispatcher's second, authorized fetch may supply this shape.
+// The first fetch is still compiled normally and must return NeedPage.
+export function isBoundaryJitRequest(pc,bytes,limit) {
+  return typeof pc==='bigint' && pc>0n && pc+14n<(1n<<47n) &&
+    byteView(bytes) && bytes.length===15 && limit===1 &&
+    Number(pc&4095n)>4081;
+}
+function request(pc,bytes,limit,pages,boundary) {
   const bits=pcBits(pc);
   return bits!==null && byteView(bytes) && bytes.length>0 &&
-    bytes.length<=4096-Number(bits&4095n) &&
+    (bytes.length<=4096-Number(bits&4095n) ||
+      (boundary && isBoundaryJitRequest(pc,bytes,limit))) &&
     Number.isSafeInteger(limit) && limit>0 && limit<=256 &&
     Number.isSafeInteger(pages) && pages>0 && pages<=262144;
 }
@@ -124,7 +132,9 @@ export function matchesJitBlock(fresh,cached,pc,sourcePC,frame) {
     sameBytes(fresh,cached);
 }
 // Each memo accepts exactly one ABI. Frame blocks read the live entry RIP.
-export function createJitMemo({frame=false}={}) {
+export function createJitMemo({frame=false,boundary=false}={}) {
+  if (typeof boundary!=='boolean' || (boundary && frame!==true))
+    throw new TypeError('Boundary reuse requires frame binding');
   const buckets=new Map(), lru=new Map();
   let held=0, blocked=0;
   const counts={lookups:0,hits:0,samePC:0,moved:0,misses:0,blockedMisses:0,
@@ -147,10 +157,14 @@ export function createJitMemo({frame=false}={}) {
   function remember(pc,bytes,limit,pages,result,consumed) {
     ++counts.remembers;
     const reject=()=>{ ++counts.rejected; return false; };
-    if (!request(pc,bytes,limit,pages) || (frame && (pc<=0n || pc>=(1n<<47n))) ||
+    if (!request(pc,bytes,limit,pages,boundary) || (frame && (pc<=0n || pc>=(1n<<47n))) ||
         !result || !byteView(result.block) ||
         result.block.length>MAX_BYTES || !Number.isSafeInteger(consumed) ||
         consumed<1 || consumed>bytes.length) return reject();
+    if (boundary && isBoundaryJitRequest(pc,bytes,limit) &&
+        (result.telemetry?.decoded!==1 || consumed<=4096-Number(pc&4095n) ||
+         result.coldDeclined!==undefined || result.coldIR!==undefined ||
+         result.needPage!==undefined || result.needBranchPage!==undefined)) return reject();
     const bits=pcBits(pc), field=pcField(result.block,bits,frame);
     if (field<0) return reject();
     const meta=metadataBytes(result,limit);
@@ -195,7 +209,7 @@ export function createJitMemo({frame=false}={}) {
   }
   function lookup(pc,bytes,limit,pages) {
     ++counts.lookups;
-    if (request(pc,bytes,limit,pages) && (!frame || (pc>0n && pc<(1n<<47n)))) {
+    if (request(pc,bytes,limit,pages,boundary) && (!frame || (pc>0n && pc<(1n<<47n)))) {
       const bits=pcBits(pc), entry=find(buckets.get(bucketKey(bits,bytes,limit,pages)),bytes);
       if (entry?.blocked) ++counts.blockedMisses;
       else if (entry) {

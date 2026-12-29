@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createJitMemo} from './h3-jit-memo.mjs';
+import {createJitMemo,isBoundaryJitRequest} from './h3-jit-memo.mjs';
 
 // A module-shaped fixture. No guest code is executed.
 function block(pc,extra=false) {
@@ -74,4 +74,39 @@ test('entry budget evicts old inputs',()=>{
   assert.equal(memo.snapshot().evictions,1);
   assert.equal(memo.lookup(pc,code(0),8,16),null);
   assert.ok(memo.lookup(pc,code(8192),8,16));
+});
+
+test('cross-page frame entries require the complete one-instruction fetch',()=>{
+  const pc=0x12ffan, moved=0x22ffan;
+  const code=Uint8Array.from({length:15},(_,i)=>0x80+i);
+  const frameResult=p=>{
+    const b=block(p);
+    b.set([102,112],17); // wafex.fp
+    return {block:b,telemetry:{decoded:1}};
+  };
+  const normal=createJitMemo({frame:true});
+  assert.equal(normal.remember(pc,code,1,16,frameResult(pc),8),false);
+  assert.throws(()=>createJitMemo({boundary:true}),TypeError);
+  const memo=createJitMemo({frame:true,boundary:true});
+  assert.equal(isBoundaryJitRequest(pc,code,1),true);
+  assert.equal(memo.remember(pc,code,1,16,frameResult(pc),6),false);
+  assert.equal(memo.remember(pc,code,1,16,
+    {...frameResult(pc),telemetry:{decoded:2}},8),false);
+  for (const field of ['needPage','needBranchPage','coldIR','coldDeclined'])
+    assert.equal(memo.remember(pc,code,1,16,{...frameResult(pc),[field]:true},8),false);
+  assert.equal(memo.remember(pc,code,2,16,frameResult(pc),8),false);
+  assert.equal(memo.remember(pc,code.subarray(0,14),1,16,frameResult(pc),8),false);
+  assert.equal(memo.remember((1n<<47n)-6n,code,1,16,frameResult((1n<<47n)-6n),8),false);
+  assert.equal(memo.remember(pc,code,1,16,frameResult(pc),8),true);
+  const hit=memo.lookup(moved,code,1,16);
+  assert.equal(hit.moved,true);
+  assert.equal(hit.consumed,8);
+  assert.equal(new DataView(hit.result.block.buffer).getBigUint64(19,true),moved);
+  assert.equal(memo.lookup(pc,code.subarray(0,6),1,16),null); // First fetch alone.
+  const changed=code.slice(); changed[14]^=1;
+  assert.equal(memo.lookup(pc,changed,1,16),null);
+  assert.equal(memo.lookup(pc+1n,code,1,16),null);
+  assert.equal(memo.lookup(pc,code,1,17),null);
+  memo.clear();
+  assert.equal(memo.lookup(pc,code,1,16),null);
 });

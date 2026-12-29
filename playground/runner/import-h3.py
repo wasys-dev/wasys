@@ -58,6 +58,16 @@ COMPILER = {
 # kernel/CPU manifest separately, and record all three identities in the log.
 RELOC_EXPORTER = {
     "repo": "wasys-dev/wafex", "repo_id": 1457269669,
+    "workflow": ".github/workflows/ci.yml", "branch": "codex/h3-pc-moves",
+    "event": "workflow_dispatch", "run": 52617618952,
+    "head": "9cf88f03c9f38e56187ce66df8bbe55652049edc",
+    "build": "9cf88f03c9f38e56187ce66df8bbe55652049edc",
+    "prefix": "experimental-cir",
+}
+
+
+REFERENCE = {
+    "repo": "wasys-dev/wafex", "repo_id": 1457269669,
     "workflow": ".github/workflows/ci.yml", "branch": "codex/h3-binding-class",
     "event": "workflow_dispatch", "run": 52612282056,
     "head": "d68b16da745c35616aaa9cc7daeab908007e9430",
@@ -86,8 +96,11 @@ def open_pinned(pin):
          "--jq", "{sha, parents: [.parents[].sha]}"], stderr=subprocess.DEVNULL))
     parents = commit.get("parents", [])
     if pin is RELOC_EXPORTER:
-        if commit.get("sha") != pin["head"] or parents != ["5fe8e352af51e8efc5164e1b1378dd687d3dc88e"]:
+        if commit.get("sha") != pin["head"] or parents != ["eafe9461a68fbd65015a5a8cb586275053e37b41"]:
             raise ValueError("unexpected isolated compiler revision")
+    elif pin is REFERENCE:
+        if commit.get("sha") != pin["head"] or parents != ["5fe8e352af51e8efc5164e1b1378dd687d3dc88e"]:
+            raise ValueError("unexpected reference compiler revision")
     elif commit.get("sha") != pin["build"] or len(parents) != 2 or parents[1] != pin["head"]:
         raise ValueError(f"unexpected merge commit for {pin['repo']}")
 
@@ -98,7 +111,7 @@ def open_pinned(pin):
     if len(matches) != 1:
         raise ValueError(f"missing or ambiguous artifact for {pin['repo']}")
     a = matches[0]
-    if pin is RELOC_EXPORTER:
+    if pin is RELOC_EXPORTER or pin is REFERENCE:
         if not re.fullmatch(r"sha256:[0-9a-f]{64}", a.get("digest", "")):
             raise ValueError("missing artifact digest for the exporter")
         pin = {**pin, "artifact": a["id"], "archive_bytes": a["size_in_bytes"],
@@ -176,6 +189,12 @@ def import_h3():
     print("H3_EXPORTER_ONLY", RELOC_EXPORTER["head"], sha(fixed))
     out.mkdir(parents=True, exist_ok=True)
     kernel_out.write_bytes(kernel)
+    with open_pinned(REFERENCE) as bundle:
+        previous = wasm(bundle, "cir-compiler.wasm")
+    if sha(previous) in (sha(fixed), sha(compiler)):
+        raise ValueError("expected distinct reference compiler")
+    print("H3_REFERENCE", REFERENCE["head"], sha(previous))
+    (out / "h3-reference.wasm").write_bytes(previous)
     compiler_out.write_bytes(fixed)
     print(json.dumps({"kernel_run": KERNEL["run"], "kernel_build": KERNEL["build"],
                       "compiler_run": COMPILER["run"], "compiler_build": COMPILER["build"],

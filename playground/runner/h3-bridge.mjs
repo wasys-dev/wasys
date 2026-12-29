@@ -5,7 +5,7 @@ import {readCirExecStats} from './cir-bridge.mjs';
 import {createCirMemo} from './cir-memo.mjs';
 import {createPortableCir} from './h3-portable.mjs';
 import {createFixedPcMemo} from './h3-fixed-pc.mjs';
-import {createJitMemo,matchesJitBlock} from './h3-jit-memo.mjs';
+import {createJitMemo,matchesJitBlock,isBoundaryJitRequest} from './h3-jit-memo.mjs';
 
 const u32 = value => typeof value === 'bigint' ? Number(value) : Number(value) >>> 0;
 const asPC = value => typeof value === 'bigint' ? value : BigInt(value);
@@ -62,6 +62,18 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       globalThis.h3Diagnostic || (!globalThis.h3PcMode && !coldGlobalMode) ||
       (globalThis.h3PcMode && (!['verify','replay'].includes(globalThis.h3PcMode) || !globalThis.h3Portable)))))
     throw Error('Invalid H3 frame binding configuration');
+  const boundary=globalThis.h3Boundary??false;
+  if (typeof boundary!=='boolean' || (boundary && (!frameBinding ||
+      !['verify','replay'].includes(globalThis.h3PcMode))))
+    throw Error('Boundary reuse requires normal frame JIT memo');
+  const boundaryProof=boundary ? {lookups:0,hits:0,eligible:0,verified:0,replayed:0,
+    rejected:0,stored:0,released:false} : null;
+  function bindFrame() {
+    if (frameBinding && compiler.preRAColdControl(8,1n)!==1n)
+      throw Error('Missing frame entry control');
+    if (boundary && compiler.preRAColdControl(11,1n)!==1n)
+      throw Error('Missing boundary frame entry control');
+  }
   // This instance contains only SB3 cold-decline blocks. The normal JIT memo
   // below is deliberately separate, even when both use the same compiler.
   const coldGlobalMemo=coldGlobalMode ? createJitMemo({frame:frameBinding}) : null;
@@ -75,8 +87,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       throw Error('Missing cold entry control');
     if (globalThis.h3Prefix && compiler.preRAColdControl(9,1n)!==1n)
       throw Error('Missing early prefix support');
-    if (frameBinding && compiler.preRAColdControl(8,1n)!==1n)
-      throw Error('Missing frame entry control');
+    bindFrame();
   }
   if (coldGlobalMemo && !globalThis.h3Online) globalThis.setColdGlobalPhase=next=>{
     if (coldGlobalPhase==='idle' && next==='record') {
@@ -85,7 +96,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     } else if (coldGlobalPhase==='record' && next==='verify') coldGlobalPhase=next;
     else throw Error('Unexpected cold global phase '+coldGlobalPhase+' -> '+next);
   };
-  const jitMemo=globalThis.h3PcMode ? createJitMemo({frame:frameBinding}) : null;
+  const jitMemo=globalThis.h3PcMode ? createJitMemo({frame:frameBinding,boundary}) : null;
   const rollingFlag=globalThis.h3Rolling??false;
   if (typeof rollingFlag!=='boolean' || (rollingFlag && (!enabled || globalThis.h3Diagnostic ||
       (!portable && !coldGlobalMemo && !jitMemo) || (jitMemo && !portable))))
@@ -107,8 +118,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       if (next==="verify" && !rolling) portable.freeze();
       if (jitMemo && next==='record') {
         if (compiler.preRAColdControl(4,1n)!==1n) throw Error('No PC binding control');
-        if (frameBinding && compiler.preRAColdControl(8,1n)!==1n)
-          throw Error('Missing frame entry control');
+        bindFrame();
       }
     };
   }
@@ -215,16 +225,22 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     // Only the single-page, fixed JIT policy is eligible. Explicitly staged
     // branch-page requests always go through the full two-page interface.
     const cacheable=jitMemo && branchPage===undefined && phase!=='idle';
+    const crossing=boundary && cacheable && isBoundaryJitRequest(pc,bytes,limit);
     const hit=prior ?? (cacheable && (phase==='verify' || globalThis.h3FirstUse) && jitMemo.lookup(pc,bytes,limit,pages));
+    if (crossing && (phase==='verify' || globalThis.h3FirstUse)) {
+      ++boundaryProof.lookups;
+      if (hit) ++boundaryProof.hits;
+    }
     if (hit && globalThis.h3PcMode==='replay' && hit.result.block.length<=u32(capacity)) {
       replayLength=hit.consumed;
       ++jitProof.replayed;
+      if (crossing) ++boundaryProof.replayed;
       if (hit.moved) ++jitProof.moved;
       return copyResult(mem,output,capacity,countPtr,hit.result);
     }
     // Exact reuse applies only to requests that are already going to pure
     // JIT. A fixed-PC hit is not evidence of heat and never skips a CIR trial.
-    const priorFixed=fixed && cacheable && !hit && fixed.lookup('jit',pc,bytes,limit,pages);
+    const priorFixed=fixed && cacheable && !crossing && !hit && fixed.lookup('jit',pc,bytes,limit,pages);
     if (priorFixed && globalThis.h3PcMode==='replay' &&
         priorFixed.result.block.length<=u32(capacity)) {
       ++m.fixedReplay;
@@ -234,26 +250,32 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     const result=compiler.compile(pc,bytes,limit,pages,options);
     if (branchPage!==undefined) ++m[branchPage ? 'withBranch' : 'secondPage'];
     if (cacheable) {
-      const eligible=!!result.block && result.block.length<=u32(capacity) &&
+      let eligible=!!result.block && result.block.length<=u32(capacity) &&
         compiler.preRAColdControl(5)===1n && compiler.getUsedBranchPage()===0n;
+      const consumed=compiler.getLastDecodedBytes();
+      if (crossing) {
+        eligible=eligible && result.coldDeclined!==true && result.telemetry?.decoded===1 &&
+          wholeBlock(result,consumed,bytes) && consumed>4096-Number(pc&4095n);
+        if (eligible) ++boundaryProof.eligible; else ++boundaryProof.rejected;
+      }
       if (eligible) ++jitProof.eligible;
       if (!hit && !eligible && result.block) {
         const n=Number(compiler.preRAColdControl(10));
         ++refusal[n>=0 && n<31 ? n : 31];
       }
       if (!hit) ++m[eligible ? 'bound' : result.block ? 'plain' : 'unavailable'];
-      const consumed=compiler.getLastDecodedBytes();
       if (hit) {
         if (!eligible || consumed!==hit.consumed ||
             result.telemetry.decoded!==hit.result.telemetry.decoded ||
             !matchesJitBlock(result.block,hit.result.block,pc,hit.sourcePC,frameBinding))
           throw Error('Relocated JIT disagrees with fresh compilation at '+pc.toString(16));
         ++jitProof.exact;
+        if (crossing) ++boundaryProof.verified;
         if (hit.moved) ++jitProof.moved;
       }
       const rollingWrite=rolling && phase==='verify' && !hit && result.coldDeclined!==true &&
-        rollingRequest(pc,bytes,limit,pages) && wholeBlock(result,consumed,bytes);
-      if (fixed && !hit && !eligible && rollingWrite && result.block.length<=u32(capacity) &&
+        (rollingRequest(pc,bytes,limit,pages) || crossing) && wholeBlock(result,consumed,bytes);
+      if (fixed && !crossing && !hit && !eligible && rollingWrite && result.block.length<=u32(capacity) &&
           compiler.getUsedBranchPage()===0n) {
         if (!priorFixed) fixed.remember('jit',pc,bytes,limit,pages,{
           block:result.block,telemetry:{decoded:result.telemetry.decoded}},consumed);
@@ -270,6 +292,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         const stored=jitMemo.remember(pc,bytes,limit,pages,{
           block:result.block,telemetry:{decoded:result.telemetry.decoded}},consumed);
         if (rollingWrite && stored) ++rolling.jitWrites;
+        if (crossing && stored) ++boundaryProof.stored;
       }
     }
     return copyResult(mem,output,capacity,countPtr,result);
@@ -320,6 +343,11 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         }
         configured=true;
       }
+      // A full cross-page instruction is supplied only after the dispatcher's
+      // real NeedPage fetch and second-page authorization. CIR and cold-global
+      // never consume this request; it is an ordinary single-instruction JIT.
+      if (boundary && phase!=='idle' && isBoundaryJitRequest(pc,bytes,limit))
+        return jit(mem,pc,bytes,limit,countPtr,output,capacity);
       if (Number(e.kwfex_abi10_cir_can_attempt(pc))!==0) {
         // A previously promoted translation is a better heat hint than
         // starting a new counter at zero. Only the ordinary single-page JIT
@@ -557,6 +585,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     return {mode, config, calls:m.coldCalls+m.jitCalls-jitProof.replayed-m.fixedReplay, preRA, stats, linked:null, coldMemo,
       rolling:rolling ? {...rolling,phase,coldGlobalPhase} : null,
       jitProof:jitMemo ? {...jitMemo.snapshot(),...jitProof} : null,
+      ...(boundaryProof ? {boundary:{...boundaryProof}} : {}),
       fixed:fixed?.snapshot(),reasons:{...reasons},coldGlobal:coldGlobalMemo ? {...coldGlobalMemo.snapshot(),...coldGlobalProof} : null,
       portable:portable ? {...portable.snapshot(),...proof} : null,
       early:globalThis.h3Prefix ? compiler.earlyPrefixCount() : 0,
@@ -606,6 +635,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         if (jitMemo) {
           jitMemo.clear();
           jitProof.released=true;
+          if (boundaryProof) boundaryProof.released=true;
         }
         if (portable) {
           portable.clear();

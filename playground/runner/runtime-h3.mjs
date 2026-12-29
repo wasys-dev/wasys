@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MIT
-// Browser-only experiment. Use the identical compiler and CPU for both arms.
+// Browser-only experiment. Compare two compiler builds with the same Linux CPU.
 export async function runtimePair(profile) {
   const requestedProfile = profile;
+  const reference=profile.startsWith('ref-');
+  if (reference) profile=profile.slice(4);
+  globalThis.h3Boundary=profile.startsWith('edge-');
+  if (globalThis.h3Boundary) profile=profile.slice(5);
   globalThis.h3Fixed=profile.startsWith('fixed-');
   if (globalThis.h3Fixed) profile=profile.slice(6);
   globalThis.h3Online=profile.startsWith('online-');
@@ -68,7 +72,7 @@ export async function runtimePair(profile) {
   const [{ createKernel }, kernel, compiler] = await Promise.all([
     import('/off/@wasys-dev/unkernel/dist/web.mjs'),
     load(stock ? 'upstream32' : 'h3-kernel'),
-    stock ? null : load('h3-compiler'),
+    stock ? null : load(reference ? 'h3-reference' : 'h3-compiler'),
   ]);
   if (WebAssembly.Module.imports(kernel).some(e => e.module === 'wafex') === stock)
     throw Error('Unexpected CPU backend');
@@ -164,6 +168,13 @@ export async function runtimePair(profile) {
       }
       if (globalThis.h3PcMode) {
         const last=globalThis.readPcModules(), memo=globalThis.readH3Stats().jitProof;
+        if (globalThis.h3Boundary) {
+          const b=globalThis.readH3Stats().boundary;
+          console.log('H3_BOUNDARY',JSON.stringify({mode:requestedProfile,...b}));
+          if (!b.released || !b.hits || !b.stored || b.verified+b.replayed!==b.hits ||
+              (globalThis.h3PcMode==='verify' ? b.replayed : b.verified))
+            throw Error('Boundary reauthorization proof missing '+JSON.stringify(b));
+        }
         if (!last.enabled || last.invalid || last.instances+last.reused!==vm.slotStats.installed ||
             last.instances+last.reused!==last.hits+last.compiles+(last.plainExact?.installedHits??0)) throw Error('Invalid production host counts '+JSON.stringify(last));
         if (globalThis.h3Plain && (!last.plainExact || last.plainExact.entries || last.plainExact.held ||
