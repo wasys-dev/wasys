@@ -252,6 +252,8 @@ async function run(mode) {
         };
       });
       console.log('H3_ROUND', JSON.stringify({mode,shellMs,times,hotMs,delta,installed:r.installed,released:r.released}));
+      assert.equal(r.jitCensus.totals.installed,r.installed);
+      console.log('H3_CENSUS',JSON.stringify(r.jitCensus));
     }
     if (paired && !r.stock && !r.h3) {
       for (const key of ['emitted','calls','hits','hints','evicted']) {
@@ -317,7 +319,7 @@ try {
   if (paired) {
     const failures = [];
     const linkedRuns = [];
-    const modes = process.env.H3_DIAGNOSTIC ? ['diag-pre','diag-post'] : process.env.OCI_H3 === '1' ? ['upstream','h3-sb3-t64','h3-replay']
+    const modes = process.env.H3_DIAGNOSTIC ? ['diag-pre','diag-post'] : process.env.OCI_H3 === '1' ? ['h3-sb3-t64']
       : process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'
       ? ['upstream','linked-base','linked'] : ['upstream', 'drain', 'record'];
     if (process.env.CPU_PROFILE === 'reverse') modes.reverse();

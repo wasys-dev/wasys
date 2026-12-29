@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Browser-only experiment. Use the identical compiler and CPU for both arms.
 export async function runtimePair(profile) {
+  globalThis.h3JitCensus = true;
+  if (globalThis.h3JitCensus!==undefined && typeof globalThis.h3JitCensus!=='boolean')
+    throw Error('Invalid H3 census flag');
   const trace = profile.startsWith('diag-');
   globalThis.h3Diagnostic = trace ? profile : null;
   const stock = profile === 'upstream';
@@ -10,6 +13,9 @@ export async function runtimePair(profile) {
   const experiment = /^h3-sb([23])-t(16|32|64)$/.exec(trace ? 'h3-sb2-t64' :
     globalThis.h3CirMemo || globalThis.h3Portable ? 'h3-sb3-t64' : profile);
   if (!stock && profile !== 'h3-base' && !experiment) throw Error('Unknown execution profile');
+  if (globalThis.h3JitCensus && (!experiment || Number(experiment[1])!==3 ||
+      globalThis.h3Portable || globalThis.h3CirMemo || trace))
+    throw Error('H3 census requires the plain SB3 experiment');
   const mode = experiment ? 'hybrid' : 'jit';
   globalThis.h3Config = experiment ?
     Object.freeze({ coldSB: Number(experiment[1]), threshold: Number(experiment[2]), ac: 0 }) : null;
@@ -30,6 +36,7 @@ export async function runtimePair(profile) {
     ...(stock ? { kernel } : { wafexRuntime: { kernel, compiler, mode } }),
   };
   const samples = [];
+  let finalCensus=null;
   let readBackend;
   function bind(instance, memory) {
     if (stock) return;
@@ -55,7 +62,12 @@ export async function runtimePair(profile) {
       samples.push({ stage, compiled, failed, enabled });
       return;
     }
-    const { calls, preRA, stats, cold, coldMemo, h3, portable } = vm.executionStats;
+    const { calls, preRA, stats, cold, coldMemo, h3, portable, jitCensus } = vm.executionStats;
+    if (globalThis.h3JitCensus) {
+      if (!jitCensus || typeof globalThis.markH3JitCensus!=='function')
+        throw Error('Missing H3 census');
+      globalThis.markH3JitCensus(stage);
+    }
     const backend = stage === 'exit' ? undefined : readBackend();
     if (backend && (backend.activeSlots + backend.released !== backend.installed ||
         !backend.multiblock || backend.directMode !== 3))
@@ -75,6 +87,12 @@ export async function runtimePair(profile) {
         throw Error('Upstream execution failed');
     } else {
       await vm.close();
+      if (globalThis.h3JitCensus) {
+        finalCensus=globalThis.readH3Stats().jitCensus;
+        if (!finalCensus?.released || finalCensus.pending || finalCensus.entries || finalCensus.bytes ||
+            !finalCensus.totals.installed || finalCensus.unattributedInstalls || finalCensus.totals.ambiguous)
+          throw Error('Invalid H3 census or slot attribution '+JSON.stringify(finalCensus));
+      }
       const exec = vm.executionStats;
       if (globalThis.h3Portable) {
         const after=globalThis.readH3Stats().portable;
@@ -99,7 +117,7 @@ export async function runtimePair(profile) {
             : s.insnsExecuted !== 0))
         throw Error('Invalid execution evidence: ' + JSON.stringify(samples.at(-1)));
     }
-    return { profile, samples, stock, h3:true };
+    return { profile, samples, stock, h3:true, ...(finalCensus ? {jitCensus:finalCensus} : {}) };
   }
   return { createKernel, options, sample, finish, bind };
 }
