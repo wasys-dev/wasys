@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - name: Symbolize Ruby lookup divergence offsets
+      - name: Symbolize Ruby startup crash and lookup offsets
         env:
           RUBY_IMAGE: 'ruby@sha256:116b27bdc5453ebb6f185d635b64cda3ab95415035b9467f8f21622762fbfe2f'
         run: |
@@ -27,7 +27,7 @@ jobs:
             echo "image=$RUBY_IMAGE"
             echo "library=$library"
             file "$RUNNER_TEMP/libruby.so"
-            for pc in 0x18e158 0x32c866; do
+            for pc in 0x18e158 0x32c866 0x27d150; do
               start=$(printf '0x%x' "$((pc - 0x40))")
               stop=$(printf '0x%x' "$((pc + 0x80))")
               echo "=== ELF virtual address $pc ==="
