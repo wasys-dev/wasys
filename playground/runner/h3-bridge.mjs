@@ -73,6 +73,11 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     else throw Error('Unexpected cold global phase '+coldGlobalPhase+' -> '+next);
   };
   const jitMemo=globalThis.h3PcMode ? createJitMemo() : null;
+  const rollingFlag=globalThis.h3Rolling??false;
+  if (typeof rollingFlag!=='boolean' || (rollingFlag && (!enabled || globalThis.h3Diagnostic ||
+      (!portable && !coldGlobalMemo && !jitMemo) || (jitMemo && !portable))))
+    throw Error('Invalid H3 rolling mode');
+  const rolling=rollingFlag ? {cirWrites:0,jitWrites:0,coldWrites:0,released:false} : null;
   const jitProof={eligible:0,exact:0,moved:0,replayed:0,released:false};
   let replayLength=null;
   if (portable) {
@@ -81,7 +86,9 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     globalThis.setPortablePhase=next=>{
       if ((phase==='idle' && next==='record') || (phase==='record' && next==='verify')) phase=next;
       else throw Error('Unexpected phase transition '+phase+' -> '+next);
-      if (next==="verify") portable.freeze();
+      // The default verify phase is read only. Rolling mode keeps the same
+      // bounded LRU live; only fresh, fully accepted results may be added.
+      if (next==="verify" && !rolling) portable.freeze();
       if (jitMemo && next==='record' && compiler.preRAColdControl(4,1n)!==1n)
         throw Error('No PC binding control');
     };
@@ -210,9 +217,26 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         ++jitProof.exact;
         if (hit.moved) ++jitProof.moved;
       }
-      if (eligible && phase==='record') jitMemo.remember(pc,bytes,limit,pages,{block:result.block,telemetry:{decoded:result.telemetry.decoded}},consumed);
+      const rollingWrite=rolling && phase==='verify' && !hit && result.coldDeclined!==true &&
+        rollingRequest(pc,bytes,limit,pages) && wholeBlock(result,consumed,bytes);
+      if (eligible && (phase==='record' || rollingWrite)) {
+        const stored=jitMemo.remember(pc,bytes,limit,pages,{
+          block:result.block,telemetry:{decoded:result.telemetry.decoded}},consumed);
+        if (rollingWrite && stored) ++rolling.jitWrites;
+      }
     }
     return copyResult(mem,output,capacity,countPtr,result);
+  }
+  function rollingRequest(pc,bytes,limit,pages) {
+    return typeof pc==='bigint' && pc>0n && pc<(1n<<47n) &&
+      bytes instanceof Uint8Array && bytes.length>0 && bytes.length<=4096-Number(pc&4095n) &&
+      Number.isSafeInteger(limit) && limit>0 && limit<=256 &&
+      Number.isSafeInteger(pages) && pages>0 && pages<=262144;
+  }
+  function wholeBlock(result,consumed,bytes) {
+    return result?.needPage===undefined && result?.needBranchPage===undefined &&
+      result?.coldIR===undefined && result?.block instanceof Uint8Array && result.block.length>0 &&
+      Number.isSafeInteger(consumed) && consumed>0 && consumed<=bytes.length;
   }
   function compileSnapshot(pcArg, ptr, length, countPtr, output, capacity, maxInstructions) {
     replayLength=null;
@@ -361,14 +385,17 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
             ++coldGlobalProof.exact;
             if (coldGlobalHit.moved) ++coldGlobalProof.moved;
           }
-          if (eligible && coldGlobalPhase==='record' && !candidate && !fromMemo) {
+          const rollingWrite=rolling && coldGlobalPhase==='verify' && !coldGlobalHit &&
+            rollingRequest(pc,bytes,limit,pages) && wholeBlock(cold,consumed,bytes);
+          if (eligible && (coldGlobalPhase==='record'||rollingWrite) && !candidate && !fromMemo) {
             // limit is the original request; the SB3 limit is min(32, limit).
             // The private memo checks the entire snapshot, offset and pages,
             // and validates/patches only the compiler-bound PC field.
-            coldGlobalMemo.remember(pc,bytes,limit,pages,{
+            const stored=coldGlobalMemo.remember(pc,bytes,limit,pages,{
               block:cold.block,telemetry:{decoded:cold.telemetry.decoded},coldDeclined:true,
               rejectReason:cold.rejectReason,rejectOpName:cold.rejectOpName,
             },consumed);
+            if (rollingWrite && stored) ++rolling.coldWrites;
           }
         }
         if (warmCandidate && !compareFresh(warmCandidate,pc,cold,warm))
@@ -394,11 +421,19 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
               ++m.staged;
               m.stagedBytes+=cold.coldIR.byteLength;
               if(!fromMemo) rememberMemo(pc,bytes,coldLimit,pages,cold,guestLen);
-              if (phase==='record') {
+              // A rejected draft, a reused draft, or an existing candidate
+              // cannot populate the rolling cache. This is a fresh CIR whose
+              // complete draft was accepted by the current kernel.
+              const rollingWrite=rolling && phase==='verify' && !candidate && !fromMemo &&
+                rollingRequest(pc,bytes,coldLimit,pages);
+              if (phase==='record' || rollingWrite) {
                 const {mask,fixups}=currentProof();
-                if (mask) ++proof.maskEligible;
-                if (mask && fixups.length) ++proof.bodyEligible;
-                portable.remember(pc,bytes,coldLimit,pages,cold.coldIR,guestLen,mask,fixups);
+                if (phase==='record') {
+                  if (mask) ++proof.maskEligible;
+                  if (mask && fixups.length) ++proof.bodyEligible;
+                }
+                const stored=portable.remember(pc,bytes,coldLimit,pages,cold.coldIR,guestLen,mask,fixups);
+                if (rollingWrite && stored) ++rolling.cirWrites;
               }
               return -5;
             }
@@ -452,6 +487,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     const coldMemo=memoStats ? {...memoStats,...memoEvents,
       invalidations:memoStats.replacements} : null;
     return {mode, config, calls:m.coldCalls+m.jitCalls-jitProof.replayed, preRA, stats, linked:null, coldMemo,
+      rolling:rolling ? {...rolling,phase,coldGlobalPhase} : null,
       jitProof:jitMemo ? {...jitMemo.snapshot(),...jitProof} : null,
       reasons:{...reasons},coldGlobal:coldGlobalMemo ? {...coldGlobalMemo.snapshot(),...coldGlobalProof} : null,
       portable:portable ? {...portable.snapshot(),...proof} : null,
@@ -516,6 +552,15 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
           memoEvents.releasedEntries+=before.entries;
           memoEvents.releasedBytes+=before.storageBytes;
           memoEvents.released=true;
+        }
+        if (rolling) {
+          const p=portable?.snapshot(), j=jitMemo?.snapshot(), c=coldGlobalMemo?.snapshot();
+          if ((p && (p.entries || p.bytes || p.storageBytes || p.pageStorageBytes ||
+                     p.pageRefs || p.pageFilledBytes)) ||
+              (j && (j.entries || j.bytes || j.blockedEntries)) ||
+              (c && (c.entries || c.bytes || c.blockedEntries)))
+            throw Error('Rolling memo release failed');
+          rolling.released=true;
         }
         final=snapshot();
         globalThis.readH3Stats=() => final;

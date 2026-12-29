@@ -2,6 +2,8 @@
 // Browser-only experiment. Use the identical compiler and CPU for both arms.
 export async function runtimePair(profile) {
   const requestedProfile = profile;
+  globalThis.h3Rolling = profile.startsWith('rolling-');
+  if (globalThis.h3Rolling) profile=profile.slice(8);
   globalThis.h3Prefix = profile.startsWith('prefix-');
   const combined = /^(prefix|record)-(proof|16|32|64|128|256)$/.exec(profile);
   if (combined) profile='decline-'+combined[2];
@@ -153,7 +155,13 @@ export async function runtimePair(profile) {
         }
       }
       if (globalThis.h3Portable) {
-        const after=globalThis.readH3Stats().portable;
+        const {portable:after,rolling}=globalThis.readH3Stats();
+        if (globalThis.h3Rolling) {
+          console.log('H3_REFRESH',JSON.stringify({mode:requestedProfile,...rolling}));
+          if (!rolling?.released || !rolling.cirWrites || !rolling.jitWrites ||
+              after.freezes || after.frozenRejects)
+            throw Error('Inactive or unreleased process memo '+JSON.stringify(rolling));
+        }
         if (globalThis.pageWindows && (!after.pageReuses || after.pageCount || after.pageRefs ||
             after.storageBytes || after.pageStorageBytes || after.pageFilledBytes ||
             samples[1].portable.storageBytes > 32*1024*1024))
@@ -162,7 +170,7 @@ export async function runtimePair(profile) {
             !after.released || after.entries || after.bytes || after.mismatched ||
             after.replayRejected || (globalThis.h3Replay ? after.replayed : after.verified)!==after.hits ||
             !after.different || samples[1].portable.hits!==0 ||
-            samples[1].portable.recorded!==after.recorded ||
+            samples[1].portable.recorded+(rolling?.cirWrites??0)!==after.recorded ||
             samples[2].portable.different===0 ||
             samples[3].portable.different<=samples[2].portable.different ||
             (globalThis.h3BodyProof && (!after.bodyDifferent || !samples[3].portable.bodyDifferent)))
