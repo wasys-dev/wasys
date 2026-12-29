@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Z2 W582: Normal-V8 node:26-alpine Node/npm elapsed-time A/B harness on pinned
-// C1 wafex compiler.wasm (+ recorded C2 kwfex pair metadata) vs baseline 827a8f86.
+// Z2 W583: Normal-V8 node:26-alpine Node/npm elapsed-time A/B harness on paired
+// C1 wafex compiler.wasm + C2 kwfex kernel*.wasm vs baseline 827a8f86.
 // Strict normal V8: no jitless, no timeout loosening, no retries, timeouts FAIL.
 import { chromium } from "playwright-core";
 import { createServer } from "node:http";
@@ -13,6 +13,7 @@ import { strict as assert } from "node:assert";
 const IMAGE = "node:26-alpine";
 const UPSTREAM = "https://playground.wasys.dev";
 const ROUNDS = Math.max(1, Number(process.env.Z2_ROUNDS || "1"));
+const MTRACK_OPT_IN = process.env.Z2_MTRACK_OPT_IN || "0";
 const PIN_PATH = resolve("z2-mtrack-pin.json");
 const OUT_JSONL = resolve("z2-mtrack-node-npm-ab.jsonl");
 
@@ -32,23 +33,26 @@ const MIME = {
 
 const pinMeta = existsSync(PIN_PATH) ? JSON.parse(readFileSync(PIN_PATH, "utf8")) : {};
 const arms = [
-  { name: "baseline", dir: resolve("dist-baseline"), meta: pinMeta.baseline || {} },
-  { name: "c1_candidate", dir: resolve("dist-c1"), meta: pinMeta.c1 || {} },
+  { name: "baseline", dir: resolve("dist-baseline"), meta: pinMeta.baseline || {}, kwfex: null },
+  { name: "c1_c2_candidate", dir: resolve("dist-c1"), meta: pinMeta.c1 || {}, kwfex: pinMeta.kwfex || null },
 ];
 
-const SMOKE_CMD = "node -v && npm -v";
-const SMOKE_RX = /v26\.\d+\.\d+\s+(\d+\.\d+\.\d+)/;
+const NODE_V_CMD = "node -v";
+const NODE_V_RX = /v26\.\d+\.\d+/;
 const WORK_CMD = "node -e 'let s=0;for(let i=0;i<100000;i++)s+=i*i;console.log(s)'";
 const WORK_RX = /333328333350000/;
+const NPM_V_CMD = "npm -v";
+const NPM_V_RX = /\d+\.\d+\.\d+/;
 
 const log = (row) => {
-  console.log("Z2_W582_ROW", JSON.stringify(row));
+  console.log("Z2_W583_ROW", JSON.stringify(row));
   appendFileSync(OUT_JSONL, JSON.stringify(row) + "\n");
 };
 
 function startStaticServer(rootDir, expectedSha) {
   let servedCompilerSha = null;
   let servedCompilerBytes = 0;
+  const servedKernels = {};
   const server = createServer(async (req, res) => {
     try {
       const urlPath = (req.url || "/").split("?")[0];
@@ -77,6 +81,8 @@ function startStaticServer(rootDir, expectedSha) {
         if (expectedSha && servedCompilerSha !== expectedSha) {
           console.error("COMPILER_SHA_MISMATCH", expectedSha, servedCompilerSha);
         }
+      } else if (urlPath.endsWith("/kernel.wasm") || urlPath.endsWith("/kernel32.wasm")) {
+        servedKernels[urlPath] = { sha256: createHash("sha256").update(data).digest("hex"), bytes: data.length };
       }
       res.writeHead(200, {
         "Content-Type": MIME[extname(filePath)] || "application/octet-stream",
@@ -96,7 +102,7 @@ function startStaticServer(rootDir, expectedSha) {
       r({
         server,
         url: `http://127.0.0.1:${server.address().port}/run/`,
-        getServed: () => ({ servedCompilerSha, servedCompilerBytes }),
+        getServed: () => ({ servedCompilerSha, servedCompilerBytes, servedKernels }),
       }),
     ),
   );
@@ -117,7 +123,7 @@ async function runArm(browser, arm, round) {
     const t = m.text();
     if (t.startsWith("Image shutdown ")) {
       try { shutdown = JSON.parse(t.slice(15)); } catch {}
-    } else if (/compiler|module|instance|install|slot/i.test(t) && t.includes("{")) {
+    } else if (/compiler|module|instance|install|slot|compile/i.test(t) && t.includes("{")) {
       runtimeStats.push(t.slice(0, 300));
     } else if (m.type() === "error") {
       consoleErrors.push(t.slice(0, 300));
@@ -198,19 +204,26 @@ async function runArm(browser, arm, round) {
     assert.equal(m.match, "ENDOK", `command failed: ${script} tail=${out.slice(-240)}`);
     const rm = out.match(rx);
     assert.ok(rm, `output mismatch for ${script}: tail=${out.slice(-240)}`);
-    return { elapsedMs: Math.round(m.ms - s.ms), match: rm[0].replace(/\s+/g, " ").trim(), outTail: out.slice(-200) };
+    return { elapsedMs: Math.round(m.ms - s.ms), match: rm[0].replace(/\s+/g, " ").trim() };
   }
 
   const row = {
     arm: arm.name,
     round,
     image: IMAGE,
+    mtrackOptIn: MTRACK_OPT_IN,
     wafexSha: arm.meta.wafexSha || null,
     wafexArtifactId: arm.meta.artifactId || null,
     compilerSha,
     compilerBytes,
-    kwfexPin: pinMeta.kwfex || null,
+    kwfexSha: arm.kwfex?.kwfexSha || null,
+    kwfexArtifactId: arm.kwfex?.artifactId || null,
+    kwfexWired: arm.kwfex?.runtimeWired || "stock_baseline",
     ok: false,
+    npmOk: false,
+    nodeOk: false,
+    sumOk: false,
+    closureOk: false,
   };
 
   try {
@@ -225,18 +238,35 @@ async function runArm(browser, arm, round) {
     row.preparedMs = Math.round(await page.evaluate(() => window.prepared || 0));
     row.bootMs = Math.round(sh.ms);
 
-    const smoke = await runCmd(SMOKE_CMD, SMOKE_RX, 125000);
-    row.smokeMs = smoke.elapsedMs;
-    row.nodeNpm = smoke.match;
+    // 1. node -v
+    const nv = await runCmd(NODE_V_CMD, NODE_V_RX, 125000);
+    row.nodeMs = nv.elapsedMs;
+    row.nodeVersion = nv.match;
+    row.nodeOk = true;
 
+    // 2. sum=333328333350000 (startup + steady)
     const work1 = await runCmd(WORK_CMD, WORK_RX, 125000);
     row.workStartupMs = work1.elapsedMs;
     row.sum1 = work1.match;
-
     const work2 = await runCmd(WORK_CMD, WORK_RX, 125000);
     row.workSteadyMs = work2.elapsedMs;
     row.sum2 = work2.match;
+    row.sumOk = true;
 
+    // 3. npm -v (strict 125s timeout; capture error without masking failure so clean closure still runs!)
+    try {
+      const npmv = await runCmd(NPM_V_CMD, NPM_V_RX, 125000);
+      row.npmMs = npmv.elapsedMs;
+      row.npmVersion = npmv.match;
+      row.npmOk = true;
+    } catch (e) {
+      row.npmError = e.message.slice(0, 240);
+      // Try interrupting hung npm with Ctrl-C so clean exit measurement still runs.
+      await page.keyboard.press("Control+c").catch(() => {});
+      await page.waitForTimeout(1000).catch(() => {});
+    }
+
+    // 4. Clean VM shutdown & full counters
     await page.locator(".xterm-helper-textarea").focus();
     await page.keyboard.insertText("exit");
     await page.keyboard.press("Enter");
@@ -248,32 +278,37 @@ async function runArm(browser, arm, round) {
     row.consoleErrors = consoleErrors;
     row.runtimeStats = runtimeStats.slice(-5);
 
-    assert.equal(stageText, "Exited 0", `unexpected exit stage: ${stageText}`);
-    assert.ok(shutdown, "missing Image shutdown JSON");
-    assert.equal(shutdown.compilerClosed, true, "compilerClosed != true");
-    assert.ok(shutdown.installed > 0, `installed=${shutdown.installed}`);
-    assert.ok(!shutdown.active, `active=${shutdown.active}`);
-    assert.equal(shutdown.installed, shutdown.released, `unbalanced slots ${shutdown.installed} != ${shutdown.released}`);
-    assert.equal(row.served.servedCompilerSha, compilerSha, "served compiler sha mismatch");
-    row.ok = true;
+    row.closureOk =
+      stageText === "Exited 0" &&
+      shutdown?.compilerClosed === true &&
+      shutdown?.installed > 0 &&
+      !shutdown?.active &&
+      shutdown?.installed === shutdown?.released &&
+      row.served.servedCompilerSha === compilerSha;
+    row.ok = row.nodeOk && row.sumOk && row.npmOk && row.closureOk;
   } catch (e) {
     row.error = e.message.slice(0, 400);
     row.consoleErrors = consoleErrors;
     row.shutdown = shutdown;
-    await page.screenshot({ path: `z2-w582-${arm.name}-r${round}-failed.png`, timeout: 5000 }).catch(() => {});
+    row.served = srv.getServed();
+    await page.screenshot({ path: `z2-w583-${arm.name}-r${round}-failed.png`, timeout: 5000 }).catch(() => {});
   } finally {
-    await page.screenshot({ path: `z2-w582-${arm.name}-r${round}.png`, timeout: 5000 }).catch(() => {});
+    await page.screenshot({ path: `z2-w583-${arm.name}-r${round}.png`, timeout: 5000 }).catch(() => {});
     await page.close();
     await ctx.close();
     srv.server.close();
     log(row);
     console.log(
-      `Z2_W582_ARM arm=${row.arm} r=${round} ok=${row.ok ? 1 : 0} wafex=${(row.wafexSha || "").slice(0, 8)} ` +
-        `csha=${(row.compilerSha || "").slice(0, 12)} boot_ms=${row.bootMs ?? -1} smoke_ms=${row.smokeMs ?? -1} ` +
-        `work1_ms=${row.workStartupMs ?? -1} work2_ms=${row.workSteadyMs ?? -1} node_npm="${row.nodeNpm || ""}" ` +
-        `sum1=${row.sum1 || ""} sum2=${row.sum2 || ""} exit="${row.stageText || ""}" ` +
-        `closed=${row.shutdown?.compilerClosed ? 1 : 0} active=${row.shutdown?.active ?? -1} ` +
-        `installed=${row.shutdown?.installed ?? -1} released=${row.shutdown?.released ?? -1}` +
+      `Z2_W583_ARM arm=${row.arm} r=${round} ok=${row.ok ? 1 : 0} node_ok=${row.nodeOk ? 1 : 0} sum_ok=${row.sumOk ? 1 : 0} ` +
+        `npm_ok=${row.npmOk ? 1 : 0} closure_ok=${row.closureOk ? 1 : 0} mtrack_opt_in=${MTRACK_OPT_IN} ` +
+        `wafex=${(row.wafexSha || "").slice(0, 8)} kwfex=${(row.kwfexSha || "stock").slice(0, 8)} kwfex_wired=${row.kwfexWired} ` +
+        `csha=${(row.compilerSha || "").slice(0, 12)} boot_ms=${row.bootMs ?? -1} node_ms=${row.nodeMs ?? -1} ` +
+        `work1_ms=${row.workStartupMs ?? -1} work2_ms=${row.workSteadyMs ?? -1} npm_ms=${row.npmMs ?? -1} ` +
+        `node_v="${row.nodeVersion || ""}" npm_v="${row.npmVersion || ""}" sum1=${row.sum1 || ""} sum2=${row.sum2 || ""} ` +
+        `exit="${row.stageText || ""}" closed=${row.shutdown?.compilerClosed ? 1 : 0} active=${row.shutdown?.active ?? -1} ` +
+        `installed=${row.shutdown?.installed ?? -1} released=${row.shutdown?.released ?? -1} ` +
+        `shutdown_json=${JSON.stringify(row.shutdown || null)}` +
+        (row.npmError ? ` npm_err="${row.npmError.replace(/\n/g, " ")}"` : "") +
         (row.error ? ` err="${row.error.replace(/\n/g, " ")}"` : ""),
     );
   }
@@ -282,7 +317,7 @@ async function runArm(browser, arm, round) {
 
 writeFileSync(OUT_JSONL, "");
 const browser = await chromium.launch({ channel: "chrome" });
-console.log("Z2_W582_ENV", JSON.stringify({ browser: browser.version(), cpu: cpus()[0].model, image: IMAGE, rounds: ROUNDS, kwfex: pinMeta.kwfex || null }));
+console.log("Z2_W583_ENV", JSON.stringify({ browser: browser.version(), cpu: cpus()[0].model, image: IMAGE, rounds: ROUNDS, mtrackOptIn: MTRACK_OPT_IN, kwfex: pinMeta.kwfex || null }));
 const results = [];
 try {
   for (let r = 1; r <= ROUNDS; r++) {
@@ -300,14 +335,24 @@ const med = (arr) => {
   const s = arr.slice().sort((a, b) => a - b);
   return s.length ? s[s.length >> 1] : -1;
 };
-const baseOk = results.filter((r) => r.arm === "baseline" && r.ok);
-const candOk = results.filter((r) => r.arm === "c1_candidate" && r.ok);
+const base = results.filter((r) => r.arm === "baseline");
+const cand = results.filter((r) => r.arm === "c1_c2_candidate");
 console.log(
-  `Z2_W582_SUMMARY ok=${allOk ? 1 : 0} passed=${results.filter((r) => r.ok).length}/${results.length} ` +
-    `base_boot_ms=${med(baseOk.map((r) => r.bootMs))} cand_boot_ms=${med(candOk.map((r) => r.bootMs))} ` +
-    `base_smoke_ms=${med(baseOk.map((r) => r.smokeMs))} cand_smoke_ms=${med(candOk.map((r) => r.smokeMs))} ` +
-    `base_work1_ms=${med(baseOk.map((r) => r.workStartupMs))} cand_work1_ms=${med(candOk.map((r) => r.workStartupMs))} ` +
-    `base_work2_ms=${med(baseOk.map((r) => r.workSteadyMs))} cand_work2_ms=${med(candOk.map((r) => r.workSteadyMs))} ` +
+  `Z2_W583_SUMMARY ok=${allOk ? 1 : 0} passed=${results.filter((r) => r.ok).length}/${results.length} ` +
+    `node_passed=${results.filter((r) => r.nodeOk).length}/${results.length} ` +
+    `sum_passed=${results.filter((r) => r.sumOk).length}/${results.length} ` +
+    `npm_passed=${results.filter((r) => r.npmOk).length}/${results.length} ` +
+    `closure_passed=${results.filter((r) => r.closureOk).length}/${results.length} ` +
+    `base_boot_ms=${med(base.filter((r) => r.bootMs > 0).map((r) => r.bootMs))} ` +
+    `cand_boot_ms=${med(cand.filter((r) => r.bootMs > 0).map((r) => r.bootMs))} ` +
+    `base_node_ms=${med(base.filter((r) => r.nodeOk).map((r) => r.nodeMs))} ` +
+    `cand_node_ms=${med(cand.filter((r) => r.nodeOk).map((r) => r.nodeMs))} ` +
+    `base_work1_ms=${med(base.filter((r) => r.sumOk).map((r) => r.workStartupMs))} ` +
+    `cand_work1_ms=${med(cand.filter((r) => r.sumOk).map((r) => r.workStartupMs))} ` +
+    `base_work2_ms=${med(base.filter((r) => r.sumOk).map((r) => r.workSteadyMs))} ` +
+    `cand_work2_ms=${med(cand.filter((r) => r.sumOk).map((r) => r.workSteadyMs))} ` +
+    `base_npm_ms=${med(base.filter((r) => r.npmOk).map((r) => r.npmMs))} ` +
+    `cand_npm_ms=${med(cand.filter((r) => r.npmOk).map((r) => r.npmMs))} ` +
     `kwfex_sha=${(pinMeta.kwfex?.kwfexSha || "").slice(0, 8)} kwfex_wired=${pinMeta.kwfex?.runtimeWired || "unknown"}`,
 );
-assert.ok(allOk, `Z2 W582 failed: ${results.filter((r) => !r.ok).length} arm(s) failed`);
+assert.ok(allOk, `Z2 W583 failed acceptance: ${results.filter((r) => !r.ok).length} arm(s) failed (timeouts fail acceptance)`);

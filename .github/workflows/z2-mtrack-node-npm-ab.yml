@@ -17,11 +17,11 @@ on:
         type: string
         default: '18114674667'
       kwfex_sha:
-        description: 'Pinned C2 kwfex SHA (provenance / executor pin)'
+        description: 'Pinned C2 kwfex SHA'
         type: string
         default: 'd4ac8d91de42e53d288a6733c30d642f2883e6e8'
       kwfex_artifact_id:
-        description: 'Pinned C2 kwfex Linux artifact ID'
+        description: 'Pinned C2 kwfex hybrid-linux artifact ID'
         type: string
         default: '18113139797'
       baseline_compiler_sha:
@@ -32,6 +32,10 @@ on:
         description: 'Baseline wafex artifact ID'
         type: string
         default: '18057420391'
+      mtrack_opt_in:
+        description: 'Opt-in MTrack guard flag (default OFF = 0)'
+        type: string
+        default: '0'
       rounds:
         description: 'Paired rounds (fresh boot per arm)'
         type: string
@@ -54,7 +58,7 @@ jobs:
           node-version: '25.9.0'
       - run: npm ci --ignore-scripts
       - run: npm run build
-      - name: Stage baseline and pinned C1+C2 artifacts (verify revisions & sha256)
+      - name: Stage baseline and paired C1+C2 artifacts (verify revisions & sha256)
         env:
           GH_TOKEN: ${{ github.token }}
           WAFEX_SHA: ${{ inputs.wafex_sha || '4c4572bb0a1c4e82680d0e9442980aadb92cb4b1' }}
@@ -116,17 +120,50 @@ jobs:
           kw_id = os.environ['KWFEX_ARTIFACT_ID']
           kw_sha = os.environ['KWFEX_SHA']
           kw_data = check_output(['gh', 'api', f'repos/wasys-dev/kwfex/actions/artifacts/{kw_id}/zip'])
+          c1_root = Path('dist-c1')
+          backend_path = c1_root / 'modules/@wasys-dev/unkernel/dist/core/wasys-backend.js'
+          backend_text = backend_path.read_text()
+          swapped = {}
           with ZipFile(BytesIO(kw_data)) as zf:
               kw_names = zf.namelist()
+              for kname in ('kernel.wasm', 'kernel32.wasm'):
+                  zip_hits = [n for n in kw_names if n.endswith('/' + kname) or n == kname]
+                  dst_hits = [p for p in c1_root.rglob(kname)]
+                  if not zip_hits or not dst_hits:
+                      swapped[kname] = {'swapped': False, 'zipHits': zip_hits, 'dstHits': [str(p) for p in dst_hits]}
+                      continue
+                  new_bytes = zf.read(zip_hits[0])
+                  new_sha = sha256(new_bytes).hexdigest()
+                  old_shas = []
+                  pin_replacements = 0
+                  for p in dst_hits:
+                      old_sha = sha256(p.read_bytes()).hexdigest()
+                      old_shas.append({'path': str(p), 'oldSha256': old_sha})
+                      if old_sha in backend_text:
+                          pin_replacements += backend_text.count(old_sha)
+                          backend_text = backend_text.replace(old_sha, new_sha)
+                      p.write_bytes(new_bytes)
+                  swapped[kname] = {
+                      'swapped': True,
+                      'zipEntry': zip_hits[0],
+                      'newSha256': new_sha,
+                      'newBytes': len(new_bytes),
+                      'pinReplacements': pin_replacements,
+                      'targets': old_shas,
+                  }
+          backend_path.write_text(backend_text)
+          all_swapped = all(v.get('swapped') for v in swapped.values()) and len(swapped) == 2
           kw_info = {
               'kwfexSha': kw_sha,
               'artifactId': kw_id,
               'zipSha256': sha256(kw_data).hexdigest(),
               'zipBytes': len(kw_data),
-              'entries': kw_names[:20],
-              'runtimeWired': 'metadata_only_native_linux_artifact',
+              'runtimeWired': 'paired_kernel_and_kernel32_swapped' if all_swapped else 'partial_or_unmatched',
+              'swapped': swapped,
           }
-          print('STAGED_KWFEX_PIN', json.dumps(kw_info))
+          print('STAGED_KWFEX_PAIR', json.dumps(kw_info))
+          if not all_swapped:
+              print('DIST_C1_WASMS', json.dumps([str(p) for p in sorted(c1_root.rglob('*.wasm'))]))
 
           Path('z2-mtrack-pin.json').write_text(json.dumps({
               'baseline': base_info,
@@ -137,6 +174,7 @@ jobs:
       - name: Run normal-V8 node:26-alpine A/B
         env:
           Z2_ROUNDS: ${{ inputs.rounds || '1' }}
+          Z2_MTRACK_OPT_IN: ${{ inputs.mtrack_opt_in || '0' }}
         run: node bench/z2-mtrack-node-npm-ab.mjs
       - uses: actions/upload-artifact@v4
         if: always()
@@ -145,4 +183,4 @@ jobs:
           path: |
             playground/z2-mtrack-pin.json
             playground/z2-mtrack-node-npm-ab.jsonl
-            playground/z2-w582-*.png
+            playground/z2-w583-*.png
