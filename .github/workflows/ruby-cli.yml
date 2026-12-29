@@ -75,31 +75,39 @@ jobs:
           gh api "repos/wasys-dev/wafex/actions/runs/$RUN_ID" > "$RUNNER_TEMP/wafex-run.json"
           jq -e --arg source "$SOURCE" '.head_sha == $source and .status == "completed" and .conclusion == "success"' "$RUNNER_TEMP/wafex-run.json" >/dev/null
           gh api "repos/wasys-dev/wafex/actions/runs/$RUN_ID/artifacts" > "$RUNNER_TEMP/artifacts.json"
-          read -r artifact_id archive_hash < <(jq -er --arg name "snapshot-$SOURCE" '.artifacts[] | select(.name==$name and .expired==false) | [.id,.digest] | @tsv' "$RUNNER_TEMP/artifacts.json")
+          read -r artifact_id archive_hash artifact_name < <(jq -er '.artifacts[] | select((.name | test("^snapshot-[a-f0-9]{40}$")) and .expired==false) | [.id,.digest,.name] | @tsv' "$RUNNER_TEMP/artifacts.json")
           gh api "repos/wasys-dev/wafex/actions/artifacts/$artifact_id/zip" > "$RUNNER_TEMP/compiler.zip"
           echo "${archive_hash#sha256:}  $RUNNER_TEMP/compiler.zip" | sha256sum -c -
-          test "$(unzip -p "$RUNNER_TEMP/compiler.zip" revisions.txt | sed -n '1p')" = "$SOURCE"
+          snapshot_source=${artifact_name#snapshot-}
+          test "$(unzip -p "$RUNNER_TEMP/compiler.zip" revisions.txt | sed -n '1p')" = "$snapshot_source"
           unzip -p "$RUNNER_TEMP/compiler.zip" compiler.wasm > "$RUNNER_TEMP/compiler.wasm"
           digest=$(sha256sum "$RUNNER_TEMP/compiler.wasm" | cut -d' ' -f1)
-          echo "PREVIEW_SOURCE=$SOURCE" >> "$GITHUB_ENV"
+          echo "PREVIEW_SOURCE=$snapshot_source" >> "$GITHUB_ENV"
           echo "PREVIEW_DIGEST=$digest" >> "$GITHUB_ENV"
-          echo "Compiler source $SOURCE, wasm SHA-256 $digest, artifact $artifact_id"
+          echo "WAFEX_RUN_ID=$RUN_ID" >> "$GITHUB_ENV"
+          echo "WAFEX_BRANCH_SOURCE=$SOURCE" >> "$GITHUB_ENV"
+          echo "PREVIEW_ARTIFACT_ID=$artifact_id" >> "$GITHUB_ENV"
+          echo "Wafex run $RUN_ID head $SOURCE, snapshot source $snapshot_source, wasm SHA-256 $digest, artifact $artifact_id"
       - name: Install the exact compiler in the local preview
         run: node runner/preview.mjs "$RUNNER_TEMP/compiler.wasm"
       - name: Run repeated Ruby 4.0.10 startup and stdlib acceptance
         run: node runner/ruby-startup-trace.mjs
       - name: Verify default settings, application output, and clean closure
         env:
-          EXPECTED_SOURCE: ${{ inputs.wafex_source }}
+          EXPECTED_BRANCH_SOURCE: ${{ inputs.wafex_source }}
+          EXPECTED_RUN_ID: ${{ inputs.wafex_run_id }}
         run: |
           set -euo pipefail
-          jq -e --arg source "$EXPECTED_SOURCE" --arg compiler "$PREVIEW_DIGEST" '
+          jq -e --arg source "$PREVIEW_SOURCE" --arg branch "$EXPECTED_BRANCH_SOURCE" --arg run "$EXPECTED_RUN_ID" --arg artifact "$PREVIEW_ARTIFACT_ID" --arg compiler "$PREVIEW_DIGEST" '
             .diagnosticArm == "default64" and
             .armConfig.instructionLimit == 64 and
             .launchCount == 12 and
             (.outcomes | length) == 12 and
             all(.outcomes[]; .pass == true and .rc == 0 and .applicationOutput == "333328333350000") and
             .compilerSource == $source and
+            .wafexBranchSource == $branch and
+            .wafexRunId == $run and
+            .compilerArtifactId == $artifact and
             .compilerSha256 == $compiler and
             .seedPreflight == null and
             .armConfig.rubyHashSeed == "uncontrolled" and
