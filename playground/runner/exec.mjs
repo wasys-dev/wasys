@@ -248,7 +248,7 @@ async function run(mode) {
           ...(end.portable ? diff(end.portable,prev.portable,['lookups','hits','maskEligible','farRecorded','farHits','badRequest','badHeader','badBody','noMask','bucketEvictions','storageBytes','pageCount','pageReuses','pageConflicts','pageFilledBytes',
             'recorded','bodyEligible','bodyDifferent','rejected','verified','mismatched','different','replayed','replayRejected']) : {}),
           ...(end.pc ? {jit:diff(end.jitProof,prev.jitProof,['hits','eligible','exact','replayed','moved']),
-            modules:diff(end.pc,prev.pc,['hits','moved','misses','plain','evictions'])} : {}),
+            modules:diff(end.pc,prev.pc,['hits','moved','misses','plain','evictions','admissionRejects','instances','compiles'])} : {}),
           ...diff(end.preRA,prev.preRA,['totalFrontendDecodes','totalRARuns','exportHits','lowerCalls']),
           nr:end.backend.nr,
           cirEvictions:end.portable ? end.portable.evictions-prev.portable.evictions : 0,
@@ -324,7 +324,7 @@ try {
     const failures = [];
     const linkedRuns = [];
     const modes = process.env.OCI_H3 === '1' ?
-      ['upstream','wide-large','pages-proof','pages-replay']
+      ['upstream','xpage256','pages-proof','pages-replay']
       : process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'
       ? ['upstream','linked-base','linked'] : ['upstream', 'drain', 'record'];
     if (process.env.CPU_PROFILE === 'reverse') modes.reverse();

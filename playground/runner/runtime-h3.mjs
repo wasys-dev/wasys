@@ -103,6 +103,8 @@ export async function runtimePair(profile) {
       const exec = vm.executionStats;
       if (globalThis.h3PcMode) {
         const last=globalThis.readPcModules(), memo=globalThis.readH3Stats().jitProof;
+        if (!last.enabled || last.invalid || last.instances!==vm.slotStats.installed ||
+            last.instances!==last.hits+last.compiles) throw Error('Invalid production host counts '+JSON.stringify(last));
         if (!last.closed || last.held || last.entries || !memo.released || memo.bytes || memo.entries ||
             !memo.moved || memo.hits!==memo.exact+memo.replayed ||
             (globalThis.h3PcMode==='verify' ? memo.replayed!==0 : memo.exact!==0))
