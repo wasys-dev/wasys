@@ -18,7 +18,7 @@ import zipfile
 
 REPOSITORY = "wasys-dev/wafex"
 WORKFLOW = ".github/workflows/ci.yml"
-BRANCH = "codex/z3-cold-frontend-reuse"
+BRANCH = "codex/pc-global"
 SHA = r"[0-9a-f]{40}"
 MAX_METADATA = 8 * 1024 * 1024
 MAX_ARCHIVE = 256 * 1024 * 1024
