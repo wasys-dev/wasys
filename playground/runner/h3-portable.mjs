@@ -60,17 +60,22 @@ function nativeWord(bytes, i) {
 }
 // Page buffers contain only bytes copied from observed input windows. The
 // window must be fully filled before an entry can refer to it.
-function samePageInput(page, off, bytes) {
-  const data = page.data, words = page.words;
-  let i = 0;
-  if ((off & 3) === 0) {
-    for (let w = off >>> 2; i + 4 <= bytes.length; ++w, i += 4)
-      if (words[w] !== nativeWord(bytes, i)) return false;
-  } else {
-    for (; i + 4 <= bytes.length; i += 4)
-      if (nativeWord(data, off + i) !== nativeWord(bytes, i)) return false;
+function samePageInput(page, off, bytes, start = 0, end = bytes.length) {
+  const data = page.data;
+  let i = start;
+  // x86 instruction PCs and snapshot slices are usually unaligned. Compare
+  // unaligned words without reconstructing both sides byte by byte. Leave
+  // very short windows and the tail on the simple path.
+  if (end - i >= 32) {
+    const dst = page.view, src = view(bytes);
+    for (; i + 16 <= end; i += 16) {
+      if (dst.getUint32(off+i, true) !== src.getUint32(i, true) ||
+          dst.getUint32(off+i+4, true) !== src.getUint32(i+4, true) ||
+          dst.getUint32(off+i+8, true) !== src.getUint32(i+8, true) ||
+          dst.getUint32(off+i+12, true) !== src.getUint32(i+12, true)) return false;
+    }
   }
-  for (; i < bytes.length; ++i) if (data[off + i] !== bytes[i]) return false;
+  for (; i < end; ++i) if (data[off+i] !== bytes[i]) return false;
   return true;
 }
 // storage starts at an aligned offset; the caller's view need not. Only read
@@ -325,7 +330,7 @@ export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096
     for (const [lo, hi] of page.ranges) {
       const a = Math.max(lo, off), b = Math.min(hi, end);
       if (a >= b) continue;
-      for (let i = a; i < b; ++i) if (page.data[i] !== bytes[i - off]) return -1;
+      if (!samePageInput(page, off, bytes, a - off, b - off)) return -1;
       overlap += b - a;
     }
     return overlap;
@@ -347,7 +352,7 @@ export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096
   }
   function newPage(base) {
     const data = new Uint8Array(PAGE);
-    const page = {base, data, words:new Uint32Array(data.buffer), ranges:[], filled:0, refs:0};
+    const page = {base, data, view:view(data), ranges:[], filled:0, refs:0};
     let versions = sourcePages.get(base);
     if (!versions) { versions = []; sourcePages.set(base, versions); }
     versions.push(page);

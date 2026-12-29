@@ -112,3 +112,17 @@ test('short views at the page edge never include adjacent backing bytes',()=>{
   assert.equal(memo.lookup(pc,Uint8Array.of(1,2,3,4),LIMIT,PAGES),null);
   assert.equal(memo.snapshot().pageFilledBytes,3);
 });
+
+test('unaligned word comparisons cover every byte up to a page boundary',()=>{
+  for (const size of [31,32,33,48,63,65]) {
+    const pc=BASE+4096n-BigInt(size), memo=createPortableCir({pageWindows:true});
+    const bytes=Uint8Array.from({length:size+5},(_,i)=>i).subarray(3,3+size);
+    assert.equal(put(memo,pc,bytes),true);
+    for (let i=0;i<size;++i) {
+      bytes[i]^=0x80;
+      assert.equal(memo.lookup(pc+DELTA,bytes,LIMIT,PAGES),null);
+      bytes[i]^=0x80;
+    }
+    assert.ok(memo.lookup(pc+DELTA,bytes,LIMIT,PAGES));
+  }
+});
