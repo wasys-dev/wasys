@@ -3,6 +3,7 @@
 // Wasm scripts by exact SHA-256 of CDP's bytecode. Never print source or code.
 import {strict as assert} from 'node:assert';
 import {createHash} from 'node:crypto';
+import {writeFile} from 'node:fs/promises';
 
 const MAX_SCRIPTS=512, MAX_ROWS=32, MAX_SCRIPT_BYTES=32*1024*1024, MAX_FETCH_BYTES=96*1024*1024;
 const short=s=>String(s??'').slice(0,120);
@@ -113,7 +114,7 @@ export async function profileHotWorker(browser,mode) {
   }
   return {
     async start() {
-      assert.equal(await evaluate('globalThis.beginH3HotAttribution()'),true);
+      if (mode!=='upstream') assert.equal(await evaluate('globalThis.beginH3HotAttribution()'),true);
       await call('Profiler.start');
     },
     async stop(maps) {
@@ -121,7 +122,8 @@ export async function profileHotWorker(browser,mode) {
       // Keep the debugger off throughout the measured loop. The Python
       // process is paused at input() after HOTEND while scripts are resolved.
       await call('Debugger.enable');
-      const registry=await evaluate('globalThis.finishH3HotAttribution()');
+      const registry=mode==='upstream' ? {modules:[],counts:{}} :
+        await evaluate('globalThis.finishH3HotAttribution()');
       assert.ok(registry?.modules && Array.isArray(registry.modules),'Missing Wasm registry');
       const byHash=new Map(registry.modules.map(m=>[m.sha256,m]));
       const frames=new Map(profile.nodes.map(n=>[n.id,n.callFrame]));
@@ -176,10 +178,22 @@ export async function profileHotWorker(browser,mode) {
             // in the current process's maps, not proof of the executing PC.
             libraryCandidates:libraryCandidates(module.pcs,maps)};
         }
+        if (rows.length<32 && code.length<=128*1024) {
+          try {
+            const dump=await call('Debugger.disassembleWasmModule',{scriptId:g.id});
+            const histogram={};
+            for(const text of dump.chunk.lines) {
+              const op=text.trim().split(/\s+/)[0];
+              if (/^[a-z][a-z0-9._]*$/.test(op)) histogram[op]=(histogram[op]??0)+1;
+            }
+            row.ops=histogram;
+          } catch { row.ops=null; }
+        }
         rows.push(row);
       }
       assert.ok(resolved>0,'CDP did not return any sampled Wasm bytecode');
-      assert.ok(matched>0, 'No installed guest Wasm bodies matched');
+      if (mode!=='upstream') assert.ok(matched>0, 'No installed guest Wasm bodies matched');
+      await writeFile('hot-'+mode+'.json',JSON.stringify(rows));
       // Aggregate across script IDs before truncating the displayed rows.
       // Hundreds of small guest modules can dominate without any one being hot.
       const categories=new Map();

@@ -2,7 +2,7 @@
 name: Compare Pre-RA single-block interpretation in Chrome on x86-64 Linux
 on:
   push:
-    branches: [codex/h3-hot-attribution]
+    branches: [codex/h3-engine-path]
 permissions:
   contents: read
   actions: read
@@ -93,11 +93,13 @@ jobs:
         working-directory: playground
         run: |
           H3_HOT_ATTRIBUTION=1 OCI_RUNTIME_PAIRS=1 OCI_H3=1 node runner/exec.mjs python
+          python3 runner/hot-elf.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: chrome-python-${{ github.run_id }}-${{ matrix.order }}
           path: |
             playground/python.jsonl
+            playground/hot-*.json
             baseline/development/build.json
             baseline/packed/*/unkernel.sha
