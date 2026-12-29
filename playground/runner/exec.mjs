@@ -348,7 +348,7 @@ try {
   if (paired) {
     const failures = [];
     const linkedRuns = [];
-    const modes = cliWorkload ? ['upstream', 'online-defer-hot-exact-shared-sets-rolling-prefix-64', 'online-joint-defer-hot-exact-shared-sets-rolling-prefix-64', 'online-joint-defer-hot-exact-shared-sets-rolling-prefix-256'] :
+    const modes = cliWorkload ? ['upstream', 'online-joint-defer-hot-exact-shared-sets-rolling-prefix-64', 'lru-online-joint-defer-hot-exact-shared-sets-rolling-prefix-64', 'pin-online-joint-defer-hot-exact-shared-sets-rolling-prefix-64'] :
       process.env.OCI_H3 === '1' ? ['upstream','online-joint-defer-hot-exact-shared-sets-rolling-prefix-64']
       : process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'
       ? ['upstream','linked-base','linked'] : ['upstream', 'drain', 'record'];
