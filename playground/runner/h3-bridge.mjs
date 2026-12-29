@@ -4,6 +4,7 @@
 import {readCirExecStats} from './cir-bridge.mjs';
 import {createCirMemo} from './cir-memo.mjs';
 import {createPortableCir} from './h3-portable.mjs';
+import {createFixedPcMemo} from './h3-fixed-pc.mjs';
 import {createJitMemo,matchesJitBlock} from './h3-jit-memo.mjs';
 
 const u32 = value => typeof value === 'bigint' ? Number(value) : Number(value) >>> 0;
@@ -45,6 +46,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     throw Error('Invalid H3 warm record mode');
   const warm=warmMode ? {lookups:0,hits:0,verified:0,mismatched:0,different:0,
     bodyDifferent:0,replayed:0,stageRejected:0,released:false} : null;
+  const fixed=globalThis.h3Fixed ? createFixedPcMemo() : null;
   const proof={verified:0, mismatched:0, different:0, bodyDifferent:0, bodyEligible:0, maskEligible:0, released:false,
     replayed:0, replayRejected:0};
   let phase='idle';
@@ -175,6 +177,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     requests:0, coldCalls:0, jitCalls:0, attempts:0, staged:0, declined:0,
     fallbacks:0, gateRejected:0, stageRejected:0, tooLarge:0,
     needPage:0, needBranchPage:0, stagedBytes:0, directBlocks:0,
+    withBranch:0, secondPage:0, unavailable:0, plain:0, bound:0, fixedReplay:0, fixedProof:0,
   };
   function kernel() {
     const e=kernelExports();
@@ -218,11 +221,22 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       if (hit.moved) ++jitProof.moved;
       return copyResult(mem,output,capacity,countPtr,hit.result);
     }
+    // Exact reuse applies only to requests that are already going to pure
+    // JIT. A fixed-PC hit is not evidence of heat and never skips a CIR trial.
+    const priorFixed=fixed && cacheable && !hit && fixed.lookup('jit',pc,bytes,limit,pages);
+    if (priorFixed && globalThis.h3PcMode==='replay' &&
+        priorFixed.result.block.length<=u32(capacity)) {
+      ++m.fixedReplay;
+      replayLength=priorFixed.consumed;
+      return copyResult(mem,output,capacity,countPtr,priorFixed.result);
+    }
     const result=compiler.compile(pc,bytes,limit,pages,options);
+    if (branchPage!==undefined) ++m[branchPage ? 'withBranch' : 'secondPage'];
     if (cacheable) {
       const eligible=!!result.block && result.block.length<=u32(capacity) &&
         compiler.preRAColdControl(5)===1n && compiler.getUsedBranchPage()===0n;
       if (eligible) ++jitProof.eligible;
+      if (!hit) ++m[eligible ? 'bound' : result.block ? 'plain' : 'unavailable'];
       const consumed=compiler.getLastDecodedBytes();
       if (hit) {
         if (!eligible || consumed!==hit.consumed ||
@@ -234,6 +248,19 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       }
       const rollingWrite=rolling && phase==='verify' && !hit && result.coldDeclined!==true &&
         rollingRequest(pc,bytes,limit,pages) && wholeBlock(result,consumed,bytes);
+      if (fixed && !hit && !eligible && rollingWrite && result.block.length<=u32(capacity) &&
+          compiler.getUsedBranchPage()===0n) {
+        if (!priorFixed) fixed.remember('jit',pc,bytes,limit,pages,{
+          block:result.block,telemetry:{decoded:result.telemetry.decoded}},consumed);
+      }
+      if (priorFixed) {
+        const old=priorFixed.result;
+        if (eligible || !rollingWrite || compiler.getUsedBranchPage()!==0n ||
+            priorFixed.consumed!==consumed || result.telemetry.decoded!==old.telemetry.decoded ||
+            result.block.length!==old.block.length || old.block.some((b,i)=>b!==result.block[i]))
+          throw Error('Fixed PC result disagrees with fresh JIT');
+        ++m.fixedProof;
+      }
       if (eligible && (phase==='record' || rollingWrite)) {
         const stored=jitMemo.remember(pc,bytes,limit,pages,{
           block:result.block,telemetry:{decoded:result.telemetry.decoded}},consumed);
@@ -522,10 +549,10 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     const memoStats=memo ? memo.snapshot() : null;
     const coldMemo=memoStats ? {...memoStats,...memoEvents,
       invalidations:memoStats.replacements} : null;
-    return {mode, config, calls:m.coldCalls+m.jitCalls-jitProof.replayed, preRA, stats, linked:null, coldMemo,
+    return {mode, config, calls:m.coldCalls+m.jitCalls-jitProof.replayed-m.fixedReplay, preRA, stats, linked:null, coldMemo,
       rolling:rolling ? {...rolling,phase,coldGlobalPhase} : null,
       jitProof:jitMemo ? {...jitMemo.snapshot(),...jitProof} : null,
-      reasons:{...reasons},coldGlobal:coldGlobalMemo ? {...coldGlobalMemo.snapshot(),...coldGlobalProof} : null,
+      fixed:fixed?.snapshot(),reasons:{...reasons},coldGlobal:coldGlobalMemo ? {...coldGlobalMemo.snapshot(),...coldGlobalProof} : null,
       portable:portable ? {...portable.snapshot(),...proof} : null,
       early:globalThis.h3Prefix ? compiler.earlyPrefixCount() : 0,
       warmRecord:warm ? {...warm} : null,
@@ -570,6 +597,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
           coldGlobalProof.released=true;
           delete globalThis.setColdGlobalPhase;
         }
+        fixed?.release();
         if (jitMemo) {
           jitMemo.clear();
           jitProof.released=true;

@@ -2,6 +2,8 @@
 // Browser-only experiment. Use the identical compiler and CPU for both arms.
 export async function runtimePair(profile) {
   const requestedProfile = profile;
+  globalThis.h3Fixed=profile.startsWith('fixed-');
+  if (globalThis.h3Fixed) profile=profile.slice(6);
   globalThis.h3Online=profile.startsWith('online-');
   if (globalThis.h3Online) profile=profile.slice(7);
   globalThis.h3FirstUse=profile.startsWith('first-');
@@ -222,6 +224,14 @@ export async function runtimePair(profile) {
             throw Error('No fresh W536 cross-page chain evidence for '+samples[i].stage+
               ': '+JSON.stringify({prev,now}));
         }
+      }
+      if (globalThis.h3Fixed) {
+        const {fixed,h3}=globalThis.readH3Stats();
+        console.log('H3_FIXED',JSON.stringify({mode:requestedProfile,...fixed,...h3}));
+        if (!fixed?.released || fixed.entries || fixed.bytes || fixed.conflicts ||
+            fixed.hits!==h3.fixedReplay+h3.fixedProof ||
+            (globalThis.h3PcMode==='verify' ? h3.fixedReplay : h3.fixedProof))
+          throw Error('Inconsistent exact PC compilation cache');
       }
       const s = exec.stats;
       if (exec.mode !== mode || exec.preRA?.mode !== (experiment && profile !== 'diag-post' ? 1 : 0) || !exec.preRA.lowerCalls || !(exec.calls > 0) || s.rollbackFailed !== 0 ||

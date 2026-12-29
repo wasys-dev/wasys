@@ -108,6 +108,7 @@ await copyFile(new URL('./h3-portable.mjs',import.meta.url),dir+'h3-portable.mjs
 await writeFile(dir+'snapshot-compiler.mjs',snapshot);
 await writeFile(dir+'execution.mjs',execution);
 await copyFile(new URL('./h3-jit-memo.mjs',import.meta.url),dir+'h3-jit-memo.mjs');
+await copyFile(new URL('./h3-fixed-pc.mjs',import.meta.url),dir+'h3-fixed-pc.mjs');
 // Use the production host files unmodified. Only the experimental Worker
 // shim configures the opt-in and reads diagnostics for this CI workload.
 await copyFile('../wf-host/runtime/snapshot-block.mjs',dir+'snapshot-block.mjs');

@@ -2,7 +2,7 @@
 name: Compare Pre-RA single-block interpretation in Chrome on x86-64 Linux
 on:
   push:
-    branches: [codex/h3-online]
+    branches: [codex/h3-fixed-pc]
 permissions:
   contents: read
   actions: read
@@ -82,7 +82,7 @@ jobs:
         run: |
           python3 playground/runner/import-h3.py
           cd playground
-          node --test runner/h3-window-storage.test.mjs runner/h3-portable-fast.test.mjs runner/h3-portable.test.mjs runner/h3-jit-memo.test.mjs
+          node --test runner/h3-fixed-pc.test.mjs runner/h3-window-storage.test.mjs runner/h3-portable-fast.test.mjs runner/h3-portable.test.mjs runner/h3-jit-memo.test.mjs
           node runner/stage-h3.mjs
           cp runner/runtime-h3.mjs dist/run/runtime-pair.mjs
       - uses: actions/cache@v4
