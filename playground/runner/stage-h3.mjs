@@ -120,7 +120,8 @@ import {createWafexHostRuntime as start} from './kw-host.mjs';
 export async function createWafexHostRuntime(kernel, options) {
   const enabled=!!globalThis.h3PcMode;
   const vm=await start(kernel, {...options,entryPcModules:enabled,
-    framePc:!!globalThis.h3FrameBinding,reuseInstances:!!globalThis.h3Share,plainExactModules:!!globalThis.h3Plain,plainStateless:!!globalThis.h3Lease});
+    framePc:!!globalThis.h3FrameBinding,reuseInstances:!!globalThis.h3Share,plainExactModules:!!globalThis.h3Plain,plainStateless:!!globalThis.h3Lease,
+    frameInstanceLimit:globalThis.h3FrameInstanceLimit??8192});
   if (enabled) globalThis.readPcModules=()=>vm.getHost().entryPcStats();
   return vm;
 }

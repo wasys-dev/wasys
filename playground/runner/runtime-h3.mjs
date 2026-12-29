@@ -28,6 +28,7 @@ export async function runtimePair(profile) {
   if (globalThis.h3Plain) profile=profile.slice(6);
   globalThis.h3FrameBinding=profile.startsWith('frame-') || profile.startsWith('shared-');
   globalThis.h3Share=profile.startsWith('shared-');
+  globalThis.h3FrameInstanceLimit=globalThis.h3Share ? 16384 : 8192;
   if (globalThis.h3FrameBinding) profile=profile.slice(profile.indexOf('-')+1);
   globalThis.h3ContentSets = profile.startsWith('sets-');
   if (globalThis.h3ContentSets) profile=profile.slice(5);
@@ -95,8 +96,8 @@ export async function runtimePair(profile) {
         return Array.from(new BigUint64Array(memory.buffer, address, 32), Number);
       };
       const b = read(e.kwfex_abi10_backend_stats);
-      const [marked,rebound,frameRejected]=Array.from(new BigUint64Array(
-        memory.buffer,Number(e.kwfex_abi10_frame_counts()),3),Number);
+      const [marked,rebound,frameRejected,...frameFunnel]=Array.from(new BigUint64Array(
+        memory.buffer,Number(e.kwfex_abi10_frame_counts()),47),Number);
       const [recheckEnabled,detached,rechecked]=Array.from(new BigUint64Array(
         memory.buffer,Number(e.kwfex_abi10_batch_counts()),3),Number);
       const [chain, chainHits, chainHintHits, crossPageHits] = Array.from(new BigUint64Array(
@@ -108,7 +109,7 @@ export async function runtimePair(profile) {
       return {
         chainHits, chainHintHits, crossPageHits,
         activeSlots:b[6], installed:b[7], released:b[8], hits:b[12], misses:b[13], compiles:b[14],
-        marked, rebound, frameRejected, recheckEnabled, detached, rechecked, resident:b[15], evictions:b[16], invalidations:b[18], retired:b[19], multiblock:b[22],
+        marked, rebound, frameRejected, frameFunnel, recheckEnabled, detached, rechecked, resident:b[15], evictions:b[16], invalidations:b[18], retired:b[19], multiblock:b[22],
         directMode:b[23], dispatches:b[25], tailHits:b[26], resolves:b[27], resolved:b[28],
         flushAll:f[0], rebind:f[6], pollOverflows:f[23],
         asSwitch:f[10], allEvents:f[11], kernelWrites:f[14], signalRedirect:f[16],
@@ -176,6 +177,10 @@ export async function runtimePair(profile) {
       }
       if (globalThis.h3PcMode) {
         const last=globalThis.readPcModules(), memo=globalThis.readH3Stats().jitProof;
+        if (globalThis.h3Share && (last.frameRetention?.limit!==globalThis.h3FrameInstanceLimit ||
+            last.frameRetention.peak>globalThis.h3FrameInstanceLimit || last.frameRetention.retained!==0 ||
+            last.frameRetention.peakModuleBytes>last.frameRetention.moduleByteLimit))
+          throw Error('Frame retention bounds or cleanup failed');
         if (globalThis.h3FramePfn) {
           const p=globalThis.readH3Stats().framePfn;
           console.log('H3_FRAME_PFN',JSON.stringify({mode:requestedProfile,...p}));

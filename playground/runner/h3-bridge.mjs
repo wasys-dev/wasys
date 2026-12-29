@@ -84,7 +84,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   // below is deliberately separate, even when both use the same compiler.
   const split=!!globalThis.h3Joint;
   if (split && (!coldGlobalMode || !globalThis.h3PcMode)) throw Error('Split requires both translation policies');
-  const coldGlobalMemo=coldGlobalMode ? createJitMemo({frame:frameBinding,small:split}) : null;
+  const coldGlobalMemo=coldGlobalMode ? createJitMemo({frame:frameBinding,small:split,rebalance:split}) : null;
   const coldGlobalProof=coldGlobalMemo ? {eligible:0,exact:0,moved:0,replayed:0,
     capacityFallbacks:0,released:false} : null;
   let coldGlobalPhase='idle';
@@ -104,7 +104,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     } else if (coldGlobalPhase==='record' && next==='verify') coldGlobalPhase=next;
     else throw Error('Unexpected cold global phase '+coldGlobalPhase+' -> '+next);
   };
-  const jitMemo=globalThis.h3PcMode ? createJitMemo({frame:frameBinding,boundary,room:split,pfn:framePfn}) : null;
+  const jitMemo=globalThis.h3PcMode ? createJitMemo({frame:frameBinding,boundary,room:split,pfn:framePfn,rebalance:split}) : null;
   const rollingFlag=globalThis.h3Rolling??false;
   if (typeof rollingFlag!=='boolean' || (rollingFlag && (!enabled || globalThis.h3Diagnostic ||
       (!portable && !coldGlobalMemo && !jitMemo) || (jitMemo && !portable))))
@@ -658,6 +658,8 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
             throw Error('Cannot configure batch revalidation');
           if (Number(e.kwfex_abi10_write_policy(globalThis.h3WritePolicy))!==1)
             throw Error('Could not set write policy');
+          if (Number(e.kwfex_abi10_cir_preval_set_enabled(1))!==1)
+            throw Error('H3 prevalidation not enabled');
           if (Number(e.kwfex_abi10_cir_chain_set_enabled(config.chainMode))!==1)
             throw Error('H3 chain mode configuration failed');
           if (diagnostic !== 'diag-fresh' && Number(e.kwfex_abi10_cir_rebind_set_enabled(1))!==1)

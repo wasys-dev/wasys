@@ -348,7 +348,7 @@ try {
   if (paired) {
     const failures = [];
     const linkedRuns = [];
-    const variant = 'edge-online-joint-hot-exact-shared-sets-rolling-prefix-64';
+    const variant = 'edge-online-joint-defer-hot-exact-shared-sets-rolling-prefix-64';
     const modes = process.env.OCI_H3 === '1' ? ['upstream',variant,'batch-'+variant,'pfn-batch-'+variant]
       : process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'
       ? ['upstream','linked-base','linked'] : ['upstream', 'drain', 'record'];
