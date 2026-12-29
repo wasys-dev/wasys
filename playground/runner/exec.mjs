@@ -245,6 +245,8 @@ async function run(mode) {
         const diff = (a,b,names) => Object.fromEntries(names.map(name => [name,a[name]-b[name]]));
         return {
           ...(end.coldMemo ? diff(end.coldMemo,prev.coldMemo,['lookups','hits','staged','stored']) : {}),
+          ...(end.portable?.exact ? {exactSource:diff(end.portable.exact,prev.portable.exact,
+            ['hits','recordHits','misses','admissions','evictions','replacements','entries','bytes'])} : {}),
           ...(end.portable ? diff(end.portable,prev.portable,['lookups','hits','maskEligible','farRecorded','farHits','badRequest','badHeader','badBody','noMask','bucketEvictions','storageBytes','pageCount','pageReuses','pageConflicts','pageFilledBytes',
             'recorded','bodyEligible','bodyDifferent','rejected','verified','mismatched','different','replayed','replayRejected']) : {}),
           ...(end.fallback ? {coldJit:diff(end.fallback,prev.fallback,['hits','moved','eligible','exact','replayed','recorded','rejected','bytes']),
@@ -328,7 +330,7 @@ try {
     const failures = [];
     const linkedRuns = [];
     const modes = process.env.OCI_H3 === '1' ?
-      ['sets-rolling-prefix-proof','prefix-64','sets-prefix-64','sets-rolling-prefix-64','sets-rolling-prefix-32','prefix-32']
+      ['same-sets-rolling-prefix-proof','upstream','sets-rolling-prefix-64','same-sets-rolling-prefix-64','same-sets-rolling-prefix-32']
       : process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'
       ? ['upstream','linked-base','linked'] : ['upstream', 'drain', 'record'];
     if (process.env.CPU_PROFILE === 'reverse') modes.reverse();

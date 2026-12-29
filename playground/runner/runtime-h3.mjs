@@ -2,6 +2,8 @@
 // Browser-only experiment. Use the identical compiler and CPU for both arms.
 export async function runtimePair(profile) {
   const requestedProfile = profile;
+  const repeatSource=profile.startsWith('same-');
+  if (repeatSource) profile=profile.slice(5);
   globalThis.h3ContentSets = profile.startsWith('sets-');
   if (globalThis.h3ContentSets) profile=profile.slice(5);
   globalThis.h3Rolling = profile.startsWith('rolling-');
@@ -25,15 +27,16 @@ export async function runtimePair(profile) {
   const trace = profile.startsWith('diag-');
   globalThis.h3Diagnostic = trace ? profile : null;
   const stock = profile === 'upstream';
-  const xpage = ['xpage256','xpage256-CIR-replay','xpage256-JITproof','xpage256-JITreplay'].includes(profile);
+  globalThis.h3ExactOnly = repeatSource || profile==='xpage256-same-proof' || profile==='xpage256-same-replay';
+  const xpage = ['xpage256','xpage256-CIR-replay','xpage256-JITproof','xpage256-JITreplay'].includes(profile) || globalThis.h3ExactOnly;
   const chainMode = xpage ? 2 : 0;
   globalThis.h3CirMemo = profile === 'h3-exact';
   globalThis.h3PcMode = profile==='h3-global-proof' || profile==='xpage256-JITproof' ? 'verify' :
     profile==='h3-global-replay' || profile==='xpage256-JITreplay' ? 'replay' : null;
   globalThis.h3Replay = profile === 'h3-replay' || profile==='h3-body-replay' ||
-    profile==='xpage256-CIR-replay' || globalThis.h3PcMode==='replay';
+    profile==='xpage256-CIR-replay' || profile==='xpage256-same-replay' || globalThis.h3PcMode==='replay';
   globalThis.h3BodyProof = profile === 'h3-body-proof' || profile==='h3-body-replay' ||
-    profile==='xpage256-CIR-replay' || !!globalThis.h3PcMode;
+    profile==='xpage256-CIR-replay' || globalThis.h3ExactOnly || !!globalThis.h3PcMode;
   globalThis.h3Portable = profile === 'h3-proof' || globalThis.h3Replay || globalThis.h3BodyProof;
   const experiment = /^h3-sb([23])-t(16|32|64|128|256)$/.exec(trace ? 'h3-sb2-t64' :
     xpage ? 'h3-sb3-t256' : globalThis.h3CirMemo || globalThis.h3Portable ? 'h3-sb3-t64' : profile);
@@ -168,6 +171,12 @@ export async function runtimePair(profile) {
             after.storageBytes || after.pageStorageBytes || after.pageFilledBytes ||
             samples[1].portable.storageBytes > 32*1024*1024))
           throw Error('Invalid source window retention or disposal: '+JSON.stringify(after));
+        if (globalThis.h3ExactOnly && (!after.exact || after.exact.entries || after.exact.bytes ||
+            !after.exact.admissions || !after.exact.hits || samples[1].portable.exact.hits!==0 ||
+            after.exactStageRejected || after.exact.hits!==after.exactVerified+after.exactReplayed ||
+            (globalThis.h3Replay ? after.exactVerified!==0 : after.exactReplayed!==0) ||
+            !samples[2].portable.exact.hits || samples[3].portable.exact.hits<=samples[2].portable.exact.hits))
+          throw Error('Unproven exact-source CIR reuse '+JSON.stringify(after));
         if ((globalThis.h3Rel32 && !(after.farHits > 0 && after.farRecorded > 0)) ||
             !after.released || after.entries || after.bytes || after.mismatched ||
             after.replayRejected || (globalThis.h3Replay ? after.replayed : after.verified)!==after.hits ||

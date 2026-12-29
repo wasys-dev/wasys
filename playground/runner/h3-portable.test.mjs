@@ -233,3 +233,88 @@ test('content sets split same-offset libraries and still enforce the global entr
   assert.equal(cache.lookup(f.pc,code(0),LIMIT,PAGES),null);
   for(let i=1;i<=20;++i) assert.ok(cache.lookup(f.pc,code(i),LIMIT,PAGES));
 });
+
+test('mask zero is opt-in and never relocates or accepts a changed request', () => {
+  const f = fixture('ret');
+  const put = (cache, fixups=[]) => cache.remember(f.pc, f.bytes, LIMIT, PAGES,
+    f.cir, f.consumed, 0, fixups);
+  assert.equal(put(createPortableCir()), false);
+  const cache = createPortableCir({exactOnly:true, allowRel32:true});
+  assert.equal(put(cache, [{offset:48,width:8}]), false);
+  assert.equal(put(cache), true);
+  const hit = cache.lookup(f.pc, f.bytes, LIMIT, PAGES);
+  assert.equal(hit.exactOnly, true);
+  assert.equal(hit.mask, 0);
+  assert.equal(hit.sourcePC, f.pc);
+  assert.deepEqual(hit.cir, f.cir);
+  assert.equal(cache.lookup(f.pc + DELTA, f.bytes, LIMIT, PAGES), null);
+  assert.equal(cache.lookup(f.pc, f.bytes, LIMIT - 1, PAGES), null);
+  assert.equal(cache.lookup(f.pc, f.bytes, LIMIT, PAGES + 1), null);
+  assert.equal(cache.lookup(f.pc, f.bytes.subarray(0, -1), LIMIT, PAGES), null);
+  const changed = new Uint8Array(f.bytes);
+  changed[changed.length - 1] ^= 1; // Even the undecoded tail is part of the key.
+  assert.equal(cache.lookup(f.pc, changed, LIMIT, PAGES), null);
+  assert.equal(cache.lookupRecord(f.pc, f.bytes, LIMIT, PAGES).exactOnly, true);
+  assert.equal(cache.snapshot().exact.hits, 1);
+  assert.equal(cache.snapshot().exact.recordHits, 1);
+  cache.freeze();
+  assert.equal(cache.lookupRecord(f.pc, f.bytes, LIMIT, PAGES), null);
+  assert.equal(put(cache), false);
+  assert.ok(cache.lookup(f.pc, f.bytes, LIMIT, PAGES));
+});
+
+test('exact pool owns its bytes and has independent eviction and disposal', () => {
+  const f = fixture('ret'), code = new Uint8Array(f.bytes), cir = new Uint8Array(f.cir);
+  const cache = createPortableCir({exactOnly:true, maxEntries:1, maxBytes:4096,
+    exactMaxEntries:2, exactMaxBytes:2 * (code.length + cir.length)});
+  const put = (pc, bytes, data) => cache.remember(pc, bytes, LIMIT, PAGES, data, f.consumed, 0);
+  const at = pc => { const data = new Uint8Array(cir); dv(data).setBigUint64(8, pc, true); return data; };
+  const b = f.pc + DELTA, c = b + DELTA;
+  assert.equal(put(f.pc, f.bytes, f.cir), true);
+  f.bytes[0] ^= 1; f.cir[0] ^= 1;
+  const hit = cache.lookup(f.pc, code, LIMIT, PAGES);
+  assert.deepEqual(hit.cir, cir);
+  hit.cir[0] ^= 1;
+  assert.deepEqual(cache.lookup(f.pc, code, LIMIT, PAGES).cir, cir);
+  assert.equal(put(b, code, at(b)), true);
+  // Portable entries can churn without consuming the exact pool's budget.
+  assert.equal(cache.remember(f.pc, code, LIMIT, PAGES, cir, f.consumed, 1), true);
+  assert.equal(cache.remember(b, code, LIMIT, PAGES, at(b), f.consumed, 1), true);
+  assert.ok(cache.lookup(f.pc, code, LIMIT, PAGES).exactOnly);
+  assert.equal(put(c, code, at(c)), true); // b is the oldest exact entry.
+  assert.equal(cache.lookup(b, code, LIMIT, PAGES).exactOnly, undefined);
+  assert.ok(cache.lookup(c, code, LIMIT, PAGES).exactOnly);
+  const before = cache.snapshot().exact;
+  assert.equal(before.entries, 2);
+  assert.equal(before.bytes, 2 * (code.length + cir.length));
+  assert.equal(before.evictions, 1);
+  cache.clear();
+  const after = cache.snapshot().exact;
+  assert.equal(after.entries, 0);
+  assert.equal(after.bytes, 0);
+  assert.equal(after.disposals, before.disposals + 2);
+  assert.equal(after.admissions, before.admissions);
+});
+
+test('exact pool rejects malformed headers, invalid budgets and shared views', () => {
+  const f = fixture('ret');
+  const cache = createPortableCir({exactOnly:true});
+  const put = cir => cache.remember(f.pc, f.bytes, LIMIT, PAGES, cir, f.consumed, 0);
+  for (const mutate of [
+    d => d.setUint32(0, 0, true), d => d.setUint32(4, 40, true),
+    d => d.setBigUint64(8, f.pc + 1n, true), d => d.setUint32(36, 0xffffffff, true),
+  ]) {
+    const data = new Uint8Array(f.cir); mutate(dv(data));
+    assert.equal(put(data), false);
+  }
+  assert.equal(createPortableCir({exactOnly:true, exactMaxBytes:1})
+    .remember(f.pc, f.bytes, LIMIT, PAGES, f.cir, f.consumed, 0), false);
+  assert.throws(() => createPortableCir({exactOnly:true, exactMaxBytes:8 * 1024 * 1024 + 1}), RangeError);
+  assert.throws(() => createPortableCir({exactOnly:true, exactMaxEntries:8193}), RangeError);
+  if (typeof SharedArrayBuffer !== 'undefined') {
+    const shared = new Uint8Array(new SharedArrayBuffer(f.bytes.length)); shared.set(f.bytes);
+    assert.equal(cache.remember(f.pc, shared, LIMIT, PAGES, f.cir, f.consumed, 0), false);
+    assert.equal(cache.lookup(f.pc, shared, LIMIT, PAGES), null);
+  }
+  assert.equal(cache.snapshot().exact.entries, 0);
+});

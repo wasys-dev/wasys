@@ -146,11 +146,97 @@ function readProof(pc, cir, mask, consumed, allowRel32) {
   return null;
 }
 
+// Mask-zero CIR is never relocated. This separate pool owns every byte and
+// has independent entry/byte budgets, so it cannot evict proven portable CIR.
+function createExactCir(maxBytes, maxEntries) {
+  const byPC = new Map(), lru = new Map();
+  let held = 0;
+  const counts = {lookups:0, hits:0, misses:0, recordLookups:0, recordHits:0,
+    admissions:0, rejected:0, evictions:0, replacements:0, disposals:0};
+  function remove(entry) {
+    if (!lru.delete(entry)) return;
+    held -= entry.storage.length;
+    const versions = byPC.get(entry.pc);
+    versions.splice(versions.indexOf(entry), 1);
+    if (!versions.length) byPC.delete(entry.pc);
+    ++counts.disposals;
+  }
+  function touch(entry, frozen) {
+    if (frozen) return;
+    lru.delete(entry); lru.set(entry, true);
+    const versions = byPC.get(entry.pc), i = versions.indexOf(entry);
+    if (i !== versions.length - 1) { versions.splice(i, 1); versions.push(entry); }
+  }
+  function remember(pc, bytes, limit, pages, cir, consumed, fixups) {
+    const off = requestOffset(pc, bytes, limit, pages);
+    const reject = () => { ++counts.rejected; return false; };
+    if (off < 0 || !bytesView(cir) || !Array.isArray(fixups) || fixups.length ||
+        !Number.isSafeInteger(consumed) || consumed < 1 || consumed > bytes.length ||
+        !maxEntries || bytes.length + cir.length > maxBytes || cir.length < 40) return reject();
+    const d = view(cir), magic = d.getUint32(0, true);
+    if (d.getUint32(4, true) !== cir.length || d.getBigUint64(8, true) !== pc) return reject();
+    if (magic === 0x33524943) {
+      const n = d.getUint32(36, true), insns = d.getUint16(34, true);
+      if (n > 128 || cir.length !== HEADER + n * RECORD || !insns || insns > limit) return reject();
+    } else if (magic === 0x34524943) {
+      const blocks = d.getUint8(16), steps = d.getUint8(17), n = d.getUint32(20, true);
+      if (!blocks || blocks > 16 || !steps || steps > 32 || d.getUint8(18) !== 1 || d.getUint8(19) !== 0 ||
+          n > 128 || cir.length !== 24 + blocks * 24 + n * 16) return reject();
+    } else return reject();
+    let versions = byPC.get(pc);
+    if (versions) {
+      const old = versions.find(e => e.limit === limit && e.pages === pages && sameInput(e, bytes));
+      if (old) { remove(old); ++counts.replacements; }
+    }
+    while (lru.size >= maxEntries || held + bytes.length + cir.length > maxBytes) {
+      remove(lru.keys().next().value); ++counts.evictions;
+    }
+    versions = byPC.get(pc);
+    if (versions && versions.length >= BUCKET_LIMIT) {
+      remove(versions[0]); ++counts.evictions;
+      versions = byPC.get(pc);
+    }
+    const storage = new Uint8Array(bytes.length + cir.length);
+    storage.set(bytes); storage.set(cir, bytes.length);
+    const entry = {pc, off, limit, pages, consumed, codeLen:bytes.length, storage,
+      words:new Uint32Array(storage.buffer, 0, Math.floor(bytes.length / 4))};
+    if (!versions) { versions = []; byPC.set(pc, versions); }
+    versions.push(entry); lru.set(entry, true); held += storage.length; ++counts.admissions;
+    return true;
+  }
+  function lookup(pc, bytes, limit, pages, record, frozen) {
+    if (record) ++counts.recordLookups; else ++counts.lookups;
+    const off = requestOffset(pc, bytes, limit, pages);
+    const versions = off < 0 ? null : byPC.get(pc);
+    if (versions) for (let i = versions.length - 1; i >= 0; --i) {
+      const e = versions[i];
+      if (e.limit !== limit || e.pages !== pages || !sameInput(e, bytes)) continue;
+      touch(e, frozen);
+      if (record) ++counts.recordHits; else ++counts.hits;
+      return {cir:e.storage.slice(e.codeLen), consumed:e.consumed, sourcePC:pc,
+        mask:0, fixups:[], exactOnly:true};
+    }
+    if (!record) ++counts.misses;
+    return null;
+  }
+  function clear() {
+    counts.disposals += lru.size;
+    lru.clear(); byPC.clear(); held = 0;
+  }
+  function snapshot() { return {...counts, entries:lru.size, bytes:held}; }
+  return {remember, lookup, clear, snapshot};
+}
+
 export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096,
-    allowRel32 = false, pageWindows = false, contentSets = false} = {}) {
+    allowRel32 = false, pageWindows = false, contentSets = false, exactOnly = false,
+    exactMaxBytes = 8 * 1024 * 1024, exactMaxEntries = 8192} = {}) {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 0 ||
-      !Number.isSafeInteger(maxEntries) || maxEntries < 0 || typeof pageWindows !== 'boolean')
+      !Number.isSafeInteger(maxEntries) || maxEntries < 0 || typeof pageWindows !== 'boolean' ||
+      typeof exactOnly !== 'boolean' || !Number.isSafeInteger(exactMaxBytes) || exactMaxBytes < 0 ||
+      exactMaxBytes > 8 * 1024 * 1024 || !Number.isSafeInteger(exactMaxEntries) ||
+      exactMaxEntries < 0 || exactMaxEntries > 8192)
     throw new RangeError('Invalid portable CIR budget or pageWindows option');
+  const exact = exactOnly ? createExactCir(exactMaxBytes, exactMaxEntries) : null;
   const buckets = new Map(), shapes = new Map(), lru = new Map(), sourcePages = new Map();
   let bytesHeld = 0, storageHeld = 0, newest = null, frozen = false;
   let pageCount = 0, pageRefs = 0, filledHeld = 0;
@@ -294,9 +380,13 @@ export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096
     if (frozen) { ++counts.frozenRejects; return reject(); }
     const off = requestOffset(pc, bytes, limit, pages);
     if (off < 0 || !Number.isSafeInteger(consumed) || consumed < 1 ||
-        consumed > bytes.length || !bytesView(cir) || maxEntries === 0 ||
-        bytes.length + cir.length > maxBytes) { ++counts.badRequest; return reject(); }
-    if (!mask) { ++counts.noMask; return reject(); }
+        consumed > bytes.length || !bytesView(cir)) { ++counts.badRequest; return reject(); }
+    if (!mask) {
+      ++counts.noMask;
+      if (mask === 0 && exact && exact.remember(pc, bytes, limit, pages, cir, consumed, fixups)) return true;
+      return reject();
+    }
+    if (maxEntries === 0 || bytes.length + cir.length > maxBytes) { ++counts.badRequest; return reject(); }
     const proof = readProof(pc, cir, mask, consumed, allowRel32);
     if (!proof || view(cir).getUint16(34, true) > limit) { ++counts.badHeader; return reject(); }
     const offsets = readFixups(cir, fixups);
@@ -386,6 +476,10 @@ export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096
     // Record lookups are accounted separately by the bridge. They may touch
     // the live LRU, but must not change the verify-phase proof counters.
     if (record && frozen) return null;
+    if (exact) {
+      const hit = exact.lookup(pc, bytes, limit, pages, record, frozen);
+      if (hit) return hit;
+    }
     if (!record) ++counts.lookups;
     const off = requestOffset(pc, bytes, limit, pages);
     if (off >= 0) {
@@ -449,6 +543,7 @@ export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096
     if (!frozen) { frozen = true; ++counts.freezes; }
   }
   function clear() {
+    exact?.clear();
     buckets.clear();
     shapes.clear();
     lru.clear();
@@ -467,7 +562,7 @@ export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096
     // Map/object overhead is bounded separately by entries and pages.
     const bytes = pageWindows ? storageHeld : bytesHeld;
     return {...counts, entries:lru.size, bytes, retainedBytes:bytes, logicalBytes:bytesHeld,
-      storageBytes:storageHeld, pageWindows, pageCount, pageRefs, pageFilledBytes:filledHeld,
+      storageBytes:storageHeld, exact:exact?.snapshot() ?? null, pageWindows, pageCount, pageRefs, pageFilledBytes:filledHeld,
       pageStorageBytes:pageCount * PAGE, frozen};
   }
   return {remember, lookup, lookupRecord, freeze, clear, snapshot};

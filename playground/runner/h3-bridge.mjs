@@ -39,14 +39,14 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   const memo=enabled && globalThis.h3CirMemo===true
     ? createCirMemo({expanded:true,segmented:true}) : null;
   const portable=globalThis.h3Portable ?
-    createPortableCir({contentSets:globalThis.h3ContentSets,maxBytes:globalThis.h3MaxMiB*1024*1024,maxEntries:globalThis.pageWindows ? 65536 : globalThis.h3MaxMiB*1024,pageWindows:globalThis.pageWindows,allowRel32:globalThis.h3Rel32}) : null;
+    createPortableCir({exactOnly:globalThis.h3ExactOnly===true,contentSets:globalThis.h3ContentSets,maxBytes:globalThis.h3MaxMiB*1024*1024,maxEntries:globalThis.pageWindows ? 65536 : globalThis.h3MaxMiB*1024,pageWindows:globalThis.pageWindows,allowRel32:globalThis.h3Rel32}) : null;
   const warmMode=globalThis.h3WarmRecord??null;
   if (warmMode!==null && (!['verify','replay'].includes(warmMode) || !portable))
     throw Error('Invalid H3 warm record mode');
   const warm=warmMode ? {lookups:0,hits:0,verified:0,mismatched:0,different:0,
     bodyDifferent:0,replayed:0,stageRejected:0,released:false} : null;
   const proof={verified:0, mismatched:0, different:0, bodyDifferent:0, bodyEligible:0, maskEligible:0, released:false,
-    replayed:0, replayRejected:0};
+    replayed:0, replayRejected:0, exactVerified:0, exactReplayed:0, exactStageRejected:0};
   let phase='idle';
   const reasons = Object.create(null);
   const coldGlobalMode=globalThis.h3ColdGlobal??null;
@@ -112,7 +112,8 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       }));
       return false;
     }
-    ++target.verified;
+    if (candidate.exactOnly && target===proof) ++target.exactVerified;
+    else ++target.verified;
     if (candidate.sourcePC!==pc) {
       ++target.different;
       if (candidate.fixups.length) ++target.bodyDifferent;
@@ -182,7 +183,8 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     return result.block.byteLength;
   }
   function stagePortable(e,candidate,pc,mem,output,capacity) {
-    if (candidate.cir.length>u32(capacity) || candidate.consumed<1 || candidate.consumed>256)
+    if ((candidate.exactOnly && candidate.sourcePC!==pc) ||
+        candidate.cir.length>u32(capacity) || candidate.consumed<1 || candidate.consumed>256)
       return false;
     new Uint8Array(mem.buffer,u32(output),candidate.cir.length).set(candidate.cir);
     return Number(e.kwfex_abi10_cir_stage_draft(
@@ -301,14 +303,16 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
           if (stagePortable(e,candidate,pc,mem,output,capacity)) {
             ++m.staged;
             m.stagedBytes+=candidate.cir.length;
-            ++proof.replayed;
+            if (candidate.exactOnly) ++proof.exactReplayed;
+            else ++proof.replayed;
             if (candidate.sourcePC!==pc) {
               ++proof.different;
               if (candidate.fixups.length) ++proof.bodyDifferent;
             }
             return -5;
           }
-          ++proof.replayRejected;
+          if (candidate.exactOnly) ++proof.exactStageRejected;
+          else ++proof.replayRejected;
         }
         // Only the path that would call the SB3 cold trial can consult
         // this memo. Live can_attempt and both CIR paths have already run.
@@ -433,7 +437,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
                   if (mask && fixups.length) ++proof.bodyEligible;
                 }
                 const stored=portable.remember(pc,bytes,coldLimit,pages,cold.coldIR,guestLen,mask,fixups);
-                if (rollingWrite && stored) ++rolling.cirWrites;
+                if (rollingWrite && stored && mask) ++rolling.cirWrites;
               }
               return -5;
             }
@@ -540,6 +544,8 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         }
         if (portable) {
           portable.clear();
+          const exact=portable.snapshot().exact;
+          if (exact && (exact.entries || exact.bytes)) throw Error('Exact CIR release failed');
           proof.released=true;
           if (warm) warm.released=true;
           delete globalThis.setPortablePhase;
