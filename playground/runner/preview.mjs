@@ -19,7 +19,7 @@ async function replace(file, before, after) {
 const adapter = 'modules/@wasys-dev/unkernel/dist/core/wasys-backend.js';
 await replace(adapter, 'x86_64/wafex/compiler.wasm', '../' + path);
 await replace(adapter, '09ae9acda3fec91e190d33751b8595dc8f7b4f05e0eeec035a3ffea75c559d45', digest);
-if (['all1', 'notail64', 'all2_notail', 'seedlimitmatrix', 'seedoffsetsearch', 'seedpairverify'].includes(process.env.C3_DIAG_ARM)) {
+if (['all1', 'notail64', 'all2_notail', 'seedlimitmatrix', 'seedoffsetsearch', 'seedpairverify', 'seedstatetrace'].includes(process.env.C3_DIAG_ARM)) {
   await replace(
     'modules/@wasys-dev/unkernel/dist/trackb/snapshot-compiler.mjs',
     'tailChaining: true, mem32Table32: true',

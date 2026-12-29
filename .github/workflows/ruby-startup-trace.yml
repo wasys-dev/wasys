@@ -17,7 +17,7 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        arm: [seedpairverify]
+        arm: [seedstatetrace]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
@@ -55,7 +55,7 @@ jobs:
       - name: Install the compiler into the local preview only
         run: node runner/preview.mjs "$RUNNER_TEMP/compiler.wasm"
       - name: Build and verify the transient musl getrandom capture shim
-        if: matrix.arm == 'seedcapture' || matrix.arm == 'seedreplay' || matrix.arm == 'seedlimitmatrix' || matrix.arm == 'seedoffsetsearch' || matrix.arm == 'seedpairverify'
+        if: matrix.arm == 'seedcapture' || matrix.arm == 'seedreplay' || matrix.arm == 'seedlimitmatrix' || matrix.arm == 'seedoffsetsearch' || matrix.arm == 'seedpairverify' || matrix.arm == 'seedstatetrace'
         env:
           RUBY_IMAGE: 'ruby@sha256:116b27bdc5453ebb6f185d635b64cda3ab95415035b9467f8f21622762fbfe2f'
         run: |
@@ -68,7 +68,7 @@ jobs:
           echo "C3_SEED_PREFLIGHT_LOG=$(cat "$RUNNER_TEMP/c3-getrandom-probe.log")" >> "$GITHUB_ENV"
           echo "C3_SEED_SHIM_BASE64=$(base64 -w0 "$RUNNER_TEMP/c3-getrandom.so")" >> "$GITHUB_ENV"
       - name: Stage the captured failing Ruby getrandom result for diagnostic replay
-        if: matrix.arm == 'seedreplay' || matrix.arm == 'seedlimitmatrix' || matrix.arm == 'seedoffsetsearch' || matrix.arm == 'seedpairverify'
+        if: matrix.arm == 'seedreplay' || matrix.arm == 'seedlimitmatrix' || matrix.arm == 'seedoffsetsearch' || matrix.arm == 'seedpairverify' || matrix.arm == 'seedstatetrace'
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_RUN: '52427382049'
@@ -228,7 +228,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ruby-startup-trace-${{ matrix.arm }}-first-divergence-1305fb
+          name: ruby-startup-trace-${{ matrix.arm }}-first-divergent-state
           path: playground/ruby-startup-trace-results/
           if-no-files-found: warn
           retention-days: 14
