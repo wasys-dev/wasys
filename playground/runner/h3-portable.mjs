@@ -8,6 +8,7 @@ const HEADER = 40;
 const RECORD = 16;
 const BUCKET_LIMIT = 16;
 const MAX_BODY_FIXUPS = 16;
+const MAX_PAGE_PROBES = 8;
 const LITTLE_ENDIAN = new Uint8Array(Uint32Array.of(1).buffer)[0] === 1;
 
 function bytesView(value) {
@@ -41,19 +42,42 @@ function shapeKey(off, len, limit, pages) {
   h = Math.imul(h ^ len, 0x165667b1);
   return (h ^ (h >>> 16)) >>> 0;
 }
+function shortWord(bytes, i) {
+  let word = 0;
+  for (let j = 0; j < 4 && i + j < bytes.length; ++j) word |= bytes[i + j] << (8*j);
+  return word >>> 0;
+}
 function bucketKey(shape, bytes) {
-  let h = Math.imul(shape ^ prefixWord(bytes, 0), 0x85ebca6b);
-  h = Math.imul(h ^ prefixWord(bytes, 4), 0xc2b2ae35);
+  const a = bytes.length >= 4 ? prefixWord(bytes, 0) : shortWord(bytes, 0);
+  const b = bytes.length >= 8 ? prefixWord(bytes, 4) : shortWord(bytes, 4);
+  let h = Math.imul(shape ^ a, 0x85ebca6b);
+  h = Math.imul(h ^ b, 0xc2b2ae35);
   return (h ^ (h >>> 16)) >>> 0;
 }
 function nativeWord(bytes, i) {
   return LITTLE_ENDIAN ? prefixWord(bytes, i) :
     ((bytes[i] << 24) | (bytes[i + 1] << 16) | (bytes[i + 2] << 8) | bytes[i + 3]) >>> 0;
 }
+// Page buffers contain only bytes copied from observed input windows. The
+// window must be fully filled before an entry can refer to it.
+function samePageInput(page, off, bytes) {
+  const data = page.data, words = page.words;
+  let i = 0;
+  if ((off & 3) === 0) {
+    for (let w = off >>> 2; i + 4 <= bytes.length; ++w, i += 4)
+      if (words[w] !== nativeWord(bytes, i)) return false;
+  } else {
+    for (; i + 4 <= bytes.length; i += 4)
+      if (nativeWord(data, off + i) !== nativeWord(bytes, i)) return false;
+  }
+  for (; i < bytes.length; ++i) if (data[off + i] !== bytes[i]) return false;
+  return true;
+}
 // storage starts at an aligned offset; the caller's view need not. Only read
 // complete words within that view, then compare its remaining bytes.
 function sameInput(entry, bytes) {
   if (entry.codeLen !== bytes.length) return false;
+  if (entry.page) return samePageInput(entry.page, entry.off, bytes);
   const words = entry.words;
   let i = 0;
   for (let w = 0; w < words.length; ++w, i += 4)
@@ -122,14 +146,102 @@ function readProof(pc, cir, mask, consumed, allowRel32) {
   return null;
 }
 
-export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096, allowRel32 = false} = {}) {
+export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096,
+    allowRel32 = false, pageWindows = false} = {}) {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 0 ||
-      !Number.isSafeInteger(maxEntries) || maxEntries < 0) throw new RangeError('Invalid portable CIR budget');
-  const buckets = new Map(), shapes = new Map(), lru = new Map();
+      !Number.isSafeInteger(maxEntries) || maxEntries < 0 || typeof pageWindows !== 'boolean')
+    throw new RangeError('Invalid portable CIR budget or pageWindows option');
+  const buckets = new Map(), shapes = new Map(), lru = new Map(), sourcePages = new Map();
   let bytesHeld = 0, storageHeld = 0, newest = null, frozen = false;
+  let pageCount = 0, pageRefs = 0, filledHeld = 0;
   const counts = {lookups: 0, hits: 0, samePC: 0, diffPC: 0, misses: 0,
     remembers: 0, recorded: 0, rejected: 0, evictions: 0, bucketEvictions: 0, clears: 0,
-    freezes: 0, frozenRejects: 0, farRecorded: 0, farHits: 0, noMask: 0, badHeader: 0, badRequest: 0, badBody: 0};
+    freezes: 0, frozenRejects: 0, farRecorded: 0, farHits: 0, noMask: 0, badHeader: 0, badRequest: 0, badBody: 0,
+    pagesCreated: 0, pagesReleased: 0, pageReuses: 0, pageConflicts: 0, pageProbes: 0};
+
+  // A page version is keyed by the source guest page, not the lookup PC.
+  // Only observed ranges are comparable. A conflict never modifies a version
+  // referenced by an older entry; a new version starts with just this input.
+  function pageOverlap(page, off, bytes) {
+    const end = off + bytes.length;
+    let overlap = 0;
+    for (const [lo, hi] of page.ranges) {
+      const a = Math.max(lo, off), b = Math.min(hi, end);
+      if (a >= b) continue;
+      for (let i = a; i < b; ++i) if (page.data[i] !== bytes[i - off]) return -1;
+      overlap += b - a;
+    }
+    return overlap;
+  }
+  function findPage(base, off, bytes) {
+    const versions = sourcePages.get(base);
+    if (!versions) return null;
+    let best = null, score = -1;
+    // Limit work on rapidly self-modifying pages. Older versions remain valid
+    // for existing entries; skipping them can only reduce sharing.
+    for (let i = versions.length - 1, n = 0; i >= 0 && n < MAX_PAGE_PROBES; --i, ++n) {
+      ++counts.pageProbes;
+      const p = versions[i], match = pageOverlap(p, off, bytes);
+      if (match < 0) { ++counts.pageConflicts; continue; }
+      if (match > score) { best = p; score = match; }
+      if (score === bytes.length) break;
+    }
+    return best;
+  }
+  function newPage(base) {
+    const data = new Uint8Array(PAGE);
+    const page = {base, data, words:new Uint32Array(data.buffer), ranges:[], filled:0, refs:0};
+    let versions = sourcePages.get(base);
+    if (!versions) { versions = []; sourcePages.set(base, versions); }
+    versions.push(page);
+    ++pageCount; ++counts.pagesCreated; storageHeld += PAGE;
+    return page;
+  }
+  function releasePage(page) {
+    --page.refs; --pageRefs;
+    if (page.refs) return;
+    const versions = sourcePages.get(page.base), i = versions.indexOf(page);
+    if (i !== -1) versions.splice(i, 1);
+    if (!versions.length) sourcePages.delete(page.base);
+    --pageCount; ++counts.pagesReleased;
+    filledHeld -= page.filled; storageHeld -= PAGE;
+  }
+  function fillPage(page, off, bytes) {
+    const end = off + bytes.length, ranges = page.ranges;
+    let cursor = off, added = 0;
+    // Copy only gaps inside the supplied view. Never read the rest of a guest
+    // page, and never overwrite bytes previously observed in this version.
+    for (const [lo, hi] of ranges) {
+      if (hi <= cursor) continue;
+      if (lo >= end) break;
+      if (lo > cursor) {
+        const stop = Math.min(lo, end);
+        for (let i = cursor; i < stop; ++i) page.data[i] = bytes[i - off];
+        added += stop - cursor;
+      }
+      cursor = Math.max(cursor, hi);
+      if (cursor >= end) break;
+    }
+    if (cursor < end) {
+      for (let i = cursor; i < end; ++i) page.data[i] = bytes[i - off];
+      added += end - cursor;
+    }
+    if (!added) return;
+    let first = 0, last, lo = off, hi = end;
+    while (first < ranges.length && ranges[first][1] < lo) ++first;
+    last = first;
+    while (last < ranges.length && ranges[last][0] <= hi) {
+      lo = Math.min(lo, ranges[last][0]); hi = Math.max(hi, ranges[last][1]); ++last;
+    }
+    ranges.splice(first, last - first, [lo, hi]);
+    page.filled += added; filledHeld += added;
+  }
+  function trimGroup(shape, off, len, limit, pages) {
+    const group = shapeGroup(shape, off, len, limit, pages);
+    if (group && group.entries.length >= BUCKET_LIMIT) {
+      remove(group.entries[0]); ++counts.evictions; ++counts.bucketEvictions;
+    }
+  }
 
   // The prefix index speeds lookup. Shape groups retain the original
   // per-(offset, limit, pages, length) bucket cap and recency policy.
@@ -143,6 +255,7 @@ export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096
     if (!lru.delete(entry)) return;
     bytesHeld -= entry.size;
     storageHeld -= entry.storage.length;
+    if (entry.page) releasePage(entry.page);
     if (newest === entry) newest = null;
     const bucket = buckets.get(entry.key);
     const i = bucket.indexOf(entry);
@@ -188,6 +301,11 @@ export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096
     if (!proof || view(cir).getUint16(34, true) > limit) { ++counts.badHeader; return reject(); }
     const offsets = readFixups(cir, fixups);
     if (!offsets) { ++counts.badBody; return reject(); }
+    // A page plus this entry must fit even after all other entries are gone.
+    // Check before removing an older version or evicting anything.
+    if (pageWindows && PAGE + cir.length + 2 * offsets.length > maxBytes) {
+      ++counts.badRequest; return reject();
+    }
     const shape = shapeKey(off, bytes.length, limit, pages), key = bucketKey(shape, bytes);
     let bucket = buckets.get(key);
     // Preserve independent versions and ASLR source PCs. Hash collisions
@@ -202,17 +320,31 @@ export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096
       }
     }
     const size = bytes.length + cir.length;
-    while (lru.size >= maxEntries || bytesHeld + size > maxBytes) {
-      remove(lru.keys().next().value);
-      ++counts.evictions;
+    let page = null;
+    if (pageWindows) {
+      trimGroup(shape, off, bytes.length, limit, pages);
+      const base = pc & ~4095n, entryBytes = cir.length + 2 * offsets.length;
+      page = findPage(base, off, bytes);
+      while (lru.size >= maxEntries ||
+          storageHeld + entryBytes + (page ? 0 : PAGE) > maxBytes) {
+        remove(lru.keys().next().value);
+        ++counts.evictions;
+        // Eviction may have released the selected page's final reference.
+        if (page && !page.refs) page = null;
+      }
+      if (page) ++counts.pageReuses;
+      else page = newPage(base);
+      fillPage(page, off, bytes);
+      ++page.refs; ++pageRefs;
+    } else {
+      // Preserve the original per-entry budget and eviction behavior.
+      while (lru.size >= maxEntries || bytesHeld + size > maxBytes) {
+        remove(lru.keys().next().value);
+        ++counts.evictions;
+      }
+      trimGroup(shape, off, bytes.length, limit, pages);
     }
     let group = shapeGroup(shape, off, bytes.length, limit, pages);
-    if (group && group.entries.length >= BUCKET_LIMIT) {
-      remove(group.entries[0]);
-      ++counts.evictions;
-      ++counts.bucketEvictions;
-      group = shapeGroup(shape, off, bytes.length, limit, pages);
-    }
     if (!group) {
       group = {off, len:bytes.length, limit, pages, entries:[]};
       let groups = shapes.get(shape);
@@ -221,18 +353,19 @@ export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096
     }
     bucket = buckets.get(key);
     if (!bucket) { bucket = []; buckets.set(key, bucket); }
-    // One owned allocation: code, CIR, then packed little-endian u16
-    // fixup offsets. CIR and offsets may be unaligned; use DataView / bytes.
-    const storage = new Uint8Array(size + 2 * offsets.length);
-    storage.set(bytes, 0);
-    storage.set(cir, bytes.length);
+    // Legacy: code + CIR + offsets. Page mode: CIR + offsets only; code
+    // resides in the referenced source-page version. All writes are owned.
+    const cirAt = page ? 0 : bytes.length, fixAt = cirAt + cir.length;
+    const storage = new Uint8Array(fixAt + 2 * offsets.length);
+    if (!page) storage.set(bytes, 0);
+    storage.set(cir, cirAt);
     for (let i = 0; i < offsets.length; ++i) {
-      storage[size + 2*i] = offsets[i] & 255;
-      storage[size + 2*i + 1] = offsets[i] >>> 8;
+      storage[fixAt + 2*i] = offsets[i] & 255;
+      storage[fixAt + 2*i + 1] = offsets[i] >>> 8;
     }
     const entry = {key, shape, group, pc, off, limit, pages, consumed, mask, ...proof, size,
-      codeLen:bytes.length, cirLen:cir.length, fixupCount:offsets.length, storage,
-      words:new Uint32Array(storage.buffer, 0, Math.floor(bytes.length / 4))};
+      codeLen:bytes.length, cirLen:cir.length, fixupCount:offsets.length, storage, page,
+      words:page ? null : new Uint32Array(storage.buffer, 0, Math.floor(bytes.length / 4))};
     bucket.push(entry);
     group.entries.push(entry);
     lru.set(entry, true);
@@ -262,7 +395,8 @@ export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096
               ((entry.mask & 4) && !branchAddress(pc, taken, allowRel32)))) continue;
           // Return fresh CIR and descriptors even when frozen. Same-PC hits
           // need no BigInt arithmetic or writes to the CIR header/body.
-          const cir = entry.storage.slice(entry.codeLen, entry.codeLen + entry.cirLen);
+          const cirAt = entry.page ? 0 : entry.codeLen;
+          const cir = entry.storage.slice(cirAt, cirAt + entry.cirLen);
           const d = moved ? view(cir) : null;
           if (moved) {
             d.setBigUint64(8, pc, true);
@@ -272,7 +406,7 @@ export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096
           const fixups = new Array(entry.fixupCount);
           let valid = true;
           for (let j = 0; j < entry.fixupCount; ++j) {
-            const at = entry.size + 2*j;
+            const at = cirAt + entry.cirLen + 2*j;
             const offset = entry.storage[at] | (entry.storage[at + 1] << 8);
             if (moved) {
               const value = d.getBigUint64(offset, true) + delta;
@@ -301,17 +435,23 @@ export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096
     buckets.clear();
     shapes.clear();
     lru.clear();
+    sourcePages.clear();
+    counts.pagesReleased += pageCount;
     bytesHeld = 0;
     storageHeld = 0;
+    pageCount = 0; pageRefs = 0; filledHeld = 0;
     newest = null;
     frozen = false;
     ++counts.clears;
   }
   function snapshot() {
-    // bytes keeps the original code+CIR budget; storageBytes also includes
-    // packed fixup offsets. Object/Map overhead is bounded by entry count.
-    return {...counts, entries:lru.size, bytes:bytesHeld, retainedBytes:bytesHeld,
-      storageBytes:storageHeld, frozen};
+    // In page mode the budget includes complete owned pages and packed
+    // offsets. In legacy mode bytes retains the original code+CIR accounting.
+    // Map/object overhead is bounded separately by entries and pages.
+    const bytes = pageWindows ? storageHeld : bytesHeld;
+    return {...counts, entries:lru.size, bytes, retainedBytes:bytes, logicalBytes:bytesHeld,
+      storageBytes:storageHeld, pageWindows, pageCount, pageRefs, pageFilledBytes:filledHeld,
+      pageStorageBytes:pageCount * PAGE, frozen};
   }
   return {remember, lookup, freeze, clear, snapshot};
 }

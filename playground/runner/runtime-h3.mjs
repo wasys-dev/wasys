@@ -2,6 +2,8 @@
 // Browser-only experiment. Use the identical compiler and CPU for both arms.
 export async function runtimePair(profile) {
   const requestedProfile = profile;
+  globalThis.pageWindows = profile==='pages-proof' || profile==='pages-replay';
+  if (globalThis.pageWindows) profile=profile==='pages-proof' ? 'rel32-proof' : 'rel32-replay';
   globalThis.h3WritePolicy = profile==='wide-w1' ? 1 : profile==='wide-w3' ? 3 : 0;
   globalThis.h3MaxMiB = profile==='wide-large' ? 96 : 32;
   if (globalThis.h3WritePolicy || profile==='wide-large') profile='rel32-replay';
@@ -113,6 +115,10 @@ export async function runtimePair(profile) {
       }
       if (globalThis.h3Portable) {
         const after=globalThis.readH3Stats().portable;
+        if (globalThis.pageWindows && (!after.pageReuses || after.pageCount || after.pageRefs ||
+            after.storageBytes || after.pageStorageBytes || after.pageFilledBytes ||
+            samples[1].portable.storageBytes > 32*1024*1024))
+          throw Error('Invalid source window retention or disposal: '+JSON.stringify(after));
         if ((globalThis.h3Rel32 && !(after.farHits > 0 && after.farRecorded > 0)) ||
             !after.released || after.entries || after.bytes || after.mismatched ||
             after.replayRejected || (globalThis.h3Replay ? after.replayed : after.verified)!==after.hits ||
