@@ -32,7 +32,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: wasys-dev/wafex
-          ref: 2788683d03ca2eb23159058e6b29fd8919fce247
+          ref: 9c3e0979dc8f73586cbd7f937a3059a17bf6ee82
           sparse-checkout: runtime
           path: _ci/runtime
           persist-credentials: false
@@ -66,7 +66,7 @@ jobs:
             sudo apt-get install -y --no-install-recommends imagemagick
           fi
           sha256sum dist/lab/apps.ext4 dist/v0.1.0/x86_64/wafex/compiler.wasm
-          for enabled in 0 1; do
+          for enabled in 1 2; do
             GIMP_MEMO="$enabled" timeout 2150 node x11/browser.mjs gimp 2>&1 | tee "gimp-$enabled.log"
             mv app.png "app-$enabled.png"
             mv gimp-edited.png "gimp-edited-$enabled.png"
@@ -76,8 +76,8 @@ jobs:
           # GIMP may write time metadata. Compare decoded RGBA, not the PNG container.
           def rgba(arm):
               return subprocess.check_output(['convert', f'gimp-edited-{arm}.png', '-depth', '8', 'RGBA:-'])
-          raw = rgba(0)
-          if len(raw) != 640*400*4 or raw != rgba(1):
+          raw = rgba(1)
+          if len(raw) != 640*400*4 or raw != rgba(2):
               raise SystemExit('GIMP image dimensions or decoded pixels differ')
           print('GIMP_RGBA_EQUAL', len(raw))
           PY

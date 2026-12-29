@@ -25,18 +25,42 @@ async function alpine() {
 async function boot({ file, app, cols, rows }) {
   const startedAt = performance.now();
   const memoParam = new URL(self.location.href).searchParams.get('gimpMemo');
-  if (memoParam !== null && memoParam !== '0' && memoParam !== '1')
-    throw Error('gimpMemo must be 0 or 1');
+  if (memoParam !== null && !['0', '1', '2'].includes(memoParam))
+    throw Error('gimpMemo must be 0, 1, or 2');
   const measure = app === 'gimp';
-  const memoEnabled = measure && memoParam === '1';
+  const memoMode = measure ? Number(memoParam ?? '0') : 0;
+  const memoEnabled = memoMode !== 0;
   // The optional module is supplied by the cache A/B build. A missing module
   // must fail the enabled run rather than silently falling back to raw calls.
   const createLinkedMemo = memoEnabled ? (await import('./run/linked-memo.mjs')).createLinkedMemo : null;
   let memo, compilerCalls = 0, compileRequests = 0, emitted = 0;
-  const stages = { boot: 0 };
-  const mark = (name) => {
-    if (measure && stages[name] === undefined) stages[name] = Math.round(performance.now() - startedAt);
+  const stages = {}, stageStats = {};
+  const mark = (name, elapsed = Math.round(performance.now() - startedAt)) => {
+    if (!measure || stages[name] !== undefined) return;
+    stages[name] = elapsed;
+    const cache = memo?.snapshot;
+    // Sample at phase boundaries only. Compiler counters below remain the
+    // same cheap counters used by the 0/1 comparison.
+    stageStats[name] = {
+      compilerCalls, emitted, compileRequests,
+      hits: cache?.hits ?? 0,
+      jitMissAfterEviction: cache?.jitMissAfterEviction ?? 0,
+      capacityEvictions: cache?.capacityEvictions ?? 0,
+      bytes: cache?.bytes ?? 0,
+      entries: cache?.entries ?? 0,
+      maxPayloadBytes: cache?.maxPayloadBytes ?? 0,
+      adaptiveLevel: cache?.adaptiveLevel ?? 0,
+      misses: {
+        keyAbsent: cache?.jitMissKeyAbsent ?? 0,
+        inputChanged: cache?.jitMissInputChanged ?? 0,
+        contextChanged: cache?.jitMissContextChanged ?? 0,
+        twoPageChanged: cache?.jitMissTwoPageContentChanged ?? 0,
+        outputCapacity: cache?.jitMissOutputCapacity ?? 0,
+        outputUnavailable: cache?.jitMissOutputUnavailable ?? 0,
+      },
+    };
   };
+  mark('boot', 0);
   let lineBuffer = '';
   function observe(part) {
     if (!measure) return;
@@ -92,7 +116,8 @@ async function boot({ file, app, cols, rows }) {
           if (memoEnabled) {
             memo = createLinkedMemo(raw, () => imports.env.memory, {
               twoPage: true, branchHints: true, expanded: true, shortBlocks: true,
-              singleStepExactBytes: true,
+              singleStepExactBytes: true, adaptiveWorkingSet: memoMode === 2,
+              trackMissBreakdown: true,
             });
           }
           const dispatchImports = memo?.imports ?? raw;
@@ -130,10 +155,19 @@ async function boot({ file, app, cols, rows }) {
     if (measure) {
       if (memoEnabled !== !!memo) throw Error('GIMP memo switch was not applied');
       const snapshot = memo?.snapshot;
+      if (memoEnabled && (!snapshot.expandedEnabled || !snapshot.missBreakdownEnabled ||
+          !!snapshot.adaptiveWorkingSetEnabled !== (memoMode === 2) ||
+          !Number.isFinite(snapshot.jitMissAfterEviction)))
+        throw Error('GIMP memo policy or diagnostics unavailable');
       const hits = snapshot?.hits ?? 0;
       const hints = snapshot?.branchHintHits ?? 0;
       const bytesBeforeClear = snapshot?.bytes ?? 0;
       const entriesBeforeClear = snapshot?.entries ?? 0;
+      const maxPayloadBytes = snapshot?.maxPayloadBytes ?? 0;
+      const jitMissAfterEviction = snapshot?.jitMissAfterEviction ?? 0;
+      const capacityEvictions = snapshot?.capacityEvictions ?? 0;
+      const adaptiveLevel = snapshot?.adaptiveLevel ?? 0;
+      const adaptiveGrowths = snapshot?.adaptiveGrowths ?? 0;
       snapshot?.clear();
       const bytesAfterClear = snapshot?.bytes ?? 0;
       const entriesAfterClear = snapshot?.entries ?? 0;
@@ -141,9 +175,10 @@ async function boot({ file, app, cols, rows }) {
           bytesAfterClear || entriesAfterClear || (memoEnabled && (!hits || !bytesBeforeClear)))
         throw Error('GIMP memo accounting failed');
       gimp = {
-        memoEnabled, compileRequests, compilerCalls, emitted, hits, hints,
+        memoMode, memoEnabled, compileRequests, compilerCalls, emitted, hits, hints,
         bytesBeforeClear, entriesBeforeClear, bytesAfterClear, entriesAfterClear,
-        wallMs: stages.closed, stages,
+        maxPayloadBytes, jitMissAfterEviction, capacityEvictions, adaptiveLevel, adaptiveGrowths,
+        wallMs: stages.closed, stages, stageStats,
       };
     }
     send('stopped', { code, installed, released, active, observed: count, compilerClosed: true, ...(gimp ? { gimp } : {}) });

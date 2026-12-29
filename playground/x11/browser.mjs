@@ -9,7 +9,7 @@ import { inspectFrame } from './assert-frame.mjs';
 const app = process.argv[2];
 assert.ok(['x11', 'blender', 'oci', 'gimp'].includes(app));
 const gimpMemo = process.env.GIMP_MEMO ?? '0';
-assert.ok(gimpMemo === '0' || gimpMemo === '1', 'GIMP_MEMO must be 0 or 1');
+assert.ok(['0', '1', '2'].includes(gimpMemo), 'GIMP_MEMO must be 0, 1, or 2');
 const server = serve();
 await once(server, 'listening');
 const browser = await chromium.launch({ channel: 'chrome' });
@@ -118,22 +118,63 @@ try {
   if (app === 'gimp') {
     const g = s.gimp;
     assert.ok(g, 'Missing GIMP cache accounting');
-    assert.equal(g.memoEnabled, gimpMemo === '1');
+    assert.equal(g.memoMode, Number(gimpMemo));
+    assert.equal(g.memoEnabled, gimpMemo !== '0');
     assert.ok(g.compilerCalls > 0 && g.compileRequests > 0 && g.emitted > 0);
     assert.equal(g.compileRequests, g.compilerCalls + g.hits);
     assert.equal(g.bytesAfterClear, 0);
     assert.equal(g.entriesAfterClear, 0);
-    if (gimpMemo === '1') {
+    if (gimpMemo !== '0') {
       assert.ok(g.hits > 0 && g.bytesBeforeClear > 0 && g.entriesBeforeClear > 0);
+      assert.ok(g.adaptiveLevel >= 0 && g.adaptiveLevel <= (gimpMemo === '2' ? 4 : 0));
+      assert.equal(g.maxPayloadBytes, (32 + 8 * g.adaptiveLevel) * 1024 * 1024);
+      assert.ok(g.bytesBeforeClear <= g.maxPayloadBytes);
+      assert.ok(g.jitMissAfterEviction <= g.capacityEvictions);
     } else {
       assert.equal(g.hits, 0);
       assert.equal(g.hints, 0);
       assert.equal(g.bytesBeforeClear, 0);
       assert.equal(g.entriesBeforeClear, 0);
+      assert.equal(g.maxPayloadBytes, 0);
+      assert.equal(g.jitMissAfterEviction, 0);
+      assert.equal(g.capacityEvictions, 0);
     }
     for (const stage of ['connected', 'shellReady', 'xServer', 'image', 'xcf', 'png', 'transferEnd',
       'version', 'status', 'powerDown', 'closed']) {
       assert.ok(Number.isFinite(g.stages[stage]), 'Missing GIMP stage: ' + stage);
+      const s = g.stageStats[stage];
+      assert.ok(s && Number.isFinite(s.compilerCalls) && Number.isFinite(s.emitted) &&
+        Number.isFinite(s.jitMissAfterEviction) && Number.isFinite(s.capacityEvictions) &&
+        Number.isFinite(s.bytes) && Number.isFinite(s.maxPayloadBytes), 'Missing stage stats: ' + stage);
+      assert.ok(s.bytes <= s.maxPayloadBytes);
+    }
+    assert.equal(g.stageStats.closed.compilerCalls, g.compilerCalls);
+    assert.equal(g.stageStats.closed.emitted, g.emitted);
+    assert.equal(g.stageStats.closed.jitMissAfterEviction, g.jitMissAfterEviction);
+    assert.equal(g.stageStats.closed.capacityEvictions, g.capacityEvictions);
+    assert.equal(g.stageStats.closed.bytes, g.bytesBeforeClear);
+    assert.equal(g.stageStats.closed.maxPayloadBytes, g.maxPayloadBytes);
+    const phaseCounts = {};
+    let previous = g.stageStats.boot;
+    for (const stage of Object.keys(g.stages)) {
+      if (stage === 'boot') continue;
+      const current = g.stageStats[stage];
+      const delta = (field) => {
+        const value = current[field] - previous[field];
+        assert.ok(value >= 0, 'GIMP counter decreased: ' + stage + '.' + field);
+        return value;
+      };
+      phaseCounts[stage] = {
+        compilerCalls: delta('compilerCalls'), emitted: delta('emitted'),
+        jitMissAfterEviction: delta('jitMissAfterEviction'), capacityEvictions: delta('capacityEvictions'),
+        bytes: current.bytes, maxPayloadBytes: current.maxPayloadBytes,
+        misses: Object.fromEntries(Object.keys(current.misses).map((key) => {
+          const value = current.misses[key] - previous.misses[key];
+          assert.ok(value >= 0, 'GIMP miss counter decreased: ' + stage + '.' + key);
+          return [key, value];
+        })),
+      };
+      previous = current;
     }
     const phaseMs = {
       startup: g.stages.shellReady,
@@ -143,7 +184,8 @@ try {
       transfer: g.stages.transferEnd - g.stages.png,
       shutdown: g.stages.closed - g.stages.transferEnd,
     };
-    console.log('GIMP_CACHE_AB', JSON.stringify({ ...g, phaseMs, browserWallMs: Date.now() - runStarted }));
+    console.log('GIMP_CACHE_AB', JSON.stringify({ ...g, phaseMs, phaseCounts,
+      browserWallMs: Date.now() - runStarted }));
   }
   console.log(browser.version(), app, s, output.slice(-360));
 } catch (e) {
