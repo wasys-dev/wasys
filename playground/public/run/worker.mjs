@@ -39,8 +39,8 @@ async function boot({ name, command, cols, rows }) {
       vsock: false,
       log: () => {},
       extraImports(imports, kernel) {
-        if (pair) pair.bind(kernel, imports.env.memory, imports.unkernel);
-        if (pair && !['playground','demand'].includes(profile)) return;
+        if (pair) pair.bind(kernel, imports.env.memory);
+        if (pair && !['playground','demand','modules','protect','both'].includes(profile)) return;
         const raw = { ...imports.wafex };
         for (const name of ['compile_snapshot', 'compile_snapshot_2page']) {
           const compile = raw[name];
@@ -57,6 +57,7 @@ async function boot({ name, command, cols, rows }) {
           expanded: true,
           shortBlocks: true,
           singleStepExactBytes: true,
+          protectRecurring: profile === 'protect' || profile === 'both',
         });
         imports.wafex = memo.imports;
       },
@@ -79,6 +80,8 @@ async function boot({ name, command, cols, rows }) {
       hits: memo.snapshot.hits - memo.snapshot.branchHintHits,
       hints: memo.snapshot.branchHintHits,
       evicted: memo.snapshot.capacityEvictions,
+      skips: memo.snapshot.protectedSkips,
+      admissions: memo.snapshot.ghostAdmissions,
       bytes: memo.snapshot.bytes,
       singleStep: memo.snapshot.singleStepExactBytesEnabled,
     } : null;

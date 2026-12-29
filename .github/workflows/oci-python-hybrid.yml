@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
-name: Chrome Python retirement and syscall correlation
+name: Retain exact translations across Python process changes in Chrome
 on:
   push:
-    branches: [codex/oci-python-bulk]
+    branches: [codex/oci-python-retain]
 permissions:
   contents: read
   actions: read
@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        order: [bulk]
+        order: [forward, reverse]
     env:
       CPU_PROFILE: ${{ matrix.order }}
     runs-on: ubuntu-24.04
@@ -38,7 +38,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: wasys-dev/wafex
-          ref: 1c24b24494c6fbaf4155cc9b0350a8808f2e20de
+          ref: 25956f95b131438f9cb7e862d3a75376b9c425dc
           persist-credentials: false
           sparse-checkout: runtime
           path: policy
@@ -65,11 +65,13 @@ jobs:
       - name: Build the actual playground with isolated runtime assets
         working-directory: playground
         run: |
+          node runner/check-retention.mjs ../policy/runtime
           npm ci --ignore-scripts --no-audit --no-fund
           OCI_RUNTIME_PAIRS=1 npm run build
           cp ../baseline/development/{upstream32,kernel32,trial}.wasm dist/
           node runner/stage-demand.mjs
-          cp ../policy/runtime/demand-translation.mjs dist/run/
+          node runner/stage-module-cache.mjs
+          cp ../policy/runtime/{demand-translation,linked-memo,same-bytes,bounded-module-reuse}.mjs dist/run/
       - name: Launch the same Python ELF three times per VM and close Linux
         working-directory: playground
         run: OCI_RUNTIME_PAIRS=1 node runner/exec.mjs python
