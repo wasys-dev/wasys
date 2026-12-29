@@ -2,6 +2,8 @@
 // Browser-only experiment. Use the identical compiler and CPU for both arms.
 export async function runtimePair(profile) {
   const requestedProfile = profile;
+  globalThis.h3Joint=profile.startsWith('joint-');
+  if (globalThis.h3Joint) profile=profile.slice(6);
   globalThis.h3Protect=profile.startsWith('protect-');
   if (globalThis.h3Protect) profile=profile.slice(8);
   globalThis.h3Room=profile.startsWith('room-');
@@ -161,6 +163,12 @@ export async function runtimePair(profile) {
             last.plainExact.installedHits!==last.plainExact.hits ||
             last.plainExact.installedHits+last.plainExact.misses!==last.plain))
           throw Error('Invalid exact module counts '+JSON.stringify(last));
+        if (globalThis.h3Joint) for (const sample of samples) {
+          const {jitProof:j,fallback:c}=sample;
+          if (j.maxBytes+c.maxBytes!==64*1024*1024 || j.maxEntries+c.maxEntries!==16384 ||
+              j.entries+c.entries>16384 || j.bytes+c.bytes>64*1024*1024)
+            throw Error('Joint translation budget exceeded');
+        }
         if (globalThis.h3InheritHot && (!memo.inheritedMoved ||
             memo.inheritedMoved>memo.inherited || memo.inherited>memo.hits))
           throw Error('No authenticated hot code inheritance '+JSON.stringify(memo));

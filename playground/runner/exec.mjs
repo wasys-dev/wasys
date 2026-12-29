@@ -346,7 +346,7 @@ try {
   if (paired) {
     const failures = [];
     const linkedRuns = [];
-    const modes = cliWorkload ? ['upstream', 'hot-exact-shared-sets-rolling-prefix-64', 'protect-hot-exact-shared-sets-rolling-prefix-64', 'room-hot-exact-shared-sets-rolling-prefix-64'] :
+    const modes = cliWorkload ? ['upstream', 'hot-exact-shared-sets-rolling-prefix-64', 'joint-hot-exact-shared-sets-rolling-prefix-64', 'joint-hot-exact-shared-sets-rolling-prefix-256'] :
       process.env.OCI_H3 === '1' ?
       ['hot-exact-shared-sets-rolling-prefix-proof','upstream','sets-rolling-prefix-64','hot-sets-rolling-prefix-64','exact-shared-sets-rolling-prefix-64','hot-exact-shared-sets-rolling-prefix-64','hot-exact-shared-sets-rolling-prefix-256']
       : process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'

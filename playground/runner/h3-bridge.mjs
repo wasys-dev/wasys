@@ -61,7 +61,9 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     throw Error('Invalid H3 frame binding configuration');
   // This instance contains only SB3 cold-decline blocks. The normal JIT memo
   // below is deliberately separate, even when both use the same compiler.
-  const coldGlobalMemo=coldGlobalMode ? createJitMemo({frame:frameBinding}) : null;
+  const split=!!globalThis.h3Joint;
+  if (split && (!coldGlobalMode || !globalThis.h3PcMode)) throw Error('Split requires both translation policies');
+  const coldGlobalMemo=coldGlobalMode ? createJitMemo({frame:frameBinding,small:split}) : null;
   const coldGlobalProof=coldGlobalMemo ? {eligible:0,exact:0,moved:0,replayed:0,
     capacityFallbacks:0,released:false} : null;
   let coldGlobalPhase='idle';
@@ -80,7 +82,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     else throw Error('Unexpected cold global phase '+coldGlobalPhase+' -> '+next);
   };
   const jitMemo=globalThis.h3PcMode ? createJitMemo({frame:frameBinding,
-    protect:!!globalThis.h3Protect,room:!!globalThis.h3Room}) : null;
+    protect:!!globalThis.h3Protect,room:split || !!globalThis.h3Room}) : null;
   const rollingFlag=globalThis.h3Rolling??false;
   if (typeof rollingFlag!=='boolean' || (rollingFlag && (!enabled || globalThis.h3Diagnostic ||
       (!portable && !coldGlobalMemo && !jitMemo) || (jitMemo && !portable))))

@@ -124,9 +124,12 @@ export function matchesJitBlock(fresh,cached,pc,sourcePC,frame) {
     sameBytes(fresh,cached);
 }
 // Each memo accepts exactly one ABI. Frame blocks read the live entry RIP.
-export function createJitMemo({frame=false,protect=false,room=false}={}) {
-  if (typeof protect!=='boolean' || typeof room!=='boolean') throw new TypeError('Invalid admission policy');
-  const maxEntries=room ? 12288 : MAX_ENTRIES, maxBytes=room ? 48*1024*1024 : MAX_BYTES;
+export function createJitMemo({frame=false,protect=false,room=false,small=false}={}) {
+  if (typeof protect!=='boolean' || typeof room!=='boolean' || typeof small!=='boolean' ||
+      (room && small)) throw new TypeError('Invalid admission policy');
+  // Payload/entry limits are complementary for the two separate domains.
+  const maxEntries=room ? 12288 : small ? 4096 : MAX_ENTRIES;
+  const maxBytes=room ? 48*1024*1024 : small ? 16*1024*1024 : MAX_BYTES;
   // A second process scans the same working set in almost the same order.
   // Keep proven hits separate from first-use blocks to avoid evicting the
   // next process's hot set before reaching it. Both queues share one budget.

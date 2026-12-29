@@ -95,3 +95,16 @@ test('a rolling scan cannot displace a validated repeated translation at the sam
     assert.equal(m.snapshot().bytes+m.snapshot().hotBytes+m.snapshot().entries,0);
   }
 });
+
+test('the JIT and decline queues retain separate identities under one fixed budget',()=>{
+  const a=createJitMemo({room:true}), b=createJitMemo({small:true});
+  assert.equal(a.snapshot().maxBytes+b.snapshot().maxBytes,64*1024*1024);
+  assert.equal(a.snapshot().maxEntries+b.snapshot().maxEntries,16384);
+  const pc=0x2000n, code=i=>Uint8Array.of(i&255,i>>8,0xc3);
+  assert.ok(a.remember(pc,code(0),8,16,result(pc),3));
+  assert.equal(b.lookup(pc,code(0),8,16),null);
+  for (let i=0;i<=4096;++i) b.remember(pc,code(i),8,16,result(pc,true),3);
+  assert.equal(b.snapshot().entries,4096);
+  assert.equal(b.lookup(pc,code(0),8,16),null);
+  assert.ok(a.lookup(pc,code(0),8,16));
+});
