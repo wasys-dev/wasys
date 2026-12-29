@@ -2,6 +2,9 @@
 // Browser-only experiment. Compare two compiler builds with the same Linux CPU.
 export async function runtimePair(profile) {
   const requestedProfile = profile;
+  const ceiling=/^cap(8192|12288|16384)-/.exec(profile);
+  globalThis.h3FrameInstanceLimit=ceiling ? Number(ceiling[1]) : 8192;
+  if (ceiling) profile=profile.slice(ceiling[0].length);
   const reference=profile.startsWith('ref-');
   if (reference) profile=profile.slice(4);
   globalThis.h3Boundary=profile.startsWith('edge-');
@@ -170,6 +173,10 @@ export async function runtimePair(profile) {
       }
       if (globalThis.h3PcMode) {
         const last=globalThis.readPcModules(), memo=globalThis.readH3Stats().jitProof;
+        if (ceiling && (last.frameRetention?.limit!==globalThis.h3FrameInstanceLimit ||
+            last.frameRetention.peak>globalThis.h3FrameInstanceLimit || last.frameRetention.retained!==0 ||
+            last.frameRetention.peakModuleBytes>last.frameRetention.moduleByteLimit))
+          throw Error('Frame retention bounds or cleanup failed');
         if (globalThis.h3Boundary) {
           const b=globalThis.readH3Stats().boundary;
           console.log('H3_BOUNDARY',JSON.stringify({mode:requestedProfile,...b}));
