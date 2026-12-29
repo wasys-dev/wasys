@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
-name: Compare single and multi-batch invalidation on x86 Linux
+name: Attribute remaining Python retirements after bounded drain on x86 Linux
 on:
   push:
-    branches: [codex/oci-python-drain]
+    branches: [codex/oci-z2-drain]
 permissions:
   contents: read
   actions: read
@@ -69,18 +69,18 @@ jobs:
           OCI_RUNTIME_PAIRS=1 npm run build
           cp ../baseline/development/{upstream32,kernel32,trial}.wasm dist/
           node runner/stage-demand.mjs
+          cp runner/extract-z2.mjs dist/run/
           cp ../policy/runtime/demand-translation.mjs dist/run/
       - name: Import the pinned multi-batch kernel from the same CPU build
         env:
           GH_TOKEN: ${{ github.token }}
-          DRAIN_RUN: '52503543570'
-          DRAIN_SHA: '4a2b36008b2cb64bbd530cc95b19fa64d9879142'
+          DRAIN_RUN: '52512604775'
+          DRAIN_SHA: '7248c48a4cf9c913680ba4033c12d879fb1fd804'
         run: python3 playground/runner/import-drain.py
       - name: Launch the same Python ELF three times per VM and close Linux
         working-directory: playground
         run: |
           OCI_RUNTIME_PAIRS=1 node runner/exec.mjs python
-          node runner/check-multibatch.mjs python.jsonl
       - uses: actions/upload-artifact@v4
         if: always()
         with:

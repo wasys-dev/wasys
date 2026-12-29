@@ -12,7 +12,7 @@ import zipfile
 
 REPOSITORY = "wasys-dev/kwfex"
 WORKFLOW = ".github/workflows/hybrid.yml"
-BRANCHES = {"codex/python-drain", "codex/python-sysinfo"}
+BRANCHES = {"codex/z2-kwfex-eviction-reasons"}
 MAX_METADATA = 8 * 1024 * 1024
 MAX_ARCHIVE = 256 * 1024 * 1024
 MAX_KERNEL = 512 * 1024 * 1024

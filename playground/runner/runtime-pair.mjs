@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: MIT
 // CI-only. Select verified local artifacts, never a user-supplied module.
 import { createDemandBranchPolicy, limitColdRestaging } from './demand-translation.mjs';
+import { readZ2, diffZ2 } from './extract-z2.mjs';
+const z2Masks = { z0: 0, z1: 1, z2: 2, z4: 4 };
 export async function runtimePair(profile) {
   const stock = profile === 'upstream';
+  const z2Mask = Object.hasOwn(z2Masks, profile) ? z2Masks[profile] : null;
+  const z2Run = z2Mask !== null;
   const pre = profile === 'pre' || profile === 'combined';
   if (profile === 'combined' || profile === 'demand') globalThis.branchPolicy = createDemandBranchPolicy();
   if (profile === 'combined') globalThis.makePolicy = limitColdRestaging;
@@ -15,7 +19,7 @@ export async function runtimePair(profile) {
   };
   const [{ createKernel }, kernel, compiler] = await Promise.all([
     import('/' + sdk + '/@wasys-dev/unkernel/dist/web.mjs'),
-    module(stock ? 'upstream32' : profile === 'drain' ? 'drain' : 'kernel32'),
+    module(stock ? 'upstream32' : z2Run || profile === 'drain' ? 'drain' : 'kernel32'),
     stock ? null : module('trial'),
   ]);
   if (WebAssembly.Module.imports(kernel).some((e) => e.module === 'wafex') === stock)
@@ -25,8 +29,21 @@ export async function runtimePair(profile) {
     ...(stock ? { kernel } : { wafexRuntime: { kernel, compiler, mode } }),
   };
   const samples = [];
-  let readStats;
+  let readStats, readZ2Stats, enableDiagnostic;
   function bind(kernel, memory) {
+    // extraImports runs before instantiation. Enable only when the shell
+    // sample arrives, before the first command enters this Worker.
+    if (z2Run) enableDiagnostic = () => {
+      const e = kernel.exports;
+      if (typeof e.kwfex_abi10_z2_optin_set !== 'function' ||
+          typeof e.kwfex_abi10_z2_optin_get !== 'function' ||
+          typeof e.kwfex_abi10_evict_diag_set_enabled !== 'function' ||
+          e.kwfex_abi10_z2_optin_set(z2Mask) !== z2Mask ||
+          e.kwfex_abi10_z2_optin_get() !== z2Mask ||
+          e.kwfex_abi10_evict_diag_set_enabled(1) !== 1)
+        throw Error('Unable to enable Z2 profile: ' + profile);
+      readZ2Stats = () => readZ2(kernel, memory);
+    };
     readStats = () => {
       const e = kernel.exports;
       const read = (fn) => fn ? Array.from(new BigUint64Array(memory.buffer, Number(fn()), 32), Number) : [];
@@ -45,8 +62,10 @@ export async function runtimePair(profile) {
       samples.push({ stage, compiled, failed, enabled });
     } else {
       const { calls, preRA, cold, stats, linked } = vm.executionStats;
+      if (z2Run && stage === 'shell') enableDiagnostic();
       samples.push({
         backend: stage === 'exit' ? undefined : readStats(),
+        ...(z2Run && stage !== 'exit' ? { z2: readZ2Stats() } : {}),
         evictions: stats.evictions, staged: stats.draftStaged, authRejects: stats.authRejects,
         stage, jitCalls: calls, decodes: preRA.totalFrontendDecodes, ra: preRA.totalRARuns,
         irCalls: cold?.compileCalls ?? 0, insns: stats.insnsExecuted, promotions: stats.promotedEntries,
@@ -56,6 +75,7 @@ export async function runtimePair(profile) {
   }
   async function finish(vm) {
     sample(vm, 'exit');
+    let z2Delta;
     if (stock) {
       const last = samples.at(-1);
       if ((await vm.stop()).code || !last.enabled || !(last.compiled > 0) || last.failed !== 0)
@@ -69,13 +89,19 @@ export async function runtimePair(profile) {
           (mode === 'hybrid' ? !(s.insnsExecuted > 0 && s.realFexCirExports > 0 && s.promotedEntries > 0)
             : s.insnsExecuted !== 0))
         throw Error('Invalid execution evidence: ' + JSON.stringify(samples));
+      if (z2Run) {
+        if (samples.length !== 5 || samples.slice(0, 4).map(s => s.stage).join(',') !==
+            'shell,python0,python1,python2')
+          throw Error('Incomplete Z2 samples: ' + JSON.stringify(samples.map(s => s.stage)));
+        z2Delta = diffZ2(samples[0].z2, samples[3].z2);
+      }
     }
     const branch = globalThis.branchPolicy?.snapshot();
     const drafts = globalThis.restaging && globalThis.restaging.snapshot();
     if (globalThis.makePolicy && !drafts?.bypass) throw Error('Inactive restaging policy');
     if (globalThis.branchPolicy && !branch.first) throw Error('Inactive branch policy');
     if (globalThis.restaging) globalThis.restaging.clear();
-    return { profile, samples, stock, branch, drafts };
+    return { profile, samples, stock, branch, drafts, ...(z2Run ? { z2Mask, z2Delta } : {}) };
   }
   return { createKernel, options, sample, finish, bind };
 }

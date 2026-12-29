@@ -17,7 +17,36 @@ assert.ok(Object.hasOwn(images, app));
 const hosted = process.env.PLAYGROUND_URL;
 const paired = process.env.OCI_RUNTIME_PAIRS === '1';
 if (paired) assert.ok(!hosted && app === 'python');
-const compareSingleStep = !hosted && process.env.COMPARE_SINGLE_STEP === '1';
+const compareSingleStep = !hosted && !paired && process.env.COMPARE_SINGLE_STEP === '1';
+const zProfiles = ['z0', 'z1', 'z2', 'z4'];
+const zResults = new Map();
+
+function counter(value, label) {
+  assert.ok(Number.isSafeInteger(value) && value >= 0, 'invalid counter: ' + label);
+  return value;
+}
+
+function measureZ(mode, samples, times) {
+  const counts = samples.slice(0, 4).map((s) => ({
+    flushAll: counter(s.backend?.flushAll, mode + '.' + s.stage + '.flushAll'),
+    jitCalls: counter(s.jitCalls, mode + '.' + s.stage + '.jitCalls'),
+    decodes: counter(s.decodes, mode + '.' + s.stage + '.decodes'),
+    pollOverflows: counter(s.backend?.pollOverflows, mode + '.' + s.stage + '.pollOverflows'),
+  }));
+  for (let i = 0; i < counts.length; ++i) {
+    assert.equal(counts[i].pollOverflows, 0, mode + ': poll overflow');
+    if (i) for (const key of Object.keys(counts[i]))
+      assert.ok(counts[i][key] >= counts[i-1][key], mode + ': counter decreased: ' + key);
+  }
+  for (const key of ['jitCalls', 'decodes']) {
+    const exit = counter(samples[4][key], mode + '.exit.' + key);
+    assert.ok(exit >= counts[3][key], mode + ': counter decreased at exit: ' + key);
+  }
+  const delta = Object.fromEntries(Object.keys(counts[0]).map(key => [key, counts[3][key] - counts[0][key]]));
+  assert.ok(delta.jitCalls > 0, mode + ': no compiler calls');
+  assert.ok(times.length === 3 && times.every(t => Number.isFinite(t) && t >= 0));
+  return {mode, ...delta, medianMs:[...times].sort((a,b) => a-b)[1]};
+}
 // Serve the actual registry worker, with an empty edge cache for local CI.
 const server = hosted
   ? null
@@ -47,10 +76,8 @@ console.log(chrome.version(), app);
 let digest;
 async function run(mode) {
   const page = await ctx.newPage();
-  const result = [];
   page.on('console', (m) => {
     if (m.type() === 'error') console.error('Browser', m.text().slice(0, 210));
-    if (m.text().startsWith('Image shutdown ')) result.push(JSON.parse(m.text().slice(15)));
   });
   page.on('requestfailed', (r) =>
     console.log('Request failed', new URL(r.url()).pathname.slice(0, 100), r.failure()?.errorText),
@@ -74,12 +101,18 @@ async function run(mode) {
   await page.addInitScript(() => {
     window.serial = '';
     window.events = [];
+    window.shutdowns = [];
+    const progress = {};
     const W = Worker;
     window.Worker = class extends W {
       constructor(...args) {
         super(...args);
         window.runtimeWorker = this;
         this.addEventListener('message', ({ data }) => {
+          if (data.type === 'progress') Object.assign(progress, data.value);
+          // Read the structured message directly; console text can be truncated
+          // when the z2 diagnostic contains a large delta.
+          if (data.type === 'done') window.shutdowns.push({ ...progress, ...data.value });
           if (data.type === 'output') {
             window.serial += data.value.replaceAll('\r', '');
             window.events.push([window.serial.length, performance.now()]);
@@ -143,8 +176,11 @@ async function run(mode) {
     if (app === 'postgres') assert.match(serial, /PostgreSQL\) 17\.\d+/);
     if (app === 'python') assert.equal(serial.match(/333328333350000/g)?.length, 3);
     assert.equal(await page.locator('#stage').innerText(), 'Exited 0');
-    assert.equal(result.length, 1);
+    const result = await page.evaluate(() => window.shutdowns);
+    assert.equal(result.length, 1, 'missing or repeated shutdown');
     const r = result[0];
+    assert.equal(r.code, 0, 'guest did not exit cleanly');
+    counter(r.received, 'received');
     if (compareSingleStep) {
       assert.equal(r.reuse.singleStep, mode === 'memo');
       assert.ok(r.reuse.bytes <= 32 * 1024 * 1024);
@@ -153,6 +189,24 @@ async function run(mode) {
       assert.equal(r.profile, mode);
       assert.equal(r.stock, mode === 'upstream');
       assert.deepEqual(r.samples.map((s) => s.stage), ['shell','python0','python1','python2','exit']);
+      if (mode === 'upstream') {
+        for (const s of r.samples) {
+          assert.equal(s.enabled, true, 'upstream JIT disabled');
+          assert.equal(s.failed, 0, 'upstream JIT failed');
+          counter(s.compiled, 'upstream.compiled');
+        }
+        assert.ok(r.samples[3].compiled > 0, 'upstream has no compiled blocks');
+      } else {
+        assert.equal(r.compilerClosed, true, 'compiler not closed');
+        assert.equal(r.active, 0, 'active slots at shutdown');
+        assert.ok(counter(r.installed, mode + '.installed') > 0);
+        assert.equal(r.released, r.installed, 'slot leak');
+        assert.equal(r.reuse?.singleStep, true, mode + ': linked memo configuration');
+        for (const key of ['calls','emitted','hits','hints','evicted','bytes']) counter(r.reuse[key], mode + '.memo.' + key);
+        assert.ok(r.reuse.emitted > 0 && r.reuse.emitted <= r.reuse.calls && r.reuse.hits > 0,
+          mode + ': linked memo inactive');
+        assert.ok(r.reuse.bytes <= 32 * 1024 * 1024, mode + ': linked memo over budget');
+      }
     }
     if (mode !== 'upstream')
       assert.ok(r.compilerClosed && !r.active && r.installed > 0 && r.installed === r.released);
@@ -160,8 +214,17 @@ async function run(mode) {
       assert.equal(r.id, digest);
       assert.equal(r.received, 0);
     } else digest = r.id;
+    const summary = paired && zProfiles.includes(mode) ? measureZ(mode, r.samples, times) : null;
     if (paired) await appendFile('python.jsonl', JSON.stringify({ mode, shellMs, times, ...r }) + '\n');
-    console.log('EXEC_RESULT', JSON.stringify({ app, mode, shellMs, times, ...r }), serial.slice(-185));
+    if (summary) {
+      zResults.set(mode, summary);
+      console.log('Z_PROFILE_RESULT', JSON.stringify(summary));
+      console.log('Z_ATTRIBUTION', mode, JSON.stringify(r.z2Delta));
+    }
+    // Keep the complete diagnostic in python.jsonl without flooding CI logs.
+    const printable = JSON.stringify({ app, mode, shellMs, times, ...r }, (key, value) =>
+      paired && (key === 'z2Delta' || key === 'z2') ? '[see python.jsonl]' : value);
+    console.log('EXEC_RESULT', printable, serial.slice(-185));
     return r;
   } finally {
     console.log(
@@ -175,7 +238,7 @@ async function run(mode) {
 try {
   if (paired) {
     const failures = [];
-    const modes = ['upstream', 'playground', 'drain'];
+    const modes = ['upstream', ...zProfiles];
     if (process.env.CPU_PROFILE === 'reverse') modes.reverse();
     for (const mode of modes) {
       try {
@@ -186,6 +249,14 @@ try {
       }
     }
     if (failures.length) throw new AggregateError(failures, 'Incomplete comparison');
+    assert.equal(zResults.size, zProfiles.length, 'missing Z profile results');
+    const baseline = zResults.get('z0');
+    console.log('Z_PROFILE_COMPARISON', JSON.stringify(zProfiles.map(mode => {
+      const r = zResults.get(mode);
+      const minusZ0 = Object.fromEntries(['flushAll','jitCalls','decodes','pollOverflows','medianMs']
+        .map(key => [key, r[key] - baseline[key]]));
+      return {...r, minusZ0};
+    })));
   } else if (hosted) {
     const r = await run('hosted');
     assert.ok(r.reuse.emitted > 0 && r.reuse.hits > 0);
