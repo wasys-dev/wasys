@@ -2,6 +2,8 @@
 // Browser-only experiment. Use the identical compiler and CPU for both arms.
 export async function runtimePair(profile) {
   const requestedProfile = profile;
+  globalThis.h3Direct = profile.startsWith('direct-');
+  if (globalThis.h3Direct) profile=profile.slice(7);
   globalThis.h3Prefix = profile.startsWith('prefix-');
   const combined = /^(prefix|record)-(proof|16|32|64|128|256)$/.exec(profile);
   if (combined) profile='decline-'+combined[2];
@@ -140,6 +142,10 @@ export async function runtimePair(profile) {
       }
       if (globalThis.h3PcMode) {
         const last=globalThis.readPcModules(), memo=globalThis.readH3Stats().jitProof;
+        console.log('H3_TRAFFIC', JSON.stringify({mode:requestedProfile,...globalThis.readH3Stats().traffic,
+          directWrites:memo.directWrites,directBytes:memo.directBytes}));
+        if (globalThis.h3Direct ? !memo.directWrites : memo.directWrites)
+          throw Error('Unexpected JIT direct write count '+memo.directWrites);
         if (!last.enabled || last.invalid || last.instances!==vm.slotStats.installed ||
             last.instances!==last.hits+last.compiles) throw Error('Invalid production host counts '+JSON.stringify(last));
         if (!last.closed || last.held || last.entries || !memo.released || memo.bytes || memo.entries ||

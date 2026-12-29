@@ -75,3 +75,20 @@ test('entry budget evicts old inputs',()=>{
   assert.equal(memo.lookup(pc,code(0),8,16),null);
   assert.ok(memo.lookup(pc,code(8192),8,16));
 });
+
+test('direct output preserves sentinels and checks full bytes after equal prefixes',()=>{
+  const memo=createJitMemo(), a=0x12345n, b=0x32345n;
+  const code=Uint8Array.of(1,2,3,4,5,6,7,8,9);
+  const out=new Uint8Array(64).fill(42);
+  assert.ok(memo.remember(a,code,8,16,result(a),3));
+  code[8]++;
+  assert.equal(memo.replayInto(b,code,8,16,out.buffer,1,60),null);
+  code[8]--;
+  assert.equal(memo.replayInto(b,code,8,16,out.buffer,1,2).written,undefined);
+  assert.ok(out.every(x=>x===42));
+  const replay=memo.replayInto(b,code,8,16,out.buffer,1,60);
+  assert.deepEqual(out.slice(1,1+replay.written),block(b));
+  assert.equal(out[0],42);
+  assert.ok(out.subarray(1+replay.written).every(x=>x===42));
+  assert.equal(memo.snapshot().directWrites,1);
+});

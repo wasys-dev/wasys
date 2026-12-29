@@ -377,7 +377,7 @@ export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096
     ++counts.recorded;
     return true;
   }
-  function lookupImpl(pc, bytes, limit, pages, record) {
+  function lookupImpl(pc, bytes, limit, pages, record, buffer=null, output=0, capacity=0) {
     // Record lookups are accounted separately by the bridge. They may touch
     // the live LRU, but must not change the verify-phase proof counters.
     if (record && frozen) return null;
@@ -400,17 +400,34 @@ export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096
             const taken = moved && (entry.mask & 4) ? entry.taken + delta : entry.taken;
             if (moved && ((entry.mask === 7 && !branchAddress(pc, fall, allowRel32)) ||
                 ((entry.mask & 4) && !branchAddress(pc, taken, allowRel32)))) continue;
-            // Return fresh CIR and descriptors even when frozen. Same-PC hits
-            // need no BigInt arithmetic or writes to the CIR header/body.
             const cirAt = entry.page ? 0 : entry.codeLen;
-            const cir = entry.storage.slice(cirAt, cirAt + entry.cirLen);
+            const direct = buffer!==null && entry.cirLen<=capacity &&
+              entry.consumed>=1 && entry.consumed<=256;
+            // Validate every relocated body address before writing any output.
+            if (direct && moved && entry.fixupCount) {
+              const source=view(entry.storage);
+              let valid=true;
+              for (let j=0;j<entry.fixupCount;++j) {
+                const at=cirAt+entry.cirLen+2*j;
+                const offset=entry.storage[at] | (entry.storage[at+1]<<8);
+                if (!userPC(source.getBigUint64(cirAt+offset,true)+delta)) {
+                  valid=false; break;
+                }
+              }
+              if (!valid) continue;
+            }
+            // Replay may write directly to the caller's output. Other paths
+            // still return independent CIR and descriptor copies.
+            const cir = direct ? new Uint8Array(buffer,output,entry.cirLen) :
+              entry.storage.slice(cirAt,cirAt+entry.cirLen);
+            if (direct) cir.set(entry.storage.subarray(cirAt,cirAt+entry.cirLen));
             const d = moved ? view(cir) : null;
             if (moved) {
               d.setBigUint64(8, pc, true);
               if (entry.mask & 2) d.setBigUint64(16, fall, true);
               if (entry.mask & 4) d.setBigUint64(24, taken, true);
             }
-            const fixups = new Array(entry.fixupCount);
+            const fixups = direct ? null : new Array(entry.fixupCount);
             let valid = true;
             for (let j = 0; j < entry.fixupCount; ++j) {
               const at = cirAt + entry.cirLen + 2*j;
@@ -420,7 +437,7 @@ export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096
                 if (!userPC(value)) { valid = false; break; }
                 d.setBigUint64(offset, value, true);
               }
-              fixups[j] = {offset, width:8};
+              if (fixups) fixups[j] = {offset, width:8};
             }
             if (!valid) continue;
             touch(entry, bucket);
@@ -430,6 +447,8 @@ export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096
               ++counts.hits;
               if (moved) ++counts.diffPC; else ++counts.samePC;
             }
+            if (direct) return {written:entry.cirLen,consumed:entry.consumed,
+              sourcePC:entry.pc,fixupCount:entry.fixupCount};
             return {cir, consumed:entry.consumed, sourcePC:entry.pc, mask:entry.mask, fixups};
           }
           }
@@ -440,6 +459,10 @@ export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096
   }
   function lookup(pc, bytes, limit, pages) { return lookupImpl(pc, bytes, limit, pages, false); }
   function lookupRecord(pc, bytes, limit, pages) { return lookupImpl(pc, bytes, limit, pages, true); }
+  // The caller preserves an overlapping input before using this output view.
+  function lookupInto(pc,bytes,limit,pages,buffer,output,capacity) {
+    return lookupImpl(pc,bytes,limit,pages,false,buffer,output,capacity);
+  }
   function freeze() {
     if (!frozen) { frozen = true; ++counts.freezes; }
   }
@@ -465,5 +488,5 @@ export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096
       storageBytes:storageHeld, pageWindows, pageCount, pageRefs, pageFilledBytes:filledHeld,
       pageStorageBytes:pageCount * PAGE, frozen};
   }
-  return {remember, lookup, lookupRecord, freeze, clear, snapshot};
+  return {remember, lookup, lookupRecord, lookupInto, freeze, clear, snapshot};
 }

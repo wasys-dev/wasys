@@ -30,10 +30,38 @@ function request(pc,bytes,limit,pages) {
     Number.isSafeInteger(limit) && limit>0 && limit<=256 &&
     Number.isSafeInteger(pages) && pages>0 && pages<=262144;
 }
+const LITTLE_ENDIAN=new Uint8Array(Uint32Array.of(1).buffer)[0]===1;
+function prefixWord(bytes,i) {
+  return (bytes[i] | (bytes[i+1]<<8) | (bytes[i+2]<<16) | (bytes[i+3]<<24))>>>0;
+}
+function shortWord(bytes,i) {
+  let word=0;
+  for (let j=0;j<4 && i+j<bytes.length;++j) word|=bytes[i+j]<<(8*j);
+  return word>>>0;
+}
 function bucketKey(pc,bytes,limit,pages) {
-  let prefix='';
-  for (let i=0;i<Math.min(8,bytes.length);++i) prefix+=String.fromCharCode(bytes[i]);
-  return Number(pc&4095n)+':'+bytes.length+':'+limit+':'+pages+':'+prefix;
+  // Hashes are hints; find() checks every request field and byte.
+  let h=Math.imul(Number(pc&4095n)^0x9e3779b9,0x85ebca6b);
+  h=Math.imul(h^limit,0xc2b2ae35);
+  h=Math.imul(h^pages,0x27d4eb2d);
+  h=Math.imul(h^bytes.length,0x165667b1);
+  const a=bytes.length>=4 ? prefixWord(bytes,0) : shortWord(bytes,0);
+  const b=bytes.length>=8 ? prefixWord(bytes,4) : shortWord(bytes,4);
+  h=Math.imul(h^a,0x85ebca6b);
+  h=Math.imul(h^b,0xc2b2ae35);
+  return (h^(h>>>16))>>>0;
+}
+function nativeWord(bytes,i) {
+  return LITTLE_ENDIAN ? prefixWord(bytes,i) :
+    ((bytes[i]<<24)|(bytes[i+1]<<16)|(bytes[i+2]<<8)|bytes[i+3])>>>0;
+}
+function sameCode(entry,bytes) {
+  if (entry.code.length!==bytes.length) return false;
+  let i=0;
+  for (let w=0;w<entry.words.length;++w,i+=4)
+    if (entry.words[w]!==nativeWord(bytes,i)) return false;
+  for (;i<bytes.length;++i) if (entry.code[i]!==bytes[i]) return false;
+  return true;
 }
 function sameBytes(a,b,n=a.length) {
   if (a.length!==b.length) return false;
@@ -106,7 +134,9 @@ function metadataBytes(result,limit) {
     });
     if (json.length>MAX_METADATA) return null;
     const bytes=encoder.encode(json);
-    return bytes.length<=MAX_METADATA ? bytes : null;
+    return bytes.length<=MAX_METADATA ? {
+      bytes,simple:json==='{"telemetry":{"decoded":'+result.telemetry.decoded+'}}'
+    } : null;
   } catch { return null; }
 }
 
@@ -115,7 +145,7 @@ export function createJitMemo() {
   let held=0, blocked=0;
   const counts={lookups:0,hits:0,samePC:0,moved:0,misses:0,blockedMisses:0,
     remembers:0,stored:0,duplicates:0,rejected:0,conflicts:0,evictions:0,
-    bucketEvictions:0,clears:0};
+    bucketEvictions:0,clears:0,directWrites:0,directBytes:0,adoptedInputs:0};
   function remove(entry) {
     if (!lru.delete(entry)) return;
     held-=entry.size;
@@ -126,11 +156,13 @@ export function createJitMemo() {
     if (!bucket.length) buckets.delete(entry.key);
   }
   function touch(entry) { lru.delete(entry); lru.set(entry,true); }
-  function find(bucket,bytes) {
-    if (bucket) for (const entry of bucket) if (sameBytes(entry.code,bytes)) return entry;
+  function find(bucket,bytes,off,limit,pages) {
+    if (bucket) for (const entry of bucket)
+      if (entry.off===off && entry.limit===limit && entry.pages===pages &&
+          sameCode(entry,bytes)) return entry;
     return null;
   }
-  function remember(pc,bytes,limit,pages,result,consumed) {
+  function rememberImpl(pc,bytes,limit,pages,result,consumed,owned) {
     ++counts.remembers;
     const reject=()=>{ ++counts.rejected; return false; };
     if (!request(pc,bytes,limit,pages) || !result || !byteView(result.block) ||
@@ -138,10 +170,11 @@ export function createJitMemo() {
         consumed<1 || consumed>bytes.length) return reject();
     const bits=pcBits(pc), field=pcField(result.block,bits);
     if (field<0) return reject();
-    const meta=metadataBytes(result,limit);
-    if (!meta) return reject();
+    const metadata=metadataBytes(result,limit);
+    if (!metadata) return reject();
+    const meta=metadata.bytes, off=Number(bits&4095n);
     const key=bucketKey(bits,bytes,limit,pages);
-    let bucket=buckets.get(key), entry=find(bucket,bytes);
+    let bucket=buckets.get(key), entry=find(bucket,bytes,off,limit,pages);
     if (entry) {
       if (entry.blocked) return reject();
       // Detect observed violations of the producer's relocation contract.
@@ -172,28 +205,69 @@ export function createJitMemo() {
       bucket=buckets.get(key);
     }
     if (!bucket) { bucket=[]; buckets.set(key,bucket); }
-    entry={key,pc:bits,field,consumed,decoded:result.telemetry.decoded,size,
-      code:new Uint8Array(bytes),block:new Uint8Array(result.block),meta,blocked:false};
+    // Only a private, fixed-size bridge snapshot may be transferred.
+    const adopt=owned && bytes.constructor===Uint8Array && bytes.byteOffset===0 &&
+      bytes.byteLength===bytes.buffer.byteLength && !bytes.buffer.resizable;
+    const code=adopt ? bytes : new Uint8Array(bytes);
+    entry={key,pc:bits,off,limit,pages,field,consumed,decoded:result.telemetry.decoded,size,
+      code,words:new Uint32Array(code.buffer,0,Math.floor(code.length/4)),
+      block:new Uint8Array(result.block),meta:metadata.simple ? null : meta,
+      coldDeclined:result.coldDeclined===true,blocked:false};
+    if (adopt) ++counts.adoptedInputs;
     bucket.push(entry); lru.set(entry,true); held+=size; ++counts.stored;
     return true;
   }
-  function lookup(pc,bytes,limit,pages) {
+  function match(pc,bytes,limit,pages) {
     ++counts.lookups;
     if (request(pc,bytes,limit,pages)) {
-      const bits=pcBits(pc), entry=find(buckets.get(bucketKey(bits,bytes,limit,pages)),bytes);
+      const bits=pcBits(pc), off=Number(bits&4095n);
+      const entry=find(buckets.get(bucketKey(bits,bytes,limit,pages)),bytes,off,limit,pages);
       if (entry?.blocked) ++counts.blockedMisses;
-      else if (entry) {
-        const block=new Uint8Array(entry.block);
-        new DataView(block.buffer).setBigUint64(entry.field,bits,true);
-        const meta=JSON.parse(decoder.decode(entry.meta));
-        touch(entry); ++counts.hits;
-        const moved=bits!==entry.pc;
-        if (moved) ++counts.moved; else ++counts.samePC;
-        return {result:{block,...meta},consumed:entry.consumed,moved};
-      }
+      else if (entry) return entry;
     }
     ++counts.misses;
     return null;
+  }
+  function hit(entry,bits) {
+    touch(entry); ++counts.hits;
+    const moved=bits!==entry.pc;
+    if (moved) ++counts.moved; else ++counts.samePC;
+    return moved;
+  }
+  function materialize(entry,bits) {
+    const block=new Uint8Array(entry.block);
+    if (bits!==entry.pc) new DataView(block.buffer).setBigUint64(entry.field,bits,true);
+    const meta=entry.meta===null ? {telemetry:{decoded:entry.decoded}} :
+      JSON.parse(decoder.decode(entry.meta));
+    const moved=hit(entry,bits);
+    return {result:{block,...meta},consumed:entry.consumed,moved};
+  }
+  function lookup(pc,bytes,limit,pages) {
+    const entry=match(pc,bytes,limit,pages);
+    return entry ? materialize(entry,pcBits(pc)) : null;
+  }
+  // Short outputs and unexpected cold metadata return an ordinary hit for
+  // the existing fallback/verification path. No JSON is parsed on replay.
+  function replayInto(pc,bytes,limit,pages,buffer,offset,capacity,requireCold=false) {
+    const entry=match(pc,bytes,limit,pages);
+    if (!entry) return null;
+    const bits=pcBits(pc);
+    if (entry.block.length>capacity || (requireCold && !entry.coldDeclined))
+      return materialize(entry,bits);
+    const out=new Uint8Array(buffer,offset,entry.block.length);
+    out.set(entry.block);
+    if (bits!==entry.pc)
+      new DataView(out.buffer,out.byteOffset,out.byteLength).setBigUint64(entry.field,bits,true);
+    const moved=hit(entry,bits);
+    ++counts.directWrites; counts.directBytes+=out.length;
+    return {written:out.length,decoded:entry.decoded,consumed:entry.consumed,moved};
+  }
+  function remember(pc,bytes,limit,pages,result,consumed) {
+    return rememberImpl(pc,bytes,limit,pages,result,consumed,false);
+  }
+  // The bridge relinquishes its private snapshot on success.
+  function rememberOwned(pc,bytes,limit,pages,result,consumed) {
+    return rememberImpl(pc,bytes,limit,pages,result,consumed,true);
   }
   function clear() {
     buckets.clear(); lru.clear(); held=0; blocked=0; ++counts.clears;
@@ -204,5 +278,5 @@ export function createJitMemo() {
     return {...counts,entries:lru.size,bytes:held,blockedEntries:blocked,
       maxEntries:MAX_ENTRIES,maxBytes:MAX_BYTES};
   }
-  return {remember,lookup,clear,snapshot};
+  return {remember,rememberOwned,lookup,replayInto,clear,snapshot};
 }
