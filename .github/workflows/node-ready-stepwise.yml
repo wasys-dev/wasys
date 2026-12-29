@@ -2,7 +2,7 @@
 name: Node readiness stepwise
 on:
   push:
-    branches: [codex/node-ready-stepwise, codex/mic-npm-ab]
+    branches: [codex/node-ready-stepwise, codex/cache-second-chance]
   workflow_dispatch:
 permissions:
   contents: read
@@ -59,45 +59,55 @@ jobs:
           sed -i "s/^const source = .*/const source = '$SOURCE';/;s/^const digest = .*/const digest = '$digest';/" runner/preview.mjs
           node runner/preview.mjs "$RUNNER_TEMP/compiler.wasm"
       - name: Run paired Node eval and real npm -v workloads
-        if: github.ref_name != 'codex/mic-npm-ab'
+        if: github.ref_name != 'codex/cache-second-chance'
         run: node runner/node-ready-stepwise.mjs
       - uses: actions/checkout@v4
-        if: github.ref_name == 'codex/mic-npm-ab'
+        if: github.ref_name == 'codex/cache-second-chance'
         with:
           repository: wasys-dev/unkernel
-          ref: a0b2c76338418a3e38bb8965842409528f42379e
-          fetch-depth: 5
+          ref: a38520396243d0a0f11939680774cf1c251f0ddd
+          fetch-depth: 6
           path: _ci/candidate
           persist-credentials: false
       - name: Profile bounded npm startup in fresh Chrome processes (AB)
-        if: github.ref_name == 'codex/mic-npm-ab'
+        if: github.ref_name == 'codex/cache-second-chance'
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE/_ci/candidate"
           node --test test/{bounded-module-reuse,linked-memo,mic-instance-reuse,module-ghost}.test.mjs
           cd "$GITHUB_WORKSPACE/playground"
-          test "$(git -C ../_ci/candidate rev-parse HEAD~4)" = 4a75261056011a8b89dc95dd60d8075f8fb56d0e
+          test "$(git -C ../_ci/candidate rev-parse HEAD~5)" = 4a75261056011a8b89dc95dd60d8075f8fb56d0e
           target=dist/modules/@wasys-dev/unkernel/dist/trackb
-          cp ../_ci/candidate/js/trackb/instance-reuse.mjs "$target/"
+          cp ../_ci/candidate/js/trackb/{instance-reuse,bounded-module-reuse}.mjs "$target/"
+          cp ../_ci/candidate/js/trackb/linked-memo.mjs dist/run/memo-impl.mjs
+          sha256sum "$target"/bounded-module-reuse.mjs dist/run/memo-impl.mjs
           cp ../_ci/candidate/js/trackb/slot_host.mjs "$target/mic-host.mjs"
           export PAIRED_OCI="$RUNNER_TEMP/paired-node-image"
+          failed=0
           for variant in baseline candidate; do
-            reset=false
-            if [[ "$variant" == candidate ]]; then reset=true; fi
+            credit=false
+            if [[ "$variant" == candidate ]]; then credit=true; fi
             cat > "$target/slot_host.mjs" <<EOF
           export * from './mic-host.mjs';
           import {createWafexHostRuntime as bind} from './mic-host.mjs';
           export function createWafexHostRuntime(kernel, opts) {
-            return bind(kernel, {...opts, resetMIC:$reset});
+            return bind(kernel, {...opts, resetMIC:true, protectHot:$credit});
           }
           EOF
-            sha256sum "$target"/{slot_host,mic-host,instance-reuse}.mjs
-            LOOKUP_ARM="$variant" node runner/node-ready-stepwise.mjs | tee -a "$RUNNER_TEMP/lookup.log"
+            cat > dist/run/linked-memo.mjs <<EOF
+          import {createLinkedMemo as build} from './memo-impl.mjs';
+          export function createLinkedMemo(imports, memory, opts) {
+            return build(imports, memory, {...opts, protectHot:$credit});
+          }
+          EOF
+            sha256sum "$target"/{slot_host,mic-host,instance-reuse}.mjs dist/run/linked-memo.mjs
+            LOOKUP_ARM="$variant" node runner/node-ready-stepwise.mjs | tee -a "$RUNNER_TEMP/lookup.log" || failed=1
             export PAIRED_OFFLINE=1
           done
+          exit "$failed"
       - uses: actions/upload-artifact@v4
-        if: always() && github.ref_name == 'codex/mic-npm-ab'
+        if: always() && github.ref_name == 'codex/cache-second-chance'
         with:
-          name: mic-npm-ab
+          name: cache-second-chance
           path: ${{ runner.temp }}/lookup.log
           retention-days: 7

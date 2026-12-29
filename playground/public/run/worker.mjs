@@ -404,6 +404,7 @@ async function boot({ name, command, cols, rows }) {
           webAssemblyInstanceConstructTimeMs: npmEnd.callbackTiming.webAssemblyInstanceConstructTimeMs -
             npmStart.callbackTiming.webAssemblyInstanceConstructTimeMs,
           linkedMemo: {
+            protectHot: memo.snapshot.protectHot,
             hits: npmEnd.memo.hits - npmStart.memo.hits,
             misses: npmEnd.memo.misses - npmStart.memo.misses,
             bypasses: npmEnd.memo.bypasses - npmStart.memo.bypasses,
@@ -553,6 +554,23 @@ async function boot({ name, command, cols, rows }) {
                 return linked(...args);
               } finally {
                 linkedMemoCallbackTimeMs += performance.now() - startedAt;
+                // Preserve a bounded progress series even when the guest does
+                // not reach its exit marker. Count deltas within npm only.
+                const start = profile.npmStart;
+                if (start && !profile.npmEnd) {
+                  const base = start.callbackTiming;
+                  const requests = linkedMemoCallbackCalls - base.linkedMemoCallbackCalls;
+                  if ((requests & 0x1ffff) === 0) {
+                    console.log('NPM_PREFIX ' + JSON.stringify({
+                      requests, ms: Math.round(performance.now() - start.atMs),
+                      raw: calls - start.translationCalls,
+                      compilerMs: Math.round(rawCompilerCallbackTimeMs - base.rawCompilerCallbackTimeMs),
+                      modules: webAssemblyModuleConstructs - base.webAssemblyModuleConstructs,
+                      moduleMs: Math.round(webAssemblyModuleConstructTimeMs - base.webAssemblyModuleConstructTimeMs),
+                      instances: webAssemblyInstanceConstructs - base.webAssemblyInstanceConstructs,
+                    }));
+                  }
+                }
               }
             };
           }
