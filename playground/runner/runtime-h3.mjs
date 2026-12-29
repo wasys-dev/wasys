@@ -79,6 +79,7 @@ export async function runtimePair(profile) {
       const f = e.kwfex_abi10_flush_diag ? read(e.kwfex_abi10_flush_diag) : [];
       return {
         chainHits, chainHintHits, crossPageHits,
+        origins:Array.from({length:8},(_,i)=>Number(e.kwfex_abi10_kwrite_origin(i))),
         retireCount, retireTrace, activeSlots:b[6], installed:b[7], released:b[8], hits:b[12], misses:b[13], compiles:b[14],
         resident:b[15], evictions:b[16], invalidations:b[18], retired:b[19], multiblock:b[22],
         directMode:b[23], dispatches:b[25], tailHits:b[26], resolves:b[27], resolved:b[28],
