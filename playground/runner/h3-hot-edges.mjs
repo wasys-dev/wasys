@@ -10,12 +10,13 @@ const helper=new WebAssembly.Global({value:'i64',mutable:true},0n);
 // hits separately. This only measures locality; it authorizes no access.
 const counter=()=>new WebAssembly.Global({value:'i64',mutable:true},0n);
 const prev=counter(), prev2=counter(), near=counter(), second=counter();
-const bag={_e:entry,_h:helper,_a:prev,_b:prev2,_n:near,_s:second};
+const exact=counter(), adjacent=counter(), a=counter(), b=counter();
+const bag={_e:entry,_h:helper,_a:prev,_b:prev2,_n:near,_s:second,_x:exact,_y:adjacent,_p:a,_q:b};
 function forget(){prev.value=-1n;prev2.value=-1n;}
 let modules=0, fallbacks=0, links=0;
 globalThis.hotEdges=(reset=false)=>{
-  if(reset){entry.value=0n;helper.value=0n;near.value=second.value=0n;forget();fallbacks=0;}
-  return {modules,links,entries:Number(entry.value),loads:Number(helper.value),mru1:Number(near.value),mru2Only:Number(second.value),fallbacks};
+  if(reset){entry.value=0n;helper.value=0n;near.value=second.value=exact.value=adjacent.value=0n;forget();fallbacks=0;}
+  return {modules,links,entries:Number(entry.value),loads:Number(helper.value),mru1:Number(near.value),mru2Only:Number(second.value),sameAddress:Number(exact.value),within64:Number(adjacent.value),fallbacks};
 };
 
 function leb(n) {
@@ -66,9 +67,14 @@ function twin(bytes, original) {
         const page=[0x20,0,0x42,12,0x88];
         const bump=j===0?[...inc(0),0x42,127,...set(2),0x42,127,...set(3)]:[
           ...inc(1),...page,...get(2),0x51,0x04,0x40,
-            ...inc(4),
+            ...inc(4),0x20,0,...set(8),
           0x05,
-            ...page,...get(3),0x51,0x04,0x40,...inc(5),0x0b,
+            ...page,...get(3),0x51,0x04,0x40,...inc(5),
+              0x20,0,...get(9),0x51,0x04,0x40,...inc(6),0x0b,
+              // Unsigned (current - previous + 63) <= 126 iff |delta| < 64.
+              0x20,0,...get(9),0x7d,0x42,63,0x7c,0x42,254,0,0x58,0x04,0x40,...inc(7),0x0b,
+            0x0b,
+            ...get(8),...set(9),0x20,0,...set(8),
             ...get(2),...set(3),...page,...set(2),
           0x0b,
         ];

@@ -130,7 +130,7 @@ export async function profileStartWorker(browser,round,mode) {
       if(mode==='upstream')return;
       const data=await evaluate('globalThis.hotEdges()');
       console.log('H3_HELPER_EDGES',JSON.stringify(data));
-      assert.ok(data.entries>0 && data.loads>0 && data.fallbacks<=data.loads && data.mru1+data.mru2Only<=data.loads);
+      assert.ok(data.entries>0 && data.loads>0 && data.fallbacks<=data.loads && data.mru1+data.mru2Only<=data.loads && data.sameAddress<=data.within64 && data.within64<=data.mru2Only);
     },
     close,
   };
