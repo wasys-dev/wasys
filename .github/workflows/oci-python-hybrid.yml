@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-name: Compare exact linked Wasm reuse in Chrome on x86-64 Linux
+name: Compare bounded Wasm module reuse in Chrome on x86-64 Linux
 on:
   push:
     branches: [codex/oci-record-only]
@@ -77,6 +77,13 @@ jobs:
           DRAIN_RUN: '52519348444'
           DRAIN_SHA: '7a4ab9058c496b1bd7b6314225dec99907270b1b'
         run: python3 playground/runner/import-drain.py
+      - uses: actions/checkout@v4
+        with:
+          repository: wasys-dev/wafex
+          ref: 7e24e32004859dceaa4edd1c68bfc73473bcd8e9
+          persist-credentials: false
+          sparse-checkout: runtime
+          path: install-policy
       - name: Import the compiler and the matching JavaScript runtime
         env:
           GH_TOKEN: ${{ github.token }}
@@ -84,7 +91,7 @@ jobs:
           LINKED_SHA: 'd83d066985c07d82899e0e7aaac3da0d13bce902'
         run: |
           python3 playground/runner/import-linked.py
-          cd playground && node runner/stage-linked.mjs
+          cd playground && node runner/stage-linked.mjs && node runner/stage-install.mjs
       - uses: actions/cache@v4
         with:
           path: playground/.oci-python
@@ -92,7 +99,7 @@ jobs:
       - name: Launch the same Python ELF three times per VM and close Linux
         working-directory: playground
         run: |
-          OCI_RUNTIME_PAIRS=1 OCI_LINKED=1 node runner/exec.mjs python
+          OCI_RUNTIME_PAIRS=1 OCI_INSTALL=1 node runner/exec.mjs python
       - uses: actions/upload-artifact@v4
         if: always()
         with:

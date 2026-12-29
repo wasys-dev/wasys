@@ -5,7 +5,8 @@ import { readZ2, diffZ2 } from './extract-z2.mjs';
 export async function runtimePair(profile) {
   const stock = profile === 'upstream';
   globalThis.frontendJitOnly = !stock;
-  globalThis.linkedExperiment = profile === 'linked' || profile === 'linked-base';
+  globalThis.useInstallReuse = profile === 'install';
+  globalThis.linkedExperiment = profile === 'linked' || profile === 'linked-base' || globalThis.useInstallReuse;
   globalThis.useLinkedBlockReuse = profile === 'linked';
   globalThis.frontendPublicPythonImage = true;
   globalThis.useFrontendReuse = ['reuse','verify','seed'].includes(profile);
@@ -72,6 +73,7 @@ export async function runtimePair(profile) {
         stage, jitCalls: calls, decodes: preRA?.totalFrontendDecodes, ra: preRA?.totalRARuns,
         frontend:globalThis.linkedExperiment ? undefined : globalThis.readFrontendReuse(), memo, emitted: memo.emitted,
         irCalls: cold?.compileCalls ?? 0, insns: stats.insnsExecuted, promotions: stats.promotedEntries,
+        moduleReuse: globalThis.useInstallReuse ? globalThis.readInstallReuse() : undefined,
         linkedBlock: profile === 'linked' ? globalThis.readLinkedBlockStats() : undefined,
         linkedHits: linked?.hits ?? 0, preRA: preRA?.mode, reuse: preRA?.reuseHits,
       });
@@ -112,6 +114,14 @@ export async function runtimePair(profile) {
         if (profile === 'linked' ? (!cache || !cache.hits || cache.entries !== 0 || cache.bytes !== 0)
                                  : cache !== null)
           throw Error('Invalid linked cache after close: '+JSON.stringify(cache));
+      }
+      if (globalThis.useInstallReuse) {
+        const m=globalThis.readInstallReuse();
+        if (!m.enabled || !m.closed || m.entries || m.bytes || m.publishFailures || m.lookupFailures ||
+            m.constructFailures || m.lookups !== m.hits + m.misses || m.constructs !== m.misses ||
+            m.instances !== m.installs || m.installs !== vm.slotStats.installed ||
+            m.hits + m.constructs !== m.instances || !m.admissions)
+          throw Error('Invalid module evidence: '+JSON.stringify(m));
       }
       const exec = vm.executionStats;
       const s = exec.stats;

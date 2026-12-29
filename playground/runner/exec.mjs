@@ -251,7 +251,14 @@ async function run(mode) {
           diffPC:delta(prev.frontend?.diffPC, s.frontend?.diffPC),
           reservedBytes:s.frontend?.reservedBytes ?? null }));
       }
-      if (mode === 'linked' || mode === 'linked-base') {
+      if (mode === 'install') {
+        console.log('INSTALL_METRICS', JSON.stringify(r.samples.map(({stage,moduleReuse:m},i) => {
+          const prev = r.samples[i-1]?.moduleReuse;
+          return {stage, calls:m.installs-(prev?.installs??0), hits:m.hits-(prev?.hits??0),
+            constructs:m.constructs-(prev?.constructs??0), evictions:m.evictions-(prev?.evictions??0),
+            bytes:m.bytes,entries:m.entries};
+        })));
+      } else if (mode === 'linked' || mode === 'linked-base') {
         r.linkedSummary = summarizeLinkedResults(r, times);
         console.log('LINKED_BLOCK_RESULTS', mode, JSON.stringify(r.linkedSummary));
       } else console.log('PYTHON_COMPILE_DELTA', mode, JSON.stringify(r.samples.slice(1,4).map((s,i) => {
@@ -281,7 +288,7 @@ try {
   if (paired) {
     const failures = [];
     const linkedRuns = [];
-    const modes = process.env.OCI_LINKED === '1'
+    const modes = process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'
       ? ['upstream','linked-base','linked'] : ['upstream', 'drain', 'record'];
     if (process.env.CPU_PROFILE === 'reverse') modes.reverse();
     for (const mode of modes) {
