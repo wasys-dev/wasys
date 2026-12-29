@@ -108,6 +108,9 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   const online=globalThis.h3Online===true;
   if (online && (!rolling || !portable || !coldGlobalMemo || !jitMemo || warm))
     throw Error('Online reuse requires a complete rolling policy');
+  const directJit=globalThis.h3DirectJitReplay??false;
+  if (typeof directJit!=='boolean' || (directJit && (!online || !jitMemo || globalThis.h3PcMode!=='replay')))
+    throw Error('Direct JIT replay requires online replay');
   let replayLength=null;
   if (portable) {
     if (!enabled || memo || globalThis.h3Diagnostic || config.coldSB!==3)
@@ -220,7 +223,12 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     return Number(e.kwfex_abi10_cir_stage_draft(
       pc,candidate.consumed,output,candidate.cir.length))===1;
   }
-  function jit(mem, pc, bytes, limit, countPtr, output, capacity, branchPage, prior) {
+  function lookupJit(mem,pc,bytes,limit,pages,countPtr,output,capacity,input) {
+    return directJit && phase==='verify' && globalThis.h3PcMode==='replay' && input!==undefined
+      ? jitMemo.lookupInto(pc,bytes,limit,pages,mem,output,capacity,countPtr,input)
+      : jitMemo.lookup(pc,bytes,limit,pages);
+  }
+  function jit(mem, pc, bytes, limit, countPtr, output, capacity, branchPage, prior, input) {
     ++m.jitCalls;
     const options=branchPage===undefined ? normalOptions : {...normalOptions,branchPage};
     const pages=mem.buffer.byteLength/65536;
@@ -228,10 +236,18 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     // branch-page requests always go through the full two-page interface.
     const cacheable=jitMemo && branchPage===undefined && phase!=='idle';
     const crossing=boundary && cacheable && isBoundaryJitRequest(pc,bytes,limit);
-    const hit=prior ?? (cacheable && (phase==='verify' || globalThis.h3FirstUse) && jitMemo.lookup(pc,bytes,limit,pages));
+    const hit=prior ?? (cacheable && (phase==='verify' || globalThis.h3FirstUse) &&
+      lookupJit(mem,pc,bytes,limit,pages,countPtr,output,capacity,input));
     if (crossing && (phase==='verify' || globalThis.h3FirstUse)) {
       ++boundaryProof.lookups;
       if (hit) ++boundaryProof.hits;
+    }
+    if (hit?.direct) {
+      replayLength=hit.consumed;
+      ++jitProof.replayed;
+      if (crossing) ++boundaryProof.replayed;
+      if (hit.moved) ++jitProof.moved;
+      return hit.size;
     }
     if (hit && globalThis.h3PcMode==='replay' && hit.result.block.length<=u32(capacity)) {
       replayLength=hit.consumed;
@@ -358,11 +374,11 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         // The kernel still installs and authorizes the returned block afresh.
         if (globalThis.h3InheritHot && jitMemo &&
             (phase==='verify' || (phase==='record' && globalThis.h3FirstUse))) {
-          const prior=jitMemo.lookup(pc,bytes,limit,pages);
+          const prior=lookupJit(mem,pc,bytes,limit,pages,countPtr,output,capacity,ptr);
           if (prior) {
             ++jitProof.inherited;
             if (prior.moved) ++jitProof.inheritedMoved;
-            return jit(mem,pc,bytes,limit,countPtr,output,capacity,undefined,prior);
+            return jit(mem,pc,bytes,limit,countPtr,output,capacity,undefined,prior,ptr);
           }
         }
         ++m.attempts;
@@ -551,7 +567,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     }
     // A rejected draft never publishes its provisional output. Recompile
     // using the original, owned input and full normal options.
-    return jit(mem,pc,bytes,limit,countPtr,output,capacity);
+    return jit(mem,pc,bytes,limit,countPtr,output,capacity,undefined,undefined,ptr);
   }
   function compileSnapshot2Page(pcArg,p1Ptr,p1Len,p2BaseArg,p2Ptr,p2Len,
       countPtr,output,capacity,maxInstructions,flags) {

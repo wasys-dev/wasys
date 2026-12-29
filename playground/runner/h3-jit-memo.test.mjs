@@ -143,3 +143,46 @@ test('cross-page frame entries require the complete one-instruction fetch',()=>{
   memo.clear();
   assert.equal(memo.lookup(pc,code,1,16),null);
 });
+
+test('direct replay writes only the owned output and current PC',()=>{
+  const memo=createJitMemo({frame:true}), a=0x12345n, b=0x22345n;
+  const code=Uint8Array.of(1,2,3,4), wasm=block(a);
+  wasm.set([102,112],wasm.length-10); // wafex.fp
+  assert.equal(memo.remember(a,code,8,16,{block:wasm,telemetry:{decoded:2}},3),true);
+  const mem=new WebAssembly.Memory({initial:1});
+  const hit=memo.lookupInto(b,code,8,16,mem,1024,4096,128,64);
+  assert.deepEqual([hit.direct,hit.size,hit.consumed,hit.moved],[true,wasm.length,3,true]);
+  assert.equal(Object.hasOwn(hit,'result'),false);
+  const expected=block(b); expected.set([102,112],expected.length-10);
+  assert.deepEqual(new Uint8Array(mem.buffer,1024,hit.size),expected);
+  assert.equal(new DataView(mem.buffer).getUint32(128,true),2);
+  new Uint8Array(mem.buffer,1024,hit.size).fill(0);
+  const again=memo.lookupInto(a,code,8,16,mem,2048,4096,128,64);
+  const original=block(a); original.set([102,112],original.length-10);
+  assert.deepEqual(new Uint8Array(mem.buffer,2048,again.size),original);
+  assert.equal(memo.snapshot().directWrites,2);
+  assert.equal(memo.snapshot().directBytes,wasm.length*2);
+});
+
+test('direct replay falls back without writing on unsafe or unproven destinations',()=>{
+  const memo=createJitMemo(), pc=0x12345n, code=Uint8Array.of(1,2,3,4);
+  assert.equal(memo.remember(pc,code,8,16,{block:block(pc),telemetry:{decoded:2}},3),true);
+  const mem=new WebAssembly.Memory({initial:1});
+  for (const [out,cap,count,input] of [
+    [1024,1,128,64], [1024,4096,1026,64], [1024,4096,128,1024],
+    [1024,4096,128,128], [65535,4096,128,64], [1024,4096,65535,64]
+  ]) {
+    const hit=memo.lookupInto(pc,code,8,16,mem,out,cap,count,input);
+    assert.equal(hit.direct,undefined);
+    assert.deepEqual(hit.result.block,block(pc));
+    assert.ok(new Uint8Array(mem.buffer).every(v=>v===0));
+  }
+  assert.equal(memo.lookupInto(pc,Uint8Array.of(1,2,3,5),8,16,mem,1024,4096,128,64),null);
+  const shared=new WebAssembly.Memory({initial:1,maximum:1,shared:true});
+  assert.equal(memo.lookupInto(pc,code,8,16,shared,1024,4096,128,64).direct,undefined);
+  assert.ok(new Uint8Array(shared.buffer).every(v=>v===0));
+  assert.equal(memo.snapshot().directWrites,0);
+  const diagnostics=createJitMemo();
+  assert.equal(diagnostics.remember(pc,code,8,16,result(pc),3),true);
+  assert.equal(diagnostics.lookupInto(pc,code,8,16,mem,1024,4096,128,64).direct,undefined);
+});

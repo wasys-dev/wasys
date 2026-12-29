@@ -2,6 +2,8 @@
 // Browser-only experiment. Compare two compiler builds with the same Linux CPU.
 export async function runtimePair(profile) {
   const requestedProfile = profile;
+  globalThis.h3DirectJitReplay=profile.startsWith('copy-');
+  if (globalThis.h3DirectJitReplay) profile=profile.slice(5);
   globalThis.h3Rebalance=profile.startsWith('split-');
   if (globalThis.h3Rebalance) profile=profile.slice(6);
   const ceiling=/^cap(8192|12288|16384)-/.exec(profile);
@@ -201,6 +203,10 @@ export async function runtimePair(profile) {
               j.entries+c.entries>16384 || j.bytes+c.bytes>64*1024*1024)
             throw Error('Joint translation budget exceeded');
         }
+        if (globalThis.h3DirectJitReplay &&
+            (memo.directWrites+memo.directFallbacks===0 || memo.directWrites>memo.replayed ||
+             memo.directBytes<8*memo.directWrites))
+          throw Error('Invalid direct replay accounting');
         if (globalThis.h3InheritHot && (!memo.inheritedMoved ||
             memo.inheritedMoved>memo.inherited || memo.inherited>memo.hits))
           throw Error('No authenticated hot code inheritance '+JSON.stringify(memo));

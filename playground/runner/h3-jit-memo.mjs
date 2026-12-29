@@ -14,6 +14,12 @@ const NAME=[119,97,102,101,120,46,112,99]; // wafex.pc
 const FRAME_NAME=[119,97,102,101,120,46,102,112]; // wafex.fp
 const encoder=new TextEncoder();
 const decoder=new TextDecoder('utf-8',{fatal:true});
+// Capture the native operations used for the non-shared direct write. The
+// private cached block is never returned to a caller.
+const memoryBuffer=Function.call.bind(Object.getOwnPropertyDescriptor(WebAssembly.Memory.prototype,'buffer').get);
+const setBytes=Function.call.bind(Uint8Array.prototype.set);
+const setPC=Function.call.bind(DataView.prototype.setBigUint64);
+const setCount=Function.call.bind(DataView.prototype.setUint32);
 const extraFields=new Set(['coldDeclined','rejectReason','rejectOpName']);
 
 function byteView(x) {
@@ -159,7 +165,7 @@ export function createJitMemo({frame=false,protect=false,room=false,small=false,
   let held=0, blocked=0;
   const counts={lookups:0,hits:0,samePC:0,moved:0,misses:0,blockedMisses:0,
     remembers:0,stored:0,duplicates:0,rejected:0,conflicts:0,evictions:0,
-    bucketEvictions:0,clears:0};
+    bucketEvictions:0,clears:0,directWrites:0,directBytes:0,directFallbacks:0};
   function remove(entry) {
     if (!detach(entry)) return;
     held-=entry.size;
@@ -234,24 +240,64 @@ export function createJitMemo({frame=false,protect=false,room=false,small=false,
       bucket=buckets.get(key);
     }
     if (!bucket) { bucket=[]; buckets.set(key,bucket); }
-    entry={key,pc:bits,field,consumed,decoded:result.telemetry.decoded,size,
+    // Direct output is restricted to the normal JIT's minimal result shape.
+    const direct=Object.keys(result).length===2 && Object.keys(result.telemetry).length===1;
+    entry={key,pc:bits,field,consumed,decoded:result.telemetry.decoded,size,direct,
       code:new Uint8Array(bytes),block:new Uint8Array(result.block),meta,blocked:false};
     bucket.push(entry); lru.set(entry,true); held+=size; ++counts.stored;
     return true;
   }
-  function lookup(pc,bytes,limit,pages) {
+  function directWrite(entry,bits,bytes,target) {
+    if (!entry.direct || !target) return null;
+    let buf;
+    try { buf=memoryBuffer(target.memory); } catch { return null; }
+    // No concurrent observers or source aliases. Require valid, disjoint
+    // destinations before writing anything, including the decoded count.
+    if (!(buf instanceof ArrayBuffer) || bytes.buffer===buf) return null;
+    const u32=v=>{
+      if (typeof v==='bigint') return v>=0n && v<=0xffffffffn ? Number(v) : -1;
+      return Number.isInteger(v) && v>=-0x80000000 && v<=0xffffffff ? v>>>0 : -1;
+    };
+    const out=u32(target.output), count=u32(target.countPtr), cap=u32(target.capacity);
+    const input=u32(target.input), size=entry.block.length, inputEnd=input+bytes.length;
+    if (out<0 || count<0 || input<0 || cap<size || out+size>buf.byteLength ||
+        count+4>buf.byteLength || inputEnd>buf.byteLength ||
+        !(out+size<=count || count+4<=out) ||
+        !(out+size<=input || inputEnd<=out) ||
+        !(count+4<=input || inputEnd<=count)) return null;
+    // Construct all views before the first write. No Wasm or caller callback
+    // occurs between the full identity check and these synchronous writes.
+    const dest=new Uint8Array(buf,out,size);
+    const pcView=new DataView(buf,out+entry.field,8);
+    const countView=new DataView(buf,count,4);
+    setBytes(dest,entry.block);
+    setPC(pcView,0,bits,true);
+    setCount(countView,0,entry.decoded,true);
+    ++counts.directWrites;
+    counts.directBytes+=size;
+    return size;
+  }
+  function lookup(pc,bytes,limit,pages,target=null) {
     ++counts.lookups;
     if (request(pc,bytes,limit,pages,boundary) && (!frame || (pc>0n && pc<(1n<<47n)))) {
       const bits=pcBits(pc), entry=find(buckets.get(bucketKey(bits,bytes,limit,pages)),bytes);
       if (entry?.blocked) ++counts.blockedMisses;
       else if (entry) {
+        const moved=bits!==entry.pc;
+        const size=target && bytes.length<=4096-Number(bits&4095n)
+          ? directWrite(entry,bits,bytes,target) : null;
+        if (size!==null) {
+          touch(entry,true); ++counts.hits;
+          if (moved) ++counts.moved; else ++counts.samePC;
+          return {direct:true,size,consumed:entry.consumed,moved,...(frame ? {sourcePC:bits} : {})};
+        }
+        if (target) ++counts.directFallbacks;
         const block=new Uint8Array(entry.block);
         // Tag the requested PC for installation statistics in both cases.
         // This updates only the validated trailer; frame code reads live RIP.
         new DataView(block.buffer).setBigUint64(entry.field,bits,true);
         const meta=JSON.parse(decoder.decode(entry.meta));
         touch(entry,true); ++counts.hits;
-        const moved=bits!==entry.pc;
         if (moved) ++counts.moved; else ++counts.samePC;
         return {result:{block,...meta},consumed:entry.consumed,moved,
           ...(frame ? {sourcePC:bits} : {})};
@@ -269,5 +315,10 @@ export function createJitMemo({frame=false,protect=false,room=false,small=false,
     return {...counts,entries:lru.size+hot.size,bytes:held,blockedEntries:blocked,
       maxEntries,maxBytes,hotEntries:hot.size,hotBytes};
   }
-  return {remember,lookup,clear,snapshot};
+  // A failed direct attempt returns the ordinary independent lookup result.
+  // The caller decides whether to replay it or compile afresh.
+  function lookupInto(pc,bytes,limit,pages,memory,output,capacity,countPtr,input) {
+    return lookup(pc,bytes,limit,pages,{memory,output,capacity,countPtr,input});
+  }
+  return {remember,lookup,lookupInto,clear,snapshot};
 }
