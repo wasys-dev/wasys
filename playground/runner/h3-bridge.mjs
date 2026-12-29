@@ -37,31 +37,41 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     ? createCirMemo({expanded:true,segmented:true}) : null;
   const portable=globalThis.h3Portable ?
     createPortableCir({maxBytes:32*1024*1024,maxEntries:32768}) : null;
-  const proof={verified:0, mismatched:0, different:0, maskEligible:0, released:false,
+  const proof={verified:0, mismatched:0, different:0, bodyDifferent:0, bodyEligible:0, maskEligible:0, released:false,
     replayed:0, replayRejected:0};
   let phase='idle';
   if (portable) {
-    if (!enabled || memo || globalThis.h3Diagnostic || config.coldSB!==3)
+    if (!enabled || memo || globalThis.h3Diagnostic || config.coldSB!==3 ||
+        (globalThis.h3BodyProof && globalThis.h3Replay))
       throw Error('Unexpected relocation policy');
     globalThis.setPortablePhase=next=>{
       if ((phase==='idle' && next==='record') || (phase==='record' && next==='verify')) phase=next;
       else throw Error('Unexpected phase transition '+phase+' -> '+next);
     };
   }
+  function currentProof() {
+    return globalThis.h3BodyProof ? compiler.coldProof() : {mask:compiler.coldMask(), fixups:[]};
+  }
+  function sameFixups(a,b) {
+    return a.length===b.length && a.every((f,i)=>f.offset===b[i].offset && f.width===b[i].width);
+  }
   function compareFresh(candidate,pc,cold) {
     const expected=candidate.cir, actual=cold.coldIR;
-    const mask=compiler.coldMask(), consumed=Number(compiler.getLastDecodedBytes());
+    const {mask,fixups}=currentProof(), consumed=Number(compiler.getLastDecodedBytes());
     const diff=actual ? expected.findIndex((v,i)=>actual[i]!==v) : -1;
     if (actual?.length!==expected.length || diff!==-1 ||
-        mask!==candidate.mask || consumed!==candidate.consumed) {
+        mask!==candidate.mask || !sameFixups(fixups,candidate.fixups) || consumed!==candidate.consumed) {
       if (!proof.mismatched++) console.error('H3_MISMATCH '+JSON.stringify({
         pc:pc.toString(16),source:candidate.sourcePC.toString(16),diff,mask,consumed,
-        priorMask:candidate.mask,priorBytes:candidate.consumed,
+        priorMask:candidate.mask,priorBytes:candidate.consumed,fixups,priorFixups:candidate.fixups,
         expected:expected.length,actual:actual?.length,old:expected[diff],now:actual?.[diff],
       }));
     } else {
       ++proof.verified;
-      if (candidate.sourcePC!==pc) ++proof.different;
+      if (candidate.sourcePC!==pc) {
+        ++proof.different;
+        if (candidate.fixups.length) ++proof.bodyDifferent;
+      }
     }
   }
   if (memo && globalThis.h3Diagnostic)
@@ -234,9 +244,10 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
               m.stagedBytes+=cold.coldIR.byteLength;
               if(!fromMemo) rememberMemo(pc,bytes,coldLimit,pages,cold,guestLen);
               if (phase==='record') {
-                const mask=compiler.coldMask();
+                const {mask,fixups}=currentProof();
                 if (mask) ++proof.maskEligible;
-                portable.remember(pc,bytes,coldLimit,pages,cold.coldIR,guestLen,mask);
+                if (mask && fixups.length) ++proof.bodyEligible;
+                portable.remember(pc,bytes,coldLimit,pages,cold.coldIR,guestLen,mask,fixups);
               }
               return -5;
             }

@@ -6,7 +6,8 @@ export async function runtimePair(profile) {
   const stock = profile === 'upstream';
   globalThis.h3CirMemo = profile === 'h3-exact';
   globalThis.h3Replay = profile === 'h3-replay';
-  globalThis.h3Portable = profile === 'h3-proof' || globalThis.h3Replay;
+  globalThis.h3BodyProof = profile === 'h3-body-proof';
+  globalThis.h3Portable = profile === 'h3-proof' || globalThis.h3Replay || globalThis.h3BodyProof;
   const experiment = /^h3-sb([23])-t(16|32|64)$/.exec(trace ? 'h3-sb2-t64' :
     globalThis.h3CirMemo || globalThis.h3Portable ? 'h3-sb3-t64' : profile);
   if (!stock && profile !== 'h3-base' && !experiment) throw Error('Unknown execution profile');
@@ -83,7 +84,8 @@ export async function runtimePair(profile) {
             !after.different || samples[1].portable.hits!==0 ||
             samples[1].portable.recorded!==after.recorded ||
             samples[2].portable.different===0 ||
-            samples[3].portable.different<=samples[2].portable.different)
+            samples[3].portable.different<=samples[2].portable.different ||
+            (globalThis.h3BodyProof && (!after.bodyDifferent || !samples[3].portable.bodyDifferent)))
           throw Error('Invalid CIR differential or cleanup '+JSON.stringify(after));
       }
       if (globalThis.h3CirMemo) {

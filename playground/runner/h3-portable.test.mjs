@@ -130,6 +130,29 @@ test('authorization uses page offset, request parameters and the entire decode w
   assert.equal(cache.lookup(f.pc + DELTA, f.bytes.subarray(0, f.bytes.length - 1), LIMIT, PAGES), null);
 });
 
+test('body fixups require explicit valid Const64 descriptors and stay owned', () => {
+  const f = fixture('ret'), cache = createPortableCir();
+  // Model a compiler-certified EntrypointOffset materialization in record 0.
+  const d = dv(f.cir);
+  f.cir[40] = 1; f.cir[41] = 8; f.cir[43] = 0; f.cir[44] = 0; f.cir[45] = 1;
+  d.setUint16(46, 0, true);
+  d.setBigUint64(48, f.pc + 0x2000n, true);
+  const fixups = [{offset:48, width:8}];
+  const put = descriptors => cache.remember(f.pc, f.bytes, LIMIT, PAGES, f.cir, f.consumed, 1, descriptors);
+  for (const descriptors of [[{offset:49,width:8}], [{offset:48,width:4}],
+    [{offset:48,width:8},{offset:48,width:8}], [{offset:8,width:8}]])
+    assert.equal(put(descriptors), false);
+  assert.equal(put(fixups), true);
+  fixups[0].offset = 0;
+  const hit = cache.lookup(f.pc + DELTA, f.bytes, LIMIT, PAGES);
+  assert.equal(dv(hit.cir).getBigUint64(48, true), f.pc + 0x2000n + DELTA);
+  hit.fixups[0].offset = 0;
+  assert.equal(cache.lookup(f.pc, f.bytes, LIMIT, PAGES).fixups[0].offset, 48);
+  d.setBigUint64(48, (1n << 47n) - 1n, true);
+  assert.equal(put([{offset:48,width:8}]), true);
+  assert.equal(cache.lookup(f.pc + DELTA, f.bytes, LIMIT, PAGES), null);
+});
+
 test('owned copies, LRU eviction and clear', () => {
   const f = fixture('ret'), expected = new Uint8Array(f.cir);
   const original = new Uint8Array(f.bytes);

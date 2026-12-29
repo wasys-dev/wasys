@@ -7,6 +7,7 @@ const PAGE = 4096;
 const HEADER = 40;
 const RECORD = 16;
 const BUCKET_LIMIT = 16;
+const MAX_BODY_FIXUPS = 16;
 
 function bytesView(value) {
   return value instanceof Uint8Array &&
@@ -40,6 +41,24 @@ function inPage(pc, target) {
 }
 function view(bytes) {
   return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+}
+// Descriptors must come from the compiler's separate expanded proof. Never
+// infer a relocation from a numeric constant. Copy them before retaining.
+function readFixups(cir, fixups) {
+  if (!Array.isArray(fixups) || fixups.length > MAX_BODY_FIXUPS) return null;
+  const d = view(cir), owned = [];
+  let previous = -1;
+  for (const fixup of fixups) {
+    if (!fixup || fixup.width !== 8 || !Number.isSafeInteger(fixup.offset)) return null;
+    const at = fixup.offset, record = at - 8;
+    if (at <= previous || record < HEADER || (record - HEADER) % RECORD !== 0 ||
+        at + 8 > cir.length || d.getUint8(record) !== 1 || d.getUint8(record + 1) !== 8 ||
+        d.getUint8(record + 5) !== 1 || d.getUint16(record + 6, true) !== 0 ||
+        !userPC(d.getBigUint64(at, true))) return null;
+    owned.push({offset:at, width:8});
+    previous = at;
+  }
+  return owned;
 }
 // Accept only the three proof/terminator combinations. Inactive fields must
 // be zero, so no old PC can survive in an unrelocated header field.
@@ -87,7 +106,7 @@ export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096
     }
   }
 
-  function remember(pc, bytes, limit, pages, cir, consumed, mask) {
+  function remember(pc, bytes, limit, pages, cir, consumed, mask, fixups = []) {
     ++counts.remembers;
     const reject = () => { ++counts.rejected; return false; };
     if (!requestOK(pc, bytes, limit, pages) || !Number.isSafeInteger(consumed) ||
@@ -95,6 +114,8 @@ export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096
         maxEntries === 0 || bytes.length + cir.length > maxBytes) return reject();
     const proof = readProof(pc, cir, mask);
     if (!proof || view(cir).getUint16(34, true) > limit) return reject();
+    const bodyFixups = readFixups(cir, fixups);
+    if (!bodyFixups) return reject();
     const key = keyFor(pc, bytes, limit, pages);
     let bucket = buckets.get(key);
     // Replace only an exact duplicate. Distinct code versions at the same PC
@@ -121,7 +142,7 @@ export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096
     }
     if (!bucket) { bucket = []; buckets.set(key, bucket); }
     // Copy even Buffer and subarray inputs. Neither caller-owned view is retained.
-    const entry = {key, pc, consumed, mask, ...proof, size,
+    const entry = {key, pc, consumed, mask, fixups:bodyFixups, ...proof, size,
       code: new Uint8Array(bytes), cir: new Uint8Array(cir)};
     bucket.push(entry);
     lru.set(entry, true);
@@ -149,10 +170,18 @@ export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096
           d.setBigUint64(8, pc, true);
           if (entry.mask & 2) d.setBigUint64(16, fall, true);
           if (entry.mask & 4) d.setBigUint64(24, taken, true);
+          let valid = true;
+          for (const fixup of entry.fixups) {
+            const value = d.getBigUint64(fixup.offset, true) + delta;
+            if (!userPC(value)) { valid = false; break; }
+            d.setBigUint64(fixup.offset, value, true);
+          }
+          if (!valid) continue;
           touch(entry, bucket);
           ++counts.hits;
           if (pc === entry.pc) ++counts.samePC; else ++counts.diffPC;
-          return {cir, consumed: entry.consumed, sourcePC: entry.pc, mask: entry.mask};
+          return {cir, consumed: entry.consumed, sourcePC: entry.pc, mask: entry.mask,
+            fixups: entry.fixups.map(f => ({...f}))};
         }
       }
     }

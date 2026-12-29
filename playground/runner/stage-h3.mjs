@@ -58,6 +58,18 @@ snapshot=replace(snapshot, 'return {block,telemetry:result.telemetry};',
   '          ...(coldTrial && coldDecline ? {coldDeclined:true, ...coldDecline} : {})};');
 snapshot=replace(snapshot,'    getLastDecodedBytes() {',
   '    coldMask() { assert(!closed && !busy); return Number(e.WafexPreRAColdStats(10)); },\n'+
+  '    coldProof() {\n'+
+  '      assert(!closed && !busy);\n'+
+  '      const stat = i => e.WafexPreRAColdStats(i);\n'+
+  '      const mask = Number(stat(11)), count = Number(stat(12));\n'+
+  '      assert([0,1,5,7].includes(mask) && Number.isSafeInteger(count) && count>=0 && count<=16 && (mask!==0 || count===0));\n'+
+  '      const fixups = [];\n'+
+  '      for (let i=0; i<count; ++i) {\n'+
+  '        const packed = stat(13+i);\n'+
+  '        fixups.push({offset:Number(packed & 0xffffffffn),width:Number(packed >> 32n)});\n'+
+  '      }\n'+
+  '      return {mask,fixups};\n'+
+  '    },\n'+
   '    preRAColdControl(op, arg=0n) {\n'+
   "      assert(!closed && !busy && typeof e.WafexPreRAColdControl==='function');\n"+
   '      return e.WafexPreRAColdControl(op >>> 0, BigInt(arg));\n'+
