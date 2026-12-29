@@ -43,13 +43,25 @@ COMPILER = {
 }
 
 
+# The candidate changes the CIR exporter only. Keep validating the original
+# kernel/CPU manifest separately, and record all three identities in the log.
+WIDTH_FIX = {
+    "repo": "wasys-dev/wafex", "repo_id": 1457269669,
+    "workflow": ".github/workflows/ci.yml", "branch": "codex/h3-register-width",
+    "event": "workflow_dispatch", "run": 52557300937,
+    "head": "95c144672059a70859dd40863c41d325d43d5058",
+    "build": "95c144672059a70859dd40863c41d325d43d5058",
+    "prefix": "experimental-cir",
+}
+
+
 def open_pinned(pin):
     # Reuse the bounded GitHub API reader from import-drain.py.
     drain.REPOSITORY = pin["repo"]
     info = json.loads(drain.api(f"runs/{pin['run']}", drain.MAX_METADATA))
     if not (info.get("id") == pin["run"] and info.get("run_attempt") == 1
             and info.get("head_sha") == pin["head"] and info.get("head_branch") == pin["branch"]
-            and info.get("event") == "pull_request" and info.get("path") == pin["workflow"]
+            and info.get("event") == pin.get("event","pull_request") and info.get("path") == pin["workflow"]
             and info.get("status") == "completed" and info.get("conclusion") == "success"
             and (info.get("repository") or {}).get("full_name") == pin["repo"]
             and (info.get("head_repository") or {}).get("full_name") == pin["repo"]
@@ -62,7 +74,10 @@ def open_pinned(pin):
         ["gh", "api", f"repos/{pin['repo']}/git/commits/{pin['build']}",
          "--jq", "{sha, parents: [.parents[].sha]}"], stderr=subprocess.DEVNULL))
     parents = commit.get("parents", [])
-    if commit.get("sha") != pin["build"] or len(parents) != 2 or parents[1] != pin["head"]:
+    if pin is WIDTH_FIX:
+        if commit.get("sha") != pin["head"] or parents != [COMPILER["head"]]:
+            raise ValueError("unexpected isolated compiler revision")
+    elif commit.get("sha") != pin["build"] or len(parents) != 2 or parents[1] != pin["head"]:
         raise ValueError(f"unexpected merge commit for {pin['repo']}")
 
     pages = json.loads(drain.api(f"runs/{pin['run']}/artifacts?per_page=100",
@@ -72,6 +87,12 @@ def open_pinned(pin):
     if len(matches) != 1:
         raise ValueError(f"missing or ambiguous artifact for {pin['repo']}")
     a = matches[0]
+    if pin is WIDTH_FIX:
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", a.get("digest", "")):
+            raise ValueError("missing artifact digest for the exporter")
+        pin = {**pin, "artifact": a["id"], "archive_bytes": a["size_in_bytes"],
+               "archive_sha": a["digest"][7:]}
+        print("H3_CANDIDATE", json.dumps(pin, sort_keys=True))
     src = a.get("workflow_run") or {}
     if not (a.get("id") == pin["artifact"] and a.get("expired") is False
             and a.get("size_in_bytes") == pin["archive_bytes"] <= drain.MAX_ARCHIVE
@@ -133,12 +154,17 @@ def import_h3():
     if sha(compiler) != COMPILER["wasm_sha"]:
         raise ValueError("paired compiler SHA-256 mismatch")
 
+    with open_pinned(WIDTH_FIX) as bundle:
+        fixed = wasm(bundle, "cir-compiler.wasm")
+    if sha(fixed) == sha(compiler):
+        raise ValueError("expected a distinct compiler for the width experiment")
+    print("H3_EXPORTER_ONLY", WIDTH_FIX["head"], sha(fixed))
     out.mkdir(parents=True, exist_ok=True)
     kernel_out.write_bytes(kernel)
-    compiler_out.write_bytes(compiler)
+    compiler_out.write_bytes(fixed)
     print(json.dumps({"kernel_run": KERNEL["run"], "kernel_build": KERNEL["build"],
                       "compiler_run": COMPILER["run"], "compiler_build": COMPILER["build"],
-                      "kernel_sha256": sha(kernel), "compiler_sha256": sha(compiler),
+                      "kernel_sha256": sha(kernel), "original_compiler_sha256": sha(compiler), "compiler_sha256": sha(fixed),
                       "kernel": str(kernel_out), "compiler": str(compiler_out)}, sort_keys=True))
 
 

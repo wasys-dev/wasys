@@ -23,6 +23,36 @@ snapshot=replace(snapshot,'    const result = {mode:PRE_RA_CI_MODE};',
   '    const result = {mode:Number(control(0, 0n))};');
 snapshot=replace(snapshot,'  // Slots 0..7 are the public experimental contract. Do not probe other slots.',
   '  // Pinned d4f5e05c exports slots 0..9, including lower-call counters.');
+// SDK 7300bcd4 predates the H3 non-probe tail-chain trial. Keep probe,
+// multiblock and branch-page restrictions; SB3 needs only a chained,
+// single-block non-probe trial. Match the pinned Wafex exporter below.
+snapshot=replace(snapshot,
+  '!callCompat32 && !tailChaining && !callMultiblock && !callBranchPage,',
+  '!callCompat32 && !callMultiblock && !callBranchPage && (!coldProbe || !tailChaining),');
+snapshot=replace(snapshot,
+  `        if (coldTrial && status===6) {
+          assert(result && result.telemetry.reads>0 && result.telemetry.ops>0 &&
+            markerCountTotal===result.telemetry.decoded && markerCountTotal>0 &&
+            markerCountTotal<=count && result.block.length >= 4 && new DataView(result.block.buffer, result.block.byteOffset).getUint32(0) === 0x43495233);
+          return {coldIR:result.block,telemetry:{...result.telemetry,markers,
+            compilerLinearBytes:memory.buffer.byteLength,request:++requests}};
+        }
+`,
+  `        if (coldTrial && status===6) {
+          // Match the pinned Wafex H3 exporter: CIR3 or CIR4, with the
+          // complete decoded count and marker checks retained.
+          assert(result && result.telemetry.reads>0 && result.telemetry.ops>0 &&
+            (wantMultiblock || markerCountTotal===result.telemetry.decoded) &&
+            result.telemetry.decoded>0 && result.telemetry.decoded<=count && result.block.length>=4);
+          const magic=new DataView(result.block.buffer,result.block.byteOffset,4).getUint32(0);
+          assert(magic===0x43495233 || magic===0x43495234, 'invalid cold IR magic');
+          return {coldIR:result.block,telemetry:{...result.telemetry,markers,
+            compilerLinearBytes:memory.buffer.byteLength,request:++requests}};
+        }
+`);
+snapshot=replace(snapshot, 'return {block,telemetry:result.telemetry};',
+  'return {block,telemetry:result.telemetry,\n'+
+  '          ...(coldTrial && coldDecline ? {coldDeclined:true, ...coldDecline} : {})};');
 snapshot=replace(snapshot,'    getLastDecodedBytes() {',
   '    preRAColdControl(op, arg=0n) {\n'+
   "      assert(!closed && !busy && typeof e.WafexPreRAColdControl==='function');\n"+

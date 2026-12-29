@@ -16,11 +16,11 @@ const kernelNames = [
 export function createH3Execution(mode, compiler, createImports, memory, kernelExports, requested) {
   const enabled=requested!==null;
   if (enabled ? mode!=='hybrid' : mode!=='jit') throw Error('Invalid H3 execution mode');
-  if (enabled && (!requested || requested.coldSB!==2 ||
+  if (enabled && (!requested || ![2,3].includes(requested.coldSB) ||
       ![0,1].includes(requested.ac) || ![16,32,64].includes(requested.threshold)))
-    throw Error('H3 requires coldSB=2, ac=0/1, threshold=16/32/64');
+    throw Error('H3 requires coldSB=2/3, ac=0/1, threshold=16/32/64');
   const config=enabled ? Object.freeze({
-    coldSB:2, ac:requested.ac, threshold:requested.threshold,
+    coldSB:requested.coldSB, ac:requested.ac, threshold:requested.threshold,
   }) : null;
   if (typeof compiler.preRAColdControl!=='function' ||
       typeof compiler.getPreRAColdStats!=='function') throw Error('Missing H3 compiler controls');
@@ -38,7 +38,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   const m={
     requests:0, coldCalls:0, jitCalls:0, attempts:0, staged:0, declined:0,
     fallbacks:0, gateRejected:0, stageRejected:0, tooLarge:0,
-    needPage:0, needBranchPage:0, stagedBytes:0,
+    needPage:0, needBranchPage:0, stagedBytes:0, directBlocks:0,
   };
   function kernel() {
     const e=kernelExports();
@@ -98,11 +98,11 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       if (Number(e.kwfex_abi10_cir_can_attempt(pc))!==0) {
         ++m.attempts;
         ++m.coldCalls;
-        // W534: cold_sb=2 discards an emitted provisional JIT block and
-        // redoes the full ordinary JIT request after a cold decline.
+        // SB3 retains the normal tail/hoist options in its single-block
+        // trial. SB2 emits a provisional unchained block and retries on decline.
         const cold=compiler.compile(pc,bytes,Math.min(32,limit),pages,{
           coldTrial:true, coldProbe:false, coldReadOnly:false,
-          multiblock:false, tailChaining:false, hoistFastMem:false,
+          multiblock:false, tailChaining:config.coldSB===3, hoistFastMem:config.coldSB===3,
           inlineTlb:false, mem32Table32:true,
         });
         if (cold.needBranchPage!==undefined) {
@@ -130,6 +130,13 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
           } else ++m.tooLarge;
         }
         if (cold.coldDeclined) ++m.declined;
+        if (cold.block && config.coldSB===3) {
+          // Node SB3 adopts this already adapted, normally chained block.
+          // Count it only after it actually fits and is copied to the kernel.
+          const size=copyResult(mem,output,capacity,countPtr,cold);
+          if (size>0) ++m.directBlocks;
+          return size;
+        }
         ++m.fallbacks;
       } else ++m.gateRejected;
     }
@@ -167,7 +174,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     return {mode, config, calls:m.coldCalls+m.jitCalls, preRA, stats, linked:null, coldMemo:null,
       cold:enabled ? {compileCalls:m.coldCalls, attempts:m.attempts, hits:m.staged,
         fallbacks:m.fallbacks, declined:m.declined, gateRejected:m.gateRejected,
-        stageRejected:m.stageRejected, tooLarge:m.tooLarge, needPage:m.needPage,
+        stageRejected:m.stageRejected, tooLarge:m.tooLarge, directBlocks:m.directBlocks, needPage:m.needPage,
         needBranchPage:m.needBranchPage, stagedBytes:m.stagedBytes} : null,
       h3:{...m}};
   }
