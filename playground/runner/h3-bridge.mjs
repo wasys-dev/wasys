@@ -59,7 +59,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     if (coldGlobalPhase==='idle' && next==='record') {
       // Binding must be enabled before the first recorded cold trial.
       if (compiler.preRAColdControl(4,1n)!==1n) throw Error('No cold global PC binding');
-      if (compiler.preRAColdControl(6,1n)!==1n || compiler.preRAColdControl(7,1n)!==1n)
+      if (compiler.preRAColdControl(6,1n)!==1n || (coldGlobalMode==='verify' && compiler.preRAColdControl(7,1n)!==1n))
         throw Error('Missing cold entry control');
       coldGlobalPhase=next;
     } else if (coldGlobalPhase==='record' && next==='verify') coldGlobalPhase=next;
@@ -305,7 +305,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
           inlineTlb:false, mem32Table32:true,
         });
         if (coldGlobalMemo) {
-          if (coldGlobalPhase!=='idle') {
+          if (coldGlobalMode==='verify' && coldGlobalPhase!=='idle') {
             const cause=cold.coldIR ? compiler.postRaReason() :
               (cold.block ? 'jit:'+cold.rejectReason+':'+cold.rejectOpName : '');
             if(cause) reasons[cause]=(reasons[cause]??0)+1;
