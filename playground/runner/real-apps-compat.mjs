@@ -351,4 +351,4 @@ try {
 }
 
 await writeFile(`${outputDir}/results.json`, JSON.stringify(report, null, 2) + '\n');
-if (report.apps.length !== 5 || report.apps.some((row) => !row.pass)) process.exitCode = 1;
+if (report.apps.length !== 6 || report.apps.some((row) => !row.pass)) process.exitCode = 1;
