@@ -19,8 +19,8 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   const enabled=requested!==null;
   if (enabled ? mode!=='hybrid' : mode!=='jit') throw Error('Invalid H3 execution mode');
   if (enabled && (!requested || ![2,3].includes(requested.coldSB) ||
-      ![0,1].includes(requested.ac) || ![16,32,64].includes(requested.threshold)))
-    throw Error('H3 requires coldSB=2/3, ac=0/1, threshold=16/32/64');
+      ![0,1].includes(requested.ac) || ![16,32,64,128,256].includes(requested.threshold)))
+    throw Error('Unexpected H3 execution policy');
   const config=enabled ? Object.freeze({
     coldSB:requested.coldSB, ac:requested.ac, threshold:requested.threshold,
   }) : null;
@@ -304,6 +304,8 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         const e=kernel();
         if (enabled && !checked) throw Error('H3 kernel not checked');
         if (enabled && !controlsReady) {
+          if (Number(e.kwfex_abi10_cir_chain_set_enabled(Number(globalThis.h3Chaining)))!==1)
+            throw Error('Failed to configure CIR chaining');
           if (diagnostic !== 'diag-fresh' && Number(e.kwfex_abi10_cir_rebind_set_enabled(1))!==1)
             throw Error('H3 execution-page revalidation unavailable');
           if (config.ac && Number(e.kwfex_abi10_cir_anti_churn_set_enabled(1))!==1)

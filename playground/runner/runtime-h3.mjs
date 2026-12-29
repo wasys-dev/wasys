@@ -5,9 +5,11 @@ export async function runtimePair(profile) {
   globalThis.h3Diagnostic = trace ? profile : null;
   const stock = profile === 'upstream';
   globalThis.h3CirMemo = profile === 'h3-exact';
-  globalThis.h3Replay = profile === 'h3-replay';
+  const chain=/^chain-(64|128|256)(-replay)?$/.exec(profile);
+  globalThis.h3Chaining = !!chain;
+  globalThis.h3Replay = profile === 'h3-replay' || !!chain?.[2];
   globalThis.h3Portable = profile === 'h3-proof' || globalThis.h3Replay;
-  const experiment = /^h3-sb([23])-t(16|32|64)$/.exec(trace ? 'h3-sb2-t64' :
+  const experiment = /^h3-sb([23])-t(16|32|64|128|256)$/.exec(chain ? 'h3-sb3-t'+chain[1] : trace ? 'h3-sb2-t64' :
     globalThis.h3CirMemo || globalThis.h3Portable ? 'h3-sb3-t64' : profile);
   if (!stock && profile !== 'h3-base' && !experiment) throw Error('Unknown execution profile');
   const mode = experiment ? 'hybrid' : 'jit';
@@ -40,8 +42,13 @@ export async function runtimePair(profile) {
         return Array.from(new BigUint64Array(memory.buffer, address, 32), Number);
       };
       const b = read(e.kwfex_abi10_backend_stats);
+      const [enabled, chainHits]=Array.from(new BigUint64Array(memory.buffer,
+        Number(e.kwfex_abi10_cir_chain_stats()),2),Number);
+      if (enabled!==Number(!!chain) || (!!chain !== (chainHits>0)))
+        throw Error('Cold IR chaining did not match the requested arm');
       const f = e.kwfex_abi10_flush_diag ? read(e.kwfex_abi10_flush_diag) : [];
       return {
+        chainHits,
         activeSlots:b[6], installed:b[7], released:b[8], hits:b[12], misses:b[13], compiles:b[14],
         resident:b[15], evictions:b[16], invalidations:b[18], retired:b[19], multiblock:b[22],
         directMode:b[23], dispatches:b[25], tailHits:b[26], resolves:b[27], resolved:b[28],

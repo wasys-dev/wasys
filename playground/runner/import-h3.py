@@ -2,7 +2,7 @@
 """Import the exact memory32 kernel and compiler paired by the H3 CI build.
 
 Run from the wasys root with GH_TOKEN. The values below come from
-kwfex e82aec9a:scripts/hybrid/prepare-inputs.sh and the two successful runs.
+kwfex a84f5746:scripts/hybrid/prepare-inputs.sh and the two successful runs.
 To update the pair, update both pins and the compiler's wasm_sha together.
 """
 
@@ -24,22 +24,22 @@ spec.loader.exec_module(drain)
 # CI run head differs from the synthetic PR merge used to name artifacts.
 KERNEL = {
     "repo": "wasys-dev/kwfex", "repo_id": 1513618541,
-    "workflow": ".github/workflows/hybrid.yml", "branch": "codex/h3-prera-python-1a2875c4",
-    "run": 52545353865, "head": "e82aec9adaefa8f82626f83b7a8bc5b52b84a5b9",
-    "build": "1b933fe81249951418f8aa76a4e609c1893976e7",
-    "artifact": 18155387075, "prefix": "experimental-linux-cir",
-    "archive_bytes": 13247995, "wasm_sha": "e1e996837076476c777926dced86bc10ee87e6a6895ede325d2cf67692cad3de",
-    "archive_sha": "bcfc2f5b2e1bf7209430387a7d346d4a926e97eef187de44df018fcfc89d4e66",
+    "workflow": ".github/workflows/hybrid.yml", "branch": "codex/h3-w535-python-fastpath",
+    "run": 52560876349, "head": "a84f5746e276ee5b370b05ddbbc829bd224dcfc6",
+    "build": "8f69f2e0f53d42f7abe1fb3ac8d6715dbf3b30de",
+    "artifact": 18163930548, "prefix": "experimental-linux-cir",
+    "archive_bytes": 13316852, "wasm_sha": "69487c2d9aba4d90df594f9000c4d136ad9934476fa84720e855549d5d4d2b29",
+    "archive_sha": "f6b940b370c11810e320ade3aa1f53448ec3b8c7b9b3582d7d6f8bfc0edeace2",
 }
 COMPILER = {
     "repo": "wasys-dev/wafex", "repo_id": 1457269669,
-    "workflow": ".github/workflows/ci.yml", "branch": "codex/h3-prera-python-1a2875c4",
-    "run": 52543523220, "head": "d4f5e05c44c1030a440b9005716e5aa9675f6c84",
-    "build": "5618572f9969eb0b16d4d88813d3348a7d99779a",
-    "artifact": 18154706168, "prefix": "experimental-cir",
-    "archive_bytes": 1930517,
-    "archive_sha": "18a07dae6da717d2ca2d00a3d067db16b5114ad71639e8a613f2cd5598a8d4b0",
-    "wasm_sha": "9f8508047c6b0118a7cf9f305edb9be5ec3a4a48db29fedf990d52f6c502695e",
+    "workflow": ".github/workflows/ci.yml", "branch": "codex/h3-w535-python-fastpath",
+    "run": 52555786687, "head": "525a5977f6f00cea34d94054813ef8b77d816bc4",
+    "build": "53746fd3f19d87fdb5afb6c567f791e106232fc9",
+    "artifact": 18159478727, "prefix": "experimental-cir",
+    "archive_bytes": 1931321,
+    "archive_sha": "8718b8e1ff69f482b1ba28b06519ddd6e5415b3d05f1a97d0816c30bbf14ab2a",
+    "wasm_sha": "9c123db73a1300cb47017ce51d6b6d4bc1213d5beecd4ea4500969a8480aa628",
 }
 
 
