@@ -9,7 +9,7 @@ import { inspectFrame } from './assert-frame.mjs';
 const app = process.argv[2];
 assert.ok(['x11', 'blender', 'oci', 'gimp'].includes(app));
 const gimpMemo = process.env.GIMP_MEMO ?? '0';
-assert.ok(['0', '1', '2'].includes(gimpMemo), 'GIMP_MEMO must be 0, 1, or 2');
+assert.ok(['0', '1', '2', '3'].includes(gimpMemo), 'GIMP_MEMO must be 0, 1, 2, or 3');
 const server = serve();
 await once(server, 'listening');
 const browser = await chromium.launch({ channel: 'chrome' });
@@ -129,6 +129,9 @@ try {
       assert.ok(g.adaptiveLevel >= 0 && g.adaptiveLevel <= (gimpMemo === '2' ? 4 : 0));
       assert.equal(g.maxPayloadBytes, (32 + 8 * g.adaptiveLevel) * 1024 * 1024);
       assert.ok(g.bytesBeforeClear <= g.maxPayloadBytes);
+      assert.ok(g.protectedEntries <= g.entriesBeforeClear && g.protectedBytes <= g.maxPayloadBytes / 2);
+      assert.equal(g.promotions > 0, gimpMemo === '3');
+      assert.ok(g.demotions <= g.promotions);
       assert.ok(g.jitMissAfterEviction <= g.capacityEvictions);
     } else {
       assert.equal(g.hits, 0);

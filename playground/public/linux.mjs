@@ -25,8 +25,8 @@ async function alpine() {
 async function boot({ file, app, cols, rows }) {
   const startedAt = performance.now();
   const memoParam = new URL(self.location.href).searchParams.get('gimpMemo');
-  if (memoParam !== null && !['0', '1', '2'].includes(memoParam))
-    throw Error('gimpMemo must be 0, 1, or 2');
+  if (memoParam !== null && !['0', '1', '2', '3'].includes(memoParam))
+    throw Error('gimpMemo must be 0, 1, 2, or 3');
   const measure = app === 'gimp';
   const memoMode = measure ? Number(memoParam ?? '0') : 0;
   const memoEnabled = memoMode !== 0;
@@ -117,6 +117,7 @@ async function boot({ file, app, cols, rows }) {
             memo = createLinkedMemo(raw, () => imports.env.memory, {
               twoPage: true, branchHints: true, expanded: true, shortBlocks: true,
               singleStepExactBytes: true, adaptiveWorkingSet: memoMode === 2,
+              protectHits: memoMode === 3,
               trackMissBreakdown: true,
             });
           }
@@ -157,6 +158,7 @@ async function boot({ file, app, cols, rows }) {
       const snapshot = memo?.snapshot;
       if (memoEnabled && (!snapshot.expandedEnabled || !snapshot.missBreakdownEnabled ||
           !!snapshot.adaptiveWorkingSetEnabled !== (memoMode === 2) ||
+          snapshot.protectHitsEnabled !== (memoMode === 3) ||
           !Number.isFinite(snapshot.jitMissAfterEviction)))
         throw Error('GIMP memo policy or diagnostics unavailable');
       const hits = snapshot?.hits ?? 0;
@@ -168,7 +170,13 @@ async function boot({ file, app, cols, rows }) {
       const capacityEvictions = snapshot?.capacityEvictions ?? 0;
       const adaptiveLevel = snapshot?.adaptiveLevel ?? 0;
       const adaptiveGrowths = snapshot?.adaptiveGrowths ?? 0;
+      const protectedEntries = snapshot?.protectedEntries ?? 0;
+      const protectedBytes = snapshot?.protectedBytes ?? 0;
+      const promotions = snapshot?.promotions ?? 0;
+      const demotions = snapshot?.demotions ?? 0;
       snapshot?.clear();
+      if (snapshot?.protectedEntries || snapshot?.protectedBytes)
+        throw Error('GIMP retained protected entries');
       const bytesAfterClear = snapshot?.bytes ?? 0;
       const entriesAfterClear = snapshot?.entries ?? 0;
       if (!compilerCalls || compileRequests !== compilerCalls + hits ||
@@ -178,6 +186,7 @@ async function boot({ file, app, cols, rows }) {
         memoMode, memoEnabled, compileRequests, compilerCalls, emitted, hits, hints,
         bytesBeforeClear, entriesBeforeClear, bytesAfterClear, entriesAfterClear,
         maxPayloadBytes, jitMissAfterEviction, capacityEvictions, adaptiveLevel, adaptiveGrowths,
+        protectedEntries, protectedBytes, promotions, demotions,
         wallMs: stages.closed, stages, stageStats,
       };
     }
