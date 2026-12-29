@@ -275,10 +275,11 @@ try {
         { timeout: 720000, polling: 100 },
       );
       serial = await page.evaluate(() => window.serial);
-      const resultLine = serial.slice(offset).match(new RegExp('C3_APP_DONE:' + app + ':(\\d+)'));
+      const normalizedSerial = serial.replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '').replaceAll('\r', '');
+      const resultLine = normalizedSerial.match(new RegExp('C3_APP_DONE:' + app + ':(\\d+)'));
       row.rc = resultLine ? Number(resultLine[1]) : null;
-      row.arch = serial.slice(offset).match(/^C3_ARCH=(\S+)$/m)?.[1] ?? null;
-      const marker = serial.slice(offset).match(expectedMarkers[app]);
+      row.arch = normalizedSerial.match(/^C3_ARCH=(\S+)$/m)?.[1] ?? null;
+      const marker = normalizedSerial.match(expectedMarkers[app]);
       row.outputMarker = marker?.[0] ?? null;
       row.pass = row.rc === 0 && row.outputMarker !== null;
       await page.locator('.xterm-helper-textarea').focus();
