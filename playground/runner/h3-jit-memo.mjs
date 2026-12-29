@@ -132,11 +132,14 @@ export function matchesJitBlock(fresh,cached,pc,sourcePC,frame) {
     sameBytes(fresh,cached);
 }
 // Each memo accepts exactly one ABI. Frame blocks read the live entry RIP.
-export function createJitMemo({frame=false,protect=false,room=false,small=false,boundary=false,rebalance=false}={}) {
+export function createJitMemo({frame=false,protect=false,room=false,small=false,boundary=false,rebalance=false,
+  scanWindow=false}={}) {
   if (typeof boundary!=='boolean' || (boundary && frame!==true))
     throw new TypeError('Boundary reuse requires frame binding');
   if (typeof protect!=='boolean' || typeof room!=='boolean' || typeof small!=='boolean' ||
       (room && small)) throw new TypeError('Invalid admission policy');
+  if (typeof scanWindow!=='boolean' || (scanWindow && protect))
+    throw new TypeError('Scan window and protect policies are separate');
   // Payload/entry limits are complementary for the two separate domains.
   if (typeof rebalance!=='boolean' || (rebalance && !room && !small))
     throw new TypeError('Rebalancing requires a partitioned memo');
@@ -151,6 +154,10 @@ export function createJitMemo({frame=false,protect=false,room=false,small=false,
   // next process's hot set before reaching it. Both queues share one budget.
   const buckets=new Map(), lru=new Map(), hot=new Map();
   let hotBytes=0;
+  // Probation borrows unused capacity until the protected segment fills.
+  // Both segments share the original entry and payload limits.
+  const protectedEntries=Math.floor(maxEntries*7/8), protectedBytes=Math.floor(maxBytes*7/8);
+  let scanSequence=0, sampled=0, promoted=0, demoted=0;
   function detach(entry) {
     if (hot.delete(entry)) hotBytes-=entry.size;
     else return lru.delete(entry);
@@ -169,16 +176,22 @@ export function createJitMemo({frame=false,protect=false,room=false,small=false,
     if (index!==-1) bucket.splice(index,1);
     if (!bucket.length) buckets.delete(entry.key);
   }
-  function touch(entry,hit=false) {
-    const keep=protect && (hit || hot.has(entry)) && !entry.blocked;
+  function touch(entry,hit=false,sample=false) {
+    const wasHot=hot.has(entry);
+    const keep=(protect || scanWindow) && (hit || wasHot || sample) && !entry.blocked;
     detach(entry);
     if (!keep) { lru.set(entry,true); return; }
     hot.set(entry,true);
     hotBytes+=entry.size;
-    while (hot.size>maxEntries*7/8 || hotBytes>maxBytes*7/8) {
-      const demoted=hot.keys().next().value;
-      detach(demoted);
-      lru.set(demoted,true);
+    if (scanWindow && !wasHot) {
+      if (sample) ++sampled;
+      else ++promoted;
+    }
+    while (hot.size>protectedEntries || hotBytes>protectedBytes) {
+      const victim=hot.keys().next().value;
+      detach(victim);
+      lru.set(victim,true);
+      ++demoted;
     }
   }
   function find(bucket,bytes) {
@@ -237,6 +250,12 @@ export function createJitMemo({frame=false,protect=false,room=false,small=false,
     entry={key,pc:bits,field,consumed,decoded:result.telemetry.decoded,size,
       code:new Uint8Array(bytes),block:new Uint8Array(result.block),meta,blocked:false};
     bucket.push(entry); lru.set(entry,true); held+=size; ++counts.stored;
+    // Sample one newcomer per 16 admissions. A real hit always promotes;
+    // sequential one-off entries otherwise remain first in line for eviction.
+    if (scanWindow) {
+      scanSequence=(scanSequence+1)&15;
+      if (!scanSequence) touch(entry,false,true);
+    }
     return true;
   }
   function lookup(pc,bytes,limit,pages) {
@@ -261,13 +280,15 @@ export function createJitMemo({frame=false,protect=false,room=false,small=false,
     return null;
   }
   function clear() {
-    buckets.clear(); lru.clear(); hot.clear(); hotBytes=0; held=0; blocked=0; ++counts.clears;
+    buckets.clear(); lru.clear(); hot.clear(); hotBytes=0; held=0; blocked=0; scanSequence=0; ++counts.clears;
   }
   function snapshot() {
     // bytes counts retained code, Wasm and encoded metadata payloads. Map and
     // object overhead is separately bounded by maxEntries and maxBucket.
     return {...counts,entries:lru.size+hot.size,bytes:held,blockedEntries:blocked,
-      maxEntries,maxBytes,hotEntries:hot.size,hotBytes};
+      maxEntries,maxBytes,hotEntries:hot.size,hotBytes,
+      scanWindow:scanWindow ? {probationEntries:lru.size,probationBytes:held-hotBytes,
+        sampled,promoted,demoted} : null};
   }
   return {remember,lookup,clear,snapshot};
 }

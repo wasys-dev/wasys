@@ -143,3 +143,54 @@ test('cross-page frame entries require the complete one-instruction fetch',()=>{
   memo.clear();
   assert.equal(memo.lookup(pc,code,1,16),null);
 });
+
+test('scan window protects hits while bounding a sequential scan',()=>{
+  assert.throws(()=>createJitMemo({scanWindow:'yes'}),/Scan window/);
+  assert.throws(()=>createJitMemo({scanWindow:true,protect:true}),/Scan window/);
+  const memo=createJitMemo({scanWindow:true}), pc=0x12345n;
+  const key=i=>Uint8Array.of(i&255,(i>>>8)&255,0x90);
+  const compiled=result(pc);
+  for(let i=0;i<8192;++i) assert.equal(memo.remember(pc,key(i),8,16,compiled,2),true);
+  for(let i=0;i<1024;++i) assert.ok(memo.lookup(pc,key(i),8,16));
+  for(let i=8192;i<10240;++i) assert.equal(memo.remember(pc,key(i),8,16,compiled,2),true);
+  const s=memo.snapshot();
+  assert.ok(s.entries<=s.maxEntries && s.bytes<=s.maxBytes);
+  assert.ok(s.scanWindow.sampled>0 && s.scanWindow.promoted>0 && s.evictions>0);
+  assert.equal(s.scanWindow.probationEntries+s.hotEntries,s.entries);
+  assert.equal(s.scanWindow.probationBytes+s.hotBytes,s.bytes);
+  assert.ok(memo.lookup(pc+4096n,key(0),8,16)); // previously hit entry survives
+  assert.equal(memo.lookup(pc,key(2048),8,16),null);
+  assert.equal(memo.lookup(pc,Uint8Array.of(0,0,0x91),8,16),null);
+  memo.clear();
+  assert.deepEqual([memo.snapshot().entries,memo.snapshot().bytes,
+    memo.snapshot().scanWindow.probationEntries],[0,0,0]);
+});
+
+test('scan window preserves conflict poisoning and the byte ceiling',()=>{
+  const memo=createJitMemo({scanWindow:true,small:true,rebalance:true});
+  const pc=0x12345n, code=Uint8Array.of(1,2,3);
+  assert.equal(memo.remember(pc,code,8,16,result(pc),2),true);
+  assert.equal(memo.remember(pc,code,8,16,result(pc,true),2),false);
+  assert.equal(memo.lookup(pc,code,8,16),null);
+  assert.equal(memo.snapshot().blockedEntries,1);
+  memo.clear();
+
+  // A valid custom section makes the module payload large without changing
+  // its final PC field. The shared byte budget must still bound retention.
+  const payload=1024*1024, leb=[];
+  let n=payload+1;
+  do { const b=n&127; n=Math.floor(n/128); leb.push(b|(n?128:0)); } while(n);
+  const base=block(pc);
+  const large=new Uint8Array(8+1+leb.length+1+payload+19);
+  large.set(base.subarray(0,8));
+  large[8]=0; large.set(leb,9); large[9+leb.length]=0;
+  large.set(base.subarray(8),large.length-19);
+  for(let i=0;i<10;++i) {
+    const key=Uint8Array.of(i,0x42);
+    assert.equal(memo.remember(pc,key,8,16,{block:large,telemetry:{decoded:1}},1),true);
+    assert.ok(memo.lookup(pc,key,8,16));
+    assert.ok(memo.snapshot().bytes<=memo.snapshot().maxBytes);
+  }
+  assert.ok(memo.snapshot().evictions>0);
+  memo.clear();
+});

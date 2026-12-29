@@ -2,6 +2,9 @@
 // Browser-only experiment. Compare two compiler builds with the same Linux CPU.
 export async function runtimePair(profile) {
   const requestedProfile = profile;
+  const eviction=/^(scan|protect)-/.exec(profile);
+  globalThis.h3Eviction=eviction?.[1] ?? null;
+  if (eviction) profile=profile.slice(eviction[0].length);
   globalThis.h3Rebalance=profile.startsWith('split-');
   if (globalThis.h3Rebalance) profile=profile.slice(6);
   const ceiling=/^cap(8192|12288|16384)-/.exec(profile);
