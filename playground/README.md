@@ -37,8 +37,9 @@ has separate X11 and Blender experiments. No Docker daemon is required.
 * Within a single Linux boot the runner also reuses compiled x86 blocks at the
   same program counter after checking the current code bytes and compilation
   context. This cache holds up to 32 MiB of payload and is discarded on shutdown.
-  The build verifies the two adapter files from the
-  [pinned SDK source](https://github.com/wasys-dev/unkernel/tree/6498ff3084a8b6d904704e96082aad53d0b95bd3/js/trackb).
+  Single-step translations also require an exact byte match. The build verifies
+  both files from the [pinned wafex runtime](https://github.com/wasys-dev/wafex/tree/f3835fad5d52560b25beb611fd4f17b04ee1e3d0/runtime).
+  For a local source checkout set `MEMO_SOURCE` to the root of that wafex revision.
   The compiler and kernel are the published 0.1.0 assets.
 
 To check a large layer, run `postgres:17-alpine` with **Override CMD**

@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: MIT
 name: Browser exec and OCI capacity
 on:
+  pull_request:
+    paths: ['playground/runner/memo.mjs', 'playground/runner/exec.mjs']
   workflow_dispatch:
 permissions:
   contents: read
@@ -25,3 +27,5 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run build
       - run: node runner/exec.mjs "${{ matrix.app }}"
+        env:
+          COMPARE_SINGLE_STEP: ${{ github.event_name == 'pull_request' && '1' || '0' }}

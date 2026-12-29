@@ -49,6 +49,7 @@ async function boot({ name, command, cols, rows }) {
           branchHints: true,
           expanded: true,
           shortBlocks: true,
+          singleStepExactBytes: true,
         });
         imports.wafex = memo.imports;
       },
@@ -71,8 +72,10 @@ async function boot({ name, command, cols, rows }) {
       hints: memo.snapshot.branchHintHits,
       evicted: memo.snapshot.capacityEvictions,
       bytes: memo.snapshot.bytes,
+      singleStep: memo.snapshot.singleStepExactBytesEnabled,
     };
     memo.snapshot.clear();
+    if (memo.snapshot.entries || memo.snapshot.bytes) throw Error('Translation cache not released');
     const { active, installed, released } = vm.slotStats;
     const lines = serial.replaceAll('\r', '');
     const match = Array.from(lines.matchAll(/^WASYS_EXIT=(\d+)$/gm)).at(-1);

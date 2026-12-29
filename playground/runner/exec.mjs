@@ -15,6 +15,7 @@ const images = {
 };
 assert.ok(Object.hasOwn(images, app));
 const hosted = process.env.PLAYGROUND_URL;
+const compareSingleStep = !hosted && process.env.COMPARE_SINGLE_STEP === '1';
 // Serve the actual registry worker, with an empty edge cache for local CI.
 const server = hosted
   ? null
@@ -49,11 +50,14 @@ async function run(mode) {
   if (!hosted) {
     const worker = await readFile('dist/run/worker.mjs', 'utf8');
     assert.ok(worker.includes('imports.wafex = memo.imports;'));
+    const control = compareSingleStep
+      ? worker.replace('singleStepExactBytes: true', 'singleStepExactBytes: false')
+      : worker.replace('imports.wafex = memo.imports;', 'imports.wafex = raw;');
+    assert.notEqual(control, worker);
     await page.route('**/run/worker.mjs', async (route) =>
       route.fulfill({
         response: await route.fetch(),
-        body:
-          mode === 'base' ? worker.replace('imports.wafex = memo.imports;', 'imports.wafex = raw;') : worker,
+        body: mode === 'base' ? control : worker,
       }),
     );
   }
@@ -125,6 +129,10 @@ async function run(mode) {
     assert.equal(await page.locator('#stage').innerText(), 'Exited 0');
     assert.equal(result.length, 1);
     const r = result[0];
+    if (compareSingleStep) {
+      assert.equal(r.reuse.singleStep, mode === 'memo');
+      assert.ok(r.reuse.bytes <= 32 * 1024 * 1024);
+    }
     assert.ok(r.compilerClosed && !r.active && r.installed > 0 && r.installed === r.released);
     if (digest) {
       assert.equal(r.id, digest);
@@ -152,7 +160,12 @@ try {
       const c = await run('memo'),
         d = await run('base');
       assert.ok(b.reuse.hits > 0 && c.reuse.hits > 0);
-      assert.ok(b.reuse.emitted + c.reuse.emitted < a.reuse.emitted + d.reuse.emitted);
+      if (compareSingleStep) {
+        console.log('SINGLE_STEP_OUTPUTS', app, JSON.stringify({
+          control: [a.reuse.emitted, d.reuse.emitted],
+          candidate: [b.reuse.emitted, c.reuse.emitted],
+        }));
+      } else assert.ok(b.reuse.emitted + c.reuse.emitted < a.reuse.emitted + d.reuse.emitted);
     }
   }
 } finally {
