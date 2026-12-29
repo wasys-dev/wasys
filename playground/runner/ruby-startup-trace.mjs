@@ -679,7 +679,7 @@ try {
     noAslrAvailable = aslrPreflight === 'enabled';
   }
 
-  if (['seedcapture', 'seedreplay', 'seedlimitmatrix', 'seedoffsetsearch', 'seedpairverify', 'seedstatetrace'].includes(diagnosticArm)) {
+  if (['seedcapture', 'seedreplay', 'seedlimitmatrix', 'seedoffsetsearch', 'seedpairverify', 'seedstatetrace', 'siphashtrace'].includes(diagnosticArm)) {
     const shim = process.env.C3_SEED_SHIM_BASE64 ?? '';
     assert.match(shim, /^[A-Za-z0-9+/=]+$/, 'captured musl getrandom shim is present');
     await send(": > /tmp/c3-getrandom.b64; printf 'C3SHIM_START%s\\n' 'READY'");
@@ -693,7 +693,7 @@ try {
     await marker('C3SHIM_READYOK');
     seedPreflight = process.env.C3_SEED_PREFLIGHT_LOG ?? null;
     assert.match(seedPreflight ?? '', /^len=24 flags=1 ret=24 hex=[0-9a-f]{48}$/, 'CI-side C probe must verify the musl shim before the seed diagnostic');
-    if (['seedreplay', 'seedlimitmatrix', 'seedoffsetsearch', 'seedpairverify', 'seedstatetrace'].includes(diagnosticArm)) {
+    if (['seedreplay', 'seedlimitmatrix', 'seedoffsetsearch', 'seedpairverify', 'seedstatetrace', 'siphashtrace'].includes(diagnosticArm)) {
       assert.match(process.env.C3_REPLAY_HEX ?? '', /^[0-9a-f]{48}$/, 'one captured 24-byte failing getrandom result is available');
       assert.equal(process.env.C3_REPLAY_FLAGS, '1', 'replay flags match the captured blocking getrandom call');
     }
@@ -715,7 +715,7 @@ try {
     await send("printf 'C3TRACE_BEG%s_%s\\n' 'IN' " + i);
     await marker(begin);
     const offset = await page.evaluate(() => window.serial.length);
-    const hashWitness = ['fixedseed', 'seedcapture', 'seedreplay', 'seedlimitmatrix', 'seedoffsetsearch', 'seedpairverify', 'seedstatetrace'].includes(diagnosticArm) ? 'puts "C3_HASH_WITNESS=" + "wasys".hash.to_s; ' : '';
+    const hashWitness = ['fixedseed', 'seedcapture', 'seedreplay', 'seedlimitmatrix', 'seedoffsetsearch', 'seedpairverify', 'seedstatetrace', 'siphashtrace'].includes(diagnosticArm) ? 'puts "C3_HASH_WITNESS=" + "wasys".hash.to_s; ' : '';
     const program = diagnosticArm === 'seedlimitmatrix'
       ? hashWitness + 'puts "C3_RUBY_OK"; puts "C3MAP_BEGIN"; print File.read("/proc/self/maps"); puts "C3MAP_END"'
       : ['seedoffsetsearch', 'seedpairverify', 'seedstatetrace'].includes(diagnosticArm)
@@ -724,7 +724,7 @@ try {
         ? 'p (0...100000).sum{|i|i*i}'
         : 'p (0...100000).sum{|i|i*i}; ' + hashWitness + 'puts "C3MAP_BEGIN"; print File.read("/proc/self/maps"); puts "C3MAP_END"';
     const rubyCommand = "ruby -e '" + program + "'";
-    const replaySeed = ['seedreplay', 'seedlimitmatrix', 'seedoffsetsearch', 'seedpairverify', 'seedstatetrace'].includes(diagnosticArm) && (process.env.C3_REPLAY_FIRST_ONLY !== '1' || i === 0);
+    const replaySeed = ['seedreplay', 'seedlimitmatrix', 'seedoffsetsearch', 'seedpairverify', 'seedstatetrace', 'siphashtrace'].includes(diagnosticArm) && (process.env.C3_REPLAY_FIRST_ONLY !== '1' || i === 0);
     const command = diagnosticArm === 'noaslr' && noAslrAvailable
       ? "setarch x86_64 -R " + rubyCommand
       : diagnosticArm === 'fixedseed'
@@ -732,10 +732,10 @@ try {
       : replaySeed
         ? `C3_GETRANDOM_REPLAY_HEX=${process.env.C3_REPLAY_HEX} C3_GETRANDOM_REPLAY_FLAGS=${process.env.C3_REPLAY_FLAGS} C3_GETRANDOM_REPLAY_STATUS=/tmp/c3-replay-${i}.status ${rubyCommand}`
         : rubyCommand;
-    const resultSuffix = ['seedcapture', 'seedreplay', 'seedlimitmatrix', 'seedoffsetsearch', 'seedpairverify', 'seedstatetrace'].includes(diagnosticArm)
+    const resultSuffix = ['seedcapture', 'seedreplay', 'seedlimitmatrix', 'seedoffsetsearch', 'seedpairverify', 'seedstatetrace', 'siphashtrace'].includes(diagnosticArm)
       ? `; rc=$?; printf '\\nC3SEED_${i}='; if [ -r /tmp/c3-getrandom-${i}.log ]; then sed -n 's/^.* hex=//p' /tmp/c3-getrandom-${i}.log | tr -d '\\n'; fi; printf '\\n'; if [ -r /tmp/c3-replay-${i}.status ]; then printf 'C3REPLAYSTATUS_${i}='; cat /tmp/c3-replay-${i}.status; fi; printf 'RC=%s C3RES%s_%s\\n' "$rc" 'ULT' ${i}`
       : `; rc=$?; printf 'RC=%s C3RES%s_%s\\n' "$rc" 'ULT' ${i}`;
-    const launchCommand = ['seedcapture', 'seedreplay', 'seedlimitmatrix', 'seedoffsetsearch', 'seedpairverify', 'seedstatetrace'].includes(diagnosticArm)
+    const launchCommand = ['seedcapture', 'seedreplay', 'seedlimitmatrix', 'seedoffsetsearch', 'seedpairverify', 'seedstatetrace', 'siphashtrace'].includes(diagnosticArm)
       ? `rm -f /tmp/c3-getrandom-${i}.log /tmp/c3-replay-${i}.status; LD_PRELOAD=/tmp/c3-getrandom.so C3_GETRANDOM_LOG=/tmp/c3-getrandom-${i}.log ${command}${resultSuffix}`
       : command + resultSuffix;
     await send(launchCommand);
@@ -1005,14 +1005,14 @@ try {
       tailChaining: !['all1', 'all2_notail', 'notail64', 'seedlimitmatrix', 'seedoffsetsearch', 'seedpairverify', 'seedstatetrace'].includes(diagnosticArm),
       linkedMemo: ['nocache', 'seedlimitmatrix', 'seedoffsetsearch', 'seedpairverify', 'seedstatetrace'].includes(diagnosticArm) ? 'bypassed' : diagnosticArm === 'all1' ? 'enabled but limit=1 bypasses entries' : 'enabled',
       aslr: diagnosticArm === 'noaslr' ? aslrPreflight : 'unchanged',
-      rubyHashSeed: diagnosticArm === 'fixedseed' ? '1' : diagnosticArm === 'seedcapture' ? 'uncontrolled; getrandom bytes captured' : ['seedreplay', 'seedlimitmatrix', 'seedoffsetsearch', 'seedpairverify', 'seedstatetrace'].includes(diagnosticArm) ? 'captured 24-byte getrandom result replayed diagnostically' : 'uncontrolled',
+      rubyHashSeed: diagnosticArm === 'fixedseed' ? '1' : diagnosticArm === 'seedcapture' ? 'uncontrolled; getrandom bytes captured' : ['seedreplay', 'seedlimitmatrix', 'seedoffsetsearch', 'seedpairverify', 'seedstatetrace', 'siphashtrace'].includes(diagnosticArm) ? 'captured 24-byte getrandom result replayed diagnostically' : 'uncontrolled',
       branchStage: diagnosticArm === 'nostage16a4d6' ? 'forced off at libruby+0x16a4d6' : 'unchanged',
     },
     addressEvidence: {
       distinctRubyBases: [...new Set(results.map((row) => row.trace.rubyBase).filter(Boolean))],
       failedRubyBases: results.filter((row) => !row.pass).map((row) => row.trace.rubyBase),
       successfulRubyBases: results.filter((row) => row.pass).map((row) => row.trace.rubyBase),
-      rubyHashSeedBytesObserved: ['seedcapture', 'seedreplay', 'seedlimitmatrix', 'seedoffsetsearch', 'seedpairverify', 'seedstatetrace'].includes(diagnosticArm) && results.some((row) => row.randomBytes),
+      rubyHashSeedBytesObserved: ['seedcapture', 'seedreplay', 'seedlimitmatrix', 'seedoffsetsearch', 'seedpairverify', 'seedstatetrace', 'siphashtrace'].includes(diagnosticArm) && results.some((row) => row.randomBytes),
       hashWitnesses: results.map((row) => row.hashWitness).filter((value) => value !== null),
       fixedSeedHashWitnesses: diagnosticArm === 'fixedseed' ? results.map((row) => row.hashWitness).filter((value) => value !== null) : [],
     },
@@ -1087,14 +1087,14 @@ try {
         tailChaining: !['all1', 'all2_notail', 'notail64', 'seedlimitmatrix', 'seedoffsetsearch', 'seedpairverify', 'seedstatetrace'].includes(diagnosticArm),
         linkedMemo: ['nocache', 'seedlimitmatrix', 'seedoffsetsearch', 'seedpairverify', 'seedstatetrace'].includes(diagnosticArm) ? 'bypassed' : diagnosticArm === 'all1' ? 'enabled but limit=1 bypasses entries' : 'enabled',
         aslr: diagnosticArm === 'noaslr' ? aslrPreflight : 'unchanged',
-        rubyHashSeed: diagnosticArm === 'fixedseed' ? '1' : diagnosticArm === 'seedcapture' ? 'uncontrolled; getrandom bytes captured' : ['seedreplay', 'seedlimitmatrix', 'seedoffsetsearch', 'seedpairverify', 'seedstatetrace'].includes(diagnosticArm) ? 'captured 24-byte getrandom result replayed diagnostically' : 'uncontrolled',
+        rubyHashSeed: diagnosticArm === 'fixedseed' ? '1' : diagnosticArm === 'seedcapture' ? 'uncontrolled; getrandom bytes captured' : ['seedreplay', 'seedlimitmatrix', 'seedoffsetsearch', 'seedpairverify', 'seedstatetrace', 'siphashtrace'].includes(diagnosticArm) ? 'captured 24-byte getrandom result replayed diagnostically' : 'uncontrolled',
         branchStage: diagnosticArm === 'nostage16a4d6' ? 'forced off at libruby+0x16a4d6' : 'unchanged',
       },
       addressEvidence: {
         distinctRubyBases: [...new Set(results.map((row) => row.trace.rubyBase).filter(Boolean))],
         failedRubyBases: results.filter((row) => !row.pass).map((row) => row.trace.rubyBase),
         successfulRubyBases: results.filter((row) => row.pass).map((row) => row.trace.rubyBase),
-        rubyHashSeedBytesObserved: ['seedcapture', 'seedreplay', 'seedlimitmatrix', 'seedoffsetsearch', 'seedpairverify', 'seedstatetrace'].includes(diagnosticArm) && results.some((row) => row.randomBytes),
+        rubyHashSeedBytesObserved: ['seedcapture', 'seedreplay', 'seedlimitmatrix', 'seedoffsetsearch', 'seedpairverify', 'seedstatetrace', 'siphashtrace'].includes(diagnosticArm) && results.some((row) => row.randomBytes),
         hashWitnesses: results.map((row) => row.hashWitness).filter((value) => value !== null),
         fixedSeedHashWitnesses: diagnosticArm === 'fixedseed' ? results.map((row) => row.hashWitness).filter((value) => value !== null) : [],
       },

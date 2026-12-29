@@ -6,6 +6,8 @@ on:
     paths:
       - .github/workflows/ruby-siphash-diagnostic.yml
       - playground/runner/ruby-startup-trace.mjs
+      - playground/runner/getrandom-capture.c
+      - playground/runner/getrandom-probe.c
 permissions:
   actions: read
   contents: read
@@ -26,6 +28,8 @@ jobs:
     env:
       C3_DIAG_ARM: siphashtrace
       C3_LAUNCHES: '1'
+      C3_REPLAY_HEX: '3080807bcb72790526e531615ef8c1e58a4fe6770d16ca54'
+      C3_REPLAY_FLAGS: '1'
       WAFEX_BRANCH_SOURCE: ${{ matrix.wafex_source }}
       WAFEX_RUN_ID: ${{ matrix.wafex_run }}
     defaults:
@@ -63,6 +67,18 @@ jobs:
           echo "Pinned Wafex run $RUN_ID head $SOURCE, snapshot $snapshot_source, artifact $artifact_id, wasm SHA-256 $digest"
       - name: Install the compiler in the CI preview
         run: node runner/preview.mjs "$RUNNER_TEMP/compiler.wasm"
+      - name: Build and verify the transient Ruby entropy replay shim
+        env:
+          RUBY_IMAGE: 'ruby@sha256:116b27bdc5453ebb6f185d635b64cda3ab95415035b9467f8f21622762fbfe2f'
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -v "$PWD/runner:/src:ro" \
+            -v "$RUNNER_TEMP:/out" \
+            "$RUBY_IMAGE" sh -lc 'apk add --no-cache gcc musl-dev >/dev/null && gcc -shared -fPIC -O2 -o /out/c3-getrandom.so /src/getrandom-capture.c && gcc -O2 -o /out/c3-getrandom-probe /src/getrandom-probe.c && LD_PRELOAD=/out/c3-getrandom.so C3_GETRANDOM_LOG=/out/c3-getrandom-probe.log /out/c3-getrandom-probe && chmod 644 /out/c3-getrandom-probe.log'
+          grep -Eq '^len=24 flags=1 ret=24 hex=[0-9a-f]{48}$' "$RUNNER_TEMP/c3-getrandom-probe.log"
+          echo "C3_SEED_PREFLIGHT_LOG=$(cat "$RUNNER_TEMP/c3-getrandom-probe.log")" >> "$GITHUB_ENV"
+          echo "C3_SEED_SHIM_BASE64=$(base64 -w0 "$RUNNER_TEMP/c3-getrandom.so")" >> "$GITHUB_ENV"
       - name: Capture one normal-settings Ruby startup trace
         run: node runner/ruby-startup-trace.mjs
       - name: Disassemble the Ruby SipHash guest blocks and emitted Wasm
