@@ -20,9 +20,14 @@ assert.ok(Object.hasOwn(images, app));
 const hosted = process.env.PLAYGROUND_URL;
 const paired = process.env.OCI_RUNTIME_PAIRS === '1';
 const hotAttribution = process.env.H3_HOT_ATTRIBUTION === '1';
+const startProfileRound=Number(process.env.WAFEX_H3_START_PROFILE ?? '0');
+assert.ok([0,1,3].includes(startProfileRound),'WAFEX_H3_START_PROFILE must be 1 or 3');
 if (paired) assert.ok(!hosted && app === 'python');
 if (hotAttribution) assert.ok(paired && !hosted && app==='python' && process.env.OCI_H3==='1',
   'Hot attribution requires the local H3 Python workload');
+if (startProfileRound) assert.ok(paired && !hosted && app==='python' &&
+  process.env.OCI_H3==='1' && !hotAttribution,
+  'Start profiling requires local H3 Python and a separate diagnostic run');
 const compareSingleStep = !hosted && process.env.COMPARE_SINGLE_STEP === '1';
 // Record-only evidence. The first Python launch records, the next two reuse
 // frozen entries, and shutdown must retain the same recording and free slots.
@@ -141,7 +146,7 @@ async function run(requestedMode) {
     if (hotAttribution) assert.ok(worker.includes("const profile = 'release';"));
     await page.route('**/run/worker.mjs', async (route) => {
       let body=paired ? worker.replace("const profile = 'release';", "const profile = '" + mode + "';" +
-        (sampleHot && !upstreamProfile ? ' globalThis.h3HotAttribution=true;' : ''))
+        ((sampleHot || startProfileRound) && !upstreamProfile ? ' globalThis.h3HotAttribution=true;' : ''))
         : mode === 'base' ? control : worker;
       if (upstreamProfile) {
         const anchor='extraImports(imports, kernel) {';
@@ -196,9 +201,10 @@ async function run(requestedMode) {
       await page.evaluate((value) => window.runtimeWorker.postMessage({ type: 'sample', value }), stage);
     }
     if (paired) await sample('shell');
-    async function send(cmd) {
+    async function send(cmd, beforeEnter=null) {
       await page.locator('.xterm-helper-textarea').focus();
       await page.keyboard.insertText(cmd);
+      if (beforeEnter) await beforeEnter();
       const t = await page.evaluate(() => performance.now());
       await page.keyboard.press('Enter');
       return t;
@@ -211,12 +217,22 @@ async function run(requestedMode) {
           : app === 'python'
             ? "python3 -c 'print(sum(i*i for i in range(100000)))'"
             : 'for j in 1 2 3 4 5 6 7 8 9 10; do /bin/true || { j=0; break; }; done; test "$j" = 10';
-      const t = await send(task + " && echo GOOD''" + i + " || echo FAIL''" + i);
-      times.push(Math.round((await marker('GOOD' + i)) - t));
+      let profiler;
+      try {
+        if (startProfileRound===i+1)
+          profiler=await (await import('./worker-start-profile.mjs')).profileStartWorker(chrome,i+1);
+        const t=await send(task + " && echo GOOD''" + i + " || echo FAIL''" + i,
+          profiler ? ()=>profiler.start() : null);
+        const elapsed=Math.round((await marker('GOOD' + i)) - t);
+        times.push(elapsed);
+        if (profiler) await profiler.stop(elapsed);
+      } finally {
+        if (profiler) await profiler.close();
+      }
       if (paired) await sample('python' + i);
     }
     let hotMs;
-    if (process.env.OCI_H3 === '1') {
+    if (process.env.OCI_H3 === '1' && !startProfileRound) {
       // One more process, with a warm-up outside the interval. Serial timestamps
       // come from the browser. Split markers so terminal echo cannot match.
       // The optional probe prints only executable file names and mapping
@@ -311,7 +327,8 @@ async function run(requestedMode) {
           ...diff(end.stats,prev.stats,['promotedEntries','insnsExecuted','authRejects']),
         };
       });
-      console.log('H3_ROUND', JSON.stringify({mode,shellMs,times,hotMs,delta,installed:r.installed,released:r.released}));
+      if (!startProfileRound)
+        console.log('H3_ROUND', JSON.stringify({mode,shellMs,times,hotMs,delta,installed:r.installed,released:r.released}));
     }
     if (paired && !r.stock && !r.h3) {
       for (const key of ['emitted','calls','hits','hints','evicted']) {
@@ -361,8 +378,10 @@ async function run(requestedMode) {
       assert.equal(r.id, digest);
       assert.equal(r.received, 0);
     } else digest = r.id;
-    if (paired && !upstreamProfile) await appendFile('python.jsonl', JSON.stringify({ mode, shellMs, times, ...r }) + '\n');
-    if (!upstreamProfile) console.log('EXEC_RESULT', JSON.stringify({ app, mode, shellMs, times, ...r }), serial.slice(-185));
+    if (paired && !upstreamProfile && !startProfileRound)
+      await appendFile('python.jsonl', JSON.stringify({ mode, shellMs, times, ...r }) + '\n');
+    if (!upstreamProfile && !startProfileRound)
+      console.log('EXEC_RESULT', JSON.stringify({ app, mode, shellMs, times, ...r }), serial.slice(-185));
     return r;
   } finally {
     console.log(
@@ -377,7 +396,7 @@ try {
   if (paired) {
     const failures = [];
     const linkedRuns = [];
-    const modes = process.env.OCI_H3 === '1' ?
+    const modes = startProfileRound ? ['prefix-64'] : process.env.OCI_H3 === '1' ?
       ['upstream','prefix-64']
       : process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'
       ? ['upstream','linked-base','linked'] : ['upstream', 'drain', 'record'];

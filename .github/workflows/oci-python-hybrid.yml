@@ -2,7 +2,7 @@
 name: Compare Pre-RA single-block interpretation in Chrome on x86-64 Linux
 on:
   push:
-    branches: [codex/h3-compare-hotpath]
+    branches: [codex/h3-start-samples]
 permissions:
   contents: read
   actions: read
@@ -11,9 +11,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        order: [forward]
+        order: [1, 3]
     env:
-      CPU_PROFILE: ${{ matrix.order }}
+      WAFEX_H3_START_PROFILE: ${{ matrix.order }}
     runs-on: ubuntu-24.04
     timeout-minutes: 26
     steps:
@@ -89,11 +89,10 @@ jobs:
         with:
           path: playground/.oci-python
           key: oci-python-amd64-126f2210ebec7ff8255c04c07ffe01d28b3bbce1bad53db9eb07291d26515b42
-      - name: Launch the same Python ELF for cold starts and an in-process loop, then close Linux
+      - name: Profile first and third Python startup separately and verify shutdown
         working-directory: playground
         run: |
-          H3_HOT_ATTRIBUTION=1 OCI_RUNTIME_PAIRS=1 OCI_H3=1 node runner/exec.mjs python
-          python3 runner/hot-elf.py
+          OCI_RUNTIME_PAIRS=1 OCI_H3=1 node runner/exec.mjs python
       - uses: actions/upload-artifact@v4
         if: always()
         with:
