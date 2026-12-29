@@ -138,7 +138,12 @@ async function boot({ name, command, cols, rows }) {
           webAssemblyInstanceConstructs,
           webAssemblyInstanceConstructTimeMs,
         } : null,
-        shadow: {...shadowCounts},
+        shadow: {...shadowCounts, a_entries:cache?.entries ?? 0,
+          b_entries:memo?.shadowSnapshot.entries ?? 0,
+          b_bytes:memo?.shadowSnapshot.bytes ?? 0,
+          b_overlap:memo?.shadowSnapshot.overlapSavedBytes ?? 0,
+          a_evictions:cache?.capacityEvictions ?? 0,
+          b_evictions:memo?.shadowSnapshot.capacityEvictions ?? 0},
         memo: cache ? {
           hits: cache.hits,
           branchHintHits: cache.branchHintHits,
@@ -614,7 +619,11 @@ async function boot({ name, command, cols, rows }) {
   send('done', outcome);
 }
 onmessage = ({ data: { type, value } }) => {
-  const error = (e) => send('error', e.message || String(e));
+  const error = (e) => {
+    const details = [e, e?.cause, ...(e?.errors ?? [])].filter(Boolean);
+    for (const detail of details) console.error('TRACE_FAILURE',String(detail.stack ?? detail).slice(0,1000));
+    send('error', details.map(item => item.message ?? String(item)).join(' / '));
+  };
   if (type === 'boot') boot(value).catch(error);
   if (type === 'clear')
     clearCache()
