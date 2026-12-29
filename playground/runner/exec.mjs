@@ -254,7 +254,9 @@ async function run(mode) {
             modules:diff(end.pc,prev.pc,['hits','moved','misses','plain','evictions','admissionRejects','instances','compiles'])} : {}),
           ...diff(end.preRA,prev.preRA,['totalFrontendDecodes','totalRARuns','exportHits','lowerCalls']),
           ...(end.warm ? {early:end.early-prev.early,warm:diff(end.warm,prev.warm,['hits','verified','replayed','different'])} : {}),
-          nr:end.backend.nr,
+          nr:end.backend.nr, retireCount:end.backend.retireCount-prev.backend.retireCount,
+          retirement:end.backend.retireCount===prev.backend.retireCount ? [] :
+            end.backend.retireTrace.slice(prev.backend.retireCount-end.backend.retireCount),
           cirEvictions:end.portable ? end.portable.evictions-prev.portable.evictions : 0,
           ...diff(end.backend,prev.backend,['asSwitch','allEvents','kernelWrites','signalRedirect','pfnOverflow','writeOverflow','installed','evictions','invalidations','dispatches','tailHits','flushAll','rebind',
             'chainHits','chainHintHits','crossPageHits']),
@@ -328,7 +330,7 @@ try {
     const failures = [];
     const linkedRuns = [];
     const modes = process.env.OCI_H3 === '1' ?
-      ['prefix-proof','prefix-64']
+      ['xpage256','prefix-64']
       : process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'
       ? ['upstream','linked-base','linked'] : ['upstream', 'drain', 'record'];
     if (process.env.CPU_PROFILE === 'reverse') modes.reverse();
