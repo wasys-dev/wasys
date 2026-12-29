@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-name: Ruby startup compiler trace follow-up (diagnostic)
+name: Ruby normal-settings startup trace (diagnostic)
 on:
   push:
     branches: [codex/c3-ruby-siphash-trace]
@@ -26,6 +26,13 @@ jobs:
             wafex_artifact_id: '18135805201'
             wafex_source: '640d26ccde8aff6e66465451262bf35912ede78e'
             wafex_branch_source: '640d26ccde8aff6e66465451262bf35912ede78e'
+          - arm: startuptrace
+            snapshot: pre-merge-45f
+            launches: '1'
+            wafex_run_id: '52527303599'
+            wafex_artifact_id: '18148001197'
+            wafex_source: '45f7bbc683574f63ea0bbf52224735c7dd171784'
+            wafex_branch_source: '45f7bbc683574f63ea0bbf52224735c7dd171784'
           - arm: startuptrace
             snapshot: current-pr-6d
             launches: '1'
@@ -139,7 +146,7 @@ jobs:
             done
           } > ruby-startup-trace-results/libruby-symbols.txt 2>&1
           cat ruby-startup-trace-results/libruby-symbols.txt
-      - name: Run Ruby with deterministic startup entropy and block limits
+      - name: Run normal-settings Ruby with startup trace
         run: node runner/ruby-startup-trace.mjs
       - name: Disassemble the first startup compiler blocks
         if: always() && matrix.arm == 'startuptrace'
@@ -150,8 +157,9 @@ jobs:
           mkdir -p "ruby-startup-trace-results/${{ matrix.snapshot }}-blocks"
           for call in 0 1; do
             record=$(jq -ce --argjson call "$call" '.diagnostics[] | select(.invocation==0) | .prefix[$call] // empty' "$result") || continue
-            input=$(jq -er '.[13] // empty' <<< "$record")
-            wasm=$(jq -er '.[14] // empty' <<< "$record")
+            input=$(jq -r '.[13] // empty' <<< "$record")
+            wasm=$(jq -r '.[14] // empty' <<< "$record")
+            if [[ -z "$input" || -z "$wasm" ]]; then continue; fi
             pc=$(jq -er '.[1]' <<< "$record")
             prefix="ruby-startup-trace-results/${{ matrix.snapshot }}-blocks/call-$call"
             printf '%s' "$input" | xxd -r -p > "$prefix-input.bin"
