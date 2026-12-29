@@ -149,7 +149,7 @@ const send = (type, value) => postMessage({ type, value });`;
                   captureFullBlock = true;
                 if (c3DiagArm === 'seedpairverify' && c3OffsetMode === 'range4' && relativePc >= c3OffsetLow && relativePc < c3OffsetHigh)
                   captureFullBlock = true;
-                if (c3DiagArm === 'seedpairverify' && c3OffsetMode === 'all2' && relativePc >= 0x1305f9n && relativePc < 0x130669n)
+                if (c3DiagArm === 'seedpairverify' && c3OffsetMode === 'all2' && relativePc === 0x1305fbn)
                   captureFullBlock = true;
                 c3PostAnchorCalls++;
                 if (captureFullBlock && inputHex === null) {
@@ -387,22 +387,10 @@ let offsetSearch = diagnosticArm === 'seedoffsetsearch'
   : null;
 const pairVerifyConfigs = [
   { mode: 'all2', low: '', high: '' },
-  { mode: 'range4', low: '1305f9', high: '130669' },
-  { mode: 'exact4', low: '1305f9', high: '' },
   { mode: 'exact4', low: '1305fb', high: '' },
-  { mode: 'exact4', low: '130611', high: '' },
-  { mode: 'exact4', low: '130615', high: '' },
-  { mode: 'exact4', low: '130621', high: '' },
-  { mode: 'exact4', low: '130625', high: '' },
-  { mode: 'exact4', low: '130635', high: '' },
-  { mode: 'exact4', low: '130640', high: '' },
-  { mode: 'exact4', low: '13064b', high: '' },
-  { mode: 'exact4', low: '13064f', high: '' },
-  { mode: 'exact4', low: '13065b', high: '' },
-  { mode: 'exact4', low: '13065e', high: '' },
 ];
 const pairVerification = diagnosticArm === 'seedpairverify'
-  ? { interval: ['1305f9', '130669'], candidates: ['1305f9', '1305fb', '130611', '130615', '130621', '130625', '130635', '130640', '13064b', '13064f', '13065b', '13065e'], targetLimit: 4, launches: [] }
+  ? { candidate: 'libruby+0x1305fb', control: 'all2', targetLimit: 4, launches: [] }
   : null;
 
 function nextOffsetRange() {
@@ -536,10 +524,8 @@ try {
     }
     await send("base64 -d /tmp/c3-getrandom.b64 > /tmp/c3-getrandom.so && chmod 700 /tmp/c3-getrandom.so && printf 'C3SHIM_READY%s\\n' 'OK'");
     await marker('C3SHIM_READYOK');
-    const probeOffset = await send("rm -f /tmp/c3-getrandom-probe.log; LD_PRELOAD=/tmp/c3-getrandom.so C3_GETRANDOM_LOG=/tmp/c3-getrandom-probe.log ruby -e 'puts 1'; rc=$?; printf 'C3_PROBE_RC=%s C3_PROBE_LOG=' \"$rc\"; if [ -r /tmp/c3-getrandom-probe.log ]; then cat /tmp/c3-getrandom-probe.log; else printf 'none'; fi; printf 'C3SEEDPROBE_READY%s\\n' 'OK'");
-    await marker('C3SEEDPROBE_READYOK');
-    seedPreflight = await page.evaluate((start) => window.serial.slice(start), probeOffset);
-    assert.match(seedPreflight, /C3_PROBE_RC=0 C3_PROBE_LOG=[\s\S]*hex=[0-9a-f]+/, 'preflight must observe Ruby getrandom bytes before the seed diagnostic');
+    seedPreflight = process.env.C3_SEED_PREFLIGHT_LOG ?? null;
+    assert.match(seedPreflight ?? '', /^len=24 flags=1 ret=24 hex=[0-9a-f]{48}$/, 'CI-side C probe must verify the musl shim before the seed diagnostic');
     if (['seedreplay', 'seedlimitmatrix', 'seedoffsetsearch', 'seedpairverify'].includes(diagnosticArm)) {
       assert.match(process.env.C3_REPLAY_HEX ?? '', /^[0-9a-f]{48}$/, 'one captured 24-byte failing getrandom result is available');
       assert.equal(process.env.C3_REPLAY_FLAGS, '1', 'replay flags match the captured blocking getrandom call');
@@ -769,7 +755,7 @@ try {
     shellMs,
     seedPreflight,
     armConfig: {
-      instructionLimit: diagnosticArm === 'seedlimitmatrix' ? 'per launch [2,3,4,5,6,64]' : diagnosticArm === 'seedoffsetsearch' ? 'all2 baseline; 4 on selected range or module' : diagnosticArm === 'seedpairverify' ? 'all2 baseline, full tail interval cap4, then exact cap4 for each of 12 reached PCs' : diagnosticArm === 'all1' ? 1 : diagnosticArm === 'all2_notail' ? 2 : diagnosticArm === 'pc1_16a4d6' ? '1 at libruby+0x16a4d6' : diagnosticArm === 'pc1_pair' ? '1 at libruby+0x16a4d6 and +0x394009' : diagnosticArm === 'pc1_three' ? '1 at libruby+0x16a4d6, +0x394009, and +0x394072' : diagnosticArm === 'pc1_four' ? '1 at libruby+0x16a4d6, +0x394009, +0x394072, and +0x18d099' : 64,
+      instructionLimit: diagnosticArm === 'seedlimitmatrix' ? 'per launch [2,3,4,5,6,64]' : diagnosticArm === 'seedoffsetsearch' ? 'all2 baseline; 4 on selected range or module' : diagnosticArm === 'seedpairverify' ? 'all2 control; cap4 at libruby+0x1305fb only' : diagnosticArm === 'all1' ? 1 : diagnosticArm === 'all2_notail' ? 2 : diagnosticArm === 'pc1_16a4d6' ? '1 at libruby+0x16a4d6' : diagnosticArm === 'pc1_pair' ? '1 at libruby+0x16a4d6 and +0x394009' : diagnosticArm === 'pc1_three' ? '1 at libruby+0x16a4d6, +0x394009, and +0x394072' : diagnosticArm === 'pc1_four' ? '1 at libruby+0x16a4d6, +0x394009, +0x394072, and +0x18d099' : 64,
       tailChaining: !['all1', 'all2_notail', 'notail64', 'seedlimitmatrix', 'seedoffsetsearch', 'seedpairverify'].includes(diagnosticArm),
       linkedMemo: ['nocache', 'seedlimitmatrix', 'seedoffsetsearch', 'seedpairverify'].includes(diagnosticArm) ? 'bypassed' : diagnosticArm === 'all1' ? 'enabled but limit=1 bypasses entries' : 'enabled',
       aslr: diagnosticArm === 'noaslr' ? aslrPreflight : 'unchanged',
