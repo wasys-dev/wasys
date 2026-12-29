@@ -77,6 +77,10 @@ jobs:
           DRAIN_RUN: '52512604775'
           DRAIN_SHA: '7248c48a4cf9c913680ba4033c12d879fb1fd804'
         run: python3 playground/runner/import-drain.py
+      - uses: actions/cache@v4
+        with:
+          path: playground/.oci-python
+          key: oci-python-amd64-126f2210ebec7ff8255c04c07ffe01d28b3bbce1bad53db9eb07291d26515b42
       - name: Launch the same Python ELF three times per VM and close Linux
         working-directory: playground
         run: |

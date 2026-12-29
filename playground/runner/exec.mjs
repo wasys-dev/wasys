@@ -3,14 +3,15 @@ import { chromium } from 'playwright-core';
 import { strict as assert } from 'node:assert';
 import { once } from 'node:events';
 import { Readable } from 'node:stream';
-import { appendFile, readFile } from 'node:fs/promises';
+import { appendFile, readFile, writeFile, mkdir } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import registry from '../registry.mjs';
 
 const app = process.argv[2];
 const images = {
   alpine: 'alpine:3.24',
   debian: 'debian:13-slim',
-  python: 'python:3.15-alpine',
+  python: 'python@sha256:126f2210ebec7ff8255c04c07ffe01d28b3bbce1bad53db9eb07291d26515b42',
   postgres: 'postgres:17-alpine',
 };
 assert.ok(Object.hasOwn(images, app));
@@ -56,12 +57,35 @@ const server = hosted
         {},
         { waitUntil() {} },
       );
+      const pinned = paired && /^\/api\/oci\/library\/python\/(?:blobs|manifests)\/sha256:([a-f0-9]{64})$/.exec(req.url);
+      const file = pinned && '.oci-python/' + pinned[1];
+      const verified = (buf) => createHash('sha256').update(buf).digest('hex') === pinned[1];
+      if (file) {
+        const bytes = await readFile(file).catch(() => null);
+        if (bytes && verified(bytes)) return res.end(bytes);
+      }
       let response = await pull();
+      if (file && !response.ok) {
+        const edge = await fetch('https://playground.wasys.dev' + req.url, {
+          headers: { 'X-Wasys-Image': '1' }, redirect:'error', signal:AbortSignal.timeout(20000),
+        }).catch(() => null);
+        if (edge?.ok) {
+          await response.body?.cancel();
+          response = edge;
+        } else await edge?.body?.cancel();
+      }
       for (const delay of [1000, 3000]) {
         if (response.status !== 502 || res.destroyed) break;
         await response.body?.cancel();
         await new Promise((done) => setTimeout(done, delay));
         response = await pull();
+      }
+      if (file && response.ok) {
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        if (!verified(bytes)) return res.writeHead(502).end('Pinned image digest mismatch');
+        await mkdir('.oci-python', {recursive:true});
+        await writeFile(file, bytes);
+        return res.end(bytes);
       }
       res.writeHead(response.status, Object.fromEntries(response.headers));
       Readable.fromWeb(response.body)
