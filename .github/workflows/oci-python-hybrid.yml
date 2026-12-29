@@ -35,7 +35,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: wasys-dev/kwfex
-          ref: 56bf52525381cee1e7eaf2750354ed5b5fc6f5d2
+          ref: 37c5559cee558bfa59c7eda61b3a6b2fbf2e4fdf
           path: kw-host
           persist-credentials: false
           sparse-checkout: backends/wafex/wasm
