@@ -12,7 +12,6 @@ import io
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import zipfile
 
@@ -24,22 +23,22 @@ spec.loader.exec_module(drain)
 # CI run head differs from the synthetic PR merge used to name artifacts.
 KERNEL = {
     "repo": "wasys-dev/kwfex", "repo_id": 1513618541,
-    "workflow": ".github/workflows/hybrid.yml", "branch": "codex/h3-w535-python-fastpath",
-    "run": 52560876349, "head": "a84f5746e276ee5b370b05ddbbc829bd224dcfc6",
-    "build": "8f69f2e0f53d42f7abe1fb3ac8d6715dbf3b30de",
-    "artifact": 18163930548, "prefix": "experimental-linux-cir",
-    "archive_bytes": 13316852, "wasm_sha": "69487c2d9aba4d90df594f9000c4d136ad9934476fa84720e855549d5d4d2b29",
-    "archive_sha": "f6b940b370c11810e320ade3aa1f53448ec3b8c7b9b3582d7d6f8bfc0edeace2",
+    "workflow": ".github/workflows/hybrid.yml", "branch": "codex/h3-w536-python-fastpath",
+    "run": 52568979936, "head": "31371bfcfaff23ab1e009d3476287a22222774ac",
+    "build": "ca40d7e40296dd18ad9012f37bc148b7b5277499",
+    "artifact": 18164408577, "prefix": "experimental-linux-cir",
+    "archive_bytes": 13303101, "wasm_sha": "0adbbcc21c6b823602930115a81f6496526dc3894a22ea38ce67a718bb229cd4",
+    "archive_sha": "9a3b44c4f8c9639aeb2029cb85b7077d072432fa7c59a0041885c0412d8b35c3",
 }
 COMPILER = {
     "repo": "wasys-dev/wafex", "repo_id": 1457269669,
-    "workflow": ".github/workflows/ci.yml", "branch": "codex/h3-w535-python-fastpath",
-    "run": 52555786687, "head": "525a5977f6f00cea34d94054813ef8b77d816bc4",
-    "build": "53746fd3f19d87fdb5afb6c567f791e106232fc9",
-    "artifact": 18159478727, "prefix": "experimental-cir",
-    "archive_bytes": 1931321,
-    "archive_sha": "8718b8e1ff69f482b1ba28b06519ddd6e5415b3d05f1a97d0816c30bbf14ab2a",
-    "wasm_sha": "9c123db73a1300cb47017ce51d6b6d4bc1213d5beecd4ea4500969a8480aa628",
+    "workflow": ".github/workflows/ci.yml", "branch": "codex/h3-w536-python-fastpath",
+    "run": 52566171158, "head": "3ade7318cd32628447df09d92cfa08bca511c022",
+    "build": "13048871d8e09bc908308a82b2ccaf0424e84d5b",
+    "artifact": 18165835082, "prefix": "experimental-cir",
+    "archive_bytes": 1932448,
+    "archive_sha": "3605d725a02350e37aac491c5549dda1175ee7fcc31b8281771236cde0fa6485",
+    "wasm_sha": "39b233dc569aa8bc77765304b27c7a4b906f49a0c827b0c03d49c70792f7a021",
 }
 
 
@@ -51,7 +50,10 @@ RELOC_EXPORTER = {
     "event": "workflow_dispatch", "run": 52558684551,
     "head": "3cf11f5cd75144d53a45c4c1972481b2e03d6c73",
     "build": "3cf11f5cd75144d53a45c4c1972481b2e03d6c73",
-    "prefix": "experimental-cir",
+    "prefix": "experimental-cir", "artifact": 18159968969,
+    "archive_bytes": 1938145,
+    "archive_sha": "b24f8882c0cb990b4c43e1db91902a94ee2274abb2e7b0b9eaf762bb148cf7d4",
+    "wasm_sha": "0348d2027159ca928821875839e0afd63ce3167f178412068702a0365f1af08c",
 }
 
 
@@ -87,12 +89,6 @@ def open_pinned(pin):
     if len(matches) != 1:
         raise ValueError(f"missing or ambiguous artifact for {pin['repo']}")
     a = matches[0]
-    if pin is RELOC_EXPORTER:
-        if not re.fullmatch(r"sha256:[0-9a-f]{64}", a.get("digest", "")):
-            raise ValueError("missing artifact digest for the exporter")
-        pin = {**pin, "artifact": a["id"], "archive_bytes": a["size_in_bytes"],
-               "archive_sha": a["digest"][7:]}
-        print("H3_CANDIDATE", json.dumps(pin, sort_keys=True))
     src = a.get("workflow_run") or {}
     if not (a.get("id") == pin["artifact"] and a.get("expired") is False
             and a.get("size_in_bytes") == pin["archive_bytes"] <= drain.MAX_ARCHIVE
@@ -151,13 +147,17 @@ def import_h3():
 
     with open_pinned(COMPILER) as bundle:
         compiler = wasm(bundle, "cir-compiler.wasm")
+        cap = member(bundle, "cir-linux/sidecar_cap.txt", 32)
+        revision = member(bundle, "cir-linux/revision.txt", 64)
+    if cap.strip() != b"32768" or revision.strip() != COMPILER["build"].encode():
+        raise ValueError("unexpected W536 sidecar capacity or revision")
     if sha(compiler) != COMPILER["wasm_sha"]:
         raise ValueError("paired compiler SHA-256 mismatch")
 
     with open_pinned(RELOC_EXPORTER) as bundle:
         fixed = wasm(bundle, "cir-compiler.wasm")
-    if sha(fixed) == sha(compiler):
-        raise ValueError("expected a distinct compiler for the relocation experiment")
+    if sha(fixed) != RELOC_EXPORTER["wasm_sha"] or sha(fixed) == sha(compiler):
+        raise ValueError("unexpected alternate compiler SHA-256")
     print("H3_EXPORTER_ONLY", RELOC_EXPORTER["head"], sha(fixed))
     out.mkdir(parents=True, exist_ok=True)
     kernel_out.write_bytes(kernel)

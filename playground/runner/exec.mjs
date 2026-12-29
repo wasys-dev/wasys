@@ -237,6 +237,7 @@ async function run(mode) {
     if (paired && mode === 'record') checkRecordGate(r);
     if (process.env.OCI_H3 === '1') {
       assert.equal(r.h3, true);
+      assert.equal(r.code, 0, 'Linux guest exit');
       r.hotMs = hotMs;
       const delta = r.samples.slice(1,4).map((end,i) => {
         const prev = r.samples[i];
@@ -248,7 +249,7 @@ async function run(mode) {
             'recorded','rejected','verified','mismatched','different','replayed','replayRejected']) : {}),
           ...diff(end.preRA,prev.preRA,['totalFrontendDecodes','totalRARuns','exportHits','lowerCalls']),
           ...diff(end.backend,prev.backend,['installed','invalidations','dispatches','tailHits','flushAll','rebind']),
-          ...diff(end.backend,prev.backend,['chainHits','resolves','resolved','resident']),
+          ...diff(end.backend,prev.backend,['chainHits','chainHintHits','crossPageHits','resolves','resolved','resident']),
           ...diff(end.stats,prev.stats,['promotedEntries','insnsExecuted','authRejects','evictions','draftPublished']),
         };
       });
@@ -318,7 +319,8 @@ try {
   if (paired) {
     const failures = [];
     const linkedRuns = [];
-    const modes = process.env.H3_DIAGNOSTIC ? ['diag-pre','diag-post'] : process.env.OCI_H3 === '1' ? ['upstream','h3-sb3-t64','chain-64','chain-128','chain-128-replay']
+    const modes = process.env.OCI_H3 === '1' ?
+      ['upstream','h3-sb3-t256','h3-chain-t256','h3-xpage-t256','h3-xpage-replay-t256']
       : process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'
       ? ['upstream','linked-base','linked'] : ['upstream', 'drain', 'record'];
     if (process.env.CPU_PROFILE === 'reverse') modes.reverse();

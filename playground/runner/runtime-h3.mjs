@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: MIT
 // Browser-only experiment. Use the identical compiler and CPU for both arms.
 export async function runtimePair(profile) {
-  const trace = profile.startsWith('diag-');
-  globalThis.h3Diagnostic = trace ? profile : null;
+  const trace = false;
+  globalThis.h3Diagnostic = null;
   const stock = profile === 'upstream';
-  globalThis.h3CirMemo = profile === 'h3-exact';
-  const chain=/^chain-(64|128|256)(-replay)?$/.exec(profile);
-  globalThis.h3Chaining = !!chain;
-  globalThis.h3Replay = profile === 'h3-replay' || !!chain?.[2];
-  globalThis.h3Portable = profile === 'h3-proof' || globalThis.h3Replay;
-  const experiment = /^h3-sb([23])-t(16|32|64|128|256)$/.exec(chain ? 'h3-sb3-t'+chain[1] : trace ? 'h3-sb2-t64' :
-    globalThis.h3CirMemo || globalThis.h3Portable ? 'h3-sb3-t64' : profile);
-  if (!stock && profile !== 'h3-base' && !experiment) throw Error('Unknown execution profile');
+  const experiment = /^h3-(sb3|chain|xpage|xpage-replay)-t256$/.exec(profile);
+  if (!stock && !experiment) throw Error('Unknown W536 execution profile');
+  const chainMode = experiment?.[1] === 'chain' ? 1 :
+    (experiment?.[1] === 'xpage' || experiment?.[1] === 'xpage-replay') ? 2 : 0;
+  globalThis.h3CirMemo = false;
+  globalThis.h3Chaining = chainMode;
+  globalThis.h3Replay = experiment?.[1] === 'xpage-replay';
+  globalThis.h3Portable = globalThis.h3Replay;
   const mode = experiment ? 'hybrid' : 'jit';
   globalThis.h3Config = experiment ?
-    Object.freeze({ coldSB: Number(experiment[1]), threshold: Number(experiment[2]), ac: 0 }) : null;
+    Object.freeze({ coldSB: 3, threshold: 256, ac: 0 }) : null;
   async function load(file) {
     const response = await fetch('/' + file + '.wasm');
     if (!response.ok) throw Error('Missing ' + file);
@@ -42,13 +42,14 @@ export async function runtimePair(profile) {
         return Array.from(new BigUint64Array(memory.buffer, address, 32), Number);
       };
       const b = read(e.kwfex_abi10_backend_stats);
-      const [enabled, chainHits]=Array.from(new BigUint64Array(memory.buffer,
-        Number(e.kwfex_abi10_cir_chain_stats()),2),Number);
-      if (enabled!==Number(!!chain) || (!!chain !== (chainHits>0)))
+      const [enabled, chainHits, chainHintHits, crossPageHits]=Array.from(new BigUint64Array(memory.buffer,
+        Number(e.kwfex_abi10_cir_chain_stats()),4),Number);
+      if (enabled!==chainMode || (chainMode===0 && chainHits!==0) ||
+          (chainMode<2 && (chainHintHits!==0 || crossPageHits!==0)))
         throw Error('Cold IR chaining did not match the requested arm');
       const f = e.kwfex_abi10_flush_diag ? read(e.kwfex_abi10_flush_diag) : [];
       return {
-        chainHits,
+        chainHits, chainHintHits, crossPageHits,
         activeSlots:b[6], installed:b[7], released:b[8], hits:b[12], misses:b[13], compiles:b[14],
         resident:b[15], evictions:b[16], invalidations:b[18], retired:b[19], multiblock:b[22],
         directMode:b[23], dispatches:b[25], tailHits:b[26], resolves:b[27], resolved:b[28],
@@ -65,7 +66,7 @@ export async function runtimePair(profile) {
     const { calls, preRA, stats, cold, coldMemo, h3, portable } = vm.executionStats;
     const backend = stage === 'exit' ? undefined : readBackend();
     if (backend && (backend.activeSlots + backend.released !== backend.installed ||
-        !backend.multiblock || backend.directMode !== 3))
+        !backend.multiblock || backend.directMode !== 3 || backend.pollOverflows !== 0))
       throw Error('Unexpected runtime configuration or slots ' + JSON.stringify(backend));
     samples.push({ stage, backend, calls, preRA, stats, cold, coldMemo, bridge:h3, portable });
     if (globalThis.h3Portable) {
@@ -98,6 +99,17 @@ export async function runtimePair(profile) {
         if (!after.released || after.entries || after.storageBytes || !after.staged ||
             after.invalidCandidates || after.hits !== after.staged+after.stageRejected)
           throw Error('Invalid exact CIR reuse or cleanup '+JSON.stringify(after));
+      }
+      // Counters must advance during the real Python launches, not just shell startup.
+      if (chainMode) {
+        for (let i=1; i<=3; ++i) {
+          const prev=samples[i-1].backend, now=samples[i].backend;
+          if (!(now.chainHits>prev.chainHits) ||
+              (chainMode===2 && (!(now.chainHintHits>prev.chainHintHits) ||
+                                 !(now.crossPageHits>prev.crossPageHits))))
+            throw Error('No fresh W536 chaining evidence for '+samples[i].stage+
+              ': '+JSON.stringify({prev,now}));
+        }
       }
       const s = exec.stats;
       if (exec.mode !== mode || exec.preRA?.mode !== (experiment && profile !== 'diag-post' ? 1 : 0) || !exec.preRA.lowerCalls || !(exec.calls > 0) || s.rollbackFailed !== 0 ||

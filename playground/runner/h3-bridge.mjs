@@ -12,7 +12,7 @@ const normalOptions = Object.freeze({
 });
 const kernelNames = [
   'set_enabled', 'rebind_set_enabled', 'anti_churn_set_enabled',
-  'can_attempt', 'stage_draft', 'exec_stats',
+  'can_attempt', 'stage_draft', 'exec_stats', 'chain_set_enabled', 'chain_stats',
 ];
 
 export function createH3Execution(mode, compiler, createImports, memory, kernelExports, requested) {
