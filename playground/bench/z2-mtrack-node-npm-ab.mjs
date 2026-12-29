@@ -16,7 +16,9 @@ const IMAGE = "node:26-alpine";
 const UPSTREAM = "https://playground.wasys.dev";
 const ROUNDS = Math.max(1, Number(process.env.Z2_ROUNDS || "1"));
 const MTRACK_OPT_IN = process.env.Z2_MTRACK_OPT_IN || "0";
-const PARITY_MODE = MTRACK_OPT_IN === "1" ? "mtrack_opt_in_requested" : "default_off_parity_check";
+const MTRACK_ENABLE_EXPORT = (process.env.Z2_MTRACK_ENABLE_EXPORT || "").trim();
+const PC_TELEMETRY = process.env.Z2_PC_TELEMETRY === "1" ? "1" : "0";
+const PARITY_MODE = MTRACK_OPT_IN === "1" ? "mtrack_guard_on_opt_in" : "default_off_parity_check";
 const PIN_PATH = resolve("z2-mtrack-pin.json");
 const OUT_JSONL = resolve("z2-mtrack-node-npm-ab.jsonl");
 
@@ -165,6 +167,7 @@ async function runArm(browser, arm, round) {
     window.start = 0;
     window.metrics = {};
     window.z2PcSnapshots = [];
+    window.z2MTrackActivate = null;
     window.addEventListener("click", (e) => { if (e.target.closest("#run")) window.start = performance.now(); }, true);
     function record(s) {
       if (!window.start || !s) return;
@@ -181,6 +184,8 @@ async function runArm(browser, arm, round) {
           if (data.type === "progress") {
             if (data.value && data.value.z2PcPhase) {
               window.z2PcSnapshots.push(data.value.z2PcPhase);
+            } else if (data.value && data.value.z2MTrackActivate) {
+              window.z2MTrackActivate = data.value.z2MTrackActivate;
             } else {
               Object.assign(window.metrics, data.value);
             }
@@ -475,10 +480,12 @@ async function runArm(browser, arm, round) {
     const doneMsg = await page.evaluate(() => window.doneMsg || null).catch(() => null);
     const liveC = await page.evaluate(() => window.metrics.z2Counters || null).catch(() => null);
     const pcSnaps = await page.evaluate(() => window.z2PcSnapshots || []).catch(() => []);
+    const mtAct = await page.evaluate(() => window.z2MTrackActivate || null).catch(() => null);
     row.stageText = stageText;
     row.shutdown = shutdown;
     row.z2Counters = shutdown?.z2Counters || doneMsg?.z2Counters || liveC || null;
     row.pcPhases = pcSnaps;
+    row.mtrackActivate = mtAct;
     row.served = srv.getServed();
     row.consoleMsgs = consoleMsgs.slice(-10);
 
@@ -493,28 +500,33 @@ async function runArm(browser, arm, round) {
   } catch (e) {
     const liveC = await page.evaluate(() => window.metrics.z2Counters || null).catch(() => null);
     const pcSnaps = await page.evaluate(() => window.z2PcSnapshots || []).catch(() => []);
+    const mtAct = await page.evaluate(() => window.z2MTrackActivate || null).catch(() => null);
     row.error = e.message.slice(0, 400);
     row.consoleMsgs = consoleMsgs.slice(-10);
     row.shutdown = shutdown;
     row.z2Counters = shutdown?.z2Counters || liveC || null;
     row.pcPhases = pcSnaps;
+    row.mtrackActivate = mtAct;
     row.served = srv.getServed();
-    await page.screenshot({ path: `z2-w593-${arm.name}-r${round}-failed.png`, timeout: 5000 }).catch(() => {});
+    await page.screenshot({ path: `z2-w594-${arm.name}-r${round}-failed.png`, timeout: 5000 }).catch(() => {});
   } finally {
-    await page.screenshot({ path: `z2-w593-${arm.name}-r${round}.png`, timeout: 5000 }).catch(() => {});
+    await page.screenshot({ path: `z2-w594-${arm.name}-r${round}.png`, timeout: 5000 }).catch(() => {});
     await page.close();
     await ctx.close();
     srv.server.close();
     log(row);
+    if (row.mtrackActivate) {
+      console.log(`Z2_W594_MTRACK_ACTIVATE arm=${row.arm}`, JSON.stringify(row.mtrackActivate));
+    }
     for (const p of row.pcPhases || []) {
       console.log(
-        `Z2_W593_PC_PHASE arm=${row.arm} phase=${p.phase} total=${p.total} unique_pcs=${p.uniquePcs} ` +
+        `Z2_W594_PC_PHASE arm=${row.arm} phase=${p.phase} total=${p.total} unique_pcs=${p.uniquePcs} ` +
           `overflow_unseen=${p.overflowUnseen} unique_pages=${p.uniquePages} repeat_deliveries=${p.repeatDeliveries} ` +
           `repeat_pct=${p.repeatPct} ok=${p.ok} need_page=${p.needPage} need_branch=${p.needBranch} fail0=${p.fail0} ` +
           `limit1=${p.limit1} limit_gt1=${p.limitGt1} two_page=${p.twoPage} len_mean=${p.lenMean} capped=${p.capped ? 1 : 0}`,
       );
       if (["node_ready", "sum_10000", "sum_100000", "npm_v", "ALL"].includes(p.phase)) {
-        console.log(`Z2_W593_PC_TOP10 arm=${row.arm} phase=${p.phase} top10=${JSON.stringify(p.top10)}`);
+        console.log(`Z2_W594_PC_TOP10 arm=${row.arm} phase=${p.phase} top10=${JSON.stringify(p.top10)}`);
       }
     }
     const zc = row.z2Counters || {};
@@ -522,7 +534,7 @@ async function runArm(browser, arm, round) {
     const fmt = (n) => (row.steps[n]?.ok ? `${row.steps[n].wallMs}ms(g=${row.steps[n].guestMs}ms,m=${row.steps[n].dMod})` : (row.steps[n]?.timedOut ? `TO(k=${row.steps[n].kReached}/${n},m=${row.steps[n].dMod})` : (row.steps[n]?.skipped ? "SKIP" : "FAIL")));
     const npmFmt = row.npmOk ? `${row.npmMs}ms(${row.npmVersion})` : (row.npmRc !== undefined ? `TO(rc=${row.npmRc},to=${row.npmToMode || "?"},wd=${row.npmWdTimedOut ? 1 : 0},ms=${row.npmMs},r=${row.npmReadMiB}MiB,m=${row.npmMod})` : "FAIL");
     console.log(
-      `Z2_W593_ARM arm=${row.arm} r=${round} ok=${row.ok ? 1 : 0} mode=${PARITY_MODE} ready=${row.readyOk ? row.readyMs : "FAIL"} ` +
+      `Z2_W594_ARM arm=${row.arm} r=${round} ok=${row.ok ? 1 : 0} mode=${PARITY_MODE} pc_tel=${PC_TELEMETRY} ready=${row.readyOk ? row.readyMs : "FAIL"} ` +
         `n100=${fmt(100)} n1k=${fmt(1000)} n10k=${fmt(10000)} n100k=${fmt(100000)} ` +
         `npm=${npmFmt} first_hang=${row.firstHangStep || "none"} ` +
         `closure_ok=${row.closureOk ? 1 : 0} boot_ms=${row.bootMs ?? -1} ` +
@@ -555,7 +567,7 @@ for (const arm of arms) {
   await probeMTrackExports(arm).catch((e) => console.log("Z2_W593_EXPORTS_ERR", arm.name, String(e).slice(0, 200)));
 }
 const browser = await chromium.launch({ channel: "chrome" });
-console.log("Z2_W588_ENV", JSON.stringify({ browser: browser.version(), cpu: cpus()[0].model, image: IMAGE, parityMode: PARITY_MODE, mode: "option_a_stock_uncached_persistent_node", rounds: ROUNDS, arms: arms.map((a) => a.name), mtrackOptIn: MTRACK_OPT_IN, kwfex: pinMeta.kwfex || null }));
+console.log("Z2_W588_ENV", JSON.stringify({ browser: browser.version(), cpu: cpus()[0].model, image: IMAGE, parityMode: PARITY_MODE, pcTelemetry: PC_TELEMETRY, mtrackEnableExport: MTRACK_ENABLE_EXPORT, mode: "option_a_stock_uncached_persistent_node", rounds: ROUNDS, arms: arms.map((a) => a.name), mtrackOptIn: MTRACK_OPT_IN, kwfex: pinMeta.kwfex || null }));
 const results = [];
 try {
   for (let r = 1; r <= ROUNDS; r++) {
@@ -570,7 +582,7 @@ try {
 
 const allOk = results.length === arms.length * ROUNDS && results.every((r) => r.ok);
 console.log(
-  `Z2_W593_SUMMARY ok=${allOk ? 1 : 0} mode=${PARITY_MODE} mtrack_opt_in=${MTRACK_OPT_IN} arms=${arms.map((a) => a.name).join(",")} passed=${results.filter((r) => r.ok).length}/${results.length} ` +
+  `Z2_W594_SUMMARY ok=${allOk ? 1 : 0} mode=${PARITY_MODE} mtrack_opt_in=${MTRACK_OPT_IN} pc_tel=${PC_TELEMETRY} arms=${arms.map((a) => a.name).join(",")} passed=${results.filter((r) => r.ok).length}/${results.length} ` +
     `ready_passed=${results.filter((r) => r.readyOk).length}/${results.length} ` +
     `n100_passed=${results.filter((r) => r.steps[100]?.ok).length}/${results.length} ` +
     `n1k_passed=${results.filter((r) => r.steps[1000]?.ok).length}/${results.length} ` +
@@ -581,4 +593,4 @@ console.log(
     `first_hangs=${results.map((r) => `${r.arm}:${r.firstHangStep || "none"}`).join(",")} ` +
     `kwfex_sha=${(pinMeta.kwfex?.kwfexSha || "").slice(0, 8)} kwfex_wired=${pinMeta.kwfex?.runtimeWired || "unknown"}`,
 );
-assert.ok(allOk, `Z2 W593 (${PARITY_MODE}) failed acceptance: ${results.filter((r) => !r.ok).length} arm(s) failed (timeouts fail acceptance)`);
+assert.ok(allOk, `Z2 W594 (${PARITY_MODE}) failed acceptance: ${results.filter((r) => !r.ok).length} arm(s) failed (timeouts fail acceptance)`);

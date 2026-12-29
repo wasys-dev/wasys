@@ -11,11 +11,11 @@ on:
       wafex_sha:
         description: 'Pinned C1 wafex SHA'
         type: string
-        default: '842ecb33c6c4c60017f69f365f71f96e1a4d6388'
+        default: '11952c51910a0e7396cbf4077303545b183fc444'
       wafex_snapshot_artifact_id:
         description: 'Pinned C1 wafex snapshot artifact ID'
         type: string
-        default: '18122404029'
+        default: '18131301849'
       kwfex_sha:
         description: 'Pinned C2 kwfex SHA'
         type: string
@@ -36,6 +36,18 @@ on:
         description: 'Opt-in MTrack guard flag (default OFF = 0)'
         type: string
         default: '0'
+      mtrack_enable_export:
+        description: 'Optional C2 Turn 21 kernel export name to call for 4-way opt-in gate'
+        type: string
+        default: ''
+      mtrack_enable_arg:
+        description: 'Optional integer argument for mtrack_enable_export (empty for 0-arg)'
+        type: string
+        default: '1'
+      pc_telemetry:
+        description: 'Opt-in per-delivery PC uniqueness/repeat Map telemetry (default OFF = 0 for unthrottled timing)'
+        type: string
+        default: '0'
       rounds:
         description: 'Paired rounds (fresh boot per arm)'
         type: string
@@ -43,7 +55,7 @@ on:
       arms:
         description: 'Comma-separated arms to run (baseline,c1_c2_candidate or c1_c2_candidate)'
         type: string
-        default: 'c1_c2_candidate'
+        default: 'baseline,c1_c2_candidate'
 permissions:
   contents: read
 jobs:
@@ -65,13 +77,16 @@ jobs:
       - name: Stage baseline and paired C1+C2 artifacts (verify revisions & sha256)
         env:
           GH_TOKEN: ${{ github.token }}
-          WAFEX_SHA: ${{ inputs.wafex_sha || '842ecb33c6c4c60017f69f365f71f96e1a4d6388' }}
-          WAFEX_ARTIFACT_ID: ${{ inputs.wafex_snapshot_artifact_id || '18122404029' }}
+          WAFEX_SHA: ${{ inputs.wafex_sha || '11952c51910a0e7396cbf4077303545b183fc444' }}
+          WAFEX_ARTIFACT_ID: ${{ inputs.wafex_snapshot_artifact_id || '18131301849' }}
           KWFEX_SHA: ${{ inputs.kwfex_sha || 'b2e16f8e49bb0c5eaed99d006994206bb85855b4' }}
           KWFEX_ARTIFACT_ID: ${{ inputs.kwfex_artifact_id || '18125922034' }}
           BASE_SHA: ${{ inputs.baseline_compiler_sha || '827a8f86cdc8e3f239143db28dc6fd3becc45bab' }}
           BASE_ARTIFACT_ID: ${{ inputs.baseline_artifact_id || '18057420391' }}
           Z2_MTRACK_OPT_IN: ${{ inputs.mtrack_opt_in || '0' }}
+          Z2_MTRACK_ENABLE_EXPORT: ${{ inputs.mtrack_enable_export || '' }}
+          Z2_MTRACK_ENABLE_ARG: ${{ inputs.mtrack_enable_arg || '1' }}
+          Z2_PC_TELEMETRY: ${{ inputs.pc_telemetry || '0' }}
         run: |
           python3 - <<'PY'
           import json, os, shutil
@@ -171,8 +186,14 @@ jobs:
           if not all_swapped:
               print('DIST_C1_WASMS', json.dumps([str(p) for p in sorted(c1_root.rglob('*.wasm'))]))
 
+          mtrack_opt_in = os.environ.get('Z2_MTRACK_OPT_IN', '0') == '1'
+          mtrack_enable_export = os.environ.get('Z2_MTRACK_ENABLE_EXPORT', '').strip()
+          mtrack_enable_arg = os.environ.get('Z2_MTRACK_ENABLE_ARG', '1').strip()
+          pc_telemetry = os.environ.get('Z2_PC_TELEMETRY', '0') == '1'
+
           Path('z2-mtrack-pin.json').write_text(json.dumps({
-              'parityMode': 'default_off_parity_check' if os.environ.get('Z2_MTRACK_OPT_IN', '0') != '1' else 'mtrack_opt_in_requested',
+              'parityMode': 'mtrack_guard_on_opt_in' if mtrack_opt_in else 'default_off_parity_check',
+              'pcTelemetry': pc_telemetry,
               'baseline': base_info,
               'c1': c1_info,
               'kwfex': kw_info,
@@ -180,17 +201,24 @@ jobs:
                   'compilerFlag': 'WAFEX_SNAPSHOT_FLAG_EXTERNALMM_MTRACK_CODEGEN',
                   'compilerFlagHex': '0x02000000',
                   'cacheKeyBit': 9,
+                  'executorSetter': 'WafexSetExternalMMMTrackEnabledV1(1)',
+                  'executorGetter': 'WafexExternalMMMTrackEnabledV1()',
                   'kernelReadyGate': 'kwfex_abi10_mtrack_set_wafex_barrier_ready(cpu, 1)',
-                  'optIn': os.environ.get('Z2_MTRACK_OPT_IN', '0'),
-                  'status': 'default_off_parity_check' if os.environ.get('Z2_MTRACK_OPT_IN', '0') != '1' else 'pending_c2_turn20_4way_gate',
+                  'enableExport': mtrack_enable_export,
+                  'enableArg': mtrack_enable_arg,
+                  'optIn': '1' if mtrack_opt_in else '0',
+                  'status': 'mtrack_guard_on_opt_in' if mtrack_opt_in else 'default_off_parity_check',
               },
           }, indent=2))
 
-          # Z2 W593: Non-invasive read-only WebAssembly + per-PC uniqueness/repeat
-          # telemetry shim in disposable dist-baseline/ and dist-c1/ staging copies ONLY.
+          # Z2 W594: Lightweight read-only WebAssembly counter shim always active;
+          # per-delivery Map telemetry is STRICTLY OPT-IN (pc_telemetry=1) so timed
+          # guard-on A/B runs have zero Map overhead. Dual-flag MTrack activation is
+          # STRICTLY OPT-IN (mtrack_opt_in=1) in disposable dist-c1/ staging copies ONLY.
           # Zero edits to unkernel or Desktop JS caches.
-          shim = """// Z2 W593 read-only live counter + per-PC phase telemetry shim (disposable CI staging copy only)
-          const __z2C = (globalThis.__z2Counters = { moduleCtors: 0, instanceCtors: 0, compileCalls: 0, instantiateCalls: 0, compileStreamingCalls: 0, instantiateStreamingCalls: 0, compilerCalls: 0 });
+          pc_shim = ""
+          if pc_telemetry:
+              pc_shim = """
           const __z2PcMaxKeys = 262144;
           const __z2MkPcBucket = () => ({
             total: 0, ok: 0, needPage: 0, needBranch: 0, fail0: 0,
@@ -264,6 +292,18 @@ jobs:
             __z2AddPc(__z2PhaseB, pcBi, len | 0, limit | 0, is2Page ? 1 : 0, rc | 0);
             __z2AddPc(__z2AllB, pcBi, len | 0, limit | 0, is2Page ? 1 : 0, rc | 0);
           };
+          """
+
+          mtrack_cfg_json = json.dumps({
+              'enableExport': mtrack_enable_export,
+              'enableArg': mtrack_enable_arg,
+          })
+          shim_tpl = """// Z2 W594 read-only live counter shim (disposable CI staging copy only)
+          const __z2C = (globalThis.__z2Counters = { moduleCtors: 0, instanceCtors: 0, compileCalls: 0, instantiateCalls: 0, compileStreamingCalls: 0, instantiateStreamingCalls: 0, compilerCalls: 0 });
+          const __z2PcEnabled = __PC_ENABLED__;
+          globalThis.__z2MTrackOptIn = __MT_OPT_IN__;
+          const __z2MTrackCfg = __MT_CFG__;
+          __PC_SHIM__
           {
             const _pm = self.postMessage.bind(self);
             let _lastFlush = 0;
@@ -281,16 +321,57 @@ jobs:
             ];
             let _phaseIdx = 0;
             const _emitPhase = (name, reset) => {
+              if (!__z2PcEnabled) return;
               const snap = __z2SummarizePc(name, __z2PhaseB);
               if (reset) __z2PhaseB = __z2MkPcBucket();
               _pm({ type: 'progress', value: { z2PcPhase: snap } });
             };
             const _emitFinal = () => {
-              if (_finalPcSent) return;
+              if (!__z2PcEnabled || _finalPcSent) return;
               _finalPcSent = true;
               _emitPhase('shutdown', true);
               _pm({ type: 'progress', value: { z2PcPhase: __z2SummarizePc('ALL', __z2AllB) } });
             };
+            if (globalThis.__z2MTrackOptIn === 1) {
+              globalThis.__z2MTrackActivate = (exps) => {
+                if (!exps || typeof exps !== 'object') {
+                  throw new Error('Z2 MTrack opt-in failed: kernel exports unavailable before first compile');
+                }
+                if (typeof exps.WafexSetExternalMMMTrackEnabledV1 !== 'function') {
+                  throw new Error('Z2 MTrack opt-in failed: missing WafexSetExternalMMMTrackEnabledV1 export');
+                }
+                const setRc = Number(exps.WafexSetExternalMMMTrackEnabledV1(1));
+                const getRc = typeof exps.WafexExternalMMMTrackEnabledV1 === 'function' ? Number(exps.WafexExternalMMMTrackEnabledV1()) : -1;
+                let enableRc = null;
+                if (__z2MTrackCfg.enableExport) {
+                  const fn = exps[__z2MTrackCfg.enableExport];
+                  if (typeof fn !== 'function') {
+                    throw new Error('Z2 MTrack opt-in failed: missing kernel gate export ' + __z2MTrackCfg.enableExport);
+                  }
+                  enableRc = __z2MTrackCfg.enableArg === '' ? Number(fn()) : Number(fn(Number(__z2MTrackCfg.enableArg)));
+                }
+                const info = {
+                  optIn: 1,
+                  flagHex: '0x02000000',
+                  setRc,
+                  getRc,
+                  enableExport: __z2MTrackCfg.enableExport,
+                  enableArg: __z2MTrackCfg.enableArg,
+                  enableRc,
+                  hasDescribe: typeof exps.kwfex_code_describe_page_v1 === 'function',
+                  hasBegin: typeof exps.kwfex_code_write_begin_v1 === 'function',
+                  hasCommit: typeof exps.kwfex_code_write_commit_v1 === 'function',
+                };
+                _pm({ type: 'progress', value: { z2MTrackActivate: info } });
+                if (getRc !== 1) {
+                  throw new Error('Z2 MTrack opt-in failed closed: WafexExternalMMMTrackEnabledV1()=' + getRc + ' (expected 1)');
+                }
+                if (__z2MTrackCfg.enableExport && enableRc !== 0 && enableRc !== 1) {
+                  throw new Error('Z2 MTrack opt-in failed closed: ' + __z2MTrackCfg.enableExport + ' returned ' + enableRc);
+                }
+                return info;
+              };
+            }
             const _flush = (force) => {
               const now = performance.now();
               if (!force && now - _lastFlush < 1000) return;
@@ -311,7 +392,7 @@ jobs:
             if (_is) WebAssembly.instantiateStreaming = (...a) => { __z2C.instantiateStreamingCalls++; _flush(false); return _is(...a); };
             setInterval(() => _flush(true), 2000);
             self.postMessage = (msg, ...rest) => {
-              if (msg && msg.type === 'output' && typeof msg.value === 'string') {
+              if (__z2PcEnabled && msg && msg.type === 'output' && typeof msg.value === 'string') {
                 _outBuf = (_outBuf + msg.value.replaceAll('\\r', '')).slice(-2048);
                 while (_phaseIdx < _phaseSeq.length) {
                   const [pName, pRx] = _phaseSeq[_phaseIdx];
@@ -334,42 +415,68 @@ jobs:
           }
           """
           for root in ('dist-baseline', 'dist-c1'):
+              arm_mt = 1 if (root == 'dist-c1' and mtrack_opt_in) else 0
               wp = Path(root) / 'run/worker.mjs'
               if wp.exists():
+                  shim = (
+                      shim_tpl
+                      .replace('__PC_ENABLED__', 'true' if pc_telemetry else 'false')
+                      .replace('__MT_OPT_IN__', str(arm_mt))
+                      .replace('__MT_CFG__', mtrack_cfg_json)
+                      .replace('__PC_SHIM__', pc_shim)
+                  )
                   wp.write_text(shim + wp.read_text())
-                  print(f'INSTRUMENTED_WORKER {wp}')
-              sc_hits = list(Path(root).rglob('snapshot-compiler.mjs'))
-              if len(sc_hits) != 1:
-                  raise ValueError(f'{root}: expected 1 snapshot-compiler.mjs, got {sc_hits}')
-              sc_path = sc_hits[0]
-              sc_text = sc_path.read_text()
-              old_compile = "  function compile(mem, pc, ptr, length, countPtr, output, capacity, limit, branchPage) {\n    const bytes = new Uint8Array(mem.buffer, offset(ptr), offset(length)).slice();\n    const result = compiler.compile(pc, bytes, Math.min(64, offset(limit)),\n      mem.buffer.byteLength / 65536, {...options, branchPage});\n    if (result.needPage !== undefined) return -1;\n    if (result.needBranchPage !== undefined) {\n      requested = result.needBranchPage;\n      return 5;\n    }\n    if (result.block.length > offset(capacity)) return 0;\n    new Uint8Array(mem.buffer, offset(output), result.block.length).set(result.block);\n    new DataView(mem.buffer).setUint32(offset(countPtr), result.telemetry.decoded, true);\n    return result.block.length;\n  }"
-              new_compile = "  function compile(mem, pc, ptr, length, countPtr, output, capacity, limit, branchPage, is2Page = 0) {\n    const bytes = new Uint8Array(mem.buffer, offset(ptr), offset(length)).slice();\n    const lim = Math.min(64, offset(limit));\n    const result = compiler.compile(pc, bytes, lim,\n      mem.buffer.byteLength / 65536, {...options, branchPage});\n    let _rc;\n    if (result.needPage !== undefined) { _rc = -1; }\n    else if (result.needBranchPage !== undefined) { requested = result.needBranchPage; _rc = 5; }\n    else if (result.block.length > offset(capacity)) { _rc = 0; }\n    else {\n      new Uint8Array(mem.buffer, offset(output), result.block.length).set(result.block);\n      new DataView(mem.buffer).setUint32(offset(countPtr), result.telemetry.decoded, true);\n      _rc = result.block.length;\n    }\n    globalThis.__z2PcHook?.(pc, bytes.length, lim, is2Page, _rc);\n    return _rc;\n  }"
-              old_2p_call = "return compile(mem, pc, ptr, length, countPtr, output, capacity, limit, false);"
-              new_2p_call = "return compile(mem, pc, ptr, length, countPtr, output, capacity, limit, false, 1);"
-              old_2p_call2 = "return compile(mem, pc, ptr, length, countPtr, output, capacity, limit, true);"
-              new_2p_call2 = "return compile(mem, pc, ptr, length, countPtr, output, capacity, limit, true, 1);"
-              if sc_text.count(old_compile) != 1:
-                  raise ValueError(f'{sc_path}: compile() anchor count {sc_text.count(old_compile)} != 1')
-              if sc_text.count(old_2p_call) != 1 or sc_text.count(old_2p_call2) != 1:
-                  raise ValueError(f'{sc_path}: 2page call anchors missing')
-              seam_flag_ok = "(wantBranchPage?0x01000000:0)" in sc_text
-              sc_text = sc_text.replace(old_compile, new_compile, 1).replace(old_2p_call, new_2p_call, 1).replace(old_2p_call2, new_2p_call2, 1)
-              sc_path.write_text(sc_text)
-              wb_hits = list(Path(root).rglob('wasys-backend.js'))
-              wb_seam = {'path': str(wb_hits[0]) if wb_hits else None, 'createSnapshotCompiler': False, 'extraImports': False, 'kernelRef': False}
-              if wb_hits:
-                  wbt = wb_hits[0].read_text()
-                  wb_seam['createSnapshotCompiler'] = 'createSnapshotCompiler(compilerMod,' in wbt
-                  wb_seam['extraImports'] = 'const extraImports =' in wbt
-                  wb_seam['kernelRef'] = 'kernelRef = kernel' in wbt
-              print('INSTRUMENTED_SNAPSHOT_COMPILER', json.dumps({'path': str(sc_path), 'flag0x01000000Anchor': seam_flag_ok, 'wasysBackendSeam': wb_seam}))
+                  print(f'INSTRUMENTED_WORKER {wp} pc_telemetry={1 if pc_telemetry else 0} mtrack_opt_in={arm_mt}')
+              if pc_telemetry or arm_mt == 1:
+                  sc_hits = list(Path(root).rglob('snapshot-compiler.mjs'))
+                  if len(sc_hits) != 1:
+                      raise ValueError(f'{root}: expected 1 snapshot-compiler.mjs, got {sc_hits}')
+                  sc_path = sc_hits[0]
+                  sc_text = sc_path.read_text()
+                  old_flag = "(wantBranchPage?0x01000000:0)"
+                  old_mode_mb = "(wantMultiblock?0x1000:0)"
+                  old_mode_tc = "(wantTailChain?0x100:0)"
+                  if arm_mt == 1:
+                      if sc_text.count(old_flag) != 1 or sc_text.count(old_mode_mb) != 1 or sc_text.count(old_mode_tc) != 1:
+                          raise ValueError(f'{sc_path}: MTrack mode flag anchors missing')
+                      sc_text = (
+                          sc_text
+                          .replace(old_flag, "((wantBranchPage&&globalThis.__z2MTrackOptIn!==1)?0x01000000:0)|(globalThis.__z2MTrackOptIn===1?0x02000000:0)", 1)
+                          .replace(old_mode_mb, "((wantMultiblock&&globalThis.__z2MTrackOptIn!==1)?0x1000:0)", 1)
+                          .replace(old_mode_tc, "((wantTailChain&&globalThis.__z2MTrackOptIn!==1)?0x100:0)", 1)
+                      )
+                  old_compile = "  function compile(mem, pc, ptr, length, countPtr, output, capacity, limit, branchPage) {\n    const bytes = new Uint8Array(mem.buffer, offset(ptr), offset(length)).slice();\n    const result = compiler.compile(pc, bytes, Math.min(64, offset(limit)),\n      mem.buffer.byteLength / 65536, {...options, branchPage});\n    if (result.needPage !== undefined) return -1;\n    if (result.needBranchPage !== undefined) {\n      requested = result.needBranchPage;\n      return 5;\n    }\n    if (result.block.length > offset(capacity)) return 0;\n    new Uint8Array(mem.buffer, offset(output), result.block.length).set(result.block);\n    new DataView(mem.buffer).setUint32(offset(countPtr), result.telemetry.decoded, true);\n    return result.block.length;\n  }"
+                  new_compile = "  function compile(mem, pc, ptr, length, countPtr, output, capacity, limit, branchPage, is2Page = 0) {\n    if (globalThis.__z2MTrackOptIn === 1 && !globalThis.__z2MTrackActivated) {\n      globalThis.__z2MTrackActivated = true;\n      globalThis.__z2MTrackActivate?.(globalThis.__z2KernelRef?.exports);\n    }\n    const bytes = new Uint8Array(mem.buffer, offset(ptr), offset(length)).slice();\n    const _mt = globalThis.__z2MTrackOptIn === 1;\n    const lim = _mt ? 1 : Math.min(64, offset(limit));\n    const cOpts = _mt ? {...options, branchPage: false, multiblock: false, tailChaining: false} : {...options, branchPage};\n    const result = compiler.compile(pc, bytes, lim, mem.buffer.byteLength / 65536, cOpts);\n    let _rc;\n    if (result.needPage !== undefined) { _rc = -1; }\n    else if (result.needBranchPage !== undefined) { requested = result.needBranchPage; _rc = 5; }\n    else if (result.block.length > offset(capacity)) { _rc = 0; }\n    else {\n      new Uint8Array(mem.buffer, offset(output), result.block.length).set(result.block);\n      new DataView(mem.buffer).setUint32(offset(countPtr), result.telemetry.decoded, true);\n      _rc = result.block.length;\n    }\n    globalThis.__z2PcHook?.(pc, bytes.length, lim, is2Page, _rc);\n    return _rc;\n  }"
+                  old_2p_call = "return compile(mem, pc, ptr, length, countPtr, output, capacity, limit, false);"
+                  new_2p_call = "return compile(mem, pc, ptr, length, countPtr, output, capacity, limit, false, 1);"
+                  old_2p_call2 = "return compile(mem, pc, ptr, length, countPtr, output, capacity, limit, true);"
+                  new_2p_call2 = "return compile(mem, pc, ptr, length, countPtr, output, capacity, limit, true, 1);"
+                  if sc_text.count(old_compile) != 1 or sc_text.count(old_2p_call) != 1 or sc_text.count(old_2p_call2) != 1:
+                      raise ValueError(f'{sc_path}: compile() or 2page call anchors missing')
+                  sc_text = sc_text.replace(old_compile, new_compile, 1).replace(old_2p_call, new_2p_call, 1).replace(old_2p_call2, new_2p_call2, 1)
+                  sc_path.write_text(sc_text)
+                  wb_seam = {'path': None, 'kernelRefPatched': False}
+                  if arm_mt == 1:
+                      wb_hits = list(Path(root).rglob('wasys-backend.js'))
+                      if len(wb_hits) != 1:
+                          raise ValueError(f'{root}: expected 1 wasys-backend.js, got {wb_hits}')
+                      wb_path = wb_hits[0]
+                      wb_text = wb_path.read_text()
+                      if wb_text.count('kernelRef = kernel') != 1:
+                          raise ValueError(f'{wb_path}: kernelRef anchor count {wb_text.count("kernelRef = kernel")} != 1')
+                      wb_text = wb_text.replace('kernelRef = kernel', 'kernelRef = (globalThis.__z2KernelRef = kernel)', 1)
+                      wb_path.write_text(wb_text)
+                      wb_seam = {'path': str(wb_path), 'kernelRefPatched': True}
+                  print('INSTRUMENTED_SNAPSHOT_COMPILER', json.dumps({'path': str(sc_path), 'pcTelemetry': pc_telemetry, 'mtrackOptIn': arm_mt, 'wasysBackendSeam': wb_seam}))
           PY
       - name: Run normal-V8 node:26-alpine A/B
         env:
           Z2_ROUNDS: ${{ inputs.rounds || '1' }}
-          Z2_ARMS: ${{ inputs.arms || 'c1_c2_candidate' }}
+          Z2_ARMS: ${{ inputs.arms || 'baseline,c1_c2_candidate' }}
           Z2_MTRACK_OPT_IN: ${{ inputs.mtrack_opt_in || '0' }}
+          Z2_MTRACK_ENABLE_EXPORT: ${{ inputs.mtrack_enable_export || '' }}
+          Z2_MTRACK_ENABLE_ARG: ${{ inputs.mtrack_enable_arg || '1' }}
+          Z2_PC_TELEMETRY: ${{ inputs.pc_telemetry || '0' }}
         run: node bench/z2-mtrack-node-npm-ab.mjs
       - uses: actions/upload-artifact@v4
         if: always()
@@ -378,4 +485,4 @@ jobs:
           path: |
             playground/z2-mtrack-pin.json
             playground/z2-mtrack-node-npm-ab.jsonl
-            playground/z2-w593-*.png
+            playground/z2-w594-*.png
