@@ -1,0 +1,77 @@
+# SPDX-License-Identifier: MIT
+name: C3 real Linux application compatibility
+on:
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+jobs:
+  real-apps:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    defaults:
+      run:
+        working-directory: playground
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '25.9.0'
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - name: Verify and stage the exact Wafex PR 169 snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: '52600153672'
+          SOURCE: '238650c98fd7164105713b97abe85d1e538e54f2'
+          ARTIFACT_ID: '18177014279'
+          EXPECTED_ARCHIVE_SHA256: '9ecb2d1326a3bbdd566d599231d5d3b088106bd8597ed0f706a41c36134c5b53'
+          EXPECTED_COMPILER_SHA256: 'b9f0f991b6a9afc40d501ee7cff23e7980fab3d00df484cec9b8dd2e3a257a7c'
+        run: |
+          set -euo pipefail
+          gh api "repos/wasys-dev/wafex/actions/runs/$RUN_ID" > "$RUNNER_TEMP/wafex-run.json"
+          jq -e --arg source "$SOURCE" '.head_sha == $source and .status == "completed" and .conclusion == "success"' "$RUNNER_TEMP/wafex-run.json" >/dev/null
+          gh api "repos/wasys-dev/wafex/actions/artifacts/$ARTIFACT_ID" > "$RUNNER_TEMP/wafex-artifact.json"
+          jq -e --arg name "snapshot-$SOURCE" '.id == 18177014279 and .name == $name and .expired == false and .digest == ("sha256:" + env.EXPECTED_ARCHIVE_SHA256)' "$RUNNER_TEMP/wafex-artifact.json" >/dev/null
+          gh api "repos/wasys-dev/wafex/actions/artifacts/$ARTIFACT_ID/zip" > "$RUNNER_TEMP/compiler.zip"
+          echo "$EXPECTED_ARCHIVE_SHA256  $RUNNER_TEMP/compiler.zip" | sha256sum -c -
+          test "$(unzip -p "$RUNNER_TEMP/compiler.zip" revisions.txt | sed -n '1p')" = "$SOURCE"
+          unzip -p "$RUNNER_TEMP/compiler.zip" compiler.wasm > "$RUNNER_TEMP/compiler.wasm"
+          compiler_sha=$(sha256sum "$RUNNER_TEMP/compiler.wasm" | cut -d' ' -f1)
+          test "$compiler_sha" = "$EXPECTED_COMPILER_SHA256"
+          {
+            echo "PREVIEW_SOURCE=$SOURCE"
+            echo "PREVIEW_DIGEST=$compiler_sha"
+            echo "WAFEX_RUN_ID=$RUN_ID"
+            echo "WAFEX_SOURCE=$SOURCE"
+            echo "WAFEX_ARTIFACT_ID=$ARTIFACT_ID"
+            echo "WAFEX_ARTIFACT_DIGEST=$EXPECTED_ARCHIVE_SHA256"
+          } >> "$GITHUB_ENV"
+          echo "Verified Wafex $SOURCE run=$RUN_ID artifact=$ARTIFACT_ID archive=$EXPECTED_ARCHIVE_SHA256 compiler=$compiler_sha"
+      - name: Install the exact compiler into the ephemeral local preview
+        run: node runner/preview.mjs "$RUNNER_TEMP/compiler.wasm"
+      - name: Run OpenSSL, SQLite, Git, Ruby, and GCC functional workloads
+        run: node runner/real-apps-compat.mjs
+      - name: Assert normal settings, exact outputs, and balanced clean shutdowns
+        run: |
+          set -euo pipefail
+          jq -e --arg run '52600153672' --arg source '238650c98fd7164105713b97abe85d1e538e54f2' --arg artifact '18177014279' --arg archive '9ecb2d1326a3bbdd566d599231d5d3b088106bd8597ed0f706a41c36134c5b53' --arg compiler 'b9f0f991b6a9afc40d501ee7cff23e7980fab3d00df484cec9b8dd2e3a257a7c' '
+            .wafexRunId == $run and .wafexSource == $source and .compilerArtifactId == $artifact and
+            .compilerArtifactDigest == $archive and .compilerSha256 == $compiler and
+            .diagnosticArm == null and .settings.instructionLimit == 64 and .settings.tailChaining == true and
+            .settings.linkedMemo == "enabled" and .settings.aslr == "unchanged" and .settings.featureOverrides == [] and
+            (.apps | length) == 5 and all(.apps[]; .pass == true and .rc == 0 and
+              .arch == "x86_64" and .guestCleanExit == true and .outputMarker != null and (.compilerResponses | length) > 0 and
+              all(.compilerResponses[]; . == $compiler) and
+              .shutdown.compilerClosed == true and .shutdown.active == 0 and
+              .shutdown.installed > 0 and .shutdown.installed == .shutdown.released)
+          ' real-apps-compat-results/results.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: c3-real-apps-${{ github.run_id }}
+          path: playground/real-apps-compat-results/
+          if-no-files-found: warn
+          retention-days: 14
