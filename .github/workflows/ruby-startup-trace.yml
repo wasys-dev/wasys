@@ -21,7 +21,7 @@ jobs:
     timeout-minutes: 120
     env:
       C3_DIAG_ARM: ${{ matrix.arm }}
-      C3_LAUNCHES: '1'
+      C3_LAUNCHES: '3'
     defaults:
       run:
         working-directory: playground
@@ -85,7 +85,7 @@ jobs:
           const match = failed.outputTail.match(new RegExp('(?:^|\\n)C3SEED_' + failed.invocation + '=([0-9a-f\\n]+)'));
           const hex = match?.[1]?.replace(/\n/g, '');
           if (!/^[0-9a-f]{48}$/.test(hex ?? '')) throw new Error('captured failing getrandom result is not 24 bytes');
-          fs.appendFileSync(process.env.GITHUB_ENV, `C3_REPLAY_HEX=${hex}\nC3_REPLAY_FLAGS=1\n`);
+          fs.appendFileSync(process.env.GITHUB_ENV, `C3_REPLAY_HEX=${hex}\nC3_REPLAY_FLAGS=1\nC3_REPLAY_FIRST_ONLY=1\n`);
           console.log(`Loaded one 24-byte failing getrandom result from run ${process.env.SOURCE_RUN}, invocation ${failed.invocation}`);
           NODE
       - name: Symbolize Ruby startup trace offsets
@@ -119,7 +119,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ruby-startup-trace-${{ matrix.arm }}-n1
+          name: ruby-startup-trace-${{ matrix.arm }}-n3
           path: playground/ruby-startup-trace-results/
           if-no-files-found: warn
           retention-days: 14

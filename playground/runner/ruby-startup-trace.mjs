@@ -32,7 +32,7 @@ const diagnosticArm = process.env.C3_DIAG_ARM ?? 'default64';
 const launchCount = Number(process.env.C3_LAUNCHES ?? 30);
 assert.ok(['default64', 'all1', 'all2_notail', 'notail64', 'seedcapture', 'seedreplay', 'nocache', 'noaslr', 'fixedseed', 'nostage16a4d6', 'pc1_16a4d6', 'pc1_pair', 'pc1_three', 'pc1_four'].includes(diagnosticArm), 'known diagnostic arm');
 assert.ok(Number.isInteger(launchCount) && launchCount >= 1 && launchCount <= 30, 'launch count is between 1 and 30');
-const detailedTrace = (launchCount === 1 && diagnosticArm !== 'seedreplay') || ['pc1_16a4d6', 'pc1_pair', 'pc1_three', 'pc1_four'].includes(diagnosticArm);
+const detailedTrace = launchCount === 1 || diagnosticArm === 'seedreplay' || ['pc1_16a4d6', 'pc1_pair', 'pc1_three', 'pc1_four'].includes(diagnosticArm);
 
 function instrumentWorker(source, arm) {
   const declaration = `let vm;
@@ -468,11 +468,12 @@ try {
     const hashWitness = ['fixedseed', 'seedcapture', 'seedreplay'].includes(diagnosticArm) ? 'puts "C3_HASH_WITNESS=" + "wasys".hash.to_s; ' : '';
     const program = 'p (0...100000).sum{|i|i*i}; ' + hashWitness + 'puts "C3MAP_BEGIN"; print File.read("/proc/self/maps"); puts "C3MAP_END"';
     const rubyCommand = "ruby -e '" + program + "'";
+    const replaySeed = diagnosticArm === 'seedreplay' && (process.env.C3_REPLAY_FIRST_ONLY !== '1' || i === 0);
     const command = diagnosticArm === 'noaslr' && noAslrAvailable
       ? "setarch x86_64 -R " + rubyCommand
       : diagnosticArm === 'fixedseed'
         ? 'RUBY_HASH_SEED=1 ' + rubyCommand
-      : diagnosticArm === 'seedreplay'
+      : replaySeed
         ? `C3_GETRANDOM_REPLAY_HEX=${process.env.C3_REPLAY_HEX} C3_GETRANDOM_REPLAY_FLAGS=${process.env.C3_REPLAY_FLAGS} C3_GETRANDOM_REPLAY_STATUS=/tmp/c3-replay-${i}.status ${rubyCommand}`
         : rubyCommand;
     const resultSuffix = ['seedcapture', 'seedreplay'].includes(diagnosticArm)
