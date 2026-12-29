@@ -278,7 +278,7 @@ try {
   console.log('NODE_STEP_BROWSER_VERSION', browser.version());
   const results = [];
   const variant = process.env.LOOKUP_ARM;
-  const arms = variant ? [{singleStepExactBytes:true, boundedModuleReuse:true, instanceReuse:variant === 'candidate'}] : [
+  const arms = variant ? [{runNpm:true, singleStepExactBytes:true, boundedModuleReuse:true, instanceReuse:variant === 'candidate'}] : [
     {singleStepExactBytes:false, runNpm:true},
     {singleStepExactBytes:true, boundedModuleReuse:true, instanceReuse:true, runNpm:true},
     {jitless:true, runNpm:true},
@@ -287,6 +287,13 @@ try {
   assert.ok(results.every(r => r.correct), 'one or more node arms failed');
   if (variant) {
     const [r] = results;
+    const npm = r.profile.npm;
+    console.log('MIC_NPM', JSON.stringify({variant, rc:r.npm.rc,
+      version:r.npm.version, timedOut:r.npm.timedOut, wallMs:r.npm.wallMs,
+      instances:npm.webAssemblyInstanceConstructs, instanceMs:npm.webAssemblyInstanceConstructTimeMs,
+      mic:npm.instanceReuse?.micResetHits ?? 0, promotions:npm.instanceReuse?.micPromotions ?? 0,
+      moduleMisses:npm.boundedModuleReuse.misses, linkedMisses:npm.linkedMemo.misses,
+      peakRssKiB:r.npm.peakRssKiB, active:r.shutdown.active, closed:r.shutdown.compilerClosed}));
     const d = r.profile.windowDelta;
     const step = r.steps.at(-1);
     assert.equal(d.boundedModuleReuse.lookupFailures, 0);
