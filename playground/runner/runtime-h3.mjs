@@ -96,6 +96,13 @@ export async function runtimePair(profile) {
         return Array.from(new BigUint64Array(memory.buffer, address, 32), Number);
       };
       const b = read(e.kwfex_abi10_backend_stats);
+      const traceWords=new BigUint64Array(memory.buffer,Number(e.kwfex_abi10_retire_trace()),1+64*9);
+      const retireCount=Number(traceWords[0]);
+      const retireTrace=[];
+      for (let i=Math.max(0,retireCount-64);i<retireCount;i++) {
+        const start=1+9*(i%64);
+        retireTrace.push(Array.from(traceWords.subarray(start,start+9),Number));
+      }
       const [marked,rebound,frameRejected,...frameFunnel]=Array.from(new BigUint64Array(
         memory.buffer,Number(e.kwfex_abi10_frame_counts()),47),Number);
       const [recheckEnabled,detached,rechecked]=Array.from(new BigUint64Array(
@@ -108,7 +115,7 @@ export async function runtimePair(profile) {
       const f = e.kwfex_abi10_flush_diag ? read(e.kwfex_abi10_flush_diag) : [];
       return {
         chainHits, chainHintHits, crossPageHits,
-        activeSlots:b[6], installed:b[7], released:b[8], hits:b[12], misses:b[13], compiles:b[14],
+        retireCount, retireTrace, activeSlots:b[6], installed:b[7], released:b[8], hits:b[12], misses:b[13], compiles:b[14],
         marked, rebound, frameRejected, frameFunnel, recheckEnabled, detached, rechecked, resident:b[15], evictions:b[16], invalidations:b[18], retired:b[19], multiblock:b[22],
         directMode:b[23], dispatches:b[25], tailHits:b[26], resolves:b[27], resolved:b[28],
         flushAll:f[0], rebind:f[6], pollOverflows:f[23],
