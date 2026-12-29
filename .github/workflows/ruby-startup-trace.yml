@@ -109,7 +109,7 @@ jobs:
             echo "library=$library"
             file "$RUNNER_TEMP/libruby.so"
             nm -D --undefined-only "$RUNNER_TEMP/libruby.so" | grep -E 'getrandom|syscall' || true
-            for pc in 0x16a4d6 0x18d04a 0x18d099 0x394009 0x394010 0x394072; do
+            for pc in 0x16a493 0x16a4d6 0x18d04a 0x18d099 0x394009 0x394010 0x394072; do
               start=$(printf '0x%x' "$((pc - 0x20))")
               stop=$(printf '0x%x' "$((pc + 0x60))")
               echo "=== ELF virtual address $pc ==="
