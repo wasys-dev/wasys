@@ -254,6 +254,7 @@ async function boot({ name, command, cols, rows }) {
         hits: after.hits - before.hits,
         hintHits: (after.hintHits ?? 0) - (before.hintHits ?? 0),
         comparisonBytes: after.comparisonBytes - before.comparisonBytes,
+        fullComparisons: after.fullComparisons - before.fullComparisons,
         misses: after.misses - before.misses,
         constructs: after.constructs - before.constructs,
         admissions: after.admissions - before.admissions,

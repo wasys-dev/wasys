@@ -1,13 +1,21 @@
 # SPDX-License-Identifier: MIT
-name: Compare rebuilt and retained snapshot views on x86-64 Node (ABBA)
+name: Isolate runtime hit costs on x86-64 Linux Node in Chrome
 on:
   push:
-    branches: [codex/staged-input-views-ab]
+    branches: [codex/runtime-hit-cost-ab]
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   node-ready:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        change: [module, combined, instance, memo]
+    env:
+      CHANGE: ${{ matrix.change }}
+      BASE: d6f4f5d7841b897f54b6f075dfa78b6b8cb7c82a
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     defaults:
@@ -70,26 +78,43 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: wasys-dev/wafex
-          ref: d6f4f5d7841b897f54b6f075dfa78b6b8cb7c82a
-          sparse-checkout: runtime
-          fetch-depth: 2
+          ref: 17be8897a23557a6d6a2ba48151ba50c7301f42a
+          sparse-checkout: |
+            runtime
+            test
+          fetch-depth: 4
           path: _ci/runtime
           persist-credentials: false
-      - name: Compare staged views with identical CPU, compiler, MIC and module cache
-        if: github.ref_name == 'codex/staged-input-views-ab'
+      - name: Compare each change and their combination against the same baseline
+        if: github.ref_name == 'codex/runtime-hit-cost-ab'
         run: |
           set -euo pipefail
           rt="$GITHUB_WORKSPACE/_ci/runtime"
           adapter="$GITHUB_WORKSPACE/_ci/adapter"
-          test "$(git -C "$rt" rev-parse HEAD^)" = aecbce6b148964bd2c8e1c35357e960dddebd12a
-          test "$(git -C "$rt" diff --name-only HEAD^ HEAD -- runtime)" = $'runtime/linked-memo.mjs\nruntime/same-bytes.mjs'
-          WAFEX_RUNTIME_DIR="$rt/runtime" node --test "$adapter"/test/wafex/runtime/*.test.mjs
+          test "$(git -C "$rt" rev-parse HEAD~3)" = "$BASE"
+          test "$(git -C "$rt" diff --name-only "$BASE" HEAD -- runtime)" = $'runtime/bounded-module-reuse.mjs\nruntime/instance-reuse.mjs\nruntime/linked-memo.mjs'
+          case "$CHANGE" in
+            module) files=(bounded-module-reuse) ;;
+            instance) files=(instance-reuse) ;;
+            memo) files=(linked-memo) ;;
+            combined) files=(bounded-module-reuse instance-reuse linked-memo) ;;
+            *) exit 1 ;;
+          esac
+          # Run adapter checks with the exact mix used in this matrix arm.
+          mix="$RUNNER_TEMP/mix"
+          cp -R "$rt/runtime" "$mix"
+          for file in bounded-module-reuse instance-reuse linked-memo; do
+            git -C "$rt" show "$BASE:runtime/$file.mjs" > "$mix/$file.mjs"
+          done
+          for file in "${files[@]}"; do cp "$rt/runtime/$file.mjs" "$mix/"; done
+          WAFEX_RUNTIME_DIR="$mix" node --test "$adapter"/test/wafex/runtime/*.test.mjs
+          node --test "$rt"/test/{module-index,idle-mic,mic-batch,linked-memo,same-bytes}.test.mjs
           # The frozen SDK harness exposes measurement options not in the release.
           # Use the new slot owner and policy factories for BOTH arms.
           target=dist/modules/@wasys-dev/unkernel/dist/trackb
           cp "$adapter/backends/wafex/wasm/slot_host.mjs" "$target/host-adapter.mjs"
           cp "$rt"/runtime/{block-reuse,bounded-module-reuse,instance-reuse,same-bytes,snapshot-block,fastmem-helpers-wasm}.mjs "$target/"
-          git -C "$rt" show HEAD^:runtime/same-bytes.mjs > "$target/same-bytes.mjs"
+          cp "$rt/runtime/same-bytes.mjs" dist/run/
           cat > "$target/slot_host.mjs" <<'EOF'
           export * from './host-adapter.mjs';
           import {createWafexHostRuntime as bind} from './host-adapter.mjs';
@@ -106,17 +131,21 @@ jobs:
           bash runner/stage-paired-node.sh
           export PAIRED_OFFLINE=1
           for variant in baseline candidate candidate baseline; do
-            ref=HEAD
-            if [[ "$variant" == baseline ]]; then ref=HEAD^; fi
-            for file in linked-memo same-bytes; do
-              git -C "$rt" show "$ref:runtime/$file.mjs" > "dist/run/$file.mjs"
+            for file in bounded-module-reuse instance-reuse linked-memo; do
+              dest="$target"
+              if [[ "$file" == linked-memo ]]; then dest=dist/run; fi
+              if [[ "$variant" == baseline ]]; then
+                git -C "$rt" show "$BASE:runtime/$file.mjs" > "$dest/$file.mjs"
+              else
+                cp "$mix/$file.mjs" "$dest/"
+              fi
             done
             sha256sum dist/run/{linked-memo,same-bytes}.mjs "$target"/{slot_host,host-adapter,instance-reuse,bounded-module-reuse}.mjs
             LOOKUP_ARM="$variant" node runner/node-ready-stepwise.mjs | tee -a "$RUNNER_TEMP/lookup.log"
           done
       - uses: actions/upload-artifact@v4
-        if: always() && github.ref_name == 'codex/staged-input-views-ab'
+        if: always() && github.ref_name == 'codex/runtime-hit-cost-ab'
         with:
-          name: staged-input-views-abba
+          name: runtime-hit-abba-${{ matrix.change }}
           path: ${{ runner.temp }}/lookup.log
           retention-days: 7

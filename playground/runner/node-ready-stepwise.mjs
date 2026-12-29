@@ -292,7 +292,14 @@ try {
     assert.equal(d.boundedModuleReuse.lookupFailures, 0);
     assert.equal(r.shutdown.instanceReuse?.micFailures ?? 0, 0);
     assert.equal(r.profile.instanceReuseEnabled, true);
-    console.log('LOOKUP_RESULT', JSON.stringify({variant, readyMs:r.readyMs,
+    assert.equal(r.shutdown.active, 0);
+    assert.equal(r.shutdown.compilerClosed, true);
+    assert.equal(r.shutdown.installed, r.shutdown.released);
+    assert.equal(d.wafexAdapter.compileErrors, 0);
+    assert.ok(d.boundedModuleReuse.fullComparisons >= d.boundedModuleReuse.hits);
+    console.log('LOOKUP_RESULT', JSON.stringify({variant, change:process.env.CHANGE, readyMs:r.readyMs,
+      comparisons:d.boundedModuleReuse.fullComparisons, comparisonBytes:d.boundedModuleReuse.comparisonBytes,
+      hintHits:d.memoBranchHintHits, hintMisses:d.memoBranchHintMisses,
       wallMs:step.wallMs, guestMs:Number(step.ns) / 1e6, sum:step.sum,
       compilerCalls:r.profile.sum100000.compileCalls,
       linkedRequests:d.linkedMemoCallbackCalls, nonCompilerMs:d.linkedMemoNonCompilerCallbackTimeMs,
