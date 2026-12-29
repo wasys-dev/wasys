@@ -205,7 +205,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     // Only the single-page, fixed JIT policy is eligible. Explicitly staged
     // branch-page requests always go through the full two-page interface.
     const cacheable=jitMemo && branchPage===undefined && phase!=='idle';
-    const hit=prior ?? (cacheable && phase==='verify' && jitMemo.lookup(pc,bytes,limit,pages));
+    const hit=prior ?? (cacheable && (phase==='verify' || globalThis.h3FirstUse) && jitMemo.lookup(pc,bytes,limit,pages));
     if (hit && globalThis.h3PcMode==='replay' && hit.result.block.length<=u32(capacity)) {
       replayLength=hit.consumed;
       ++jitProof.replayed;
@@ -282,7 +282,8 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         // memo participates. The separate cold fallback namespace is not a
         // promotion. Inputs include the exact bytes, limit and page geometry.
         // The kernel still installs and authorizes the returned block afresh.
-        if (globalThis.h3InheritHot && jitMemo && phase==='verify') {
+        if (globalThis.h3InheritHot && jitMemo &&
+            (phase==='verify' || (phase==='record' && globalThis.h3FirstUse))) {
           const prior=jitMemo.lookup(pc,bytes,limit,pages);
           if (prior) {
             ++jitProof.inherited;
@@ -335,7 +336,9 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         // Only the path that would call the SB3 cold trial can consult
         // this memo. Live can_attempt and both CIR paths have already run.
         // A rejected CIR draft still takes the original fresh compile path.
-        const coldGlobalHit=coldGlobalMemo && coldGlobalPhase==='verify' && !candidate && !fromMemo
+        const coldGlobalHit=coldGlobalMemo &&
+          (coldGlobalPhase==='verify' || (coldGlobalPhase==='record' && globalThis.h3FirstUse)) &&
+          !candidate && !fromMemo
           ? coldGlobalMemo.lookup(pc,bytes,limit,pages) : null;
         if (coldGlobalHit && coldGlobalHit.result.coldDeclined!==true)
           throw Error('Non-decline block in cold global memo');
