@@ -878,8 +878,10 @@ try {
     assert.equal(rc?.[1], '0', 'ruby -v exits cleanly');
     assert.equal(rc?.[2], '0', 'JSON, zlib, and digest smoke exits cleanly');
     assert.match(text, /C3_STDLIB_OK/);
+    const rubyVersion = text.match(/ruby 4\.0\.10[^\r\n]*/)?.[0] ?? null;
+    assert.ok(rubyVersion, 'Ruby 4.0.10 version output is present');
     stdlibSmoke = {
-      rubyVersion: text.match(/ruby [^\r\n]+/)?.[0] ?? null,
+      rubyVersion,
       output: text.match(/C3_STDLIB_OK/)?.[0] ?? null,
       versionExit: Number(rc[1]),
       smokeExit: Number(rc[2]),
