@@ -17,9 +17,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - arm: candidate
-            wafex_run: '52532867831'
-            wafex_source: '6d5970524e8acc347ff0ef2bb637aa29ff9ded11'
+          - arm: pr-tip-45f
+            wafex_run: '52527303599'
+            wafex_source: '45f7bbc683574f63ea0bbf52224735c7dd171784'
           - arm: known-good-640d
             wafex_run: '52497766723'
             wafex_source: '640d26ccde8aff6e66465451262bf35912ede78e'
