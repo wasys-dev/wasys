@@ -24,7 +24,7 @@ if (cliWorkload) assert.ok(paired && !hosted && app === 'python' && process.env.
   'CLI workload requires the local H3 Python comparison');
 // POSIX shell quoting: the JSON is one single-quoted argument. The pipe
 // supplies stdin without a file, network access, or an extra Python helper.
-const cliTask=String.raw`printf '%s\n' '{"z":3,"a":[true,null,{"b":2,"a":"x"}]}' | python3 -m json.tool --compact --sort-keys`;
+const cliTask=String.raw`printf '%s\n' '{"z":3,"a":[true,null,{"b":2,"a":"x"}]}' | NO_COLOR=1 python3 -m json.tool --compact --sort-keys`;
 const cliExpected='{"a":[true,null,{"a":"x","b":2}],"z":3}';
 const compareSingleStep = !hosted && process.env.COMPARE_SINGLE_STEP === '1';
 // Record-only evidence. The first Python launch records, the next two reuse
