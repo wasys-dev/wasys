@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import zipfile
 
 # Reuse the bounded GitHub API, artifact and checksum helpers.
@@ -82,52 +83,18 @@ def runtime_tree(commit):
     return git_tree(tree_entry(root, "runtime", "tree", "040000"))
 
 
-def exports(data):
-    """Read only the Wasm export section; reject malformed section lengths."""
-    def u32(pos, end):
-        value = 0
-        for shift in range(0, 35, 7):
-            if pos >= end:
-                raise ValueError("truncated Wasm integer")
-            byte = data[pos]
-            pos += 1
-            if shift == 28 and byte > 15:
-                raise ValueError("oversized Wasm integer")
-            value |= (byte & 127) << shift
-            if not byte & 128:
-                return value, pos
-        raise ValueError("invalid Wasm integer")
-
-    pos, found = 8, None
-    while pos < len(data):
-        section = data[pos]
-        size, pos = u32(pos + 1, len(data))
-        end = pos + size
-        if end > len(data):
-            raise ValueError("truncated Wasm section")
-        if section == 7:
-            if found is not None:
-                raise ValueError("duplicate Wasm export section")
-            found = {}
-            count, pos = u32(pos, end)
-            if count > 10000:
-                raise ValueError("too many Wasm exports")
-            for _ in range(count):
-                length, pos = u32(pos, end)
-                if length > 4096 or pos + length >= end:
-                    raise ValueError("invalid Wasm export name")
-                name = data[pos:pos + length].decode("utf-8")
-                pos += length
-                kind = data[pos]
-                _, pos = u32(pos + 1, end)
-                if name in found:
-                    raise ValueError("duplicate Wasm export")
-                found[name] = kind
-            if pos != end:
-                raise ValueError("invalid Wasm export section")
-        pos = end
-    return found or {}
-
+def require_exports(data):
+    # Use the same engine as the producer. The linked compiler can expose
+    # thousands of unrelated symbols from the SDK; only require its ABI.
+    script = """
+        const bytes = require('node:fs').readFileSync(0);
+        const moduleInfo = new WebAssembly.Module(bytes);
+        const functions = new Set(WebAssembly.Module.exports(moduleInfo)
+            .filter(item => item.kind === 'function').map(item => item.name));
+        for (const name of process.argv.slice(1))
+            if (!functions.has(name)) throw Error('missing function export ' + name);
+    """
+    subprocess.run(["node", "-e", script, *sorted(EXPORTS)], input=data, check=True)
 
 
 def import_linked():
@@ -191,9 +158,9 @@ def import_linked():
             or type(manifest.get("default_off_flags")) is not int
             or manifest["default_off_flags"] != 0):
         raise ValueError("experimental compiler provenance, size or checksum mismatch")
-    if (not EXPORTS.issubset(set(manifest.get("trial_exports") or []))
-            or not EXPORTS.issubset({name for name, kind in exports(compiler).items() if kind == 0})):
+    if not EXPORTS.issubset(set(manifest.get("trial_exports") or [])):
         raise ValueError("experimental compiler lacks linked function exports")
+    require_exports(compiler)
     trial_receipt["sha256"] = expected
 
     bundle, snapshot_receipt = open_artifact(snapshots[0][1], run, head, build)
