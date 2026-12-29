@@ -16,6 +16,114 @@ const kernelNames = [
   'can_attempt', 'stage_draft', 'exec_stats', 'chain_set_enabled', 'chain_stats',
 ];
 
+// Diagnostic only: exact input classes omit the high PC bits. The Bloom
+// filter only marks history as unknown after eviction or a false positive;
+// it never proves equality. Resident entries always compare every byte.
+function createCliOriginTrace() {
+  const maxEntries=131072, maxBytes=48*1024*1024, maxBucket=16, maxPCs=8;
+  const bloom=new Uint32Array(1<<18), mask=bloom.length*32-1;
+  const buckets=new Map(), lru=new Map();
+  const names=['first','samePC','crossPC','unknown'];
+  const fields=['requests','completed','coldCalls','jitCalls','coldSuccess','coldReplay',
+    'coldFallbackJit','directJit','jitReplay','replayNoCompile','noCompile','oneCompile','twoCompile',
+    'threePlusCompile','needPage','needBranchPage','other'];
+  const groups=Object.fromEntries(names.map(n=>[n,Object.fromEntries(fields.map(f=>[f,0]))]));
+  let held=0, evictions=0, bucketEvictions=0, historyUnknown=0, pcUnknown=0, oversized=0, released=false;
+  function remove(e) {
+    if (!lru.delete(e)) return;
+    held-=e.bytes.length;
+    const b=buckets.get(e.hash), i=b.indexOf(e);
+    if (i!==-1) b.splice(i,1);
+    if (!b.length) buckets.delete(e.hash);
+  }
+  function hash(off,bytes,limit,pages) {
+    let a=Math.imul(off^bytes.length,0x9e3779b1), b=Math.imul(limit^pages,0x85ebca6b);
+    a=Math.imul(a^limit,0xc2b2ae35); b=Math.imul(b^off,0x27d4eb2d);
+    a=Math.imul(a^pages,0x85ebca6b); b=Math.imul(b^bytes.length,0x165667b1);
+    for (let i=0;i<bytes.length;++i) {
+      a=Math.imul(a^bytes[i],0x01000193);
+      b=Math.imul(b^bytes[i],0x85ebca6b);
+    }
+    return [a>>>0,b>>>0];
+  }
+  function seenBefore(a,b) {
+    const x=a&mask, y=b&mask, z=(a+Math.imul(b,3))&mask;
+    const has=i=>(bloom[i>>>5] & (1<<(i&31)))!==0;
+    const seen=has(x) && has(y) && has(z);
+    bloom[x>>>5]|=1<<(x&31); bloom[y>>>5]|=1<<(y&31); bloom[z>>>5]|=1<<(z&31);
+    return seen;
+  }
+  function equal(e,off,bytes,limit,pages,b) {
+    if (e.off!==off || e.limit!==limit || e.pages!==pages || e.hash2!==b ||
+        e.bytes.length!==bytes.length) return false;
+    for (let i=0;i<bytes.length;++i) if (e.bytes[i]!==bytes[i]) return false;
+    return true;
+  }
+  function start(pc,bytes,limit,pages) {
+    let origin='unknown';
+    if (!released && bytes.length>0 && bytes.length<=4096) {
+      const off=Number(pc&4095n), [a,b]=hash(off,bytes,limit,pages);
+      const seen=seenBefore(a,b);
+      let bucket=buckets.get(a), e=bucket?.find(v=>equal(v,off,bytes,limit,pages,b));
+      if (e) {
+        lru.delete(e); lru.set(e,true);
+        if (e.pcs.includes(pc)) origin='samePC';
+        else if (e.complete && e.pcs.length<maxPCs) { origin='crossPC'; e.pcs.push(pc); }
+        else {
+          ++pcUnknown; e.complete=false;
+          if (e.pcs.length<maxPCs) e.pcs.push(pc);
+        }
+      } else {
+        origin=seen ? 'unknown' : 'first';
+        if (seen) ++historyUnknown;
+        while (lru.size>=maxEntries || held+bytes.length>maxBytes) {
+          remove(lru.keys().next().value); ++evictions;
+        }
+        bucket=buckets.get(a);
+        if (bucket && bucket.length>=maxBucket) {
+          remove(bucket[0]); ++evictions; ++bucketEvictions; bucket=buckets.get(a);
+        }
+        if (!bucket) { bucket=[]; buckets.set(a,bucket); }
+        e={hash:a,hash2:b,off,limit,pages,bytes:new Uint8Array(bytes),pcs:[pc],complete:!seen};
+        bucket.push(e); lru.set(e,true); held+=bytes.length;
+      }
+    } else ++oversized;
+    ++groups[origin].requests;
+    return {origin,cold:0,jit:0,done:false};
+  }
+  function call(t,kind) {
+    ++t[kind];
+    ++groups[t.origin][kind==='cold' ? 'coldCalls' : 'jitCalls'];
+  }
+  function finish(t,route) {
+    if (t.done) return;
+    t.done=true;
+    const g=groups[t.origin], n=t.cold+t.jit;
+    ++g.completed;
+    if (!n) {
+      ++g.noCompile;
+      if (route==='cold-replay' || route==='jit-replay') ++g.replayNoCompile;
+    } else if (n===1) ++g.oneCompile;
+    else if (n===2) ++g.twoCompile;
+    else ++g.threePlusCompile;
+    if (route==='cold-success') ++g.coldSuccess;
+    else if (route==='cold-replay') ++g.coldReplay;
+    else if (route==='jit-fresh' || route==='jit-replay') {
+      if (t.cold) ++g.coldFallbackJit; else ++g.directJit;
+      if (route==='jit-replay') ++g.jitReplay;
+    } else if (route==='need-page') ++g.needPage;
+    else if (route==='need-branch') ++g.needBranchPage;
+    else ++g.other;
+  }
+  function snapshot() {
+    return {groups:Object.fromEntries(names.map(n=>[n,{...groups[n]}])),
+      entries:lru.size,sourceBytes:held,maxEntries,maxBytes,maxPCs,
+      bloomBits:bloom.length*32,evictions,bucketEvictions,historyUnknown,pcUnknown,oversized,released};
+  }
+  function release() { buckets.clear(); lru.clear(); bloom.fill(0); held=0; released=true; }
+  return {start,call,finish,snapshot,release};
+}
+
 export function createH3Execution(mode, compiler, createImports, memory, kernelExports, requested) {
   const enabled=requested!==null;
   if (enabled ? mode!=='hybrid' : mode!=='jit') throw Error('Invalid H3 execution mode');
@@ -94,6 +202,10 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   const online=globalThis.h3Online===true;
   if (online && (!rolling || !portable || !coldGlobalMemo || !jitMemo || warm))
     throw Error('Online reuse requires a complete rolling policy');
+  const originFlag=globalThis.h3CliOrigin??false;
+  if (typeof originFlag!=='boolean' || (originFlag && (!online || !split)))
+    throw Error('CLI origin tracing requires online joint mode');
+  const originTrace=originFlag ? createCliOriginTrace() : null;
   let replayLength=null;
   if (portable) {
     if (!enabled || memo || globalThis.h3Diagnostic || config.coldSB!==3)
@@ -206,7 +318,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     return Number(e.kwfex_abi10_cir_stage_draft(
       pc,candidate.consumed,output,candidate.cir.length))===1;
   }
-  function jit(mem, pc, bytes, limit, countPtr, output, capacity, branchPage, prior) {
+  function jit(mem, pc, bytes, limit, countPtr, output, capacity, branchPage, prior, originToken) {
     ++m.jitCalls;
     const options=branchPage===undefined ? normalOptions : {...normalOptions,branchPage};
     const pages=mem.buffer.byteLength/65536;
@@ -218,8 +330,11 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       replayLength=hit.consumed;
       ++jitProof.replayed;
       if (hit.moved) ++jitProof.moved;
-      return copyResult(mem,output,capacity,countPtr,hit.result);
+      const size=copyResult(mem,output,capacity,countPtr,hit.result);
+      if (originToken) originTrace.finish(originToken,'jit-replay');
+      return size;
     }
+    if (originToken) originTrace.call(originToken,'jit');
     const result=compiler.compile(pc,bytes,limit,pages,options);
     if (cacheable) {
       const eligible=!!result.block && result.block.length<=u32(capacity) &&
@@ -242,7 +357,9 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         if (rollingWrite && stored) ++rolling.jitWrites;
       }
     }
-    return copyResult(mem,output,capacity,countPtr,result);
+    const size=copyResult(mem,output,capacity,countPtr,result);
+    if (originToken) originTrace.finish(originToken,'jit-fresh');
+    return size;
   }
   function rollingRequest(pc,bytes,limit,pages) {
     return typeof pc==='bigint' && pc>0n && pc<(1n<<47n) &&
@@ -263,6 +380,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     const pc=asPC(pcArg), bytes=new Uint8Array(mem.buffer,u32(ptr),u32(length)).slice();
     const limit=Math.min(64,Number(maxInstructions)), pages=mem.buffer.byteLength/65536;
     if (!Number.isSafeInteger(limit) || limit<1) throw Error('Invalid H3 instruction limit');
+    const originToken=originTrace ? originTrace.start(pc,bytes,limit,pages) : null;
     ++m.requests;
     const event=diagnostic && {pc:pc.toString(16),n:m.requests,bytes:Array.from(bytes.subarray(0,80),n=>n.toString(16).padStart(2,'0')).join('')};
     if (event && recent.size<8192) {
@@ -302,7 +420,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
           if (prior) {
             ++jitProof.inherited;
             if (prior.moved) ++jitProof.inheritedMoved;
-            return jit(mem,pc,bytes,limit,countPtr,output,capacity,undefined,prior);
+            return jit(mem,pc,bytes,limit,countPtr,output,capacity,undefined,prior,originToken);
           }
         }
         ++m.attempts;
@@ -320,6 +438,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
                 ++m.staged;
                 m.stagedBytes+=hit.cir.byteLength;
                 ++memoEvents.staged;
+                if (originToken) originTrace.finish(originToken,'cold-replay');
                 return -5;
               }
               ++m.stageRejected;
@@ -343,6 +462,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
               ++proof.different;
               if (candidate.fixups.length) ++proof.bodyDifferent;
             }
+            if (originToken) originTrace.finish(originToken,'cold-replay');
             return -5;
           }
           ++proof.replayRejected;
@@ -364,6 +484,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
               ++coldGlobalProof.replayed;
               if (coldGlobalHit.moved) ++coldGlobalProof.moved;
               ++m.declined; ++m.directBlocks;
+              if (originToken) originTrace.finish(originToken,'cold-replay');
               return size;
             }
           } else ++coldGlobalProof.capacityFallbacks;
@@ -381,6 +502,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
                   ++warm.different;
                   if (warmCandidate.fixups.length) ++warm.bodyDifferent;
                 }
+                if (originToken) originTrace.finish(originToken,'cold-replay');
                 return -5;
               }
               // A rejected draft must use a fresh compile, just as in verify.
@@ -391,6 +513,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         ++m.coldCalls;
         // SB3 retains the normal tail/hoist options in its single-block
         // trial. SB2 emits a provisional unchained block and retries on decline.
+        if (originToken) originTrace.call(originToken,'cold');
         const cold=compiler.compile(pc,bytes,Math.min(32,limit),pages,{
           coldTrial:true, coldProbe:false, coldReadOnly:false,
           multiblock:false, tailChaining:config.coldSB===3, hoistFastMem:config.coldSB===3,
@@ -442,9 +565,14 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         if (cold.needBranchPage!==undefined) {
           requestedPage=asPC(cold.needBranchPage);
           ++m.needBranchPage;
+          if (originToken) originTrace.finish(originToken,'need-branch');
           return 5;
         }
-        if (cold.needPage!==undefined) { ++m.needPage; return -1; }
+        if (cold.needPage!==undefined) {
+          ++m.needPage;
+          if (originToken) originTrace.finish(originToken,'need-page');
+          return -1;
+        }
         if (cold.coldIR) {
           const guestLen=Number(compiler.getLastDecodedBytes());
           if (cold.coldIR.byteLength<=u32(capacity) && guestLen>0 &&
@@ -473,6 +601,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
                 const stored=portable.remember(pc,bytes,coldLimit,pages,cold.coldIR,guestLen,mask,fixups);
                 if (rollingWrite && stored) ++rolling.cirWrites;
               }
+              if (originToken) originTrace.finish(originToken,'cold-success');
               return -5;
             }
             ++m.stageRejected;
@@ -484,6 +613,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
           // Count it only after it actually fits and is copied to the kernel.
           const size=copyResult(mem,output,capacity,countPtr,cold);
           if (size>0) ++m.directBlocks;
+          if (originToken) originTrace.finish(originToken,size>0 ? 'cold-success' : 'other');
           return size;
         }
         ++m.fallbacks;
@@ -491,7 +621,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     }
     // A rejected draft never publishes its provisional output. Recompile
     // using the original, owned input and full normal options.
-    return jit(mem,pc,bytes,limit,countPtr,output,capacity);
+    return jit(mem,pc,bytes,limit,countPtr,output,capacity,undefined,undefined,originToken);
   }
   function compileSnapshot2Page(pcArg,p1Ptr,p1Len,p2BaseArg,p2Ptr,p2Len,
       countPtr,output,capacity,maxInstructions,flags) {
@@ -535,7 +665,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         fallbacks:m.fallbacks, declined:m.declined, gateRejected:m.gateRejected,
         stageRejected:m.stageRejected, tooLarge:m.tooLarge, directBlocks:m.directBlocks, needPage:m.needPage,
         needBranchPage:m.needBranchPage, stagedBytes:m.stagedBytes} : null,
-      h3:{...m}};
+      h3:{...m,...(originTrace ? {cliOrigin:originTrace.snapshot()} : {})}};
   }
   globalThis.readH3Stats=snapshot;
   return {
@@ -600,6 +730,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
             throw Error('Rolling memo release failed');
           rolling.released=true;
         }
+        originTrace?.release();
         final=snapshot();
         globalThis.readH3Stats=() => final;
       }

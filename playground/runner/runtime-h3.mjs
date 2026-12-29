@@ -2,6 +2,7 @@
 // Browser-only experiment. Use the identical compiler and CPU for both arms.
 export async function runtimePair(profile) {
   const requestedProfile = profile;
+  globalThis.h3CliOrigin=true;
   globalThis.h3Online=profile.startsWith('online-');
   if (globalThis.h3Online) profile=profile.slice(7);
   globalThis.h3FirstUse=profile.startsWith('first-');

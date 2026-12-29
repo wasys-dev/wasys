@@ -280,6 +280,14 @@ async function run(mode) {
           ...diff(end.stats,prev.stats,['promotedEntries','insnsExecuted','authRejects']),
         };
       });
+      if (cliWorkload) {
+        for (const s of r.samples) {
+          const diag=s.bridge.cliOrigin;
+          for (const row of Object.values(diag.groups))
+            assert.equal(row.completed,row.requests);
+          console.log('H3_INPUT',JSON.stringify({stage:s.stage,...diag}));
+        }
+      }
       console.log('H3_ROUND', JSON.stringify({mode,...(cliWorkload ? {workload:'json-tool'} : {}),
         shellMs,times,hotMs,delta,installed:r.installed,released:r.released}));
     }
@@ -348,7 +356,7 @@ try {
   if (paired) {
     const failures = [];
     const linkedRuns = [];
-    const modes = cliWorkload ? ['upstream', 'online-defer-hot-exact-shared-sets-rolling-prefix-64', 'online-joint-defer-hot-exact-shared-sets-rolling-prefix-64', 'online-joint-defer-hot-exact-shared-sets-rolling-prefix-256'] :
+    const modes = cliWorkload ? ['online-joint-defer-hot-exact-shared-sets-rolling-prefix-64'] :
       process.env.OCI_H3 === '1' ? ['upstream','online-joint-defer-hot-exact-shared-sets-rolling-prefix-64']
       : process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'
       ? ['upstream','linked-base','linked'] : ['upstream', 'drain', 'record'];
