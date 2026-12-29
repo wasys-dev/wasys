@@ -1,0 +1,104 @@
+# SPDX-License-Identifier: MIT
+name: Ruby SipHash block trace (diagnostic)
+on:
+  push:
+    branches: [codex/c3-ruby-siphash-trace]
+    paths:
+      - .github/workflows/ruby-siphash-diagnostic.yml
+      - playground/runner/ruby-startup-trace.mjs
+permissions:
+  actions: read
+  contents: read
+jobs:
+  trace:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arm: candidate
+            wafex_run: '52532867831'
+            wafex_source: '6d5970524e8acc347ff0ef2bb637aa29ff9ded11'
+          - arm: known-good-640d
+            wafex_run: '52497766723'
+            wafex_source: '640d26ccde8aff6e66465451262bf35912ede78e'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      C3_DIAG_ARM: siphashtrace
+      C3_LAUNCHES: '1'
+      WAFEX_BRANCH_SOURCE: ${{ matrix.wafex_source }}
+      WAFEX_RUN_ID: ${{ matrix.wafex_run }}
+    defaults:
+      run:
+        working-directory: playground
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '25.9.0'
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - name: Stage the exact pinned Wafex snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ matrix.wafex_run }}
+          SOURCE: ${{ matrix.wafex_source }}
+        run: |
+          set -euo pipefail
+          gh api "repos/wasys-dev/wafex/actions/runs/$RUN_ID" > "$RUNNER_TEMP/wafex-run.json"
+          jq -e --arg source "$SOURCE" '.head_sha == $source and .status == "completed" and .conclusion == "success"' "$RUNNER_TEMP/wafex-run.json" >/dev/null
+          gh api "repos/wasys-dev/wafex/actions/runs/$RUN_ID/artifacts" > "$RUNNER_TEMP/artifacts.json"
+          read -r artifact_id archive_hash artifact_name < <(jq -er '.artifacts[] | select((.name | test("^snapshot-[a-f0-9]{40}$")) and .expired==false) | [.id,.digest,.name] | @tsv' "$RUNNER_TEMP/artifacts.json")
+          gh api "repos/wasys-dev/wafex/actions/artifacts/$artifact_id/zip" > "$RUNNER_TEMP/compiler.zip"
+          echo "${archive_hash#sha256:}  $RUNNER_TEMP/compiler.zip" | sha256sum -c -
+          snapshot_source=${artifact_name#snapshot-}
+          test "$(unzip -p "$RUNNER_TEMP/compiler.zip" revisions.txt | sed -n '1p')" = "$snapshot_source"
+          unzip -p "$RUNNER_TEMP/compiler.zip" compiler.wasm > "$RUNNER_TEMP/compiler.wasm"
+          digest=$(sha256sum "$RUNNER_TEMP/compiler.wasm" | cut -d' ' -f1)
+          echo "PREVIEW_SOURCE=$snapshot_source" >> "$GITHUB_ENV"
+          echo "PREVIEW_DIGEST=$digest" >> "$GITHUB_ENV"
+          echo "PREVIEW_ARTIFACT_ID=$artifact_id" >> "$GITHUB_ENV"
+          echo "Pinned Wafex run $RUN_ID head $SOURCE, snapshot $snapshot_source, artifact $artifact_id, wasm SHA-256 $digest"
+      - name: Install the compiler in the CI preview
+        run: node runner/preview.mjs "$RUNNER_TEMP/compiler.wasm"
+      - name: Capture one normal-settings Ruby startup trace
+        run: node runner/ruby-startup-trace.mjs
+      - name: Disassemble the Ruby SipHash guest blocks and emitted Wasm
+        if: always()
+        run: |
+          set -euo pipefail
+          result=ruby-startup-trace-results/results.json
+          test -s "$result"
+          sudo apt-get update -qq
+          sudo apt-get install -y wabt
+          mkdir -p ruby-startup-trace-results/siphash
+          jq '[.diagnostics[]?.stateTrace[]?]' "$result" > ruby-startup-trace-results/siphash/guest-state.json
+          jq -c '.diagnostics[]?.records[]? | select(.[26] | test("^27d1[0-9a-f]{2}$"))' "$result" > ruby-startup-trace-results/siphash/records.jsonl
+          count=0
+          while IFS= read -r record; do
+            pc=$(jq -r '.[26]' <<< "$record")
+            input=$(jq -r '.[13] // empty' <<< "$record")
+            wasm=$(jq -r '.[14] // empty' <<< "$record")
+            prefix="ruby-startup-trace-results/siphash/${pc}"
+            if [ -n "$input" ]; then
+              printf '%s' "$input" | xxd -r -p > "$prefix-x86.bin"
+              objdump -D -b binary -m i386:x86-64 --adjust-vma="0x$pc" "$prefix-x86.bin" > "$prefix-x86.txt"
+            fi
+            if [ -n "$wasm" ]; then
+              printf '%s' "$wasm" | xxd -r -p > "$prefix.wasm"
+              wasm2wat --enable-all "$prefix.wasm" > "$prefix.wat"
+            fi
+            printf '%s\n' "$record" > "$prefix-record.json"
+            count=$((count + 1))
+          done < ruby-startup-trace-results/siphash/records.jsonl
+          echo "Captured $count compiled libruby blocks in +0x27d100..+0x27d1ff"
+          sha256sum ruby-startup-trace-results/siphash/* > ruby-startup-trace-results/siphash/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ruby-siphash-${{ matrix.arm }}-${{ github.run_id }}
+          path: playground/ruby-startup-trace-results/
+          if-no-files-found: warn
+          retention-days: 14

@@ -30,7 +30,7 @@ await once(server, 'listening');
 
 const diagnosticArm = process.env.C3_DIAG_ARM ?? 'default64';
 const launchCount = Number(process.env.C3_LAUNCHES ?? 30);
-assert.ok(['default64', 'all1', 'all2_notail', 'notail64', 'seedcapture', 'seedreplay', 'seedlimitmatrix', 'seedoffsetsearch', 'seedpairverify', 'seedstatetrace', 'nocache', 'noaslr', 'fixedseed', 'nostage16a4d6', 'pc1_16a4d6', 'pc1_pair', 'pc1_three', 'pc1_four'].includes(diagnosticArm), 'known diagnostic arm');
+assert.ok(['default64', 'all1', 'all2_notail', 'notail64', 'seedcapture', 'seedreplay', 'seedlimitmatrix', 'seedoffsetsearch', 'seedpairverify', 'seedstatetrace', 'siphashtrace', 'nocache', 'noaslr', 'fixedseed', 'nostage16a4d6', 'pc1_16a4d6', 'pc1_pair', 'pc1_three', 'pc1_four'].includes(diagnosticArm), 'known diagnostic arm');
 assert.ok(Number.isInteger(launchCount) && launchCount >= 1 && launchCount <= 30, 'launch count is between 1 and 30');
 const detailedTrace = launchCount === 1 || ['seedreplay', 'seedstatetrace', 'pc1_16a4d6', 'pc1_pair', 'pc1_three', 'pc1_four'].includes(diagnosticArm);
 
@@ -283,6 +283,8 @@ const send = (type, value) => postMessage({ type, value });`;
                 if (c3DiagArm === 'seedstatetrace' && c3OffsetMode === 'all2' &&
                     (relativePc === 0x13065bn || relativePc === 0x13065en))
                   captureFullBlock = true;
+                if (c3DiagArm === 'siphashtrace' && relativePc >= 0x27d100n && relativePc < 0x27d200n)
+                  captureFullBlock = true;
                 c3PostAnchorCalls++;
                 if (captureFullBlock && inputHex === null) {
                   try {
@@ -363,15 +365,16 @@ const send = (type, value) => postMessage({ type, value });`;
               (relativePc >= 0x130000n && relativePc < 0x131000n) ||
               (relativePc >= 0x16a000n && relativePc < 0x16b000n) ||
               (relativePc >= 0x18d000n && relativePc < 0x18e000n) ||
+              (relativePc >= 0x27d000n && relativePc < 0x27e000n) ||
               (relativePc >= 0x394000n && relativePc < 0x395000n));
-            const stateBeforeCompile = tracing && c3DiagArm === 'seedstatetrace' && stateWindow
+            const stateBeforeCompile = tracing && ['seedstatetrace', 'siphashtrace'].includes(c3DiagArm) && stateWindow
               ? c3LocateFrame(imports.env.memory, pcValue)
               : null;
             const result = compile(...args);
-            const stateAfterCompile = tracing && c3DiagArm === 'seedstatetrace' && stateWindow && c3StateFrameBase !== null
+            const stateAfterCompile = tracing && ['seedstatetrace', 'siphashtrace'].includes(c3DiagArm) && stateWindow && c3StateFrameBase !== null
               ? c3SnapshotAt(imports.env.memory, c3StateFrameBase)
               : null;
-            if (stateWindow && c3DiagArm === 'seedstatetrace' && c3StateTrace.length < 8192) {
+            if (stateWindow && ['seedstatetrace', 'siphashtrace'].includes(c3DiagArm) && c3StateTrace.length < 8192) {
               c3StateTrace.push({
                 callIndex: c3TraceTotal,
                 relativePc: relativePc.toString(16),
@@ -490,9 +493,9 @@ const send = (type, value) => postMessage({ type, value });`;
           arm: c3DiagArm, rubyAnchorPc: c3RubyAnchorPc,
           rubyBase: c3RubyBase === null ? null : c3RubyBase.toString(16), limitCounts: c3TraceLimitCounts,
           branchStageOverrideCount: c3BranchStageOverrideCount,
-          stateTrace: c3DiagArm === 'seedstatetrace' ? c3StateTrace : [],
+          stateTrace: ['seedstatetrace', 'siphashtrace'].includes(c3DiagArm) ? c3StateTrace : [],
           memoryTrace: c3DiagArm === 'seedstatetrace' ? c3MemoryTrace : [],
-          stateFrameScan: c3DiagArm === 'seedstatetrace' ? c3StateFrameScan : null,
+          stateFrameScan: ['seedstatetrace', 'siphashtrace'].includes(c3DiagArm) ? c3StateFrameScan : null,
           memoryTraceImports: c3DiagArm === 'seedstatetrace' ? c3MemoryTraceImports : [],
           offsetMode: ['seedoffsetsearch', 'seedpairverify', 'seedstatetrace'].includes(c3DiagArm) ? c3OffsetMode : null,
           offsetInventory: c3DiagArm === 'seedoffsetsearch' && c3TraceInvocation === 0
