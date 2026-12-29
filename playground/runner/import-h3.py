@@ -26,16 +26,16 @@ KERNEL = {
     "repo": "wasys-dev/kwfex",
     "repo_id": 1513618541,
     "workflow": ".github/workflows/hybrid.yml",
-    "branch": "codex/h3-ioctl-proof",
+    "branch": "codex/h3-tty-pending",
     "event": "workflow_dispatch",
-    "run": 52611123103,
-    "head": "cfd20de3301798655feead340b3ce73be213a10c",
-    "build": "cfd20de3301798655feead340b3ce73be213a10c",
-    "artifact": 18184870350,
+    "run": 52614664407,
+    "head": "330a784d4bd80519c9f4536e81fbb234b5b93e67",
+    "build": "330a784d4bd80519c9f4536e81fbb234b5b93e67",
+    "artifact": 18183859149,
     "prefix": "experimental-linux-cir",
-    "archive_bytes": 13391904,
-    "wasm_sha": "17acf9180e255b4b946cbd06dd8d7306b3befb1c1d088d57a99e7ce318e52c29",
-    "archive_sha": "52c6221ec37f9dacd8d1cfe042bd2909a41318a3e294651082d657b0d48a9894"
+    "archive_bytes": 13392040,
+    "wasm_sha": "32bc902bb0001815527a77a4e87badfc66c9ea366fa81ec253b2ebb798a7dcbd",
+    "archive_sha": "8b2d1d16be00a77196c5355305fc6d279cd9193949c50438747787cb3cf8316f"
 }
 COMPILER = {
     "repo": "wasys-dev/wafex", "repo_id": 1457269669,
@@ -84,7 +84,7 @@ def open_pinned(pin):
         if commit.get("sha") != pin["head"] or parents != ["7f617786430e12a7660d5ff07983084488366697"]:
             raise ValueError("unexpected isolated compiler revision")
     elif pin is KERNEL:
-        if commit.get("sha") != pin["head"] or parents != ["ef050409468ff3a8d2f9dbcbfe2d0835c5aa2d09"]:
+        if commit.get("sha") != pin["head"] or parents != ["3dfc98ce8dd044942fe04106b7414c444dc6690a"]:
             raise ValueError("unexpected kernel revision")
     elif commit.get("sha") != pin["build"] or len(parents) != 2 or parents[1] != pin["head"]:
         raise ValueError(f"unexpected merge commit for {pin['repo']}")
