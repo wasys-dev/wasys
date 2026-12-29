@@ -159,7 +159,8 @@ except (OSError, AttributeError, ImportError, ValueError) as exc:
 `;
 // Compression keeps the command below the Linux tty canonical line limit.
 const pcBootstrap = 'import base64,sys,zlib;exec(zlib.decompress(base64.b64decode(sys.argv[1])))';
-const pcCommand = "python3 -c '" + pcBootstrap + "' '" + deflateSync(pcScript).toString('base64') + "'";
+const pcPayload = deflateSync(pcScript).toString('base64');
+const pcCommand = "python3 -c '" + pcBootstrap + "' \"$pc_payload\"";
 
 // Each target interval starts while its wrapper is blocked before execve.
 // The preceding interval includes wrapper startup. The target interval also
@@ -428,6 +429,17 @@ async function run(mode) {
       const t = await page.evaluate(() => performance.now());
       await page.keyboard.press('Enter');
       return t;
+    }
+    if (pressurePc) {
+      // BusyBox line editing truncates a long quoted argument before its
+      // closing quote. Stage once in short lines with an explicit length check.
+      for (let i = 0; i < pcPayload.length; i += 512) {
+        const end = Math.min(i + 512, pcPayload.length);
+        const prefix = i === 0 ? '' : '"$pc_payload"';
+        await send("pc_payload=" + prefix + "'" + pcPayload.slice(i, end) +
+          "'; test \"\${#pc_payload}\" = " + end + " && echo LOADED''" + end);
+        await marker('LOADED' + end, 30000);
+      }
     }
     const times = [];
     const freshOutputs = [], pcRecords = [];

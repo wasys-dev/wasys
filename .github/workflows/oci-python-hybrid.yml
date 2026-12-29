@@ -76,8 +76,8 @@ jobs:
       - name: Import the pinned multi-batch kernel from the same CPU build
         env:
           GH_TOKEN: ${{ github.token }}
-          DRAIN_RUN: '52512604775'
-          DRAIN_SHA: '7248c48a4cf9c913680ba4033c12d879fb1fd804'
+          DRAIN_RUN: '52519348444'
+          DRAIN_SHA: '7a4ab9058c496b1bd7b6314225dec99907270b1b'
         run: python3 playground/runner/import-drain.py
       - uses: actions/cache@v4
         with:
