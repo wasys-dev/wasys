@@ -2,7 +2,7 @@
 """Import the exact memory32 kernel and compiler paired by the H3 CI build.
 
 Run from the wasys root with GH_TOKEN. The values below come from
-kwfex e82aec9a:scripts/hybrid/prepare-inputs.sh and the two successful runs.
+kwfex 31371bfc:scripts/hybrid/prepare-inputs.sh and the two successful runs.
 To update the pair, update both pins and the compiler's wasm_sha together.
 """
 
@@ -12,7 +12,6 @@ import io
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import zipfile
 
@@ -24,26 +23,26 @@ spec.loader.exec_module(drain)
 # CI run head differs from the synthetic PR merge used to name artifacts.
 KERNEL = {
     "repo": "wasys-dev/kwfex", "repo_id": 1513618541,
-    "workflow": ".github/workflows/hybrid.yml", "branch": "codex/h3-prera-python-1a2875c4",
-    "run": 52545353865, "head": "e82aec9adaefa8f82626f83b7a8bc5b52b84a5b9",
-    "build": "1b933fe81249951418f8aa76a4e609c1893976e7",
-    "artifact": 18155387075, "prefix": "experimental-linux-cir",
-    "archive_bytes": 13247995, "wasm_sha": "e1e996837076476c777926dced86bc10ee87e6a6895ede325d2cf67692cad3de",
-    "archive_sha": "bcfc2f5b2e1bf7209430387a7d346d4a926e97eef187de44df018fcfc89d4e66",
+    "workflow": ".github/workflows/hybrid.yml", "branch": "codex/h3-w536-python-fastpath",
+    "run": 52568979936, "head": "31371bfcfaff23ab1e009d3476287a22222774ac",
+    "build": "ca40d7e40296dd18ad9012f37bc148b7b5277499",
+    "artifact": 18164408577, "prefix": "experimental-linux-cir",
+    "archive_bytes": 13303101, "wasm_sha": "0adbbcc21c6b823602930115a81f6496526dc3894a22ea38ce67a718bb229cd4",
+    "archive_sha": "9a3b44c4f8c9639aeb2029cb85b7077d072432fa7c59a0041885c0412d8b35c3",
 }
 COMPILER = {
     "repo": "wasys-dev/wafex", "repo_id": 1457269669,
-    "workflow": ".github/workflows/ci.yml", "branch": "codex/h3-prera-python-1a2875c4",
-    "run": 52543523220, "head": "d4f5e05c44c1030a440b9005716e5aa9675f6c84",
-    "build": "5618572f9969eb0b16d4d88813d3348a7d99779a",
-    "artifact": 18154706168, "prefix": "experimental-cir",
-    "archive_bytes": 1930517,
-    "archive_sha": "18a07dae6da717d2ca2d00a3d067db16b5114ad71639e8a613f2cd5598a8d4b0",
-    "wasm_sha": "9f8508047c6b0118a7cf9f305edb9be5ec3a4a48db29fedf990d52f6c502695e",
+    "workflow": ".github/workflows/ci.yml", "branch": "codex/h3-w536-python-fastpath",
+    "run": 52566171158, "head": "3ade7318cd32628447df09d92cfa08bca511c022",
+    "build": "13048871d8e09bc908308a82b2ccaf0424e84d5b",
+    "artifact": 18165835082, "prefix": "experimental-cir",
+    "archive_bytes": 1932448,
+    "archive_sha": "3605d725a02350e37aac491c5549dda1175ee7fcc31b8281771236cde0fa6485",
+    "wasm_sha": "39b233dc569aa8bc77765304b27c7a4b906f49a0c827b0c03d49c70792f7a021",
 }
 
 
-# The candidate changes the CIR exporter and the opt-in JIT entry-binding ABI. Keep validating the original
+# The candidate adds portable CIR and JIT entry binding. Keep validating the original
 # kernel/CPU manifest separately, and record all three identities in the log.
 RELOC_EXPORTER = {
     "repo": "wasys-dev/wafex", "repo_id": 1457269669,
@@ -51,7 +50,10 @@ RELOC_EXPORTER = {
     "event": "workflow_dispatch", "run": 52575558315,
     "head": "9c767046907baa5eb1140956e0edd1961bdf78d2",
     "build": "9c767046907baa5eb1140956e0edd1961bdf78d2",
-    "prefix": "experimental-cir",
+    "prefix": "experimental-cir", "artifact": 18169566521,
+    "archive_bytes": 1942675,
+    "archive_sha": "e35c678bbed44b303e4d626922292276e780803c7006bf1734ee48aacad97d03",
+    "wasm_sha": "66ccf2b2b5482f6e574211f96e66e1fc581d18ee28d34b24ce2934c41fe76abb",
 }
 
 
@@ -87,12 +89,6 @@ def open_pinned(pin):
     if len(matches) != 1:
         raise ValueError(f"missing or ambiguous artifact for {pin['repo']}")
     a = matches[0]
-    if pin is RELOC_EXPORTER:
-        if not re.fullmatch(r"sha256:[0-9a-f]{64}", a.get("digest", "")):
-            raise ValueError("missing artifact digest for the exporter")
-        pin = {**pin, "artifact": a["id"], "archive_bytes": a["size_in_bytes"],
-               "archive_sha": a["digest"][7:]}
-        print("H3_CANDIDATE", json.dumps(pin, sort_keys=True))
     src = a.get("workflow_run") or {}
     if not (a.get("id") == pin["artifact"] and a.get("expired") is False
             and a.get("size_in_bytes") == pin["archive_bytes"] <= drain.MAX_ARCHIVE
@@ -151,13 +147,17 @@ def import_h3():
 
     with open_pinned(COMPILER) as bundle:
         compiler = wasm(bundle, "cir-compiler.wasm")
+        cap = member(bundle, "cir-linux/sidecar_cap.txt", 32)
+        revision = member(bundle, "cir-linux/revision.txt", 64)
+    if cap.strip() != b"32768" or revision.strip() != COMPILER["build"].encode():
+        raise ValueError("unexpected W536 sidecar capacity or revision")
     if sha(compiler) != COMPILER["wasm_sha"]:
         raise ValueError("paired compiler SHA-256 mismatch")
 
     with open_pinned(RELOC_EXPORTER) as bundle:
         fixed = wasm(bundle, "cir-compiler.wasm")
-    if sha(fixed) == sha(compiler):
-        raise ValueError("expected a distinct compiler for the relocation experiment")
+    if sha(fixed) != RELOC_EXPORTER["wasm_sha"] or sha(fixed) == sha(compiler):
+        raise ValueError("unexpected alternate compiler SHA-256")
     print("H3_EXPORTER_ONLY", RELOC_EXPORTER["head"], sha(fixed))
     out.mkdir(parents=True, exist_ok=True)
     kernel_out.write_bytes(kernel)
