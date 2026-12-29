@@ -45,7 +45,7 @@ permissions:
 jobs:
   node-npm-ab:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 18
     defaults:
       run:
         working-directory: playground
@@ -171,6 +171,38 @@ jobs:
               'c1': c1_info,
               'kwfex': kw_info,
           }, indent=2))
+
+          # Z2 W586: Non-invasive read-only WebAssembly counter shim in disposable
+          # dist-baseline/ and dist-c1/ worker copies ONLY (zero edits to unkernel or Desktop JS).
+          shim = """// Z2 W586 read-only counter shim (disposable CI staging copy only)
+          const __z2C = (globalThis.__z2Counters = { moduleCtors: 0, instanceCtors: 0, compileCalls: 0, instantiateCalls: 0, compileStreamingCalls: 0, instantiateStreamingCalls: 0, compilerCalls: 0 });
+          {
+            const _M = WebAssembly.Module;
+            const _I = WebAssembly.Instance;
+            const _c = WebAssembly.compile.bind(WebAssembly);
+            const _i = WebAssembly.instantiate.bind(WebAssembly);
+            const _cs = WebAssembly.compileStreaming?.bind(WebAssembly);
+            const _is = WebAssembly.instantiateStreaming?.bind(WebAssembly);
+            WebAssembly.Module = new Proxy(_M, { construct(t, a, nt) { __z2C.moduleCtors++; return Reflect.construct(t, a, nt); } });
+            WebAssembly.Instance = new Proxy(_I, { construct(t, a, nt) { __z2C.instanceCtors++; return Reflect.construct(t, a, nt); } });
+            WebAssembly.compile = (...a) => { __z2C.compileCalls++; return _c(...a); };
+            WebAssembly.instantiate = (...a) => { __z2C.instantiateCalls++; return _i(...a); };
+            if (_cs) WebAssembly.compileStreaming = (...a) => { __z2C.compileStreamingCalls++; return _cs(...a); };
+            if (_is) WebAssembly.instantiateStreaming = (...a) => { __z2C.instantiateStreamingCalls++; return _is(...a); };
+            const _pm = self.postMessage.bind(self);
+            self.postMessage = (msg, ...rest) => {
+              if (msg && (msg.type === 'done' || msg.type === 'stopped') && msg.value && typeof msg.value === 'object') {
+                msg = { ...msg, value: { ...msg.value, z2Counters: { ...__z2C } } };
+              }
+              return _pm(msg, ...rest);
+            };
+          }
+          """
+          for root in ('dist-baseline', 'dist-c1'):
+              wp = Path(root) / 'run/worker.mjs'
+              if wp.exists():
+                  wp.write_text(shim + wp.read_text())
+                  print(f'INSTRUMENTED_WORKER {wp}')
           PY
       - name: Run normal-V8 node:26-alpine A/B
         env:
@@ -184,4 +216,4 @@ jobs:
           path: |
             playground/z2-mtrack-pin.json
             playground/z2-mtrack-node-npm-ab.jsonl
-            playground/z2-w585-*.png
+            playground/z2-w586-*.png

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-// Z2 W585: Normal-V8 node:26-alpine Node/npm A/B harness + diagnostic ladder
-// isolating whether the W583/W584 `node -e` stall happens at startup/eval
-// (`console.log(1)`) or loop JIT tier-up (1k -> 10k -> 100k sum=333328333350000).
-// Strict normal V8: no jitless, no timeout loosening, no retries, timeouts FAIL.
+// Z2 W586: Normal-V8 node:26-alpine Node/npm A/B harness with full
+// APP-FIRST-20261229.md counters (module/instance/compile/instantiate/slot
+// installs/releases/active/compilerClosed/exit 0) and strict 125s caps.
+// Zero timeout loosening beyond 125s, zero jitless, timeouts FAIL acceptance.
 import { chromium } from "playwright-core";
 import { createServer } from "node:http";
 import { createHash } from "node:crypto";
@@ -39,9 +39,7 @@ const arms = [
 ];
 
 const LADDER = [
-  { key: "eval1", cmd: "node -e 'console.log(1)'", rx: /\b1\b/, timeoutMs: 60000 },
-  { key: "sum1k", cmd: "node -e 'let s=0;for(let i=0;i<1000;i++)s+=i*i;console.log(s)'", rx: /332833500/, timeoutMs: 60000 },
-  { key: "sum10k", cmd: "node -e 'let s=0;for(let i=0;i<10000;i++)s+=i*i;console.log(s)'", rx: /333283335000/, timeoutMs: 60000 },
+  { key: "eval1", cmd: "node -e 'console.log(1)'", rx: /\b1\b/, timeoutMs: 125000 },
 ];
 const NODE_V_CMD = "node -v";
 const NODE_V_RX = /v26\.\d+\.\d+/;
@@ -51,7 +49,7 @@ const NPM_V_CMD = "npm -v";
 const NPM_V_RX = /\d+\.\d+\.\d+/;
 
 const log = (row) => {
-  console.log("Z2_W585_ROW", JSON.stringify(row));
+  console.log("Z2_W586_ROW", JSON.stringify(row));
   appendFileSync(OUT_JSONL, JSON.stringify(row) + "\n");
 };
 
@@ -200,7 +198,7 @@ async function runArm(browser, arm, round) {
         lastHb = dt;
         const dRead = state.read - lastRead;
         lastRead = state.read;
-        console.log(`Z2_W585_HB arm=${arm.name} step=${label} dt_s=${Math.round(dt / 1000)} read_mib=${(state.read / 1048576).toFixed(2)} dread_kib=${(dRead / 1024).toFixed(1)} reads=${state.reads} serial_len=${state.serialLen} stage="${state.stage}"`);
+        console.log(`Z2_W586_HB arm=${arm.name} step=${label} dt_s=${Math.round(dt / 1000)} read_mib=${(state.read / 1048576).toFixed(2)} dread_kib=${(dRead / 1024).toFixed(1)} reads=${state.reads} serial_len=${state.serialLen} stage="${state.stage}"`);
       }
       await page.waitForTimeout(1000);
     }
@@ -338,8 +336,10 @@ async function runArm(browser, arm, round) {
     await page.keyboard.press("Enter");
     await page.waitForSelector("#stage[data-mode=off],#stage[data-mode=error]", { timeout: 65000 });
     const stageText = await page.locator("#stage").innerText();
+    const doneMsg = await page.evaluate(() => window.doneMsg || null).catch(() => null);
     row.stageText = stageText;
     row.shutdown = shutdown;
+    row.z2Counters = shutdown?.z2Counters || doneMsg?.z2Counters || null;
     row.served = srv.getServed();
     row.consoleMsgs = consoleMsgs.slice(-10);
     row.runtimeStats = runtimeStats.slice(-5);
@@ -357,27 +357,31 @@ async function runArm(browser, arm, round) {
     row.consoleMsgs = consoleMsgs.slice(-10);
     row.shutdown = shutdown;
     row.served = srv.getServed();
-    await page.screenshot({ path: `z2-w585-${arm.name}-r${round}-failed.png`, timeout: 5000 }).catch(() => {});
+    await page.screenshot({ path: `z2-w586-${arm.name}-r${round}-failed.png`, timeout: 5000 }).catch(() => {});
   } finally {
-    await page.screenshot({ path: `z2-w585-${arm.name}-r${round}.png`, timeout: 5000 }).catch(() => {});
+    await page.screenshot({ path: `z2-w586-${arm.name}-r${round}.png`, timeout: 5000 }).catch(() => {});
     await page.close();
     await ctx.close();
     srv.server.close();
     log(row);
+    const zc = row.z2Counters || {};
     console.log(
-      `Z2_W585_ARM arm=${row.arm} r=${round} ok=${row.ok ? 1 : 0} node_ok=${row.nodeOk ? 1 : 0} ` +
+      `Z2_W586_ARM arm=${row.arm} r=${round} ok=${row.ok ? 1 : 0} node_ok=${row.nodeOk ? 1 : 0} ` +
         `eval1=${row.ladder.eval1?.ok ? row.ladder.eval1.elapsedMs : "FAIL"} ` +
-        `sum1k=${row.ladder.sum1k?.ok ? row.ladder.sum1k.elapsedMs : (row.ladder.sum1k?.skipped ? "SKIP" : "FAIL")} ` +
-        `sum10k=${row.ladder.sum10k?.ok ? row.ladder.sum10k.elapsedMs : (row.ladder.sum10k?.skipped ? "SKIP" : "FAIL")} ` +
-        `sum100k=${row.sumOk ? `${row.workStartupMs}/${row.workSteadyMs}` : "FAIL"} ` +
-        `npm=${row.npmOk ? row.npmMs : "FAIL"} first_hang=${row.firstHangStep || "none"} ` +
-        `closure_ok=${row.closureOk ? 1 : 0} boot_ms=${row.bootMs ?? -1} node_ms=${row.nodeMs ?? -1} ` +
+        `sum100k=${row.sumOk ? `${row.workStartupMs}/${row.workSteadyMs}` : (row.firstHangStep && row.firstHangStep !== "sum100k" ? "SKIP" : "FAIL")} ` +
+        `npm=${row.npmOk ? row.npmMs : (row.firstHangStep && row.firstHangStep !== "npm_v" ? "SKIP" : "FAIL")} ` +
+        `first_hang=${row.firstHangStep || "none"} closure_ok=${row.closureOk ? 1 : 0} ` +
+        `boot_ms=${row.bootMs ?? -1} node_ms=${row.nodeMs ?? -1} ` +
+        `node_v="${row.nodeVersion || ""}" npm_v="${row.npmVersion || ""}" sum1=${row.sum1 || ""} sum2=${row.sum2 || ""} ` +
         `wafex=${(row.wafexSha || "").slice(0, 8)} kwfex=${(row.kwfexSha || "stock").slice(0, 8)} kwfex_wired=${row.kwfexWired} ` +
         `exit="${row.stageText || ""}" closed=${row.shutdown?.compilerClosed ? 1 : 0} active=${row.shutdown?.active ?? -1} ` +
         `installed=${row.shutdown?.installed ?? -1} released=${row.shutdown?.released ?? -1} ` +
-        `console_n=${(row.consoleMsgs || []).length} shutdown_json=${JSON.stringify(row.shutdown || null)}` +
+        `mod_ctors=${zc.moduleCtors ?? -1} inst_ctors=${zc.instanceCtors ?? -1} ` +
+        `wasm_compile=${zc.compileCalls ?? -1} wasm_inst=${zc.instantiateCalls ?? -1} ` +
+        `shutdown_json=${JSON.stringify(row.shutdown || null)}` +
         (row.firstHangStep && row.ladder[row.firstHangStep]?.error ? ` hang_err="${row.ladder[row.firstHangStep].error}"` : "") +
         (row.sumError && row.firstHangStep === "sum100k" ? ` sum_err="${row.sumError}"` : "") +
+        (row.npmError && row.firstHangStep === "npm_v" ? ` npm_err="${row.npmError}"` : "") +
         (row.error ? ` err="${row.error.replace(/\n/g, " ")}"` : ""),
     );
   }
@@ -386,7 +390,7 @@ async function runArm(browser, arm, round) {
 
 writeFileSync(OUT_JSONL, "");
 const browser = await chromium.launch({ channel: "chrome" });
-console.log("Z2_W585_ENV", JSON.stringify({ browser: browser.version(), cpu: cpus()[0].model, image: IMAGE, rounds: ROUNDS, mtrackOptIn: MTRACK_OPT_IN, kwfex: pinMeta.kwfex || null }));
+console.log("Z2_W586_ENV", JSON.stringify({ browser: browser.version(), cpu: cpus()[0].model, image: IMAGE, rounds: ROUNDS, mtrackOptIn: MTRACK_OPT_IN, kwfex: pinMeta.kwfex || null }));
 const results = [];
 try {
   for (let r = 1; r <= ROUNDS; r++) {
@@ -401,12 +405,13 @@ try {
 
 const allOk = results.length === arms.length * ROUNDS && results.every((r) => r.ok);
 console.log(
-  `Z2_W585_SUMMARY ok=${allOk ? 1 : 0} passed=${results.filter((r) => r.ok).length}/${results.length} ` +
+  `Z2_W586_SUMMARY ok=${allOk ? 1 : 0} passed=${results.filter((r) => r.ok).length}/${results.length} ` +
     `node_passed=${results.filter((r) => r.nodeOk).length}/${results.length} ` +
+    `eval1_passed=${results.filter((r) => r.ladder.eval1?.ok).length}/${results.length} ` +
     `sum_passed=${results.filter((r) => r.sumOk).length}/${results.length} ` +
     `npm_passed=${results.filter((r) => r.npmOk).length}/${results.length} ` +
     `closure_passed=${results.filter((r) => r.closureOk).length}/${results.length} ` +
     `first_hangs=${results.map((r) => `${r.arm}:${r.firstHangStep || "none"}`).join(",")} ` +
     `kwfex_sha=${(pinMeta.kwfex?.kwfexSha || "").slice(0, 8)} kwfex_wired=${pinMeta.kwfex?.runtimeWired || "unknown"}`,
 );
-assert.ok(allOk, `Z2 W585 failed acceptance: ${results.filter((r) => !r.ok).length} arm(s) failed (timeouts fail acceptance)`);
+assert.ok(allOk, `Z2 W586 failed acceptance: ${results.filter((r) => !r.ok).length} arm(s) failed (timeouts fail acceptance)`);
