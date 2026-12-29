@@ -3,7 +3,33 @@
 // After sampling, identify the fixed images by SHA and report generated code by ABI shape separately.
 import {strict as assert} from 'node:assert';
 import {createHash} from 'node:crypto';
-import {readFile} from 'node:fs/promises';
+import {readFile, mkdtemp, writeFile, rm} from 'node:fs/promises';
+import {execFileSync} from 'node:child_process';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+
+// Only inspect the matched generated module after sampling the pinned
+// Python image. Report a straight-line prefix, never addresses or data.
+async function readStreamShape(input) {
+  const dir=await mkdtemp(join(tmpdir(),'hot-stream-'));
+  try {
+    const file=join(dir,'prefix.bin');
+    await writeFile(file,Uint8Array.from(input.prefix));
+    const asm=execFileSync('objdump',['-D','-b','binary','-m','i386:x86-64',
+      '-M','intel','--no-show-raw-insn',file],{encoding:'utf8'});
+    const prefix=[];
+    for (const line of asm.split('\n')) {
+      const m=line.match(/^\s*[0-9a-f]+:\s+([a-z0-9]+)\s*(.*)$/);
+      if (!m || prefix.length>=input.decoded) continue;
+      const operands=m[2].split('#')[0].trim();
+      const memory=/\[([^\]]+)\]/.exec(operands);
+      const regs=text=>text?.match(/\b(?:r(?:[89]|1[0-5])(?:d|b|w)?|[er]?(?:[abcd]x|[sd]i|[bs]p|ip)|[abcd][hl]|[xyz]mm\d+)\b/g)??[];
+      prefix.push([m[1],regs(operands),memory ? regs(memory[1]):null]);
+      if (/^(?:j|call|ret|syscall|ud2|loop)/.test(m[1])) break;
+    }
+    return {decoded:input.decoded,limit:input.limit,available:input.available,prefix};
+  } finally {await rm(dir,{force:true,recursive:true});}
+}
 
 const MAX_SCRIPTS=512, MAX_SCRIPT_BYTES=32*1024*1024, MAX_FETCH_BYTES=96*1024*1024;
 const short=s=>String(s??'').slice(0,160);
@@ -256,6 +282,12 @@ export async function profileStartWorker(browser,round,mode) {
       const select=(predicate,n)=>all.filter(predicate).slice(0,n);
       const shaped=all.filter(f=>f.body>0);
       assert.ok(shaped.length,'No sampled Wasm body resolved');
+      if(mode!=='upstream'){
+        const chosen=shaped.find(f=>f.bytes===1067 && f.body===793 && f.exported &&
+          f.bodies[1]===115 && generated.get(f.identity)?.input);
+        assert.ok(chosen,'Missing measured hot stream');
+        console.log('H3_X86_SHAPE',JSON.stringify(await readStreamShape(generated.get(chosen.identity).input)));
+      }
       const histogram={};
       for (const f of shaped) {
         const group=(f.exported?'exported':'internal')+'-'+(f.body<256?'small':f.body<1024?'medium':'large');

@@ -55,7 +55,7 @@ function createHotRegistry() {
     const pc=new DataView(bytes.buffer,bytes.byteOffset+p+11,8).getBigUint64(0,true);
     return {abi,pc:pc.toString(16)};
   }
-  function note(pc,kind,bytes) {
+  function note(pc,kind,bytes,source,decoded,limit) {
     if (done || !(bytes instanceof Uint8Array) || !bytes.length) return;
     ++counts.offered;
     if (measuring) ++counts.windowOffered;
@@ -83,6 +83,9 @@ function createHotRegistry() {
     ++entry.offered;
     if (measuring) ++entry.windowOffered;
     ++entry.kinds[kind];
+    if (!entry.input && source && kind==='jit' && bytes.length===1067) {
+      entry.input={decoded,limit,available:source.length,prefix:Array.from(source.subarray(0,128))};
+    }
     if (typeof pc==='bigint' && !entry.pcs.includes(pc)) {
       if (entry.pcs.length<8) entry.pcs.push(pc);
       else entry.pcOverflow=true;
@@ -105,7 +108,7 @@ function createHotRegistry() {
       for (let j=0;j<group.length;++j) {
         const e=group[j];
         const sha256=Array.from(new Uint8Array(hashes[j]),v=>v.toString(16).padStart(2,'0')).join('');
-        modules.push({sha256,bytes:e.bytes.length,trailer:e.trailer,offered:e.offered,
+        modules.push({sha256,input:e.input,bytes:e.bytes.length,trailer:e.trailer,offered:e.offered,
           windowOffered:e.windowOffered,kinds:e.kinds,pcs:e.pcs.map(pc=>pc.toString(16)),
           pcOverflow:e.pcOverflow});
       }
@@ -316,7 +319,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     }
     return e;
   }
-  function copyResult(mem, output, capacity, countPtr, result, entryPC, kind) {
+  function copyResult(mem, output, capacity, countPtr, result, entryPC, kind, input, limit) {
     if (result.needBranchPage!==undefined) {
       requestedPage=asPC(result.needBranchPage);
       ++m.needBranchPage;
@@ -324,7 +327,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     }
     if (result.needPage!==undefined) { ++m.needPage; return -1; }
     if (!result.block || result.block.byteLength>u32(capacity)) return 0;
-    if (hot) hot.note(entryPC,kind,result.block);
+    if (hot) hot.note(entryPC,kind,result.block,input,result.telemetry.decoded,limit);
     new Uint8Array(mem.buffer,u32(output),result.block.byteLength).set(result.block);
     new DataView(mem.buffer).setUint32(u32(countPtr),result.telemetry.decoded,true);
     return result.block.byteLength;
@@ -353,7 +356,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     }
     if (hit && globalThis.h3PcMode==='replay' && (!pfnRequest || hit.pfnCertified) &&
         hit.result.block.length<=u32(capacity)) {
-      const size=copyResult(mem,output,capacity,countPtr,hit.result,pc,'jit');
+      const size=copyResult(mem,output,capacity,countPtr,hit.result,pc,'jit',bytes,limit);
       if (size>0) {
         replayLength=hit.consumed;
         ++jitProof.replayed;
@@ -374,7 +377,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         priorFixed.result.block.length<=u32(capacity)) {
       ++m.fixedReplay;
       replayLength=priorFixed.consumed;
-      return copyResult(mem,output,capacity,countPtr,priorFixed.result,pc,'jit');
+      return copyResult(mem,output,capacity,countPtr,priorFixed.result,pc,'jit',bytes,limit);
     }
     const result=compiler.compile(pc,bytes,limit,pages,options);
     let pfnFresh=null;
@@ -430,7 +433,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         if (crossing && stored) ++boundaryProof.stored;
       }
     }
-    const size=copyResult(mem,output,capacity,countPtr,result,pc,'jit');
+    const size=copyResult(mem,output,capacity,countPtr,result,pc,'jit',bytes,limit);
     if (size>0 && pfnFresh!==null) {
       const certified=jitMemo.certify(pc,bytes,limit,pages,result,pfnFresh);
       if (certified===false) ++pfnProof.rejected;
