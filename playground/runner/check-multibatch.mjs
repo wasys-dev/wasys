@@ -5,7 +5,7 @@ import {readFile} from 'node:fs/promises';
 
 assert(process.argv[2], 'pass the Python JSONL file');
 const rows = (await readFile(process.argv[2], 'utf8')).trim().split('\n').map(line => JSON.parse(line));
-const modes = ['upstream', 'playground', 'drain'];
+const modes = ['upstream', 'drain', 'sysinfo'];
 assert.equal(rows.length, modes.length);
 assert.deepEqual(rows.map(r => r.mode).sort(), [...modes].sort(), 'one result per mode');
 const id = rows[0].id;

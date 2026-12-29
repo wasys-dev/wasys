@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
-name: Compare single and multi-batch invalidation on x86 Linux
+name: Compare bounded sysinfo on x86 Linux and check executable page replacement
 on:
   push:
-    branches: [codex/oci-python-drain]
+    branches: [codex/oci-python-sysinfo]
 permissions:
   contents: read
   actions: read
@@ -76,6 +76,16 @@ jobs:
           DRAIN_RUN: '52503543570'
           DRAIN_SHA: '4a2b36008b2cb64bbd530cc95b19fa64d9879142'
         run: python3 playground/runner/import-drain.py
+      - name: Import the matched sysinfo candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAIN_RUN: '52504599021'
+          DRAIN_SHA: 'bd7f4a4c54180de383d0bec3393c4e2bf73013ba'
+        run: |
+          mv playground/dist/drain.wasm playground/dist/multi.wasm
+          python3 playground/runner/import-drain.py
+          mv playground/dist/drain.wasm playground/dist/sysinfo.wasm
+          mv playground/dist/multi.wasm playground/dist/drain.wasm
       - name: Launch the same Python ELF three times per VM and close Linux
         working-directory: playground
         run: |

@@ -15,7 +15,7 @@ export async function runtimePair(profile) {
   };
   const [{ createKernel }, kernel, compiler] = await Promise.all([
     import('/' + sdk + '/@wasys-dev/unkernel/dist/web.mjs'),
-    module(stock ? 'upstream32' : profile === 'drain' ? 'drain' : 'kernel32'),
+    module(stock ? 'upstream32' : ['drain','sysinfo'].includes(profile) ? profile : 'kernel32'),
     stock ? null : module('trial'),
   ]);
   if (WebAssembly.Module.imports(kernel).some((e) => e.module === 'wafex') === stock)
