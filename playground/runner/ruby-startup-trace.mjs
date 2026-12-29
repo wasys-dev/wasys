@@ -103,9 +103,11 @@ function c3FrameSnapshot(buffer, base) {
   eflags |= Number((w2 >> 40n) & 1n) << 21;
   return {
     frameOffset: c3Hex64(offset), rip: c3Hex64(rip),
-    rax: c3Hex64(gpr(0)), rbx: c3Hex64(gpr(3)), rcx: c3Hex64(gpr(1)),
-    rdx: c3Hex64(gpr(2)), rsi: c3Hex64(gpr(6)), rdi: c3Hex64(gpr(7)),
-    r13: c3Hex64(gpr(13)), eflags: '0x' + eflags.toString(16),
+    rax: c3Hex64(gpr(0)), rcx: c3Hex64(gpr(1)), rdx: c3Hex64(gpr(2)), rbx: c3Hex64(gpr(3)),
+    rsp: c3Hex64(gpr(4)), rbp: c3Hex64(gpr(5)), rsi: c3Hex64(gpr(6)), rdi: c3Hex64(gpr(7)),
+    r8: c3Hex64(gpr(8)), r9: c3Hex64(gpr(9)), r10: c3Hex64(gpr(10)), r11: c3Hex64(gpr(11)),
+    r12: c3Hex64(gpr(12)), r13: c3Hex64(gpr(13)), r14: c3Hex64(gpr(14)), r15: c3Hex64(gpr(15)),
+    eflags: '0x' + eflags.toString(16),
     budget: view.getUint32(offset + 4112, true),
     accessPc: c3Hex64(view.getBigUint64(offset + 4160, true)),
   };
@@ -277,6 +279,9 @@ const send = (type, value) => postMessage({ type, value });`;
                 if (['seedpairverify', 'seedstatetrace'].includes(c3DiagArm) && c3OffsetMode === 'range4' && relativePc >= c3OffsetLow && relativePc < c3OffsetHigh)
                   captureFullBlock = true;
                 if (['seedpairverify', 'seedstatetrace'].includes(c3DiagArm) && c3OffsetMode === 'all2' && relativePc === 0x1305fbn)
+                  captureFullBlock = true;
+                if (c3DiagArm === 'seedstatetrace' && c3OffsetMode === 'all2' &&
+                    (relativePc === 0x13065bn || relativePc === 0x13065en))
                   captureFullBlock = true;
                 c3PostAnchorCalls++;
                 if (captureFullBlock && inputHex === null) {
@@ -882,7 +887,8 @@ try {
     ? (() => {
         const all2 = results[0].trace.stateTrace ?? [];
         const range4 = results[1].trace.stateTrace ?? [];
-        const fields = ['rax', 'rbx', 'rcx', 'rdx', 'rsi', 'rdi', 'r13', 'eflags'];
+        const fields = ['rax', 'rbx', 'rcx', 'rdx', 'rsp', 'rbp', 'rsi', 'rdi', 'r8', 'r9', 'r10', 'r11', 'r12', 'r13', 'r14', 'r15', 'eflags'];
+        const ignoredExpectedDifferences = [];
         const normalize = (value, mapText) => {
           if (value === null || value === undefined) return value;
           const address = BigInt(value);
@@ -913,11 +919,15 @@ try {
           for (const field of fields) {
             const normalizedAll2 = normalize(a[field], results[0].processMap);
             const normalizedRange4 = normalize(b[field], results[1].processMap);
+            if (normalizedAll2 !== normalizedRange4 && left.relativePc === '16a493' && field === 'rax') {
+              ignoredExpectedDifferences.push({index, relativePc: left.relativePc, field, reason: 'process-local stack canary loaded at +0x16a485 is zeroed by xor eax,eax at +0x16a493'});
+              continue;
+            }
             if (normalizedAll2 !== normalizedRange4)
-              return {kind: 'register-or-flags', index, relativePc: left.relativePc, field, all2: a[field], range4: b[field], normalizedAll2, normalizedRange4, all2State: a, range4State: b};
+              return {kind: 'register-or-flags', index, relativePc: left.relativePc, field, all2: a[field], range4: b[field], normalizedAll2, normalizedRange4, all2State: a, range4State: b, ignoredExpectedDifferences};
           }
         }
-        return {kind: 'no-raw-difference-in-overlap', compared: count, all2Count: all2.length, range4Count: range4.length};
+        return {kind: 'no-raw-difference-in-overlap', compared: count, all2Count: all2.length, range4Count: range4.length, ignoredExpectedDifferences};
       })()
     : null;
   console.log('RUBY_TRACE_FIRST_DIFFERENCES', JSON.stringify(firstDifferences.map((row) => ({
