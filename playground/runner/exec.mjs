@@ -140,7 +140,7 @@ async function run(mode) {
     await page.route('**/run/worker.mjs', async (route) =>
       route.fulfill({
         response: await route.fetch(),
-        body: paired ? worker.replace("const profile = 'release';", "const profile = '" + mode + "';")
+        body: paired ? worker.replace("const profile = 'release';", "const profile = '" + mode + "'; globalThis.h3HotAttribution=true;")
           : mode === 'base' ? control : worker,
       }),
     );

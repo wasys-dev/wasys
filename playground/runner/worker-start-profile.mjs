@@ -49,6 +49,11 @@ export async function profileStartWorker(browser,round,mode) {
         .catch(e=>{const p=pending.get(id); if (p) {pending.delete(id);clearTimeout(timer);p.reject(e);}});
     });
   }
+  async function evaluate(expression) {
+    const r=await call('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});
+    if (r.exceptionDetails) throw Error('Worker profile hook failed: '+short(r.exceptionDetails.text));
+    return r.result?.value;
+  }
   async function close() {
     if (sessionId) {
       if (running && !stopped) await call('Profiler.stop').catch(()=>{});
@@ -75,6 +80,7 @@ export async function profileStartWorker(browser,round,mode) {
     async start() {
       assert.ok(!running && !stopped);
 
+      if (mode!=='upstream') assert.equal(await evaluate('globalThis.beginH3HotAttribution()'),true);
       await call('Profiler.start'); running=true;
     },
     async stop(commandMs) {
@@ -82,6 +88,9 @@ export async function profileStartWorker(browser,round,mode) {
       const {profile}=await call('Profiler.stop'); stopped=true; running=false;
       // Enable the debugger only after the measured command has completed.
       await call('Debugger.enable'); debuggerEnabled=true;
+      const registry=mode==='upstream' ? {modules:[]} : await evaluate('globalThis.finishH3HotAttribution()');
+      if (mode!=='upstream') assert.ok(registry.modules.length);
+      const generated=new Map(registry.modules.map(m=>[m.sha256,m]));
       const fixed=new Map();
       for (const [file,category] of [['dist/upstream32.wasm','kernel-wasm'], ['dist/h3-kernel.wasm','kernel-wasm'],
           ['dist/h3-compiler.wasm','compiler-wasm']]) fixed.set(sha(await readFile(file)),category);
@@ -133,7 +142,7 @@ export async function profileStartWorker(browser,round,mode) {
         }
         fetched+=bytes.length;
         const hash=sha(bytes);
-        let category=fixed.get(hash) ?? 'wasm-unknown';
+        let category=fixed.get(hash) ?? (generated.has(hash) ? 'wf-block-hash' : 'wasm-unknown');
         if (category==='wasm-unknown') {
           // No instantiation, only module metadata. These are shape matches,
           // never proof of producer identity. Unsupported features stay unknown.
@@ -181,6 +190,10 @@ export async function profileStartWorker(browser,round,mode) {
           f={category,identity:identity??null,name:short(row.name)||'<anonymous>',index,
             line:category.endsWith('-js') ? row.line : null,
             column:category.endsWith('-js') ? row.column : null,reason,samples:0,us:0};
+          if (identity && generated.has(identity)) {
+            const m=generated.get(identity);
+            f.bytes=m.bytes; f.trailer=m.trailer; f.lanes=m.kinds;
+          }
           functions.set(key,f);
         }
         f.samples+=row.samples; f.us+=row.us;
@@ -196,10 +209,10 @@ export async function profileStartWorker(browser,round,mode) {
         topJs:select(f=>f.category.endsWith('-js'),48),
         topKernel:select(f=>f.category==='kernel-wasm',32),
         topCompiler:select(f=>f.category==='compiler-wasm'||f.category==='compiler-js',24),
-        topGenerated:select(f=>f.category.endsWith('-block-shape'),24),
+        topGenerated:select(f=>f.category.endsWith('-block-shape') || f.category==='wf-block-hash',24),
         topUnknown:select(f=>f.category.endsWith('-unknown'),16),
         wasmScripts:wasm.size,bytecodeAttempts:attempts,bytecodeBytes:fetched,scriptOverflow,
-        shapeOnly:true}));
+        registered:generated.size}));
     },
     close,
   };
