@@ -58,10 +58,10 @@ COMPILER = {
 # kernel/CPU manifest separately, and record all three identities in the log.
 RELOC_EXPORTER = {
     "repo": "wasys-dev/wafex", "repo_id": 1457269669,
-    "workflow": ".github/workflows/ci.yml", "branch": "codex/h3-shared-prefix",
-    "event": "workflow_dispatch", "run": 52596484126,
-    "head": "c5627770786ccd938957c9a6730ca2d22546c03c",
-    "build": "c5627770786ccd938957c9a6730ca2d22546c03c",
+    "workflow": ".github/workflows/ci.yml", "branch": "codex/h3-share-exits",
+    "event": "workflow_dispatch", "run": 52602263619,
+    "head": "825aababa9d0346d9af4a776f3684067b7a8f6f4",
+    "build": "825aababa9d0346d9af4a776f3684067b7a8f6f4",
     "prefix": "experimental-cir",
 }
 
@@ -86,7 +86,7 @@ def open_pinned(pin):
          "--jq", "{sha, parents: [.parents[].sha]}"], stderr=subprocess.DEVNULL))
     parents = commit.get("parents", [])
     if pin is RELOC_EXPORTER:
-        if commit.get("sha") != pin["head"] or parents != ["2682a0e8a9c782235e8da537799d64351d9adda0"]:
+        if commit.get("sha") != pin["head"] or parents != ["c5627770786ccd938957c9a6730ca2d22546c03c", "5e5aef44ccbb66eab14d65123debb86e063cb7f5"]:
             raise ValueError("unexpected isolated compiler revision")
     elif commit.get("sha") != pin["build"] or len(parents) != 2 or parents[1] != pin["head"]:
         raise ValueError(f"unexpected merge commit for {pin['repo']}")
