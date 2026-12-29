@@ -1,8 +1,34 @@
 // SPDX-License-Identifier: MIT
 // CI-only. Select verified local artifacts, never a user-supplied module.
+import { createTranslationCoverage } from './translation-coverage.mjs';
+import { createDemandBranchPolicy } from './demand-branch.mjs';
 export async function runtimePair(profile) {
   const stock = profile === 'upstream';
-  const pre = profile === 'pre';
+  const pre = profile === 'pre' || profile === 'restage';
+  const coverage = profile === 'spans' ? createTranslationCoverage() : null;
+  const demand = profile === 'demand' ? createDemandBranchPolicy() : null;
+  // Only a policy hint. No CPU state, decoded bytes or page grants are shared.
+  const churn = new Map();
+  globalThis.observeSpan = coverage && ((pc, bytes) => coverage.observe(pc, bytes));
+  globalThis.branchPolicy = demand;
+  globalThis.chooseDraft = (args, bridge, linked) => {
+    const pc = args[0];
+    if (profile !== 'restage') return bridge.compileSnapshot(...args);
+    // If two IR drafts for this PC have already fallen out of the resident
+    // tier, stop repeatedly republishing. Use the existing linked compiler
+    // on current bytes; MM checks and two-page negotiation are unchanged.
+    const seen = churn.get(pc) ?? 0;
+    if (seen >= 2) {
+      t.bypass++;
+      return linked(...args);
+    }
+    const r = bridge.compileSnapshot(...args);
+    if (r === -5) {
+      if (!seen && churn.size >= 65536) churn.delete(churn.keys().next().value);
+      churn.set(pc, seen + 1);
+    }
+    return r;
+  };
   const mode = pre || profile === 'post' ? 'hybrid' : 'jit';
   const sdk = pre ? 'session' : 'off';
   const module = async (file) => {
@@ -25,7 +51,7 @@ export async function runtimePair(profile) {
   const t = globalThis.cpuTrace = {
     compilePathMs: 0, compilerMs: 0, adaptMs: 0, installMs: 0, moduleMs: 0, instanceMs: 0,
     freeMs: 0, installs: 0, bytes: 0, calls: 0, single: 0, secondPage: 0, branchRetry: 0,
-    ir: 0, outputs: 0, instructions: 0, distinctPc: 0, reusedPc: 0,
+    ir: 0, outputs: 0, instructions: 0, distinctPc: 0, reusedPc: 0, bypass: 0, branchDiscardMs: 0,
   };
   const pcs = new Set();
   function trace(imports) {
@@ -75,6 +101,8 @@ export async function runtimePair(profile) {
       const { calls, preRA, cold, stats, linked } = vm.executionStats;
       samples.push({
         stage, timing, jitCalls: calls, decodes: preRA.totalFrontendDecodes, ra: preRA.totalRARuns,
+        evictions: stats.evictions, authRejects: stats.authRejects, invalidated: stats.invalidatedBeforeExec,
+        branch: demand?.snapshot(), coverage: coverage?.checkpoint(),
         irCalls: cold?.compileCalls ?? 0, insns: stats.insnsExecuted, promotions: stats.promotedEntries,
         linkedHits: linked?.hits ?? 0, preRA: preRA.mode, reuse: preRA.reuseHits,
       });
@@ -98,6 +126,9 @@ export async function runtimePair(profile) {
     }
     if (!t.installs || (!stock && (!t.compilerMs || !t.moduleMs || !t.instanceMs || !t.calls)))
       throw Error('Missing trace: ' + JSON.stringify(t));
+    if (demand && !demand.snapshot().first) throw Error('Inactive branch policy');
+    if (coverage && !samples[1].coverage.observations) throw Error('No observed spans');
+    if (profile === 'restage' && !t.bypass) throw Error('Inactive draft policy');
     return { profile, samples, stock };
   }
   return { createKernel, options, sample, finish, trace };

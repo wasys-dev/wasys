@@ -177,8 +177,10 @@ async function run(mode) {
 try {
   if (paired) {
     const failures = [];
-    const modes = ['upstream', 'playground', 'pre'];
-    if (process.env.CPU_PROFILE === 'reverse') modes.reverse();
+    const order = process.env.CPU_PROFILE;
+    const modes = order === 'spans' ? ['spans'] : order.startsWith('cold')
+      ? ['pre', 'restage'] : ['playground', 'demand'];
+    if (order.endsWith('reverse')) modes.reverse();
     for (const mode of modes) {
       try {
         await run(mode);

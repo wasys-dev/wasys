@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
-name: Chrome x86 Python CPU time attribution
+name: Chrome Python demand compilation and IR re-entry
 on:
   push:
-    branches: [codex/oci-python-attribution]
+    branches: [codex/oci-python-demand]
 permissions:
   contents: read
   actions: read
@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        order: [forward, reverse]
+        order: [forward, reverse, cold, cold-reverse, spans]
     env:
       CPU_PROFILE: ${{ matrix.order }}
     runs-on: ubuntu-24.04
@@ -62,6 +62,7 @@ jobs:
           OCI_RUNTIME_PAIRS=1 npm run build
           cp ../baseline/development/{upstream32,kernel32,trial}.wasm dist/
           node runner/profile-stage.mjs
+          cp runner/{translation-coverage,demand-branch}.mjs dist/run/
       - name: Launch the same Python ELF three times per VM and close Linux
         working-directory: playground
         run: OCI_RUNTIME_PAIRS=1 node runner/exec.mjs python
