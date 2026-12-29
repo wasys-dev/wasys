@@ -16,12 +16,12 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        arm: [seedreplay]
+        arm: [seedlimitmatrix]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
       C3_DIAG_ARM: ${{ matrix.arm }}
-      C3_LAUNCHES: '3'
+      C3_LAUNCHES: '6'
     defaults:
       run:
         working-directory: playground
@@ -54,7 +54,7 @@ jobs:
       - name: Install the compiler into the local preview only
         run: node runner/preview.mjs "$RUNNER_TEMP/compiler.wasm"
       - name: Build the transient musl getrandom capture shim
-        if: matrix.arm == 'seedcapture' || matrix.arm == 'seedreplay'
+        if: matrix.arm == 'seedcapture' || matrix.arm == 'seedreplay' || matrix.arm == 'seedlimitmatrix'
         env:
           RUBY_IMAGE: 'ruby@sha256:116b27bdc5453ebb6f185d635b64cda3ab95415035b9467f8f21622762fbfe2f'
         run: |
@@ -65,7 +65,7 @@ jobs:
             "$RUBY_IMAGE" sh -lc 'apk add --no-cache gcc musl-dev >/dev/null && gcc -shared -fPIC -O2 -o /out/c3-getrandom.so /src/getrandom-capture.c'
           echo "C3_SEED_SHIM_BASE64=$(base64 -w0 "$RUNNER_TEMP/c3-getrandom.so")" >> "$GITHUB_ENV"
       - name: Stage the captured failing Ruby getrandom result for diagnostic replay
-        if: matrix.arm == 'seedreplay'
+        if: matrix.arm == 'seedreplay' || matrix.arm == 'seedlimitmatrix'
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_RUN: '52427382049'
@@ -85,7 +85,8 @@ jobs:
           const match = failed.outputTail.match(new RegExp('(?:^|\\n)C3SEED_' + failed.invocation + '=([0-9a-f\\n]+)'));
           const hex = match?.[1]?.replace(/\n/g, '');
           if (!/^[0-9a-f]{48}$/.test(hex ?? '')) throw new Error('captured failing getrandom result is not 24 bytes');
-          fs.appendFileSync(process.env.GITHUB_ENV, `C3_REPLAY_HEX=${hex}\nC3_REPLAY_FLAGS=1\nC3_REPLAY_FIRST_ONLY=1\n`);
+          const firstOnly = process.env.C3_DIAG_ARM === 'seedreplay' ? '1' : '0';
+          fs.appendFileSync(process.env.GITHUB_ENV, `C3_REPLAY_HEX=${hex}\nC3_REPLAY_FLAGS=1\nC3_REPLAY_FIRST_ONLY=${firstOnly}\n`);
           console.log(`Loaded one 24-byte failing getrandom result from run ${process.env.SOURCE_RUN}, invocation ${failed.invocation}`);
           NODE
       - name: Symbolize Ruby startup trace offsets
@@ -119,7 +120,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ruby-startup-trace-${{ matrix.arm }}-n3
+          name: ruby-startup-trace-${{ matrix.arm }}-limit-matrix
           path: playground/ruby-startup-trace-results/
           if-no-files-found: warn
           retention-days: 14
