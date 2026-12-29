@@ -2,7 +2,7 @@
 name: Node readiness stepwise
 on:
   push:
-    branches: [codex/node-ready-stepwise, codex/mic-npm-ab]
+    branches: [codex/node-ready-stepwise, codex/npm-cache-trace]
   workflow_dispatch:
 permissions:
   contents: read
@@ -59,18 +59,18 @@ jobs:
           sed -i "s/^const source = .*/const source = '$SOURCE';/;s/^const digest = .*/const digest = '$digest';/" runner/preview.mjs
           node runner/preview.mjs "$RUNNER_TEMP/compiler.wasm"
       - name: Run paired Node eval and real npm -v workloads
-        if: github.ref_name != 'codex/mic-npm-ab'
+        if: github.ref_name != 'codex/npm-cache-trace'
         run: node runner/node-ready-stepwise.mjs
       - uses: actions/checkout@v4
-        if: github.ref_name == 'codex/mic-npm-ab'
+        if: github.ref_name == 'codex/npm-cache-trace'
         with:
           repository: wasys-dev/unkernel
           ref: a0b2c76338418a3e38bb8965842409528f42379e
           fetch-depth: 5
           path: _ci/candidate
           persist-credentials: false
-      - name: Profile bounded npm startup in fresh Chrome processes (AB)
-        if: github.ref_name == 'codex/mic-npm-ab'
+      - name: Record bounded npm startup cache event sequence
+        if: github.ref_name == 'codex/npm-cache-trace'
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE/_ci/candidate"
@@ -81,7 +81,7 @@ jobs:
           cp ../_ci/candidate/js/trackb/instance-reuse.mjs "$target/"
           cp ../_ci/candidate/js/trackb/slot_host.mjs "$target/mic-host.mjs"
           export PAIRED_OCI="$RUNNER_TEMP/paired-node-image"
-          for variant in baseline candidate; do
+          for variant in candidate; do
             reset=false
             if [[ "$variant" == candidate ]]; then reset=true; fi
             cat > "$target/slot_host.mjs" <<EOF
@@ -92,12 +92,15 @@ jobs:
           }
           EOF
             sha256sum "$target"/{slot_host,mic-host,instance-reuse}.mjs
+            node runner/cache-trace.mjs
             LOOKUP_ARM="$variant" node runner/node-ready-stepwise.mjs | tee -a "$RUNNER_TEMP/lookup.log"
             export PAIRED_OFFLINE=1
           done
       - uses: actions/upload-artifact@v4
-        if: always() && github.ref_name == 'codex/mic-npm-ab'
+        if: always() && github.ref_name == 'codex/npm-cache-trace'
         with:
-          name: mic-npm-ab
-          path: ${{ runner.temp }}/lookup.log
+          name: npm-cache-trace
+          path: |
+            ${{ runner.temp }}/lookup.log
+            ${{ runner.temp }}/*.trace
           retention-days: 7
