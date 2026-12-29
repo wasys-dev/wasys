@@ -35,10 +35,16 @@ const MIME = {
 };
 
 const pinMeta = existsSync(PIN_PATH) ? JSON.parse(readFileSync(PIN_PATH, "utf8")) : {};
-const arms = [
+const allArms = [
   { name: "baseline", dir: resolve("dist-baseline"), meta: pinMeta.baseline || {}, kwfex: null },
   { name: "c1_c2_candidate", dir: resolve("dist-c1"), meta: pinMeta.c1 || {}, kwfex: pinMeta.kwfex || null },
 ];
+const requestedArms = (process.env.Z2_ARMS || "baseline,c1_c2_candidate")
+  .split(",")
+  .map((s) => s.trim())
+  .filter(Boolean);
+const arms = allArms.filter((a) => requestedArms.includes(a.name));
+assert.ok(arms.length > 0, `No valid arms selected from Z2_ARMS=${requestedArms.join(",")}`);
 
 // Single persistent Node process using stdin.on('data') (avoids loading readline)
 // with an exact 125s guest-side deadline watchdog so timed-out loops unwind cleanly
@@ -158,6 +164,7 @@ async function runArm(browser, arm, round) {
     window.events = [];
     window.start = 0;
     window.metrics = {};
+    window.z2PcSnapshots = [];
     window.addEventListener("click", (e) => { if (e.target.closest("#run")) window.start = performance.now(); }, true);
     function record(s) {
       if (!window.start || !s) return;
@@ -172,8 +179,12 @@ async function runArm(browser, arm, round) {
           if (data.type === "running") window.armed = true;
           if (data.type === "output" && window.armed) record(data.value);
           if (data.type === "progress") {
-            Object.assign(window.metrics, data.value);
-            if (data.value.stage === "Booting Linux" && !window.prepared) {
+            if (data.value && data.value.z2PcPhase) {
+              window.z2PcSnapshots.push(data.value.z2PcPhase);
+            } else {
+              Object.assign(window.metrics, data.value);
+            }
+            if (data.value?.stage === "Booting Linux" && !window.prepared) {
               window.prepared = performance.now() - window.start;
             }
           }
@@ -463,9 +474,11 @@ async function runArm(browser, arm, round) {
     const stageText = await page.locator("#stage").innerText();
     const doneMsg = await page.evaluate(() => window.doneMsg || null).catch(() => null);
     const liveC = await page.evaluate(() => window.metrics.z2Counters || null).catch(() => null);
+    const pcSnaps = await page.evaluate(() => window.z2PcSnapshots || []).catch(() => []);
     row.stageText = stageText;
     row.shutdown = shutdown;
     row.z2Counters = shutdown?.z2Counters || doneMsg?.z2Counters || liveC || null;
+    row.pcPhases = pcSnaps;
     row.served = srv.getServed();
     row.consoleMsgs = consoleMsgs.slice(-10);
 
@@ -479,24 +492,37 @@ async function runArm(browser, arm, round) {
     row.ok = row.readyOk && row.sumOk && row.npmOk && row.closureOk;
   } catch (e) {
     const liveC = await page.evaluate(() => window.metrics.z2Counters || null).catch(() => null);
+    const pcSnaps = await page.evaluate(() => window.z2PcSnapshots || []).catch(() => []);
     row.error = e.message.slice(0, 400);
     row.consoleMsgs = consoleMsgs.slice(-10);
     row.shutdown = shutdown;
     row.z2Counters = shutdown?.z2Counters || liveC || null;
+    row.pcPhases = pcSnaps;
     row.served = srv.getServed();
-    await page.screenshot({ path: `z2-w592-${arm.name}-r${round}-failed.png`, timeout: 5000 }).catch(() => {});
+    await page.screenshot({ path: `z2-w593-${arm.name}-r${round}-failed.png`, timeout: 5000 }).catch(() => {});
   } finally {
-    await page.screenshot({ path: `z2-w592-${arm.name}-r${round}.png`, timeout: 5000 }).catch(() => {});
+    await page.screenshot({ path: `z2-w593-${arm.name}-r${round}.png`, timeout: 5000 }).catch(() => {});
     await page.close();
     await ctx.close();
     srv.server.close();
     log(row);
+    for (const p of row.pcPhases || []) {
+      console.log(
+        `Z2_W593_PC_PHASE arm=${row.arm} phase=${p.phase} total=${p.total} unique_pcs=${p.uniquePcs} ` +
+          `overflow_unseen=${p.overflowUnseen} unique_pages=${p.uniquePages} repeat_deliveries=${p.repeatDeliveries} ` +
+          `repeat_pct=${p.repeatPct} ok=${p.ok} need_page=${p.needPage} need_branch=${p.needBranch} fail0=${p.fail0} ` +
+          `limit1=${p.limit1} limit_gt1=${p.limitGt1} two_page=${p.twoPage} len_mean=${p.lenMean} capped=${p.capped ? 1 : 0}`,
+      );
+      if (["node_ready", "sum_10000", "sum_100000", "npm_v", "ALL"].includes(p.phase)) {
+        console.log(`Z2_W593_PC_TOP10 arm=${row.arm} phase=${p.phase} top10=${JSON.stringify(p.top10)}`);
+      }
+    }
     const zc = row.z2Counters || {};
     const fl = row.shutdown?.wafexFlush || row.shutdown?.flush || null;
     const fmt = (n) => (row.steps[n]?.ok ? `${row.steps[n].wallMs}ms(g=${row.steps[n].guestMs}ms,m=${row.steps[n].dMod})` : (row.steps[n]?.timedOut ? `TO(k=${row.steps[n].kReached}/${n},m=${row.steps[n].dMod})` : (row.steps[n]?.skipped ? "SKIP" : "FAIL")));
     const npmFmt = row.npmOk ? `${row.npmMs}ms(${row.npmVersion})` : (row.npmRc !== undefined ? `TO(rc=${row.npmRc},to=${row.npmToMode || "?"},wd=${row.npmWdTimedOut ? 1 : 0},ms=${row.npmMs},r=${row.npmReadMiB}MiB,m=${row.npmMod})` : "FAIL");
     console.log(
-      `Z2_W592_ARM arm=${row.arm} r=${round} ok=${row.ok ? 1 : 0} mode=${PARITY_MODE} ready=${row.readyOk ? row.readyMs : "FAIL"} ` +
+      `Z2_W593_ARM arm=${row.arm} r=${round} ok=${row.ok ? 1 : 0} mode=${PARITY_MODE} ready=${row.readyOk ? row.readyMs : "FAIL"} ` +
         `n100=${fmt(100)} n1k=${fmt(1000)} n10k=${fmt(10000)} n100k=${fmt(100000)} ` +
         `npm=${npmFmt} first_hang=${row.firstHangStep || "none"} ` +
         `closure_ok=${row.closureOk ? 1 : 0} boot_ms=${row.bootMs ?? -1} ` +
@@ -512,13 +538,28 @@ async function runArm(browser, arm, round) {
   return row;
 }
 
+async function probeMTrackExports(arm) {
+  const rx = /mtrack|barrier|describe_page|write_begin|write_commit|externalmm/i;
+  const scan = async (p) => {
+    if (!existsSync(p)) return [];
+    const mod = await WebAssembly.compile(readFileSync(p));
+    return WebAssembly.Module.exports(mod).map((e) => e.name).filter((n) => rx.test(n)).sort();
+  };
+  const comp = await scan(join(arm.dir, "v0.1.0/x86_64/wafex/compiler.wasm"));
+  const kern = await scan(join(arm.dir, "v0.1.0/x86_64/hybrid/kernel32.wasm"));
+  console.log("Z2_W593_EXPORTS", JSON.stringify({ arm: arm.name, compiler: comp, kernel32: kern }));
+}
+
 writeFileSync(OUT_JSONL, "");
+for (const arm of arms) {
+  await probeMTrackExports(arm).catch((e) => console.log("Z2_W593_EXPORTS_ERR", arm.name, String(e).slice(0, 200)));
+}
 const browser = await chromium.launch({ channel: "chrome" });
-console.log("Z2_W588_ENV", JSON.stringify({ browser: browser.version(), cpu: cpus()[0].model, image: IMAGE, parityMode: PARITY_MODE, mode: "option_a_stock_uncached_persistent_node", rounds: ROUNDS, mtrackOptIn: MTRACK_OPT_IN, kwfex: pinMeta.kwfex || null }));
+console.log("Z2_W588_ENV", JSON.stringify({ browser: browser.version(), cpu: cpus()[0].model, image: IMAGE, parityMode: PARITY_MODE, mode: "option_a_stock_uncached_persistent_node", rounds: ROUNDS, arms: arms.map((a) => a.name), mtrackOptIn: MTRACK_OPT_IN, kwfex: pinMeta.kwfex || null }));
 const results = [];
 try {
   for (let r = 1; r <= ROUNDS; r++) {
-    const order = r % 2 === 1 ? [arms[0], arms[1]] : [arms[1], arms[0]];
+    const order = arms.length === 2 && r % 2 === 0 ? [arms[1], arms[0]] : arms;
     for (const arm of order) {
       results.push(await runArm(browser, arm, r));
     }
@@ -529,7 +570,7 @@ try {
 
 const allOk = results.length === arms.length * ROUNDS && results.every((r) => r.ok);
 console.log(
-  `Z2_W592_SUMMARY ok=${allOk ? 1 : 0} mode=${PARITY_MODE} mtrack_opt_in=${MTRACK_OPT_IN} passed=${results.filter((r) => r.ok).length}/${results.length} ` +
+  `Z2_W593_SUMMARY ok=${allOk ? 1 : 0} mode=${PARITY_MODE} mtrack_opt_in=${MTRACK_OPT_IN} arms=${arms.map((a) => a.name).join(",")} passed=${results.filter((r) => r.ok).length}/${results.length} ` +
     `ready_passed=${results.filter((r) => r.readyOk).length}/${results.length} ` +
     `n100_passed=${results.filter((r) => r.steps[100]?.ok).length}/${results.length} ` +
     `n1k_passed=${results.filter((r) => r.steps[1000]?.ok).length}/${results.length} ` +
@@ -540,4 +581,4 @@ console.log(
     `first_hangs=${results.map((r) => `${r.arm}:${r.firstHangStep || "none"}`).join(",")} ` +
     `kwfex_sha=${(pinMeta.kwfex?.kwfexSha || "").slice(0, 8)} kwfex_wired=${pinMeta.kwfex?.runtimeWired || "unknown"}`,
 );
-assert.ok(allOk, `Z2 W592 (${PARITY_MODE}) failed acceptance: ${results.filter((r) => !r.ok).length} arm(s) failed (timeouts fail acceptance)`);
+assert.ok(allOk, `Z2 W593 (${PARITY_MODE}) failed acceptance: ${results.filter((r) => !r.ok).length} arm(s) failed (timeouts fail acceptance)`);

@@ -40,6 +40,10 @@ on:
         description: 'Paired rounds (fresh boot per arm)'
         type: string
         default: '1'
+      arms:
+        description: 'Comma-separated arms to run (baseline,c1_c2_candidate or c1_c2_candidate)'
+        type: string
+        default: 'c1_c2_candidate'
 permissions:
   contents: read
 jobs:
@@ -182,14 +186,111 @@ jobs:
               },
           }, indent=2))
 
-          # Z2 W587: Non-invasive read-only WebAssembly counter shim with BOTH
-          # event-driven (throttled 1000ms) and interval (2000ms) progress flushes
-          # in disposable dist-baseline/ and dist-c1/ worker copies ONLY.
-          shim = """// Z2 W587 read-only live counter shim (disposable CI staging copy only)
+          # Z2 W593: Non-invasive read-only WebAssembly + per-PC uniqueness/repeat
+          # telemetry shim in disposable dist-baseline/ and dist-c1/ staging copies ONLY.
+          # Zero edits to unkernel or Desktop JS caches.
+          shim = """// Z2 W593 read-only live counter + per-PC phase telemetry shim (disposable CI staging copy only)
           const __z2C = (globalThis.__z2Counters = { moduleCtors: 0, instanceCtors: 0, compileCalls: 0, instantiateCalls: 0, compileStreamingCalls: 0, instantiateStreamingCalls: 0, compilerCalls: 0 });
+          const __z2PcMaxKeys = 262144;
+          const __z2MkPcBucket = () => ({
+            total: 0, ok: 0, needPage: 0, needBranch: 0, fail0: 0,
+            limit1: 0, limitGt1: 0, twoPage: 0, lenSum: 0,
+            overflowUnseen: 0, capped: false,
+            pcs: new Map(), pages: new Map(), meta: new Map(),
+          });
+          const __z2AddPc = (b, pcBi, len, limit, is2Page, rc) => {
+            b.total++;
+            if (rc > 0) b.ok++;
+            else if (rc === -1) b.needPage++;
+            else if (rc === 5) b.needBranch++;
+            else b.fail0++;
+            if (limit <= 1) b.limit1++; else b.limitGt1++;
+            if (is2Page) b.twoPage++;
+            b.lenSum += len;
+            const cur = b.pcs.get(pcBi);
+            if (cur !== undefined) {
+              b.pcs.set(pcBi, cur + 1);
+            } else if (b.pcs.size < __z2PcMaxKeys) {
+              b.pcs.set(pcBi, 1);
+              b.meta.set(pcBi, (len << 1) | (is2Page ? 1 : 0));
+            } else {
+              b.capped = true;
+              b.overflowUnseen++;
+            }
+            const pg = pcBi & ~0xfffn;
+            const pc = b.pages.get(pg);
+            if (pc !== undefined) b.pages.set(pg, pc + 1);
+            else if (b.pages.size < __z2PcMaxKeys) b.pages.set(pg, 1);
+          };
+          const __z2SummarizePc = (phase, b) => {
+            const uniquePcs = b.pcs.size + b.overflowUnseen;
+            const repeatDeliveries = Math.max(0, b.total - uniquePcs);
+            const repeatPct = b.total > 0 ? Number(((repeatDeliveries * 100) / b.total).toFixed(2)) : 0;
+            const top = [];
+            for (const [k, v] of b.pcs.entries()) {
+              if (top.length < 10) {
+                top.push([k, v]);
+                if (top.length === 10) top.sort((x, y) => y[1] - x[1]);
+              } else if (v > top[9][1]) {
+                top[9] = [k, v];
+                top.sort((x, y) => y[1] - x[1]);
+              }
+            }
+            top.sort((x, y) => y[1] - x[1]);
+            const top10 = top.map(([k, v]) => {
+              const mv = b.meta.get(k) || 0;
+              return {
+                pc: '0x' + BigInt.asUintN(64, k).toString(16),
+                page: '0x' + BigInt.asUintN(64, k & ~0xfffn).toString(16),
+                count: v,
+                pct: b.total > 0 ? Number(((v * 100) / b.total).toFixed(2)) : 0,
+                len: mv >>> 1,
+                twoPage: mv & 1,
+              };
+            });
+            return {
+              phase, total: b.total, uniquePcs: b.pcs.size, overflowUnseen: b.overflowUnseen,
+              uniquePages: b.pages.size, repeatDeliveries, repeatPct,
+              ok: b.ok, needPage: b.needPage, needBranch: b.needBranch, fail0: b.fail0,
+              limit1: b.limit1, limitGt1: b.limitGt1, twoPage: b.twoPage,
+              lenMean: b.total > 0 ? Number((b.lenSum / b.total).toFixed(1)) : 0,
+              capped: b.capped, top10,
+            };
+          };
+          let __z2PhaseB = __z2MkPcBucket();
+          const __z2AllB = __z2MkPcBucket();
+          globalThis.__z2PcHook = (pc, len, limit, is2Page, rc) => {
+            const pcBi = typeof pc === 'bigint' ? pc : BigInt(pc >>> 0);
+            __z2AddPc(__z2PhaseB, pcBi, len | 0, limit | 0, is2Page ? 1 : 0, rc | 0);
+            __z2AddPc(__z2AllB, pcBi, len | 0, limit | 0, is2Page ? 1 : 0, rc | 0);
+          };
           {
             const _pm = self.postMessage.bind(self);
             let _lastFlush = 0;
+            let _outBuf = '';
+            let _finalPcSent = false;
+            const _phaseSeq = [
+              ['boot', /node -e 'console\\.log/],
+              ['node_ready', /\\nZ2_NODE_READY v26\\./],
+              ['sum_100', /Z2_NODE_STEP \\{"n":100,/],
+              ['sum_1000', /Z2_NODE_STEP \\{"n":1000,/],
+              ['sum_10000', /Z2_NODE_STEP \\{"n":10000,/],
+              ['sum_100000', /Z2_NODE_(?:STEP|TIMEOUT) \\{"n":100000,/],
+              ['node_quit', /\\nZ2_NPM_BEGIN\\n/],
+              ['npm_v', /\\nZ2_NPM_RC=\\d+/],
+            ];
+            let _phaseIdx = 0;
+            const _emitPhase = (name, reset) => {
+              const snap = __z2SummarizePc(name, __z2PhaseB);
+              if (reset) __z2PhaseB = __z2MkPcBucket();
+              _pm({ type: 'progress', value: { z2PcPhase: snap } });
+            };
+            const _emitFinal = () => {
+              if (_finalPcSent) return;
+              _finalPcSent = true;
+              _emitPhase('shutdown', true);
+              _pm({ type: 'progress', value: { z2PcPhase: __z2SummarizePc('ALL', __z2AllB) } });
+            };
             const _flush = (force) => {
               const now = performance.now();
               if (!force && now - _lastFlush < 1000) return;
@@ -210,10 +311,22 @@ jobs:
             if (_is) WebAssembly.instantiateStreaming = (...a) => { __z2C.instantiateStreamingCalls++; _flush(false); return _is(...a); };
             setInterval(() => _flush(true), 2000);
             self.postMessage = (msg, ...rest) => {
+              if (msg && msg.type === 'output' && typeof msg.value === 'string') {
+                _outBuf = (_outBuf + msg.value.replaceAll('\\r', '')).slice(-2048);
+                while (_phaseIdx < _phaseSeq.length) {
+                  const [pName, pRx] = _phaseSeq[_phaseIdx];
+                  const m = _outBuf.match(pRx);
+                  if (!m) break;
+                  _emitPhase(pName, true);
+                  _outBuf = _outBuf.slice(m.index + m[0].length);
+                  _phaseIdx++;
+                }
+              }
               if (msg && msg.type === 'progress' && msg.value && typeof msg.value === 'object') {
                 _lastFlush = performance.now();
                 msg = { ...msg, value: { ...msg.value, z2Counters: { ...__z2C }, z2Ts: Math.round(_lastFlush) } };
               } else if (msg && (msg.type === 'done' || msg.type === 'stopped') && msg.value && typeof msg.value === 'object') {
+                _emitFinal();
                 msg = { ...msg, value: { ...msg.value, z2Counters: { ...__z2C } } };
               }
               return _pm(msg, ...rest);
@@ -225,10 +338,37 @@ jobs:
               if wp.exists():
                   wp.write_text(shim + wp.read_text())
                   print(f'INSTRUMENTED_WORKER {wp}')
+              sc_hits = list(Path(root).rglob('snapshot-compiler.mjs'))
+              if len(sc_hits) != 1:
+                  raise ValueError(f'{root}: expected 1 snapshot-compiler.mjs, got {sc_hits}')
+              sc_path = sc_hits[0]
+              sc_text = sc_path.read_text()
+              old_compile = "  function compile(mem, pc, ptr, length, countPtr, output, capacity, limit, branchPage) {\n    const bytes = new Uint8Array(mem.buffer, offset(ptr), offset(length)).slice();\n    const result = compiler.compile(pc, bytes, Math.min(64, offset(limit)),\n      mem.buffer.byteLength / 65536, {...options, branchPage});\n    if (result.needPage !== undefined) return -1;\n    if (result.needBranchPage !== undefined) {\n      requested = result.needBranchPage;\n      return 5;\n    }\n    if (result.block.length > offset(capacity)) return 0;\n    new Uint8Array(mem.buffer, offset(output), result.block.length).set(result.block);\n    new DataView(mem.buffer).setUint32(offset(countPtr), result.telemetry.decoded, true);\n    return result.block.length;\n  }"
+              new_compile = "  function compile(mem, pc, ptr, length, countPtr, output, capacity, limit, branchPage, is2Page = 0) {\n    const bytes = new Uint8Array(mem.buffer, offset(ptr), offset(length)).slice();\n    const lim = Math.min(64, offset(limit));\n    const result = compiler.compile(pc, bytes, lim,\n      mem.buffer.byteLength / 65536, {...options, branchPage});\n    let _rc;\n    if (result.needPage !== undefined) { _rc = -1; }\n    else if (result.needBranchPage !== undefined) { requested = result.needBranchPage; _rc = 5; }\n    else if (result.block.length > offset(capacity)) { _rc = 0; }\n    else {\n      new Uint8Array(mem.buffer, offset(output), result.block.length).set(result.block);\n      new DataView(mem.buffer).setUint32(offset(countPtr), result.telemetry.decoded, true);\n      _rc = result.block.length;\n    }\n    globalThis.__z2PcHook?.(pc, bytes.length, lim, is2Page, _rc);\n    return _rc;\n  }"
+              old_2p_call = "return compile(mem, pc, ptr, length, countPtr, output, capacity, limit, false);"
+              new_2p_call = "return compile(mem, pc, ptr, length, countPtr, output, capacity, limit, false, 1);"
+              old_2p_call2 = "return compile(mem, pc, ptr, length, countPtr, output, capacity, limit, true);"
+              new_2p_call2 = "return compile(mem, pc, ptr, length, countPtr, output, capacity, limit, true, 1);"
+              if sc_text.count(old_compile) != 1:
+                  raise ValueError(f'{sc_path}: compile() anchor count {sc_text.count(old_compile)} != 1')
+              if sc_text.count(old_2p_call) != 1 or sc_text.count(old_2p_call2) != 1:
+                  raise ValueError(f'{sc_path}: 2page call anchors missing')
+              seam_flag_ok = "(wantBranchPage?0x01000000:0)" in sc_text
+              sc_text = sc_text.replace(old_compile, new_compile, 1).replace(old_2p_call, new_2p_call, 1).replace(old_2p_call2, new_2p_call2, 1)
+              sc_path.write_text(sc_text)
+              wb_hits = list(Path(root).rglob('wasys-backend.js'))
+              wb_seam = {'path': str(wb_hits[0]) if wb_hits else None, 'createSnapshotCompiler': False, 'extraImports': False, 'kernelRef': False}
+              if wb_hits:
+                  wbt = wb_hits[0].read_text()
+                  wb_seam['createSnapshotCompiler'] = 'createSnapshotCompiler(compilerMod,' in wbt
+                  wb_seam['extraImports'] = 'const extraImports =' in wbt
+                  wb_seam['kernelRef'] = 'kernelRef = kernel' in wbt
+              print('INSTRUMENTED_SNAPSHOT_COMPILER', json.dumps({'path': str(sc_path), 'flag0x01000000Anchor': seam_flag_ok, 'wasysBackendSeam': wb_seam}))
           PY
       - name: Run normal-V8 node:26-alpine A/B
         env:
           Z2_ROUNDS: ${{ inputs.rounds || '1' }}
+          Z2_ARMS: ${{ inputs.arms || 'c1_c2_candidate' }}
           Z2_MTRACK_OPT_IN: ${{ inputs.mtrack_opt_in || '0' }}
         run: node bench/z2-mtrack-node-npm-ab.mjs
       - uses: actions/upload-artifact@v4
@@ -238,4 +378,4 @@ jobs:
           path: |
             playground/z2-mtrack-pin.json
             playground/z2-mtrack-node-npm-ab.jsonl
-            playground/z2-w592-*.png
+            playground/z2-w593-*.png
