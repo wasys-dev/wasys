@@ -12,7 +12,7 @@ import zipfile
 
 REPOSITORY = "wasys-dev/kwfex"
 WORKFLOW = ".github/workflows/hybrid.yml"
-BRANCHES = {"codex/python-drain", "codex/python-sysinfo"}
+BRANCHES = {"codex/hybrid-transient-headroom"}
 MAX_METADATA = 8 * 1024 * 1024
 MAX_ARCHIVE = 256 * 1024 * 1024
 MAX_KERNEL = 512 * 1024 * 1024
@@ -81,6 +81,13 @@ def import_drain():
                 or manifest.get("kernel_cpus") != 1
                 or manifest.get("wafex_int_commit") != "1a2875c406abd78e403be989f72cde06fc5d9044"):
             raise ValueError("mismatched CPU runtime")
+        cache = manifest["codecache_o_sha256"]
+        if (not re.fullmatch(r"[0-9a-f]{64}", cache)
+                or cache != manifest["runtime_objects"]["codecache.o"]
+                or manifest["external_cache_cap"] != 65536
+                or f"codecache.o db7004a3a33dff7f2b9a75af8b8353a66958de34 transient_reserve=1 sha256={cache}"
+                not in bundle.read("wafex-ci-external/revisions.txt").decode().splitlines()):
+            raise ValueError("missing verified Wafex transient reserve object")
         # Always run the frozen stock kernel. A relink may differ in build metadata.
         upstream = hashlib.sha256(bundle.read("result/upstream32.wasm")).hexdigest()
         if upstream + "  upstream32.wasm" not in bundle.read("result/comparison.txt").decode().splitlines():

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // CI-only. Select verified local artifacts, never a user-supplied module.
 import { createDemandBranchPolicy, limitColdRestaging } from './demand-translation.mjs';
+import { readZ2, diffZ2 } from './extract-z2.mjs';
 export async function runtimePair(profile) {
   const stock = profile === 'upstream';
   globalThis.frontendJitOnly = !stock;
@@ -29,8 +30,19 @@ export async function runtimePair(profile) {
     ...(stock ? { kernel } : { wafexRuntime: { kernel, compiler, mode } }),
   };
   const samples = [];
-  let readStats;
+  let readStats, readInvalidations, initial;
   function bind(kernel, memory) {
+    readInvalidations = (stage) => {
+      const e = kernel.exports;
+      if (stage === 'shell') {
+        if (e.kwfex_abi10_z2_optin_set(4) !== 4 ||
+            e.kwfex_abi10_evict_diag_set_enabled(1) !== 1)
+          throw Error('Could not activate wildcard revalidation');
+        initial = readZ2(kernel, memory);
+      }
+      if (e.kwfex_abi10_z2_optin_get() !== 4) throw Error('Changed wildcard mode');
+      return diffZ2(initial, readZ2(kernel, memory));
+    };
     readStats = () => {
       const e = kernel.exports;
       const read = (fn) => fn ? Array.from(new BigUint64Array(memory.buffer, Number(fn()), 32), Number) : [];
@@ -52,6 +64,7 @@ export async function runtimePair(profile) {
     } else {
       const { calls, preRA, cold, stats, linked } = vm.executionStats;
       samples.push({
+        wildcard: stage === 'exit' ? undefined : readInvalidations(stage),
         backend: stage === 'exit' ? undefined : readStats(),
         evictions: stats.evictions, staged: stats.draftStaged, authRejects: stats.authRejects,
         stage, jitCalls: calls, decodes: preRA?.totalFrontendDecodes, ra: preRA?.totalRARuns,

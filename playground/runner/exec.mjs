@@ -19,6 +19,48 @@ const hosted = process.env.PLAYGROUND_URL;
 const paired = process.env.OCI_RUNTIME_PAIRS === '1';
 if (paired) assert.ok(!hosted && app === 'python');
 const compareSingleStep = !hosted && process.env.COMPARE_SINGLE_STEP === '1';
+// Record-only evidence. The first Python launch records, the next two reuse
+// frozen entries, and shutdown must retain the same recording and free slots.
+function checkRecordGate(r) {
+  assert.equal(r.code, 0, 'record: guest exit');
+  assert.equal(r.compilerClosed, true, 'record: compiler not closed');
+  assert.equal(r.active, 0, 'record: active slots at exit');
+  assert.ok(Number.isSafeInteger(r.installed) && r.installed > 0, 'record: no installed slots');
+  assert.equal(r.released, r.installed, 'record: slot leak');
+  assert.equal(r.reuse?.singleStep, true, 'record: memo configuration');
+  assert.ok(r.reuse.emitted > 0 && r.reuse.emitted <= r.reuse.calls, 'record: invalid emitted count');
+  assert.ok(r.reuse.bytes <= 32 * 1024 * 1024, 'record: memo over budget');
+  const samples = r.samples;
+  assert.ok(samples.at(-1).jitCalls <= r.reuse.calls, 'record: compiler calls exceed memo calls');
+  assert.deepEqual(samples.map(s => s.stage), ['shell', 'python0', 'python1', 'python2', 'exit']);
+  const first = samples[1].frontend;
+  assert.ok(first?.recorded > 0 && first.decodes > 0, 'record: no first-launch records');
+  for (const key of ['lookups', 'hits', 'diffPC', 'samePC'])
+    assert.equal(first[key], 0, 'record: first-launch ' + key);
+  let previous;
+  for (const s of samples.slice(1)) {
+    const f = s.frontend;
+    assert.ok(f && f.configured, 'record: missing frontend configuration ' + s.stage);
+    assert.equal(f.inv_ok, 1, 'record: invalid frontend invariant ' + s.stage);
+    for (const key of ['reservedMaps', 'reservedBytes', 'lookups', 'hits', 'misses', 'decodes',
+      'recorded', 'p2_recorded', 'record_rejects', 'diffPC', 'samePC'])
+      assert.ok(Number.isSafeInteger(f[key]) && f[key] >= 0, 'record: invalid ' + s.stage + '.' + key);
+    assert.ok(f.reservedMaps > 0 && f.reservedBytes > 0 && f.reservedBytes % 65536 === 0,
+      'record: missing compiler mmap reservation ' + s.stage);
+    assert.equal(f.lookups, f.hits + f.misses, 'record: lookup accounting ' + s.stage);
+    assert.equal(f.hits, f.diffPC + f.samePC, 'record: PC accounting ' + s.stage);
+    for (const key of ['recorded', 'p2_recorded', 'record_rejects'])
+      assert.equal(f[key], first[key], 'record: writes after freeze ' + s.stage + '.' + key);
+    if (previous) {
+      for (const key of ['reservedMaps', 'reservedBytes', 'lookups', 'hits', 'misses', 'decodes', 'diffPC', 'samePC'])
+        assert.ok(f[key] >= previous[key], 'record: counter decreased ' + s.stage + '.' + key);
+      if (s.stage !== 'exit')
+        assert.ok(f.diffPC > previous.diffPC, 'record: no different-PC hit ' + s.stage);
+    }
+    previous = f;
+  }
+}
+
 // Serve the actual registry worker, with an empty edge cache for local CI.
 const server = hosted
   ? null
@@ -180,6 +222,7 @@ async function run(mode) {
     }
     if (mode !== 'upstream')
       assert.ok(r.compilerClosed && !r.active && r.installed > 0 && r.installed === r.released);
+    if (paired && mode === 'record') checkRecordGate(r);
     if (paired && !r.stock) {
       for (const key of ['emitted','calls','hits','hints','evicted']) {
         let previous = 0;
@@ -188,6 +231,24 @@ async function run(mode) {
           previous = s.memo[key];
         }
         assert.equal(previous, r.reuse[key], 'exit ' + key);
+      }
+      // calls are compiler invocations, emitted counts memo blocks, and hits,
+      // decodes and diffPC are frontend counters. reservedBytes is the retained
+      // gauge at the end of the launch; the other metrics are interval deltas.
+      for (let i = 1; i <= 3; ++i) {
+        const s = r.samples[i], prev = r.samples[i - 1];
+        const delta = (a, b) => Number.isSafeInteger(a) && Number.isSafeInteger(b) ? b - a : null;
+        const sync=s.wildcard.sync;
+        assert.equal(s.backend.pollOverflows, 0);
+        assert.equal(s.wildcard.quality.pendingOverflows, 0);
+        console.log(JSON.stringify({ type:'PYTHON_ROUND', mode, round:i, wildcardMode:4,
+          bulkRetired:delta(prev.wildcard.sync.flushAll,sync.flushAll),
+          rebound:delta(prev.backend.rebind,s.backend.rebind),
+          calls:delta(prev.jitCalls, s.jitCalls), emitted:delta(prev.emitted, s.emitted),
+          hits:delta(prev.frontend?.hits, s.frontend?.hits),
+          decodes:delta(prev.frontend?.decodes, s.frontend?.decodes),
+          diffPC:delta(prev.frontend?.diffPC, s.frontend?.diffPC),
+          reservedBytes:s.frontend?.reservedBytes ?? null }));
       }
       console.log('PYTHON_COMPILE_DELTA', mode, JSON.stringify(r.samples.slice(1,4).map((s,i) => {
         const prev = r.samples[i];

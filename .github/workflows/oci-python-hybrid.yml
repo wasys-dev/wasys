@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-name: Measure Chrome Linux replay only from the first Python launch
+name: Compare first-process IR replay under validated wildcard rebind
 on:
   push:
     branches: [codex/oci-record-only]
@@ -104,12 +104,13 @@ jobs:
           cp ../baseline/development/{upstream32,kernel32,trial}.wasm dist/
           node runner/stage-demand.mjs
           node runner/stage-frontend.mjs
+          cp runner/extract-z2.mjs dist/run/
           cp ../policy/runtime/demand-translation.mjs dist/run/
       - name: Import the pinned multi-batch kernel from the same CPU build
         env:
           GH_TOKEN: ${{ github.token }}
-          DRAIN_RUN: '52503543570'
-          DRAIN_SHA: '4a2b36008b2cb64bbd530cc95b19fa64d9879142'
+          DRAIN_RUN: '52519348444'
+          DRAIN_SHA: '7a4ab9058c496b1bd7b6314225dec99907270b1b'
         run: python3 playground/runner/import-drain.py
       - name: Fetch the paired frontend compiler
         env:
