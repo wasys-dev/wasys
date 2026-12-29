@@ -468,9 +468,9 @@ try {
     await send("printf 'C3TRACE_BEG%s_%s\\n' 'IN' " + i);
     await marker(begin);
     const offset = await page.evaluate(() => window.serial.length);
-    const hashWitness = ['fixedseed', 'seedcapture', 'seedreplay'].includes(diagnosticArm) ? 'puts "C3_HASH_WITNESS=" + "wasys".hash.to_s; ' : '';
+    const hashWitness = ['fixedseed', 'seedcapture', 'seedreplay', 'seedlimitmatrix'].includes(diagnosticArm) ? 'puts "C3_HASH_WITNESS=" + "wasys".hash.to_s; ' : '';
     const program = diagnosticArm === 'seedlimitmatrix'
-      ? 'puts "C3_RUBY_OK"; puts "C3MAP_BEGIN"; print File.read("/proc/self/maps"); puts "C3MAP_END"'
+      ? hashWitness + 'puts "C3_RUBY_OK"; puts "C3MAP_BEGIN"; print File.read("/proc/self/maps"); puts "C3MAP_END"'
       : 'p (0...100000).sum{|i|i*i}; ' + hashWitness + 'puts "C3MAP_BEGIN"; print File.read("/proc/self/maps"); puts "C3MAP_END"';
     const rubyCommand = "ruby -e '" + program + "'";
     const replaySeed = ['seedreplay', 'seedlimitmatrix'].includes(diagnosticArm) && (process.env.C3_REPLAY_FIRST_ONLY !== '1' || i === 0);
@@ -504,7 +504,6 @@ try {
     const randomBytesMatch = text.match(new RegExp('(?:^|\\n)C3SEED_' + i + '=([0-9a-f\\n]*)'));
     const randomBytes = randomBytesMatch?.[1]?.replace(/\n/g, '') ?? null;
     const replayStatus = text.match(new RegExp('(?:^|\\n)C3REPLAYSTATUS_' + i + '=(matched|mismatch)'))?.[1] ?? null;
-    if (diagnosticArm === 'seedlimitmatrix') assert.equal(replayStatus, 'matched', 'each limit arm must replay the captured seed');
     const successMap = text.match(/C3MAP_BEGIN\n([\s\S]*?)\nC3MAP_END/);
     const crashMap = text.match(/\* Process memory map:\n([\s\S]*?)\n\n+Aborted/);
     const processMap = successMap?.[1] ?? crashMap?.[1] ?? null;
@@ -537,6 +536,7 @@ try {
       })),
     }, null, 2) + '\n');
     console.log('RUBY_TRACE_CASE', i, pass, 'rc=' + row.rc, 'bug=' + (bug ?? '-'), 'compileCalls=' + trace.total, 'arm=' + trace.arm, 'rubyBase=0x' + trace.rubyBase);
+    if (diagnosticArm === 'seedlimitmatrix') assert.equal(replayStatus, 'matched', 'each limit arm must replay the captured seed');
   }
 
   const compareInputs = (failed, good) => {

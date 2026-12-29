@@ -115,7 +115,7 @@ jobs:
             done
           } > ruby-startup-trace-results/libruby-symbols.txt 2>&1
           cat ruby-startup-trace-results/libruby-symbols.txt
-      - name: Run the unchanged Ruby startup sequence with call tracing
+      - name: Run Ruby with deterministic startup entropy and block limits
         run: node runner/ruby-startup-trace.mjs
       - uses: actions/upload-artifact@v4
         if: always()
