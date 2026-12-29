@@ -8,15 +8,17 @@ import {createJitMemo} from './h3-jit-memo.mjs';
 
 const u32 = value => typeof value === 'bigint' ? Number(value) : Number(value) >>> 0;
 const asPC = value => typeof value === 'bigint' ? value : BigInt(value);
-const normalOptions = Object.freeze({
-  multiblock:true, tailChaining:true, hoistFastMem:true, inlineTlb:false, mem32Table32:true,
-});
 const kernelNames = [
   'set_enabled', 'rebind_set_enabled', 'anti_churn_set_enabled',
   'can_attempt', 'stage_draft', 'exec_stats', 'chain_set_enabled', 'chain_stats',
 ];
 
 export function createH3Execution(mode, compiler, createImports, memory, kernelExports, requested) {
+  const normalOptions = Object.freeze({
+    multiblock:true, tailChaining:true, hoistFastMem:true,
+    inlineTlb:globalThis.h3Inline === true, mem32Table32:true,
+  });
+  console.log("H3_L1_MODE", JSON.stringify(normalOptions));
   const enabled=requested!==null;
   if (enabled ? mode!=='hybrid' : mode!=='jit') throw Error('Invalid H3 execution mode');
   if (enabled && (!requested || ![2,3].includes(requested.coldSB) ||
@@ -331,7 +333,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         const cold=compiler.compile(pc,bytes,Math.min(32,limit),pages,{
           coldTrial:true, coldProbe:false, coldReadOnly:false,
           multiblock:false, tailChaining:config.coldSB===3, hoistFastMem:config.coldSB===3,
-          inlineTlb:false, mem32Table32:true,
+          inlineTlb:config.coldSB===3 && normalOptions.inlineTlb, mem32Table32:true,
         });
         if (coldGlobalMemo) {
           if (coldGlobalMode==='verify' && coldGlobalPhase!=='idle') {

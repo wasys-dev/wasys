@@ -2,6 +2,8 @@
 // Browser-only experiment. Use the identical compiler and CPU for both arms.
 export async function runtimePair(profile) {
   const requestedProfile = profile;
+  globalThis.h3Inline = profile.startsWith('inline-');
+  if (globalThis.h3Inline) profile = profile.slice(7);
   globalThis.h3Prefix = profile.startsWith('prefix-');
   const combined = /^(prefix|record)-(proof|16|32|64|128|256)$/.exec(profile);
   if (combined) profile='decline-'+combined[2];
