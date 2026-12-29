@@ -69,6 +69,7 @@ jobs:
             .settings.linkedMemo == "enabled" and .settings.aslr == "unchanged" and .settings.featureOverrides == [] and
             (.apps | length) == 5 and all(.apps[]; .pass == true and .rc == 0 and
               .arch == "x86_64" and .guestCleanExit == true and .outputMarker != null and (.compilerResponses | length) > 0 and
+              (.resolvedImageDigest | test("^sha256:[a-f0-9]{64}$")) and .shutdown.id == .resolvedImageDigest and
               all(.compilerResponses[]; . == $compiler) and
               .shutdown.compilerClosed == true and .shutdown.active == 0 and
               .shutdown.installed > 0 and .shutdown.installed == .shutdown.released)

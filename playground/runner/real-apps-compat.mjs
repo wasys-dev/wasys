@@ -10,13 +10,18 @@ import registry from '../registry.mjs';
 
 const compiler = process.env.PREVIEW_DIGEST;
 assert.match(compiler ?? '', /^[a-f0-9]{64}$/, 'pinned Wafex compiler digest');
-const image = 'ruby@sha256:116b27bdc5453ebb6f185d635b64cda3ab95415035b9467f8f21622762fbfe2f';
+const images = {
+  openssl: 'alpine/openssl:3.5.10',
+  sqlite: 'alpine/sqlite:3.53.2',
+  git: 'alpine/git:2.54.1',
+  ruby: 'ruby@sha256:116b27bdc5453ebb6f185d635b64cda3ab95415035b9467f8f21622762fbfe2f',
+  gcc: 'n0madic/alpine-gcc:14.3.0',
+};
 const outputDir = 'real-apps-compat-results';
 await mkdir(outputDir, { recursive: true });
 
 const scripts = {
   openssl: String.raw`set -eu
-apk add --no-cache openssl >/tmp/c3-apk.log
 sha256=$(printf abc | openssl dgst -sha256 | awk '{print $NF}')
 sha512=$(printf abc | openssl dgst -sha512 | awk '{print $NF}')
 test "$sha256" = ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
@@ -29,7 +34,6 @@ verified=$(openssl dgst -sha256 -verify /tmp/c3-rsa-public.pem -signature /tmp/c
 test "$verified" = 'Verified OK'
 echo "OPENSSL_OK sha256=$sha256 sha512=$sha512 rsa=verified"`,
   sqlite: String.raw`set -eu
-apk add --no-cache sqlite >/tmp/c3-apk.log
 sqlite3 /tmp/c3-app.db <<'SQL'
 PRAGMA foreign_keys=ON;
 CREATE TABLE departments(id INTEGER PRIMARY KEY, name TEXT NOT NULL);
@@ -50,7 +54,6 @@ integrity=$(sqlite3 -batch -noheader /tmp/c3-app.db 'PRAGMA integrity_check;')
 test "$integrity" = ok
 echo "SQLITE_OK rows=500 sum=375750 groups=5 rollback=ok integrity=$integrity"`,
   git: String.raw`set -eu
-apk add --no-cache git >/tmp/c3-apk.log
 mkdir -p /tmp/c3-git && cd /tmp/c3-git
 git init -q
 git config user.name 'C3 CI'
@@ -108,7 +111,6 @@ raise 'fiber result' unless fiber.resume == :done
 puts "RUBY_OK sha256=verified hmac=verified gcm=roundtrip json=roundtrip zlib=roundtrip thread=#{thread_sum} fiber=done ripper=ok"
 RUBY`,
   gcc: String.raw`set -eu
-apk add --no-cache build-base >/tmp/c3-apk.log
 cat >/tmp/c3-app.c <<'C'
 #include <stdint.h>
 #include <stdio.h>
@@ -151,7 +153,7 @@ const report = {
   compilerArtifactId: process.env.WAFEX_ARTIFACT_ID,
   compilerArtifactDigest: process.env.WAFEX_ARTIFACT_DIGEST,
   compilerSha256: compiler,
-  image,
+  imageRefs: images,
   diagnosticArm: process.env.C3_DIAG_ARM ?? null,
   settings: { instructionLimit: 64, tailChaining: true, linkedMemo: 'enabled', aslr: 'unchanged', featureOverrides: [] },
   apps: [],
@@ -159,7 +161,8 @@ const report = {
 
 try {
   for (const app of Object.keys(scripts)) {
-    const row = { app, pass: false, rc: null, arch: null, guestCleanExit: false, outputMarker: null, compilerResponses: [], shutdown: null };
+    const image = images[app];
+    const row = { app, imageRef: image, resolvedImageDigest: null, pass: false, rc: null, arch: null, guestCleanExit: false, outputMarker: null, compilerResponses: [], shutdown: null };
     report.apps.push(row);
     const context = await browser.newContext();
     const page = await context.newPage();
@@ -205,16 +208,35 @@ try {
         { timeout: 180000, polling: 50 },
       );
       assert.ok(await page.evaluate(() => /# /.test(window.serial)), 'Alpine shell prompt');
-      assert.equal(await page.locator('#digest').getAttribute('title'), image.slice(5), 'pinned Alpine image digest');
+      row.resolvedImageDigest = await page.locator('#digest').getAttribute('title');
+      assert.match(row.resolvedImageDigest ?? '', /^sha256:[a-f0-9]{64}$/, 'resolved Alpine image digest');
+      if (image.includes('@sha256:')) assert.equal(row.resolvedImageDigest, image.slice(image.indexOf('@') + 1), 'pinned Alpine image digest');
       const program = 'set -eu\ntest "$(uname -m)" = x86_64\necho "C3_ARCH=$(uname -m)"\n' + scripts[app];
       const encoded = Buffer.from(program, 'utf8').toString('base64');
-      const command = `printf '%s' '${encoded}' | base64 -d >/tmp/c3-${app}.sh; /bin/sh /tmp/c3-${app}.sh; rc=$?; printf '\\nC3_APP_DONE:${app}:%s\\n' "$rc"`;
+      const base64Path = `/tmp/c3-${app}.b64`;
+      async function sendLine(command) {
+        const lineOffset = await page.evaluate(() => window.serial.length);
+        await page.locator('.xterm-helper-textarea').focus();
+        await page.keyboard.insertText(command);
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(
+          (offset) => /(?:^|\n)[^\n]*[#$] $/.test(window.serial.slice(offset)) ||
+            document.querySelector('#stage[data-mode=error]'),
+          lineOffset,
+          { timeout: 90000, polling: 50 },
+        );
+      }
+      await sendLine(`: > '${base64Path}'`);
+      const chunks = encoded.match(/.{1,600}/g) ?? [];
+      for (const chunk of chunks) await sendLine(`printf '%s' '${chunk}' >> '${base64Path}'`);
+      const offset = await page.evaluate(() => window.serial.length);
+      const command = `base64 -d '${base64Path}' >/tmp/c3-${app}.sh && /bin/sh /tmp/c3-${app}.sh; rc=$?; printf '\\nC3_APP_DONE:${app}:%s\\n' "$rc"`;
       await page.locator('.xterm-helper-textarea').focus();
       await page.keyboard.insertText(command);
-      const offset = await page.evaluate(() => window.serial.length);
       await page.keyboard.press('Enter');
       await page.waitForFunction(
-        ({ app, offset }) => new RegExp('C3_APP_DONE:' + app + ':[0-9]+').test(window.serial.slice(offset)) ||
+        ({ app, offset }) => new RegExp('C3_APP_DONE:' + app + ':[0-9]+\\n').test(window.serial.slice(offset)) &&
+          /(?:^|\n)[^\n]*[#$] $/.test(window.serial.slice(offset)) ||
           document.querySelector('#stage[data-mode=error]'),
         { app, offset },
         { timeout: 720000, polling: 100 },
@@ -241,6 +263,7 @@ try {
       assert.equal(row.shutdown?.active, 0, 'zero active slots');
       assert.ok(row.shutdown?.installed > 0, 'slot installs observed');
       assert.equal(row.shutdown?.installed, row.shutdown?.released, 'balanced slot releases');
+      assert.equal(row.shutdown?.id, row.resolvedImageDigest, 'resolved image digest in shutdown report');
       assert.equal(row.arch, 'x86_64', 'x86-64 Alpine guest');
       assert.equal(row.pass, true, `${app} workload output and exit`);
       console.log('REAL_APP_RESULT', JSON.stringify(row));
