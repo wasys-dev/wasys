@@ -80,7 +80,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       recent.set(pc,event);
       chronological.push(event);
       if (typeof kernelExports().kwfex_abi10_cir_read_handoff_trace==='function' && (pc & 4095n)===576n) {
-        const base = Number(kernelExports().kwfex_abi10_cir_read_handoff_trace(0));
+        const base = Number(kernelExports().kwfex_abi10_cir_read_handoff_trace(0n));
         const events = new BigUint64Array(mem.buffer, base, 64*8);
         const path = [];
         for(let i=48; i<64; ++i) path.push([Number(events[i*8]&255n),events[i*8+2].toString(16),events[i*8+3].toString(16)]);
