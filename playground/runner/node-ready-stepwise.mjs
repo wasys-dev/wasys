@@ -270,8 +270,12 @@ try {
     const [r] = results;
     const d = r.profile.windowDelta;
     const step = r.steps.at(-1);
-    assert.equal(d.memoBudget, (variant === 'candidate' ? 64 : 32) * 1024 * 1024);
-    assert.equal(d.memoEntryLimit, variant === 'candidate' ? 32768 : 16384);
+    assert.equal(d.memoAdaptive, variant === 'candidate');
+    assert.ok(Number.isInteger(d.memoLevel) && d.memoLevel >= 0 && d.memoLevel <= 4);
+    if (!d.memoAdaptive) assert.equal(d.memoGrowths, 0);
+    assert.ok(d.memoGrowths >= d.memoLevel);
+    assert.equal(d.memoBudget, (32 + 8 * d.memoLevel) * 1024 * 1024);
+    assert.equal(d.memoEntryLimit, 16384 + 4096 * d.memoLevel);
     assert.ok(d.memoBytes <= d.memoBudget && d.memoEntries <= d.memoEntryLimit);
     assert.ok(Number.isSafeInteger(d.afterEviction) && d.afterEviction >= 0 && d.afterEviction <= d.memoMissKeyAbsent);
     assert.equal(d.boundedModuleReuse.lookupFailures, 0);
@@ -288,6 +292,7 @@ try {
       entries:d.memoEntries, bytes:d.memoBytes, shared:d.memoShare, firstShared:d.memoInputShare, twoPageEntries:d.twoPageEntries,
       twoPageMisses:d.twoPageMisses, memoEvictions:d.memoCapacityEvictions, absent:d.memoMissKeyAbsent,
       afterEviction:d.afterEviction, jitOutputs:r.profile.sum100000.emitted, budget:d.memoBudget,
+      startBudget:d.memoStartBudget, growths:d.memoGrowths, adaptive:d.memoAdaptive,
       wallMs:step.wallMs, guestMs:Number(step.ns) / 1e6, sum:step.sum,
       compilerCalls:r.profile.sum100000.compileCalls,
       linkedRequests:d.linkedMemoCallbackCalls, nonCompilerMs:d.linkedMemoNonCompilerCallbackTimeMs,

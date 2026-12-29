@@ -2,14 +2,14 @@
 name: Measure avoidable compiler calls on x86-64 Linux Node in Chrome
 on:
   push:
-    branches: [codex/node-working-set]
+    branches: [codex/node-adaptive-budget]
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   node-ready:
     env:
-      BASE: 2788683d03ca2eb23159058e6b29fd8919fce247
+      BASE: 786a8f69ff18ab2884f883fb32c7c613f9654927
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     defaults:
@@ -72,7 +72,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: wasys-dev/wafex
-          ref: 786a8f69ff18ab2884f883fb32c7c613f9654927
+          ref: 9c3e0979dc8f73586cbd7f937a3059a17bf6ee82
           sparse-checkout: |
             runtime
             test
@@ -80,7 +80,7 @@ jobs:
           path: _ci/runtime
           persist-credentials: false
       - name: ABBA on a single runner with fresh Chrome and Linux per sample
-        if: github.ref_name == 'codex/node-working-set'
+        if: github.ref_name == 'codex/node-adaptive-budget'
         run: |
           set -euo pipefail
           rt="$GITHUB_WORKSPACE/_ci/runtime"
@@ -116,7 +116,7 @@ jobs:
           for arm in baseline candidate candidate baseline; do
             cp "$RUNNER_TEMP/base-worker.mjs" dist/run/worker.mjs
             if [[ "$arm" == candidate ]]; then
-              sed -i 's/largeWorkingSet: false/largeWorkingSet: true/' dist/run/worker.mjs
+              sed -i 's/adaptiveWorkingSet: false/adaptiveWorkingSet: true/' dist/run/worker.mjs
             fi
             LOOKUP_ARM="$arm" node runner/node-ready-stepwise.mjs 2>&1 | tee -a "$RUNNER_TEMP/lookup.log"
           done
@@ -126,12 +126,12 @@ jobs:
           assert [r['variant'] for r in rows] == ['baseline', 'candidate', 'candidate', 'baseline']
           for arm in ('baseline', 'candidate'):
               arm_rows = [r for r in rows if r['variant'] == arm]
-              fields = ('compilerCalls', 'afterEviction', 'jitOutputs', 'rawMs', 'wallMs', 'readyMs', 'memoEvictions', 'bytes', 'instances')
+              fields = ('compilerCalls', 'afterEviction', 'jitOutputs', 'rawMs', 'wallMs', 'readyMs', 'memoEvictions', 'bytes', 'instances', 'startBudget', 'budget', 'growths')
               print('NODE_WORKING_SET_MEAN', arm, json.dumps({k:statistics.mean(r[k] for r in arm_rows) for k in fields}))
           PY
       - uses: actions/upload-artifact@v4
-        if: always() && github.ref_name == 'codex/node-working-set'
+        if: always() && github.ref_name == 'codex/node-adaptive-budget'
         with:
-          name: node-working-set
+          name: node-adaptive-budget
           path: ${{ runner.temp }}/lookup.log
           retention-days: 7

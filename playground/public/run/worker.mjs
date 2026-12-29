@@ -148,6 +148,9 @@ async function boot({ name, command, cols, rows }) {
           sharedPageBytes: cache.sharedPageBytes ?? 0,
           jitMissAfterEviction: cache.jitMissAfterEviction,
           maxPayloadBytes: cache.maxPayloadBytes,
+          adaptive: cache.adaptiveWorkingSetEnabled,
+          growths: cache.adaptiveGrowths,
+          level: cache.adaptiveLevel,
           maxEntries: cache.maxEntries,
           sharedInputBytes: cache.sharedInputBytes ?? 0,
           entries: cache.entries,
@@ -342,6 +345,10 @@ async function boot({ name, command, cols, rows }) {
           memoShare: end?.memo?.sharedPageBytes,
           afterEviction: delta('memo', 'jitMissAfterEviction'),
           memoBudget: end?.memo?.maxPayloadBytes,
+          memoAdaptive: end?.memo?.adaptive,
+          memoGrowths: end?.memo?.growths,
+          memoLevel: end?.memo?.level,
+          memoStartBudget: start?.memo?.maxPayloadBytes,
           memoEntryLimit: end?.memo?.maxEntries,
           memoInputShare: end?.memo?.sharedInputBytes,
           memoEntries: end?.memo?.entries,
@@ -553,7 +560,7 @@ async function boot({ name, command, cols, rows }) {
           };
         }
         memo = createLinkedMemo(raw, () => imports.env.memory, {
-          largeWorkingSet: false,
+          adaptiveWorkingSet: false,
           twoPage: true,
           branchHints: true,
           expanded: true,
