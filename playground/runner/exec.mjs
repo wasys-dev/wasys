@@ -19,7 +19,10 @@ assert.ok(Object.hasOwn(images, app));
 const hosted = process.env.PLAYGROUND_URL;
 const z4PressurePc = process.env.Z4_PRESSURE_PC === '1';
 const z4PressureAslr = process.env.Z4_PRESSURE_ASLR === '1';
+const z4PressureDriver = process.env.Z4_PRESSURE_DRIVER === '1';
 assert.ok(!(z4PressurePc && z4PressureAslr), 'select one PC pressure arm per VM');
+assert.ok(!z4PressureDriver || z4PressurePc || z4PressureAslr,
+  'persistent driver requires a fixed or natural PC pressure arm');
 const z4Pressure = process.env.Z4_PRESSURE === '1' || z4PressurePc || z4PressureAslr;
 const paired = process.env.OCI_RUNTIME_PAIRS === '1' || z4Pressure;
 if (paired) assert.ok(!hosted && app === 'python');
@@ -56,7 +59,7 @@ function measureZ(mode, samples, times) {
 // This guest-only probe does not depend on setarch being installed. It
 // re-execs the same Python ELF after setting Linux ADDR_NO_RANDOMIZE, then
 // verifies the flag, PID and executable mappings in the new image.
-const pcScript = String.raw`import json, os, sys
+const pcPrelude = String.raw`import json, os, sys
 
 FLAG = 0x0040000  # Linux ADDR_NO_RANDOMIZE
 
@@ -100,7 +103,8 @@ def query():
     except (OSError, AttributeError, ValueError) as exc:
         return None, str(exc)
 
-try:
+`;
+const pcScript = pcPrelude + String.raw`try:
     st = os.stat('/proc/self/exe')
     identity = str(st.st_dev) + ':' + str(st.st_ino)
     if len(sys.argv) == 4:
@@ -157,15 +161,149 @@ try:
 except (OSError, AttributeError, ImportError, ValueError) as exc:
     unsupported(exc)
 `;
+const pcDriverCommon = pcPrelude + String.raw`# The driver remains alive across all six children. Each child execs the
+# same ELF, writes its evidence through a private pipe, and is reaped before
+# the next round. The host samples only while the driver is blocked on stdin.
+def identity():
+    st = os.stat('/proc/self/exe')
+    return str(st.st_dev) + ':' + str(st.st_ino)
+
+def send_record(fd, record):
+    with os.fdopen(fd, 'wb') as out:
+        out.write(json.dumps(record, sort_keys=True).encode('utf-8'))
+
+`;
+const pcDriverChildScript = pcDriverCommon + String.raw`def child():
+    arm, index, parent, expected, fd, old, old_error = sys.argv[3:10]
+    fd = int(fd)
+    try:
+        current = identity()
+        if current != expected:
+            raise ValueError('ELF identity changed across execve')
+        before = int(old) if old else None
+        flags, error = query()
+        errors = [e for e in (old_error, error) if e]
+        if arm == 'fixed' and (errors or flags is None or not flags & FLAG):
+            raise ValueError('ADDR_NO_RANDOMIZE unavailable after execve')
+        exe = os.readlink('/proc/self/exe')
+        main, libpython = [], []
+        with open('/proc/self/maps', encoding='utf-8') as maps:
+            for line in maps:
+                fields = line.split(None, 5)
+                if len(fields) != 6 or 'x' not in fields[1]:
+                    continue
+                path = fields[5].strip()
+                segment = [fields[0], fields[1], fields[2]]
+                if path == exe:
+                    main.append(segment)
+                elif os.path.basename(path).startswith('libpython') and '.so' in os.path.basename(path):
+                    libpython.append([path] + segment)
+        if not main:
+            raise ValueError('executable ELF mappings unavailable')
+        record = {'status': 'ok', 'arm': arm, 'index': int(index), 'pid': os.getpid(),
+                  'ppid': os.getppid(), 'expectedParent': int(parent), 'elf': current,
+                  'exe': exe, 'text': main, 'libpython': libpython, 'personalityBefore': before,
+                  'personality': flags, 'personalityErrors': errors,
+                  'value': sum(i*i for i in range(100000))}
+    except (OSError, AttributeError, ImportError, ValueError) as exc:
+        send_record(fd, {'status': 'unsupported', 'reason': str(exc)})
+        raise SystemExit(77)
+    send_record(fd, record)
+
+try:
+    if len(sys.argv) != 10 or sys.argv[2] != 'child':
+        raise ValueError('invalid child arguments')
+    child()
+except (OSError, AttributeError, ImportError, ValueError, TypeError) as exc:
+    unsupported(exc)
+`;
+const pcDriverChildPayload = z4PressureDriver ? deflateSync(pcDriverChildScript).toString('base64') : '';
+// Keep the driver loop out of the child image to avoid parsing it on every exec.
+const pcDriverScript = pcDriverCommon + '\nCHILD_PAYLOAD = ' + JSON.stringify(pcDriverChildPayload) +
+  '\n' + String.raw`def ack(token):
+    if not sys.stdin.readline().rstrip('\r\n').endswith(token):
+        raise ValueError('missing host acknowledgement: ' + token)
+
+def driver(arm):
+    if arm not in ('fixed', 'natural'):
+        raise ValueError('invalid probe arm')
+    expected = identity()
+    parent = os.getpid()
+    before, error = query()
+    if arm == 'fixed':
+        if error or before is None:
+            raise ValueError(error or 'personality unavailable')
+        api(before | FLAG)
+        before, error = query()
+        if error or before is None or not before & FLAG:
+            raise ValueError(error or 'ADDR_NO_RANDOMIZE not set')
+    for index in range(6):
+        print('Z4PD_READY' + str(index) + '=' + str(parent), flush=True)
+        ack('GO-' + str(index))
+        readfd, writefd = os.pipe()
+        pid = os.fork()
+        if pid == 0:
+            try:
+                os.close(readfd)
+                os.set_inheritable(writefd, True)
+                bootstrap = 'import base64,sys,zlib;exec(zlib.decompress(base64.b64decode(sys.argv[1])))'
+                os.execve(sys.executable, [sys.executable, '-c', bootstrap, CHILD_PAYLOAD, 'child',
+                          arm, str(index), str(parent), expected, str(writefd),
+                          '' if before is None else str(before), error or ''], os.environ)
+            except BaseException as exc:
+                try:
+                    send_record(writefd, {'status': 'unsupported', 'reason': 'execve: ' + str(exc)})
+                finally:
+                    os._exit(127)
+        os.close(writefd)
+        data = bytearray()
+        overflow = False
+        while True:
+            chunk = os.read(readfd, 4096)
+            if not chunk:
+                break
+            if len(data) + len(chunk) > 65536:
+                overflow = True
+            elif not overflow:
+                data.extend(chunk)
+        os.close(readfd)
+        waited, status = os.waitpid(pid, 0)
+        if overflow or not data:
+            raise ValueError('missing or oversized child evidence')
+        record = json.loads(data)
+        if record.get('status') != 'ok':
+            raise ValueError(record.get('reason', 'child failed'))
+        if not os.WIFEXITED(status) or os.WEXITSTATUS(status) != 0 or waited != pid:
+            raise ValueError('child was not reaped successfully')
+        if (record.get('pid') != pid or record.get('ppid') != parent or
+            record.get('expectedParent') != parent or record.get('elf') != expected or
+            record.get('index') != index or record.get('value') != 333328333350000):
+            raise ValueError('child identity or output mismatch')
+        record.update({'forkPid': pid, 'waitedPid': waited, 'waitExit': os.WEXITSTATUS(status),
+                       'driverPid': parent})
+        print(record['value'], flush=True)
+        print('Z4PD_DONE' + str(index) + '=' + json.dumps(record, sort_keys=True), flush=True)
+        ack('NEXT-' + str(index))
+
+try:
+    if len(sys.argv) == 4 and sys.argv[2] == 'driver':
+        driver(sys.argv[3])
+    else:
+        raise ValueError('invalid persistent driver arguments')
+except (OSError, AttributeError, ImportError, ValueError, TypeError, NotImplementedError) as exc:
+    unsupported(exc)
+`;
 // Compression keeps the command below the Linux tty canonical line limit.
 const pcBootstrap = 'import base64,sys,zlib;exec(zlib.decompress(base64.b64decode(sys.argv[1])))';
 const pcPayload = deflateSync(pcScript).toString('base64');
+const pcDriverPayload = z4PressureDriver ? deflateSync(pcDriverScript).toString('base64') : null;
 const pcCommand = "python3 -c '" + pcBootstrap + "' \"$pc_payload\"";
+const pcDriverCommand = pcCommand + ' driver';
 
-// Each target interval starts while its wrapper is blocked before execve.
-// The preceding interval includes wrapper startup. The target interval also
-// includes exec, probe output and the shell's completion marker. Wall times
-// include the host sampling handshake and are not benchmark timings.
+// Target intervals start while the wrapper or persistent driver is blocked
+// before execve or fork. Driver targets include fork, exec, waitpid and output.
+// Wrapper intervals include setup or driver bookkeeping. Wall times include
+// host sampling handshakes and are not benchmark timings.
 function pcWindows(samples, records) {
   const read = (s) => {
     assert.ok(s?.slots, 'missing PC phase slot counters');
@@ -236,8 +374,8 @@ function assessPc(records, failure, arm) {
 const pcCountKeys = ['installed', 'released', 'fullRejects', 'jitCalls', 'decodes', 'hits',
   'misses', 'rebindHits', 'linkedHits'];
 function pcRounds(windows) {
-  // A round includes both wrapper startup and the re-exec target. The split
-  // remains in windows; neither interval includes time spent in the prior round.
+  // A round includes its wrapper/driver bookkeeping and target interval.
+  // The split remains in windows; the first round also includes setup.
   const rounds = windows.map((w, i) => ({ round: i + 1, pid: w.pid,
     ...Object.fromEntries(pcCountKeys.map(k => [k, w.wrapper[k] + w.target[k]])) }));
   const rounds2to6 = rounds.length === 6 ? Object.fromEntries(pcCountKeys.map(k =>
@@ -349,6 +487,7 @@ async function run(mode) {
   const pressureRun = z4Pressure && mode === 'z4';
   const pressurePc = (z4PressurePc || z4PressureAslr) && mode === 'z4';
   const pcArm = z4PressureAslr ? 'natural' : 'fixed';
+  const pressureDriver = pressurePc && z4PressureDriver;
   const page = await ctx.newPage();
   page.on('console', (m) => {
     if (m.type() === 'error') console.error('Browser', m.text().slice(0, 210));
@@ -431,12 +570,13 @@ async function run(mode) {
       return t;
     }
     if (pressurePc) {
+      const payload = pressureDriver ? pcDriverPayload : pcPayload;
       // BusyBox line editing truncates a long quoted argument before its
       // closing quote. Stage once in short lines with an explicit length check.
-      for (let i = 0; i < pcPayload.length; i += 512) {
-        const end = Math.min(i + 512, pcPayload.length);
+      for (let i = 0; i < payload.length; i += 512) {
+        const end = Math.min(i + 512, payload.length);
         const prefix = i === 0 ? '' : '"$pc_payload"';
-        await send("pc_payload=" + prefix + "'" + pcPayload.slice(i, end) +
+        await send("pc_payload=" + prefix + "'" + payload.slice(i, end) +
           "'; test \"\${#pc_payload}\" = " + end + " && echo LOADED''" + end);
         await marker('LOADED' + end, 30000);
       }
@@ -444,6 +584,80 @@ async function run(mode) {
     const times = [];
     const freshOutputs = [], pcRecords = [];
     let pcFailure = null;
+    if (pressureDriver) {
+      const offset = await page.evaluate(() => window.serial.length);
+      await send(pcDriverCommand + ' ' + pcArm + "; echo PCDRIVER''DONE");
+      let driverPid = null;
+      async function driverLine(prefix) {
+        await page.waitForFunction(({ prefix, offset }) => {
+          const lines = window.serial.slice(offset).split('\n').slice(0, -1).map(s => s.trim());
+          return lines.some(s => s.startsWith(prefix) || s.startsWith('Z4PC=') || s === 'PCDRIVERDONE') ||
+            document.querySelector('#stage[data-mode=error]');
+        }, { prefix, offset }, { timeout: 300000 });
+        const lines = await page.evaluate(n => window.serial.slice(n).split('\n').slice(0, -1)
+          .map(s => s.trim()), offset);
+        const matches = lines.filter(s => s.startsWith(prefix));
+        assert.ok(matches.length <= 1, 'repeated driver marker: ' + prefix);
+        if (matches.length) return matches[0];
+        const failures = lines.filter(s => s.startsWith('Z4PC='));
+        assert.ok(failures.length <= 1, 'repeated driver failure');
+        if (failures.length) return failures[0];
+        throw Error('persistent driver stopped before ' + prefix);
+      }
+      async function input(token) {
+        await page.evaluate(value => window.runtimeWorker.postMessage({ type:'input', value }), token + '\r');
+      }
+      async function failure(line) {
+        if (!line.startsWith('Z4PC=')) return false;
+        pcFailure = JSON.parse(line.slice(5));
+        assert.equal(pcFailure.status, 'unsupported');
+        await sample('pressure-unsupported');
+        return true;
+      }
+      for (let i = 0; i < 6; ++i) {
+        const ready = await driverLine('Z4PD_READY' + i + '=');
+        if (await failure(ready)) break;
+        const parent = Number(ready.slice(ready.indexOf('=') + 1));
+        assert.ok(Number.isSafeInteger(parent) && parent > 0, 'invalid driver PID');
+        if (driverPid === null) driverPid = parent;
+        assert.equal(parent, driverPid, 'driver PID changed');
+        await sample('pcReady' + i);
+        const roundOffset = await page.evaluate(() => window.serial.length);
+        const t = await page.evaluate(() => performance.now());
+        await input('GO-' + i);
+        const done = await driverLine('Z4PD_DONE' + i + '=');
+        if (await failure(done)) break;
+        times.push(Math.round((await page.evaluate(() => performance.now())) - t));
+        const record = JSON.parse(done.slice(done.indexOf('=') + 1));
+        assert.equal(record.status, 'ok');
+        assert.equal(record.arm, pcArm);
+        assert.equal(record.index, i);
+        assert.equal(record.driverPid, driverPid);
+        assert.equal(record.ppid, driverPid, 'child parent changed');
+        assert.equal(record.expectedParent, driverPid);
+        assert.ok(Number.isSafeInteger(record.pid) && record.pid > 0 && record.pid !== driverPid,
+          'invalid child PID');
+        assert.equal(record.pid, record.forkPid, 'fork PID mismatch');
+        assert.equal(record.pid, record.waitedPid, 'waitpid mismatch');
+        assert.equal(record.waitExit, 0, 'child exit failure');
+        assert.equal(record.value, 333328333350000, 'child output mismatch');
+        assert.ok(typeof record.elf === 'string' && record.elf && Array.isArray(record.text) &&
+          record.text.length && Array.isArray(record.libpython), 'missing child ELF mappings');
+        if (pcRecords.length) {
+          assert.equal(record.elf, pcRecords[0].elf, 'child ELF changed');
+          assert.equal(record.exe, pcRecords[0].exe, 'child executable changed');
+          assert.ok(!pcRecords.some(r => r.pid === record.pid), 'child PID reused');
+        }
+        const lines = await page.evaluate(n => window.serial.slice(n).split('\n').map(s => s.trim()), roundOffset);
+        const n = lines.filter(s => s === '333328333350000').length;
+        assert.equal(n, 1, 'missing or repeated child output');
+        freshOutputs.push(n);
+        pcRecords.push({ ...record, readyPid: record.forkPid });
+        await sample('python' + i);
+        await input('NEXT-' + i);
+      }
+      await marker('PCDRIVERDONE', 300000);
+    } else {
     for (let i = 0; i < (pressureRun ? 6 : app === 'postgres' ? 1 : 3); i++) {
       const task =
         pressurePc ? pcCommand + ' ' + i + ' ' + pcArm : app === 'postgres'
@@ -495,6 +709,7 @@ async function run(mode) {
         assert.equal(n, 1, 'Python round ' + i + ': missing or repeated fresh output');
       }
       if (paired) await sample('python' + i);
+    }
     }
     await send('uname -m; exit');
     await page.waitForSelector('#stage[data-mode=off],#stage[data-mode=error]', { timeout: 90000 });
@@ -554,7 +769,8 @@ async function run(mode) {
       // A single cold VM may download its image; later arms normally reuse it.
     }
     const windows = pressurePc ? pcWindows(r.samples, pcRecords) : null;
-    const pcSummary = pressurePc ? { ...assessPc(pcRecords, pcFailure, pcArm),
+    const pcSummary = pressurePc ? { fixture: pressureDriver ? 'persistent-driver' : 'per-run-wrapper',
+      ...assessPc(pcRecords, pcFailure, pcArm),
       windows, ...pcRounds(windows) } : null;
     const pressureRow = pressurePc ? { ...r, samples: r.samples.filter(s => !s.stage.startsWith('pcReady')) } : r;
     const pressureSummary = pressureRun && !pcFailure ? measurePressure(pressureRow, times, freshOutputs) : null;

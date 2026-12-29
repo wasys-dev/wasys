@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-name: Isolate executable address reuse across six independent Python processes
+name: Compare executable address reuse with a persistent Python driver
 on:
   push:
     branches: [codex/oci-pressure-pc]
@@ -14,6 +14,7 @@ jobs:
         order: [fixed, natural]
     env:
       CPU_PROFILE: ${{ matrix.order }}
+      Z4_PRESSURE_DRIVER: '1'
       Z4_PRESSURE_PC: ${{ matrix.order == 'fixed' && '1' || '0' }}
       Z4_PRESSURE_ASLR: ${{ matrix.order == 'natural' && '1' || '0' }}
     runs-on: ubuntu-24.04
@@ -83,14 +84,123 @@ jobs:
         with:
           path: playground/.oci-python
           key: oci-python-amd64-126f2210ebec7ff8255c04c07ffe01d28b3bbce1bad53db9eb07291d26515b42
-      - name: Launch the same Python ELF six times per VM and close Linux
+      - name: Run six fork and exec rounds in a fresh VM
         working-directory: playground
         run: |
+          set -euo pipefail
+          rm -f python.jsonl
           OCI_RUNTIME_PAIRS=1 node runner/exec.mjs python
+          test -s python.jsonl
+      - name: Verify the current driver's six rounds and counters
+        working-directory: playground
+        env:
+          ARM: ${{ matrix.order }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { strict as assert } from 'node:assert';
+          import { readFile } from 'node:fs/promises';
+          const rows = (await readFile('python.jsonl', 'utf8')).trim().split('\n').map(JSON.parse);
+          assert.equal(rows.length, 1, 'expected one fresh result');
+          const r = rows[0], p = r.pressurePc, arm = process.env.ARM;
+          assert.equal(r.mode, 'z4');
+          assert.equal(p?.fixture, 'persistent-driver');
+          assert.equal(p.arm, arm);
+          assert.equal(p.status, 'verified', p.reason);
+          assert.ok(typeof r.id === 'string' && r.id);
+          assert.equal(r.code, 0);
+          assert.equal(r.compilerClosed, true);
+          assert.equal(r.active, 0);
+          assert.equal(r.installed, r.released);
+          assert.equal(r.pressure?.saturated, false);
+          assert.deepEqual(r.pressure.freshOutputs, [1, 1, 1, 1, 1, 1]);
+          assert.equal(r.pressure.shutdown.compilerClosed, true);
+          assert.equal(r.pressure.shutdown.code, 0);
+          assert.equal(r.pressure.shutdown.active, 0);
+          assert.equal(r.pressure.shutdown.installed, r.pressure.shutdown.released);
+          assert.equal(r.times.length, 6);
+          assert.ok(r.times.every(t => Number.isFinite(t) && t >= 0));
+          assert.equal(p.records.length, 6);
+          assert.equal(p.windows.length, 6);
+          assert.equal(p.rounds.length, 6);
+          assert.equal(new Set(p.records.map(v => v.pid)).size, 6);
+          const first = p.records[0], mapping = v => JSON.stringify([v.text, v.libpython]);
+          for (const [i, v] of p.records.entries()) {
+            assert.equal(v.status, 'ok');
+            assert.equal(v.arm, arm);
+            assert.equal(v.index, i);
+            assert.ok(Number.isSafeInteger(v.pid) && v.pid > 0 && v.pid !== v.driverPid);
+            assert.ok(Number.isSafeInteger(v.driverPid) && v.driverPid > 0);
+            assert.equal(v.driverPid, first.driverPid);
+            assert.equal(v.ppid, v.driverPid);
+            assert.equal(v.expectedParent, v.driverPid);
+            assert.equal(v.pid, v.forkPid);
+            assert.equal(v.pid, v.waitedPid);
+            assert.equal(v.pid, v.readyPid);
+            assert.equal(v.waitExit, 0);
+            assert.equal(v.value, 333328333350000);
+            assert.ok(typeof v.elf === 'string' && v.elf && Array.isArray(v.text) && v.text.length &&
+              Array.isArray(v.libpython));
+            assert.equal(v.elf, first.elf);
+            assert.equal(v.exe, first.exe);
+            assert.deepEqual(v.personalityErrors, []);
+            assert.ok(Number.isSafeInteger(v.personalityBefore) && Number.isSafeInteger(v.personality));
+            assert.equal(v.personalityBefore, v.personality);
+            assert.equal(Boolean(v.personality & 0x0040000), arm === 'fixed');
+          }
+          if (arm === 'fixed') assert.ok(p.records.every(v => mapping(v) === mapping(first)));
+          else {
+            assert.equal(arm, 'natural');
+            assert.ok(p.records.some(v => mapping(v) !== mapping(first)), 'no observed ASLR variation');
+          }
+          const stages = ['shell', ...Array.from({ length: 6 }, (_, i) => ['pcReady' + i, 'python' + i]).flat(),
+            'exit'];
+          assert.deepEqual(r.samples.map(s => s.stage), stages);
+          const keys = ['installed', 'released', 'fullRejects', 'jitCalls', 'decodes', 'hits', 'misses',
+            'rebindHits', 'linkedHits'];
+          function read(s) {
+            const a = { installed: s.slots.installed, released: s.slots.released,
+              fullRejects: s.slots.fullRejects, jitCalls: s.jitCalls, decodes: s.decodes,
+              hits: s.backend.hits, misses: s.backend.misses, rebindHits: s.backend.rebind,
+              linkedHits: s.linkedHits, active: s.slots.active, capacity: s.slots.capacity };
+            for (const [k, n] of Object.entries(a)) assert.ok(Number.isSafeInteger(n) && n >= 0, s.stage + '.' + k);
+            assert.ok(a.capacity > 0 && a.active <= a.capacity);
+            assert.equal(s.slots.badArgs, 0);
+            assert.equal(a.installed, a.active + a.released);
+            return a;
+          }
+          function checkWindow(w, a, b) {
+            assert.equal(a.capacity, b.capacity);
+            assert.equal(w.capacity, a.capacity);
+            assert.equal(w.activeBefore, a.active);
+            assert.equal(w.activeAfter, b.active);
+            for (const k of keys) {
+              assert.ok(b[k] >= a[k], 'counter decreased: ' + k);
+              assert.equal(w[k], b[k] - a[k], 'wrong window delta: ' + k);
+            }
+          }
+          let previous = read(r.samples[0]);
+          for (let i = 0; i < 6; i++) {
+            const ready = read(r.samples[1 + i * 2]), done = read(r.samples[2 + i * 2]);
+            const w = p.windows[i], round = p.rounds[i];
+            assert.equal(w.pid, p.records[i].pid);
+            assert.equal(round.pid, w.pid);
+            assert.equal(round.round, i + 1);
+            checkWindow(w.wrapper, previous, ready);
+            checkWindow(w.target, ready, done);
+            for (const k of keys) assert.equal(round[k], w.wrapper[k] + w.target[k], 'wrong round: ' + k);
+            previous = done;
+          }
+          for (const k of keys)
+            assert.equal(p.rounds2to6[k], p.rounds.slice(1).reduce((sum, v) => sum + v[k], 0), 'wrong total: ' + k);
+          assert.ok(p.windows.some(w => w.target.jitCalls + w.target.installed + w.target.hits +
+            w.target.misses + w.target.rebindHits + w.target.linkedHits > 0), 'no child execution evidence');
+          console.log('DRIVER_CI_VALIDATED', JSON.stringify({ arm, rounds2to6: p.rounds2to6 }));
+          NODE
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: chrome-python-${{ github.run_id }}-${{ matrix.order }}
+          name: chrome-python-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.order }}
+          if-no-files-found: error
           path: |
             playground/python.jsonl
             baseline/development/build.json
@@ -103,11 +213,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Require successful jobs from this attempt
+        env:
+          PYTHON_RESULT: ${{ needs.python.result }}
+        run: test "$PYTHON_RESULT" = success
       - uses: actions/download-artifact@v4
         with:
-          pattern: chrome-python-*
+          pattern: chrome-python-${{ github.run_id }}-${{ github.run_attempt }}-*
           path: samples
       - run: |
           node playground/runner/compare-pressure-pc.mjs \
-            samples/chrome-python-${{ github.run_id }}-fixed/playground/python.jsonl \
-            samples/chrome-python-${{ github.run_id }}-natural/playground/python.jsonl
+            samples/chrome-python-${{ github.run_id }}-${{ github.run_attempt }}-fixed/playground/python.jsonl \
+            samples/chrome-python-${{ github.run_id }}-${{ github.run_attempt }}-natural/playground/python.jsonl

@@ -14,6 +14,7 @@ async function readArm(path, arm) {
   const r = matches[0], p = r.pressurePc;
   assert.equal(r.mode, 'z4');
   assert.equal(p.arm, arm);
+  assert.ok(['persistent-driver', 'per-run-wrapper'].includes(p.fixture), arm + ': missing fixture');
   assert.ok(['verified', 'unsupported'].includes(p.status));
   assert.ok(typeof r.id === 'string' && r.id);
   assert.equal(r.code, 0);
@@ -40,7 +41,8 @@ async function readArm(path, arm) {
 const fixed = await readArm(process.argv[2], 'fixed');
 const natural = await readArm(process.argv[3], 'natural');
 assert.equal(fixed.image, natural.image, 'different image identities');
-const report = { fixed: { status: fixed.status, reason: fixed.reason, rounds2to6: fixed.rounds2to6 },
+assert.equal(fixed.fixture, natural.fixture, 'different pressure fixtures');
+const report = { fixture: fixed.fixture, fixed: { status: fixed.status, reason: fixed.reason, rounds2to6: fixed.rounds2to6 },
   natural: { status: natural.status, reason: natural.reason, rounds2to6: natural.rounds2to6 } };
 if (fixed.status !== 'verified' || natural.status !== 'verified') {
   console.log('Z4_PRESSURE_PC_COMPARISON', JSON.stringify({ ...report, status: 'unsupported' }));
