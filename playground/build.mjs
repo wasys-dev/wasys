@@ -40,16 +40,26 @@ await writeFile('dist/disk.mjs', 'export default "' + hashes.get('alpine.ext4') 
 
 // Native module workers have no import map. Resolve the SDK package specifiers
 // at build time, retaining relative imports and import.meta.url for lazy modules.
-async function copyModule(path) {
-  const source = await readFile('node_modules/' + path, 'utf8');
+async function copyModule(path, sourceRoot = 'node_modules', targetRoot = 'dist/modules') {
+  const source = await readFile(join(sourceRoot, path), 'utf8');
   const result = source
     .replaceAll('"@wasys-dev/core"', '"/modules/@wasys-dev/core/dist/index.js"')
     .replaceAll('"@wasys-dev/unkernel/web"', '"/modules/@wasys-dev/unkernel/dist/web.mjs"');
-  const output = 'dist/modules/' + path;
+  const output = join(targetRoot, path);
   await mkdir(dirname(output), { recursive: true });
   await writeFile(output, result);
 }
 await copyModule('@wasys-dev/wasys/unkernel-web.mjs');
+if (process.env.OCI_RUNTIME_PAIRS === '1') {
+  const folder = '@wasys-dev/unkernel/dist';
+  for (const arm of ['off', 'session']) {
+    const source = '../baseline/' + arm;
+    for (const file of await readdir(join(source, folder), { recursive: true })) {
+      if (/\.m?js$/.test(file)) await copyModule(join(folder, file), source, 'dist/' + arm);
+    }
+  }
+  await cp('runner/runtime-pair.mjs', 'dist/run/runtime-pair.mjs');
+}
 for (const folder of ['@wasys-dev/unkernel/dist', '@wasys-dev/core/dist']) {
   for (const file of await readdir('node_modules/' + folder, { recursive: true })) {
     if (/\.m?js$/.test(file)) await copyModule(join(folder, file));

@@ -3,7 +3,7 @@ import { chromium } from 'playwright-core';
 import { strict as assert } from 'node:assert';
 import { once } from 'node:events';
 import { Readable } from 'node:stream';
-import { readFile } from 'node:fs/promises';
+import { appendFile, readFile } from 'node:fs/promises';
 import registry from '../registry.mjs';
 
 const app = process.argv[2];
@@ -15,6 +15,8 @@ const images = {
 };
 assert.ok(Object.hasOwn(images, app));
 const hosted = process.env.PLAYGROUND_URL;
+const paired = process.env.OCI_RUNTIME_PAIRS === '1';
+if (paired) assert.ok(!hosted && app === 'python');
 const compareSingleStep = !hosted && process.env.COMPARE_SINGLE_STEP === '1';
 // Serve the actual registry worker, with an empty edge cache for local CI.
 const server = hosted
@@ -57,7 +59,8 @@ async function run(mode) {
     await page.route('**/run/worker.mjs', async (route) =>
       route.fulfill({
         response: await route.fetch(),
-        body: mode === 'base' ? control : worker,
+        body: paired ? worker.replace("const profile = 'release';", "const profile = '" + mode + "';")
+          : mode === 'base' ? control : worker,
       }),
     );
   }
@@ -68,6 +71,7 @@ async function run(mode) {
     window.Worker = class extends W {
       constructor(...args) {
         super(...args);
+        window.runtimeWorker = this;
         this.addEventListener('message', ({ data }) => {
           if (data.type === 'output') {
             window.serial += data.value.replaceAll('\r', '');
@@ -101,6 +105,10 @@ async function run(mode) {
       return time;
     };
     const shellMs = Math.round((await marker('# ')) - start);
+    async function sample(stage) {
+      await page.evaluate((value) => window.runtimeWorker.postMessage({ type: 'sample', value }), stage);
+    }
+    if (paired) await sample('shell');
     async function send(cmd) {
       await page.locator('.xterm-helper-textarea').focus();
       await page.keyboard.insertText(cmd);
@@ -118,6 +126,7 @@ async function run(mode) {
             : 'for j in 1 2 3 4 5 6 7 8 9 10; do /bin/true || { j=0; break; }; done; test "$j" = 10';
       const t = await send(task + " && echo GOOD''" + i + " || echo FAIL''" + i);
       times.push(Math.round((await marker('GOOD' + i)) - t));
+      if (paired) await sample('python' + i);
     }
     await send('uname -m; exit');
     await page.waitForSelector('#stage[data-mode=off],#stage[data-mode=error]', { timeout: 90000 });
@@ -133,11 +142,18 @@ async function run(mode) {
       assert.equal(r.reuse.singleStep, mode === 'memo');
       assert.ok(r.reuse.bytes <= 32 * 1024 * 1024);
     }
-    assert.ok(r.compilerClosed && !r.active && r.installed > 0 && r.installed === r.released);
+    if (paired) {
+      assert.equal(r.profile, mode);
+      assert.equal(r.stock, mode === 'upstream');
+      assert.deepEqual(r.samples.map((s) => s.stage), ['shell','python0','python1','python2','exit']);
+    }
+    if (mode !== 'upstream')
+      assert.ok(r.compilerClosed && !r.active && r.installed > 0 && r.installed === r.released);
     if (digest) {
       assert.equal(r.id, digest);
       assert.equal(r.received, 0);
     } else digest = r.id;
+    if (paired) await appendFile('python.jsonl', JSON.stringify({ mode, shellMs, times, ...r }) + '\n');
     console.log('EXEC_RESULT', JSON.stringify({ app, mode, shellMs, times, ...r }), serial.slice(-185));
     return r;
   } finally {
@@ -150,7 +166,18 @@ async function run(mode) {
   }
 }
 try {
-  if (hosted) {
+  if (paired) {
+    const failures = [];
+    for (const mode of ['upstream', 'playground', 'pre', 'post', 'jit']) {
+      try {
+        await run(mode);
+      } catch (e) {
+        console.error('FAILED', mode, e.message);
+        failures.push(e);
+      }
+    }
+    if (failures.length) throw new AggregateError(failures, 'Incomplete comparison');
+  } else if (hosted) {
     const r = await run('hosted');
     assert.ok(r.reuse.emitted > 0 && r.reuse.hits > 0);
   } else {

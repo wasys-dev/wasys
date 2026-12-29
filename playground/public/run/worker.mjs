@@ -6,6 +6,9 @@ import { initrd } from './initrd.mjs';
 import { createLinkedMemo } from './linked-memo.mjs';
 
 let vm;
+// Replaced only in the isolated CI browser. No public runtime selection.
+const profile = 'release';
+let pair;
 const send = (type, value) => postMessage({ type, value });
 const report = (m) => send('progress', m);
 async function boot({ name, command, cols, rows }) {
@@ -23,7 +26,9 @@ async function boot({ name, command, cols, rows }) {
     let memo;
     let calls = 0,
       emitted = 0;
-    vm = await createKernel({
+    if (profile !== 'release') pair = await (await import('./runtime-pair.mjs')).runtimePair(profile);
+    vm = await (pair?.createKernel ?? createKernel)({
+      ...pair?.options,
       cols,
       rows,
       distro,
@@ -34,6 +39,7 @@ async function boot({ name, command, cols, rows }) {
       vsock: false,
       log: () => {},
       extraImports(imports) {
+        if (pair && profile !== 'playground') return;
         const raw = { ...imports.wafex };
         for (const name of ['compile_snapshot', 'compile_snapshot_2page']) {
           const compile = raw[name];
@@ -64,8 +70,9 @@ async function boot({ name, command, cols, rows }) {
       },
     });
     const { code } = await vm.exited;
-    await vm.close();
-    const reuse = {
+    const measured = pair ? await pair.finish(vm) : null;
+    if (!pair) await vm.close();
+    const reuse = memo ? {
       calls,
       emitted,
       hits: memo.snapshot.hits - memo.snapshot.branchHintHits,
@@ -73,23 +80,21 @@ async function boot({ name, command, cols, rows }) {
       evicted: memo.snapshot.capacityEvictions,
       bytes: memo.snapshot.bytes,
       singleStep: memo.snapshot.singleStepExactBytesEnabled,
-    };
-    memo.snapshot.clear();
-    if (memo.snapshot.entries || memo.snapshot.bytes) throw Error('Translation cache not released');
-    const { active, installed, released } = vm.slotStats;
+    } : null;
+    memo?.snapshot.clear();
+    if (memo && (memo.snapshot.entries || memo.snapshot.bytes)) throw Error('Translation cache not released');
+    const { active, installed, released } = measured?.stock ? {} : vm.slotStats;
     const lines = serial.replaceAll('\r', '');
     const match = Array.from(lines.matchAll(/^WASYS_EXIT=(\d+)$/gm)).at(-1);
     if (
       code ||
-      !vm.compilerClosedClean ||
-      active ||
-      !installed ||
-      released !== installed ||
+      (!measured?.stock && (!vm.compilerClosedClean || active || !installed || released !== installed)) ||
       !lines.includes('reboot: Power down')
     )
       throw Error('Incomplete Linux shutdown');
     if (!ready || !match) throw Error(lines.match(/^WASYS_ERROR=(.+)$/m)?.[1] || 'Image failed to start');
-    return { code: Number(match[1]), reuse, installed, released, active, compilerClosed: true };
+    return { code: Number(match[1]), reuse, installed, released, active,
+      compilerClosed: vm.compilerClosedClean, ...measured };
   });
   send('done', outcome);
 }
@@ -101,5 +106,6 @@ onmessage = ({ data: { type, value } }) => {
       .then(() => send('cleared', null))
       .catch(error);
   if (type === 'input') vm?.write(value);
+  if (type === 'sample' && pair && vm) pair.sample(vm, value);
   if (type === 'size') vm?.resize(value.cols, value.rows);
 };
