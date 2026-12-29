@@ -143,12 +143,11 @@ cleanup() {
   set +e
   stop_status=0
   if [ "$redis_started" -eq 1 ]; then
-    redis_pid=$(cat /tmp/c3-redis.pid 2>/dev/null)
     redis-cli shutdown nosave >/tmp/c3-redis-stop.log 2>&1
     stop_status=$?
     stopped=0
     for attempt in $(seq 1 100); do
-      if ! redis-cli ping >>/tmp/c3-redis-stop.log 2>&1 && [ -n "$redis_pid" ] && ! kill -0 "$redis_pid" 2>/dev/null; then
+      if [ ! -e /tmp/c3-redis.pid ] && ! redis-cli ping >>/tmp/c3-redis-stop.log 2>&1; then
         stopped=1
         break
       fi
@@ -220,7 +219,7 @@ cleanup() {
 }
 trap cleanup EXIT
 su postgres -s /bin/sh -c 'initdb -D /tmp/c3-pgdata --auth=trust --no-locale' >/tmp/c3-pg-init.log 2>&1
-su postgres -s /bin/sh -c "pg_ctl -D /tmp/c3-pgdata -l /tmp/c3-pg-server.log -o '-h 127.0.0.1 -p 55432 -c shared_buffers=16MB' start" >/tmp/c3-pg-start.log 2>&1
+su postgres -s /bin/sh -c "pg_ctl -D /tmp/c3-pgdata -l /tmp/c3-pg-server.log -o '-h 127.0.0.1 -p 55432 -c shared_buffers=16MB -c unix_socket_directories=/tmp' start" >/tmp/c3-pg-start.log 2>&1
 pg_started=1
 ready=0
 for attempt in $(seq 1 100); do
@@ -249,12 +248,18 @@ expected=$(printf '1:40:27580\n2:40:27860\n3:40:28140\n4:40:28420\n5:40:28700\n2
 test "$(cat /tmp/c3-pg-query.log)" = "$expected"
 echo POSTGRES_QUERY_OK`,
   nginx: String.raw`set -eu
+mkdir -p /tmp/c3-nginx/logs /tmp/c3-nginx-client /tmp/c3-nginx-proxy /tmp/c3-nginx-fastcgi /tmp/c3-nginx-uwsgi /tmp/c3-nginx-scgi
 cat >/tmp/c3-nginx.conf <<'NGINX'
 pid /tmp/c3-nginx.pid;
 error_log /tmp/c3-nginx-error.log notice;
 events { worker_connections 64; }
 http {
   access_log /tmp/c3-nginx-access.log;
+  client_body_temp_path /tmp/c3-nginx-client;
+  proxy_temp_path /tmp/c3-nginx-proxy;
+  fastcgi_temp_path /tmp/c3-nginx-fastcgi;
+  uwsgi_temp_path /tmp/c3-nginx-uwsgi;
+  scgi_temp_path /tmp/c3-nginx-scgi;
   server {
     listen 127.0.0.1:18080;
     location = /health {
@@ -275,13 +280,12 @@ cleanup() {
   set +e
   stop_status=0
   if [ "$nginx_started" -eq 1 ]; then
-    nginx_pid=$(cat /tmp/c3-nginx.pid 2>/dev/null)
-    nginx -s quit -p /tmp -c /tmp/c3-nginx.conf >/tmp/c3-nginx-stop.log 2>&1
+    nginx -s quit -p /tmp/c3-nginx -c /tmp/c3-nginx.conf >/tmp/c3-nginx-stop.log 2>&1
     stop_status=$?
     stopped=0
     for attempt in $(seq 1 100); do
-      if ! curl --fail --silent --connect-timeout 1 --max-time 2 http://127.0.0.1:18080/health >/dev/null 2>>/tmp/c3-nginx-stop.log &&
-         [ -n "$nginx_pid" ] && ! kill -0 "$nginx_pid" 2>/dev/null; then
+      if [ ! -e /tmp/c3-nginx.pid ] &&
+         ! curl --fail --silent --connect-timeout 1 --max-time 2 http://127.0.0.1:18080/health >/dev/null 2>>/tmp/c3-nginx-stop.log; then
         stopped=1
         break
       fi
@@ -301,7 +305,7 @@ cleanup() {
   exit "$status"
 }
 trap cleanup EXIT
-nginx -p /tmp -c /tmp/c3-nginx.conf
+nginx -p /tmp/c3-nginx -c /tmp/c3-nginx.conf
 nginx_started=1
 ready=0
 for attempt in $(seq 1 100); do
