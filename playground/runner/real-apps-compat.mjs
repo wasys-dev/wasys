@@ -455,7 +455,7 @@ ffmpeg -hide_banner -loglevel error -threads 1 -i /tmp/c3-media.mkv -map 0:v:0 -
 video_source_sha=$(sha256sum /tmp/c3-video-source.yuv | awk '{print $1}')
 video_decoded_sha=$(sha256sum /tmp/c3-video-decoded.yuv | awk '{print $1}')
 test "$video_source_sha" = "$video_decoded_sha"
-frames=$(ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of default=noprint_wrappers=1 /tmp/c3-media.mkv)
+frames=$(ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of default=noprint_wrappers=1:nokey=1 /tmp/c3-media.mkv)
 test "$frames" = 10
 ffmpeg -hide_banner -loglevel error -threads 1 -f lavfi -i "$audio_src" -t 2 -map 0:a:0 -ac 1 -ar 48000 \
   -c:a pcm_s16le -f s16le -y /tmp/c3-audio-source.pcm
