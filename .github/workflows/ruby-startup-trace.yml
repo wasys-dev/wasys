@@ -17,12 +17,16 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        arm: [seedstatetrace]
+        include:
+          - arm: seedstatetrace
+            launches: '2'
+          - arm: default64
+            launches: '12'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
       C3_DIAG_ARM: ${{ matrix.arm }}
-      C3_LAUNCHES: '2'
+      C3_LAUNCHES: ${{ matrix.launches }}
     defaults:
       run:
         working-directory: playground
@@ -38,8 +42,8 @@ jobs:
       - name: Stage the exact PR 145 backport compiler
         env:
           GH_TOKEN: ${{ github.token }}
-          RUN_ID: '52309472892'
-          SOURCE: '827a8f86cdc8e3f239143db28dc6fd3becc45bab'
+          RUN_ID: '52492218630'
+          SOURCE: 'fde26a226b7e93e831a5455f07f58372937d628d'
         run: |
           set -euo pipefail
           gh api "repos/wasys-dev/wafex/actions/runs/$RUN_ID/artifacts" > "$RUNNER_TEMP/artifacts.json"
