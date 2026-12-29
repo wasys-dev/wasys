@@ -1,13 +1,32 @@
 # SPDX-License-Identifier: MIT
-name: Measure Z4 slot pressure over six Python processes on Chrome Linux
+name: Verify transient slot headroom over six Python processes on Chrome Linux
 on:
   push:
-    branches: [codex/oci-z4-pressure]
+    branches: [codex/oci-transient-headroom]
 permissions:
   contents: read
   actions: read
 jobs:
+  producer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 42
+    steps:
+      - name: Wait for the exact Linux build before starting Chrome
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for n in {1..60}; do
+            status=$(gh api repos/wasys-dev/kwfex/actions/runs/52519348444 --jq '.conclusion // .status') || status=retry
+            case "$status" in
+              success) exit 0 ;;
+              queued|waiting|pending|requested|in_progress|retry) sleep 40 ;;
+              *) echo "Kernel producer: $status"; exit 1 ;;
+            esac
+          done
+          exit 1
   python:
+    needs: producer
     strategy:
       fail-fast: false
       matrix:
@@ -75,8 +94,8 @@ jobs:
       - name: Import the pinned multi-batch kernel from the same CPU build
         env:
           GH_TOKEN: ${{ github.token }}
-          DRAIN_RUN: '52512604775'
-          DRAIN_SHA: '7248c48a4cf9c913680ba4033c12d879fb1fd804'
+          DRAIN_RUN: '52519348444'
+          DRAIN_SHA: '7a4ab9058c496b1bd7b6314225dec99907270b1b'
         run: python3 playground/runner/import-drain.py
       - uses: actions/cache@v4
         with:
