@@ -1,0 +1,148 @@
+# SPDX-License-Identifier: MIT
+name: Z2 MTrack Node/npm normal-V8 A/B
+on:
+  push:
+    branches: [codex/z2-mtrack-node-npm-ab]
+    paths:
+      - 'playground/bench/z2-mtrack-node-npm-ab.mjs'
+      - '.github/workflows/z2-mtrack-node-npm-ab.yml'
+  workflow_dispatch:
+    inputs:
+      wafex_sha:
+        description: 'Pinned C1 wafex SHA'
+        type: string
+        default: '4c4572bb0a1c4e82680d0e9442980aadb92cb4b1'
+      wafex_snapshot_artifact_id:
+        description: 'Pinned C1 wafex snapshot artifact ID'
+        type: string
+        default: '18114674667'
+      kwfex_sha:
+        description: 'Pinned C2 kwfex SHA (provenance / executor pin)'
+        type: string
+        default: 'd4ac8d91de42e53d288a6733c30d642f2883e6e8'
+      kwfex_artifact_id:
+        description: 'Pinned C2 kwfex Linux artifact ID'
+        type: string
+        default: '18113139797'
+      baseline_compiler_sha:
+        description: 'Baseline wafex compiler SHA (827a8f86)'
+        type: string
+        default: '827a8f86cdc8e3f239143db28dc6fd3becc45bab'
+      baseline_artifact_id:
+        description: 'Baseline wafex artifact ID'
+        type: string
+        default: '18057420391'
+      rounds:
+        description: 'Paired rounds (fresh boot per arm)'
+        type: string
+        default: '1'
+permissions:
+  contents: read
+jobs:
+  node-npm-ab:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: playground
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '25.9.0'
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - name: Stage baseline and pinned C1+C2 artifacts (verify revisions & sha256)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WAFEX_SHA: ${{ inputs.wafex_sha || '4c4572bb0a1c4e82680d0e9442980aadb92cb4b1' }}
+          WAFEX_ARTIFACT_ID: ${{ inputs.wafex_snapshot_artifact_id || '18114674667' }}
+          KWFEX_SHA: ${{ inputs.kwfex_sha || 'd4ac8d91de42e53d288a6733c30d642f2883e6e8' }}
+          KWFEX_ARTIFACT_ID: ${{ inputs.kwfex_artifact_id || '18113139797' }}
+          BASE_SHA: ${{ inputs.baseline_compiler_sha || '827a8f86cdc8e3f239143db28dc6fd3becc45bab' }}
+          BASE_ARTIFACT_ID: ${{ inputs.baseline_artifact_id || '18057420391' }}
+        run: |
+          python3 - <<'PY'
+          import json, os, shutil
+          from hashlib import sha256
+          from io import BytesIO
+          from pathlib import Path
+          from subprocess import check_output
+          from zipfile import ZipFile
+
+          stock = '09ae9acda3fec91e190d33751b8595dc8f7b4f05e0eeec035a3ffea75c559d45'
+
+          def stage_wafex(label, dst_name, repo, artifact_id, expected_sha):
+              dst = Path(dst_name)
+              if dst.exists():
+                  shutil.rmtree(dst)
+              shutil.copytree('dist', dst)
+              data = check_output(['gh', 'api', f'repos/{repo}/actions/artifacts/{artifact_id}/zip'])
+              zip_sha = sha256(data).hexdigest()
+              with ZipFile(BytesIO(data)) as zf:
+                  names = zf.namelist()
+                  rev_entries = [n for n in names if n.endswith('revisions.txt')]
+                  revs = zf.read(rev_entries[0]).decode().splitlines() if rev_entries else []
+                  if revs and revs[0] != expected_sha:
+                      raise ValueError(f'{label}: unexpected revision {revs[0]} != {expected_sha}')
+                  comp_entries = [n for n in names if n.endswith('compiler.wasm')]
+                  if not comp_entries:
+                      raise ValueError(f'{label}: compiler.wasm missing in {names[:20]}')
+                  compiler = zf.read(comp_entries[0])
+              comp_sha = sha256(compiler).hexdigest()
+              backend = dst / 'modules/@wasys-dev/unkernel/dist/core/wasys-backend.js'
+              text = backend.read_text()
+              if text.count(stock) != 1:
+                  raise ValueError(f'{label}: unexpected stock pin count {text.count(stock)}')
+              backend.write_text(text.replace(stock, comp_sha))
+              (dst / 'v0.1.0/x86_64/wafex/compiler.wasm').write_bytes(compiler)
+              info = {
+                  'wafexSha': expected_sha,
+                  'revs': revs,
+                  'artifactId': artifact_id,
+                  'zipSha256': zip_sha,
+                  'compilerEntry': comp_entries[0],
+                  'compilerSha256': comp_sha,
+                  'compilerBytes': len(compiler),
+              }
+              print(f'STAGED_{label.upper()}', json.dumps(info))
+              return info
+
+          base_info = stage_wafex('baseline', 'dist-baseline', 'wasys-dev/wafex', os.environ['BASE_ARTIFACT_ID'], os.environ['BASE_SHA'])
+          c1_info = stage_wafex('c1', 'dist-c1', 'wasys-dev/wafex', os.environ['WAFEX_ARTIFACT_ID'], os.environ['WAFEX_SHA'])
+
+          kw_id = os.environ['KWFEX_ARTIFACT_ID']
+          kw_sha = os.environ['KWFEX_SHA']
+          kw_data = check_output(['gh', 'api', f'repos/wasys-dev/kwfex/actions/artifacts/{kw_id}/zip'])
+          with ZipFile(BytesIO(kw_data)) as zf:
+              kw_names = zf.namelist()
+          kw_info = {
+              'kwfexSha': kw_sha,
+              'artifactId': kw_id,
+              'zipSha256': sha256(kw_data).hexdigest(),
+              'zipBytes': len(kw_data),
+              'entries': kw_names[:20],
+              'runtimeWired': 'metadata_only_native_linux_artifact',
+          }
+          print('STAGED_KWFEX_PIN', json.dumps(kw_info))
+
+          Path('z2-mtrack-pin.json').write_text(json.dumps({
+              'baseline': base_info,
+              'c1': c1_info,
+              'kwfex': kw_info,
+          }, indent=2))
+          PY
+      - name: Run normal-V8 node:26-alpine A/B
+        env:
+          Z2_ROUNDS: ${{ inputs.rounds || '1' }}
+        run: node bench/z2-mtrack-node-npm-ab.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: z2-mtrack-node-npm-ab
+          path: |
+            playground/z2-mtrack-pin.json
+            playground/z2-mtrack-node-npm-ab.jsonl
+            playground/z2-w582-*.png
