@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
-name: Measure shared target pages on x86-64 Linux Node in Chrome
+name: Check both page caches on one live Chrome Linux compiler request stream
 on:
   push:
-    branches: [codex/memo-page-sharing-ab]
+    branches: [codex/memo-page-shadow]
   workflow_dispatch:
 permissions:
   contents: read
@@ -85,8 +85,8 @@ jobs:
           fetch-depth: 3
           path: _ci/runtime
           persist-credentials: false
-      - name: Compare staged page ownership against the same baseline
-        if: github.ref_name == 'codex/memo-page-sharing-ab'
+      - name: Compare every cached response against live compiler results
+        if: github.ref_name == 'codex/memo-page-shadow'
         run: |
           set -euo pipefail
           rt="$GITHUB_WORKSPACE/_ci/runtime"
@@ -124,21 +124,12 @@ jobs:
           fi
           bash runner/stage-paired-node.sh
           export PAIRED_OFFLINE=1
-          for variant in baseline candidate candidate baseline; do
-            for file in bounded-module-reuse instance-reuse linked-memo; do
-              dest="$target"
-              if [[ "$file" == linked-memo ]]; then dest=dist/run; fi
-              if [[ "$variant" == baseline ]]; then
-                git -C "$rt" show "$BASE:runtime/$file.mjs" > "$dest/$file.mjs"
-              else
-                cp "$mix/$file.mjs" "$dest/"
-              fi
-            done
-            sha256sum dist/run/{linked-memo,same-bytes}.mjs "$target"/{slot_host,host-adapter,instance-reuse,bounded-module-reuse}.mjs
-            LOOKUP_ARM="$variant" node runner/node-ready-stepwise.mjs | tee -a "$RUNNER_TEMP/lookup.log"
-          done
+          git -C "$rt" show "$BASE:runtime/linked-memo.mjs" > dist/run/linked-memo.mjs
+          cp "$mix/linked-memo.mjs" dist/run/candidate-memo.mjs
+          sha256sum dist/run/{linked-memo,candidate-memo,same-bytes}.mjs
+          LOOKUP_ARM=baseline node runner/node-ready-stepwise.mjs | tee -a "$RUNNER_TEMP/lookup.log"
       - uses: actions/upload-artifact@v4
-        if: always() && github.ref_name == 'codex/memo-page-sharing-ab'
+        if: always() && github.ref_name == 'codex/memo-page-shadow'
         with:
           name: runtime-hit-abba-${{ matrix.change }}
           path: ${{ runner.temp }}/lookup.log

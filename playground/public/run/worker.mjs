@@ -4,6 +4,70 @@ import { resolveImage, withDisk, clearCache } from './disk.mjs';
 import { initrd } from './initrd.mjs';
 
 import { createLinkedMemo } from './linked-memo.mjs';
+import { createLinkedMemo as createShadow } from './candidate-memo.mjs';
+import { sameBytes } from './same-bytes.mjs';
+
+// CI diagnostic only. Only the baseline can compile or write to guest memory.
+// The shadow sees the same staged spans before any aliased output is written.
+function withShadow(raw, memory, options, counts) {
+  const live = createLinkedMemo(raw, memory, options);
+  const scratch = {buffer:new ArrayBuffer(0)};
+  let status, consumed = 0, requested = 0n, count, output, forwarded;
+  const mirror = () => {
+    forwarded = true;
+    if (status >= 8) {
+      new Uint8Array(scratch.buffer, output, Number(status)).set(
+        new Uint8Array(memory().buffer, output, Number(status)));
+      new Uint8Array(scratch.buffer, count, 4).set(new Uint8Array(memory().buffer, count, 4));
+    }
+    return status;
+  };
+  const shadow = createShadow({
+    compile_snapshot:mirror, compile_snapshot_2page:mirror,
+    take_consumed_bytes:() => consumed, get_requested_branch_page:() => requested,
+  }, () => scratch, options);
+  const imports = {...live.imports};
+  for (const name of ['compile_snapshot', 'compile_snapshot_2page']) {
+    const two = name === 'compile_snapshot_2page';
+    imports[name] = (...args) => {
+      const buffer = memory().buffer;
+      if (scratch.buffer.byteLength !== buffer.byteLength) scratch.buffer = new ArrayBuffer(buffer.byteLength);
+      const stage = (idx) => {
+        const p = Number(args[idx]), n = Number(args[idx + 1]);
+        if (n) new Uint8Array(scratch.buffer, p, n).set(new Uint8Array(buffer, p, n));
+      };
+      stage(1);
+      if (two) stage(4);
+      count = Number(args[two ? 6 : 3]);
+      output = Number(args[two ? 7 : 4]);
+      const oldHits = live.snapshot.hits;
+      status = live.imports[name](...args);
+      if (memory().buffer.byteLength !== buffer.byteLength) throw Error('memory grew during compile');
+      const compiled = live.snapshot.hits === oldHits;
+      consumed = live.imports.take_consumed_bytes();
+      requested = live.imports.get_requested_branch_page();
+      forwarded = false;
+      const answer = shadow.imports[name](...args);
+      const same = (p,n) => sameBytes(new Uint8Array(buffer,p,n),new Uint8Array(scratch.buffer,p,n));
+      if (Number(answer) !== Number(status) || shadow.imports.take_consumed_bytes() !== consumed ||
+          shadow.imports.get_requested_branch_page() !== requested ||
+          (status >= 8 && (!same(count,4) || !same(output,Number(status))))) {
+        throw Error('shadow response mismatch at request ' + counts.requests);
+      }
+      ++counts.requests;
+      if (compiled) ++counts.baseline;
+      if (forwarded) ++counts.candidate;
+      if (compiled && !forwarded) ++counts.saved;
+      if (!compiled && forwarded) ++counts.lost;
+      if (compiled && !forwarded && status >= 8) ++counts.savedModules;
+      if (!compiled && forwarded && status >= 8) ++counts.lostModules;
+      return status;
+    };
+  }
+  imports.take_consumed_bytes = () => { const n = consumed; consumed = 0; return n; };
+  imports.get_requested_branch_page = () => { const p = requested; requested = 0n; return p; };
+  return {imports, snapshot:live.snapshot};
+}
 
 let vm;
 const send = (type, value) => postMessage({ type, value });
@@ -21,6 +85,7 @@ async function boot({ name, command, cols, rows }) {
     let serial = '',
       ready = false;
     let memo;
+    const shadowCounts = {requests:0,baseline:0,candidate:0,saved:0,lost:0,savedModules:0,lostModules:0};
     let calls = 0,
       emitted = 0;
     let linkedMemoCallbackCalls = 0,
@@ -137,6 +202,7 @@ async function boot({ name, command, cols, rows }) {
           webAssemblyInstanceConstructs,
           webAssemblyInstanceConstructTimeMs,
         } : null,
+        shadow: {...shadowCounts},
         memo: cache ? {
           hits: cache.hits,
           branchHintHits: cache.branchHintHits,
@@ -309,6 +375,8 @@ async function boot({ name, command, cols, rows }) {
             : null,
         },
         windowDelta: {
+          shadowStart: start?.shadow,
+          shadowEnd: end?.shadow,
           webAssemblyCompileMs: delta('jit', 'compileMs'),
           webAssemblyModulesCompiled: delta('jit', 'compiled'),
           webAssemblyModulesFreed: delta('jit', 'freed'),
@@ -544,14 +612,14 @@ async function boot({ name, command, cols, rows }) {
             return result;
           };
         }
-        memo = createLinkedMemo(raw, () => imports.env.memory, {
+        memo = withShadow(raw, () => imports.env.memory, {
           twoPage: true,
           branchHints: true,
           expanded: true,
           shortBlocks: true,
           singleStepExactBytes: singleStepExactBytesEnabled,
           trackMissBreakdown: profileEnabled,
-        });
+        }, shadowCounts);
         if (profileEnabled) {
           for (const name of ['compile_snapshot', 'compile_snapshot_2page']) {
             const linked = memo.imports[name];

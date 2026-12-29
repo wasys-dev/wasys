@@ -289,6 +289,12 @@ try {
     const [r] = results;
     const d = r.profile.windowDelta;
     const step = r.steps.at(-1);
+    const {shadowStart:a, shadowEnd:b} = d;
+    const diff = Object.fromEntries(Object.keys(b).map(k => [k,b[k]-a[k]]));
+    console.log('SHADOW_RESULT',JSON.stringify({before:a, window:diff, total:b}));
+    assert.equal(diff.requests, d.linkedMemoCallbackCalls);
+    assert.equal(diff.baseline, r.profile.sum100000.compileCalls);
+    assert.equal(diff.baseline - diff.candidate, diff.saved - diff.lost);
     assert.equal(d.boundedModuleReuse.lookupFailures, 0);
     assert.equal(r.shutdown.instanceReuse?.micFailures ?? 0, 0);
     assert.equal(r.profile.instanceReuseEnabled, true);
