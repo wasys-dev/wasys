@@ -2,6 +2,9 @@
 // Browser-only experiment. Use the identical compiler and CPU for both arms.
 export async function runtimePair(profile) {
   const requestedProfile = profile;
+  globalThis.h3FrameBinding=profile.startsWith('frame-') || profile.startsWith('shared-');
+  globalThis.h3Share=profile.startsWith('shared-');
+  if (globalThis.h3FrameBinding) profile=profile.slice(profile.indexOf('-')+1);
   const heat = /^decline-(16|32|64|128|256)$/.exec(profile);
   if (heat) profile='decline-replay';
   globalThis.h3ColdGlobal = profile === 'decline-proof' ? 'verify' : profile==='decline-replay' ? 'replay' : null;
@@ -125,8 +128,10 @@ export async function runtimePair(profile) {
       }
       if (globalThis.h3PcMode) {
         const last=globalThis.readPcModules(), memo=globalThis.readH3Stats().jitProof;
-        if (!last.enabled || last.invalid || last.instances!==vm.slotStats.installed ||
-            last.instances!==last.hits+last.compiles) throw Error('Invalid production host counts '+JSON.stringify(last));
+        if (!last.enabled || last.invalid || last.instances+last.reused!==vm.slotStats.installed ||
+            last.instances+last.reused!==last.hits+last.compiles) throw Error('Invalid production host counts '+JSON.stringify(last));
+        if (last.retained || (globalThis.h3Share ? !last.movedReuse : last.reused))
+          throw Error('Unexpected shared entry lifetime: '+JSON.stringify(last));
         if (!last.closed || last.held || last.entries || !memo.released || memo.bytes || memo.entries ||
             !memo.moved || memo.hits!==memo.exact+memo.replayed ||
             (globalThis.h3PcMode==='verify' ? memo.replayed!==0 : memo.exact!==0))

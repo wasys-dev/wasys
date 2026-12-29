@@ -251,7 +251,7 @@ async function run(mode) {
             postRA:Object.entries(end.reasons).map(([k,v])=>[k,v-(prev.reasons[k]??0)])
               .sort((a,b)=>b[1]-a[1]).slice(0,16)} : {}),
           ...(end.pc ? {jit:diff(end.jitProof,prev.jitProof,['hits','eligible','exact','replayed','moved']),
-            modules:diff(end.pc,prev.pc,['hits','moved','misses','plain','evictions','admissionRejects','instances','compiles'])} : {}),
+            modules:diff(end.pc,prev.pc,['hits','moved','misses','plain','evictions','admissionRejects','instances','compiles','reused','movedReuse','stateful','retained'])} : {}),
           ...diff(end.preRA,prev.preRA,['totalFrontendDecodes','totalRARuns','exportHits','lowerCalls']),
           nr:end.backend.nr,
           cirEvictions:end.portable ? end.portable.evictions-prev.portable.evictions : 0,
@@ -327,7 +327,7 @@ try {
     const failures = [];
     const linkedRuns = [];
     const modes = process.env.OCI_H3 === '1' ?
-      ['upstream','pages-replay','decline-256','decline-64','decline-32','decline-16']
+      ['frame-pages-proof','shared-pages-proof','shared-pages-replay']
       : process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'
       ? ['upstream','linked-base','linked'] : ['upstream', 'drain', 'record'];
     if (process.env.CPU_PROFILE === 'reverse') modes.reverse();

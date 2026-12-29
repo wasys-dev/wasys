@@ -4,7 +4,7 @@
 import {readCirExecStats} from './cir-bridge.mjs';
 import {createCirMemo} from './cir-memo.mjs';
 import {createPortableCir} from './h3-portable.mjs';
-import {createJitMemo} from './h3-jit-memo.mjs';
+import {createJitMemo,matchesJitBlock} from './h3-jit-memo.mjs';
 
 const u32 = value => typeof value === 'bigint' ? Number(value) : Number(value) >>> 0;
 const asPC = value => typeof value === 'bigint' ? value : BigInt(value);
@@ -49,9 +49,14 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       !enabled || config.coldSB!==3 || globalThis.h3Diagnostic ||
       typeof compiler.getUsedBranchPage!=='function'))
     throw Error('Invalid H3 cold global mode');
+  const frameBinding=globalThis.h3FrameBinding??false;
+  if (typeof frameBinding!=='boolean' || (frameBinding && (!enabled || config.coldSB!==3 ||
+      globalThis.h3Diagnostic || (!globalThis.h3PcMode && !coldGlobalMode) ||
+      (globalThis.h3PcMode && (!['verify','replay'].includes(globalThis.h3PcMode) || !globalThis.h3Portable)))))
+    throw Error('Invalid H3 frame binding configuration');
   // This instance contains only SB3 cold-decline blocks. The normal JIT memo
   // below is deliberately separate, even when both use the same compiler.
-  const coldGlobalMemo=coldGlobalMode ? createJitMemo() : null;
+  const coldGlobalMemo=coldGlobalMode ? createJitMemo({frame:frameBinding}) : null;
   const coldGlobalProof=coldGlobalMemo ? {eligible:0,exact:0,moved:0,replayed:0,
     capacityFallbacks:0,released:false} : null;
   let coldGlobalPhase='idle';
@@ -61,11 +66,13 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       if (compiler.preRAColdControl(4,1n)!==1n) throw Error('No cold global PC binding');
       if (compiler.preRAColdControl(6,1n)!==1n || (coldGlobalMode==='verify' && compiler.preRAColdControl(7,1n)!==1n))
         throw Error('Missing cold entry control');
+      if (frameBinding && compiler.preRAColdControl(8,1n)!==1n)
+        throw Error('Missing frame entry control');
       coldGlobalPhase=next;
     } else if (coldGlobalPhase==='record' && next==='verify') coldGlobalPhase=next;
     else throw Error('Unexpected cold global phase '+coldGlobalPhase+' -> '+next);
   };
-  const jitMemo=globalThis.h3PcMode ? createJitMemo() : null;
+  const jitMemo=globalThis.h3PcMode ? createJitMemo({frame:frameBinding}) : null;
   const jitProof={eligible:0,exact:0,moved:0,replayed:0,released:false};
   let replayLength=null;
   if (portable) {
@@ -75,8 +82,11 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       if ((phase==='idle' && next==='record') || (phase==='record' && next==='verify')) phase=next;
       else throw Error('Unexpected phase transition '+phase+' -> '+next);
       if (next==="verify") portable.freeze();
-      if (jitMemo && next==='record' && compiler.preRAColdControl(4,1n)!==1n)
-        throw Error('No PC binding control');
+      if (jitMemo && next==='record') {
+        if (compiler.preRAColdControl(4,1n)!==1n) throw Error('No PC binding control');
+        if (frameBinding && compiler.preRAColdControl(8,1n)!==1n)
+          throw Error('Missing frame entry control');
+      }
     };
   }
   function currentProof() {
@@ -189,8 +199,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       if (hit) {
         if (!eligible || consumed!==hit.consumed ||
             result.telemetry.decoded!==hit.result.telemetry.decoded ||
-            result.block.length!==hit.result.block.length ||
-            !result.block.every((v,i)=>v===hit.result.block[i]))
+            !matchesJitBlock(result.block,hit.result.block,pc,hit.sourcePC,frameBinding))
           throw Error('Relocated JIT disagrees with fresh compilation at '+pc.toString(16));
         ++jitProof.exact;
         if (hit.moved) ++jitProof.moved;
@@ -326,8 +335,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
             if (!eligible || consumed!==coldGlobalHit.consumed ||
                 cold.telemetry?.decoded!==expected.telemetry.decoded ||
                 cold.rejectReason!==expected.rejectReason || cold.rejectOpName!==expected.rejectOpName ||
-                cold.block.length!==expected.block.length ||
-                !cold.block.every((v,i)=>v===expected.block[i]))
+                !matchesJitBlock(cold.block,expected.block,pc,coldGlobalHit.sourcePC,frameBinding))
               throw Error('Cold global disagrees with fresh SB3 trial at '+pc.toString(16));
             ++coldGlobalProof.exact;
             if (coldGlobalHit.moved) ++coldGlobalProof.moved;

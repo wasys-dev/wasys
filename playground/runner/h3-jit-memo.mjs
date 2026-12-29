@@ -11,6 +11,7 @@ const MAX_BYTES=32*1024*1024;
 const MAX_BUCKET=64;
 const MAX_METADATA=65536;
 const NAME=[119,97,102,101,120,46,112,99]; // wafex.pc
+const FRAME_NAME=[119,97,102,101,120,46,102,112]; // wafex.fp
 const encoder=new TextEncoder();
 const decoder=new TextDecoder('utf-8',{fatal:true});
 const extraFields=new Set(['coldDeclined','rejectReason','rejectOpName']);
@@ -54,7 +55,8 @@ function readULEB32(bytes,start,end) {
 // Check section boundaries, not just a byte pattern at the end of a code
 // section. The producer must supply exactly one canonical, final wafex.pc
 // custom section: 00 11 08 "wafex.pc" <little-endian u64>.
-function pcField(block,pc) {
+function pcField(block,pc,frame=false) {
+  const expected=frame ? FRAME_NAME : NAME, other=frame ? NAME : FRAME_NAME;
   if (!byteView(block) || block.length<27 ||
       block[0]!==0 || block[1]!==97 || block[2]!==115 || block[3]!==109 ||
       block[4]!==1 || block[5]!==0 || block[6]!==0 || block[7]!==0) return -1;
@@ -68,10 +70,14 @@ function pcField(block,pc) {
     if (id===0) {
       const name=readULEB32(block,size.next,end);
       if (!name || name.value>end-name.next) return -1;
-      let match=name.value===NAME.length;
-      if (match) for (let i=0;i<NAME.length;++i)
-        if (block[name.next+i]!==NAME[i]) { match=false; break; }
-      if (match) {
+      const matches=pattern=>{
+        if (name.value!==pattern.length) return false;
+        for (let i=0;i<pattern.length;++i) if (block[name.next+i]!==pattern[i]) return false;
+        return true;
+      };
+      // Mixed binding metadata is never a valid template.
+      if (matches(other)) return -1;
+      if (matches(expected)) {
         if (found!==-1 || section!==block.length-19 || end!==block.length ||
             block[section+1]!==17 || block[section+2]!==8 ||
             name.next+name.value!==section+11 || end-name.next-name.value!==8) return -1;
@@ -110,7 +116,15 @@ function metadataBytes(result,limit) {
   } catch { return null; }
 }
 
-export function createJitMemo() {
+// Compare complete modules, including the current PC in the validated trailer.
+export function matchesJitBlock(fresh,cached,pc,sourcePC,frame) {
+  if (!byteView(fresh) || !byteView(cached) || fresh.length!==cached.length) return false;
+  if (!frame) return sameBytes(fresh,cached);
+  return pcField(fresh,pc,true)>=0 && pcField(cached,sourcePC,true)>=0 &&
+    sameBytes(fresh,cached);
+}
+// Each memo accepts exactly one ABI. Frame blocks read the live entry RIP.
+export function createJitMemo({frame=false}={}) {
   const buckets=new Map(), lru=new Map();
   let held=0, blocked=0;
   const counts={lookups:0,hits:0,samePC:0,moved:0,misses:0,blockedMisses:0,
@@ -133,10 +147,11 @@ export function createJitMemo() {
   function remember(pc,bytes,limit,pages,result,consumed) {
     ++counts.remembers;
     const reject=()=>{ ++counts.rejected; return false; };
-    if (!request(pc,bytes,limit,pages) || !result || !byteView(result.block) ||
+    if (!request(pc,bytes,limit,pages) || (frame && (pc<=0n || pc>=(1n<<47n))) ||
+        !result || !byteView(result.block) ||
         result.block.length>MAX_BYTES || !Number.isSafeInteger(consumed) ||
         consumed<1 || consumed>bytes.length) return reject();
-    const bits=pcBits(pc), field=pcField(result.block,bits);
+    const bits=pcBits(pc), field=pcField(result.block,bits,frame);
     if (field<0) return reject();
     const meta=metadataBytes(result,limit);
     if (!meta) return reject();
@@ -148,6 +163,7 @@ export function createJitMemo() {
       // Keep a bounded negative entry so this exact input cannot be relearned
       // until eviction/clear. Metadata such as request counters may differ.
       if (entry.consumed!==consumed || entry.decoded!==result.telemetry.decoded ||
+          (frame && !sameBytes(entry.meta,meta)) ||
           entry.block.length!==result.block.length ||
           !sameBytes(entry.block,result.block,entry.block.length-8)) {
         held-=entry.size-entry.code.length;
@@ -179,17 +195,20 @@ export function createJitMemo() {
   }
   function lookup(pc,bytes,limit,pages) {
     ++counts.lookups;
-    if (request(pc,bytes,limit,pages)) {
+    if (request(pc,bytes,limit,pages) && (!frame || (pc>0n && pc<(1n<<47n)))) {
       const bits=pcBits(pc), entry=find(buckets.get(bucketKey(bits,bytes,limit,pages)),bytes);
       if (entry?.blocked) ++counts.blockedMisses;
       else if (entry) {
         const block=new Uint8Array(entry.block);
+        // Tag the requested PC for installation statistics in both cases.
+        // This updates only the validated trailer; frame code reads live RIP.
         new DataView(block.buffer).setBigUint64(entry.field,bits,true);
         const meta=JSON.parse(decoder.decode(entry.meta));
         touch(entry); ++counts.hits;
         const moved=bits!==entry.pc;
         if (moved) ++counts.moved; else ++counts.samePC;
-        return {result:{block,...meta},consumed:entry.consumed,moved};
+        return {result:{block,...meta},consumed:entry.consumed,moved,
+          ...(frame ? {sourcePC:bits} : {})};
       }
     }
     ++counts.misses;
