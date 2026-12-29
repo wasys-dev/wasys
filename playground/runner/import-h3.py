@@ -23,14 +23,19 @@ spec.loader.exec_module(drain)
 
 # CI run head differs from the synthetic PR merge used to name artifacts.
 KERNEL = {
-    "repo": "wasys-dev/kwfex", "repo_id": 1513618541,
-    "workflow": ".github/workflows/hybrid.yml", "branch": "codex/h3-retire-cause",
-    "event": "workflow_dispatch", "run": 52586433549,
-    "head": "1f0a964b9ad7c478f9d632a63eaa5696c6c05917",
-    "build": "1f0a964b9ad7c478f9d632a63eaa5696c6c05917",
-    "artifact": 18172193421, "prefix": "experimental-linux-cir",
-    "archive_bytes": 13390846, "wasm_sha": "b75571f4cc68aca3120f3f4c787217e9c7b4ec4afbf3506ad7608f39df166b6e",
-    "archive_sha": "578e8f893c4273880c6627960a126181bbc2991e2a7dc31a806f1e8df87b0c0a",
+    "repo": "wasys-dev/kwfex",
+    "repo_id": 1513618541,
+    "workflow": ".github/workflows/hybrid.yml",
+    "branch": "codex/h3-kernel-writer",
+    "event": "workflow_dispatch",
+    "run": 52607359263,
+    "head": "b2dd39e2fe16e3517d9eb77e8f1c04736022b063",
+    "build": "b2dd39e2fe16e3517d9eb77e8f1c04736022b063",
+    "artifact": 18181709855,
+    "prefix": "experimental-linux-cir",
+    "archive_bytes": 13391778,
+    "wasm_sha": "113c7e02612a8f84e46ede7a05dc76ca5e8f072029da77740f17ee4a72a67af8",
+    "archive_sha": "89e0da6f4e8d59810e1e5397d181635e692bb5de6b272bd8df40619d56d4d5fe"
 }
 COMPILER = {
     "repo": "wasys-dev/wafex", "repo_id": 1457269669,
@@ -79,8 +84,8 @@ def open_pinned(pin):
         if commit.get("sha") != pin["head"] or parents != ["7f617786430e12a7660d5ff07983084488366697"]:
             raise ValueError("unexpected isolated compiler revision")
     elif pin is KERNEL:
-        if commit.get("sha") != pin["head"] or parents != ["56bf52525381cee1e7eaf2750354ed5b5fc6f5d2"]:
-            raise ValueError("unexpected write policy revision")
+        if commit.get("sha") != pin["head"] or parents != ["1f0a964b9ad7c478f9d632a63eaa5696c6c05917"]:
+            raise ValueError("unexpected kernel revision")
     elif commit.get("sha") != pin["build"] or len(parents) != 2 or parents[1] != pin["head"]:
         raise ValueError(f"unexpected merge commit for {pin['repo']}")
 
