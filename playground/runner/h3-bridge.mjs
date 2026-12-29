@@ -27,11 +27,12 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
 
   const base=createImports(compiler, memory);
   const diagnostic = globalThis.h3Diagnostic;
-  const recent = new Map();
+  const recent = new Map(), chronological=[];
   if (diagnostic) globalThis.reportIR = ip => {
     const rip = BigInt('0x'+ip);
-    for (const [pc,row] of recent) if (rip >= pc - 80n && rip < pc + 512n)
-      console.error('H3_NEAR '+JSON.stringify(row));
+    const first = chronological.findIndex(row=>BigInt('0x'+row.pc) === rip-11n);
+    for(const row of chronological.slice(Math.max(0,first-18),first+2))
+      console.error('H3_CALL '+JSON.stringify(row));
   };
   let configured=false, checked=false, controlsReady=false, requestedPage=0n, final=null;
   const m={
@@ -75,7 +76,17 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     if (!Number.isSafeInteger(limit) || limit<1) throw Error('Invalid H3 instruction limit');
     ++m.requests;
     const event=diagnostic && {pc:pc.toString(16),n:m.requests,bytes:Array.from(bytes.subarray(0,80),n=>n.toString(16).padStart(2,'0')).join('')};
-    if (event && recent.size<8192) recent.set(pc,event);
+    if (event && recent.size<8192) {
+      recent.set(pc,event);
+      chronological.push(event);
+      if (typeof kernelExports().kwfex_abi10_cir_read_handoff_trace==='function' && (pc & 4095n)===576n) {
+        const base = Number(kernelExports().kwfex_abi10_cir_read_handoff_trace(0));
+        const events = new BigUint64Array(mem.buffer, base, 64*8);
+        const path = [];
+        for(let i=48; i<64; ++i) path.push([Number(events[i*8]&255n),events[i*8+2].toString(16),events[i*8+3].toString(16)]);
+        event.path=path;
+      }
+    }
     const e=kernel();
     if (enabled) {
       if (!configured) {
