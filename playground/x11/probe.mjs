@@ -148,6 +148,9 @@ try {
   console.log({ code, ...vm.slotStats, compilerClosed: vm.compilerClosedClean });
   if (app === 'gimp' && !/^GIMP_VERSION=GNU Image Manipulation Program version 2\.10\.\d+.*$/m.test(serial))
     throw Error('Missing GIMP version');
+  if (app === 'gimp' && !script &&
+      !/^GIMP_XCF=[1-9]\d*x[1-9]\d* RGB=19,117,209 CONTROL_OK REOPENED$/m.test(serial))
+    throw Error('Missing GIMP XCF round trip');
   if (
     code !== 0 ||
     !/^STATUS=0$/m.test(serial) ||

@@ -67,6 +67,7 @@ try {
   if (app === 'gimp') {
     assert.match(output, /^GIMP_VERSION=GNU Image Manipulation Program version 2\.10\.\d+.*$/m);
     assert.match(output, /^GIMP_IMAGE=64x48 RGB=19,117,209 DELETED$/m);
+    assert.match(output, /^GIMP_XCF=[1-9]\d*x[1-9]\d* RGB=19,117,209 CONTROL_OK REOPENED$/m);
     assert.match(output, /batch command executed successfully/);
     assert.match(output, /^STATUS=0$/m);
     console.log(

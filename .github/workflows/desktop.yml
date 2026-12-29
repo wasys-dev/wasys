@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: ${{ fromJSON(github.event_name == 'push' && '["gimp","gimp-script"]' || '["x11","blender","oci","gimp","gimp-script","gimp-fixed","x11-fixed"]') }}
+        app: ${{ fromJSON(github.event_name == 'push' && '["gimp"]' || '["x11","blender","oci","gimp","gimp-script","gimp-fixed","x11-fixed"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     defaults:

@@ -9,7 +9,8 @@ case "$1" in
   *) exit 2;;
 esac
 mkdir -p dist/lab
-docker run --rm --platform linux/amd64 -v "$PWD/dist/lab:/out" -v "$PWD/x11:/inputs:ro" alpine:3.21 \
+docker run --rm --platform linux/amd64 -v "$PWD/dist/lab:/out" -v "$PWD/x11:/inputs:ro" \
+  -v "$PWD/public/desktop/x11.png:/fixture.png:ro" alpine:3.21 \
   sh -eu -c '
     apk add --no-cache e2fsprogs
     mkdir -p /rootfs/etc/apk/keys
@@ -24,6 +25,8 @@ docker run --rm --platform linux/amd64 -v "$PWD/dist/lab:/out" -v "$PWD/x11:/inp
     if [ "$2" = gimp ]; then
       apk add --no-cache gcc musl-dev gimp-dev pkgconf
       cc -Os -Wall -Wextra /inputs/image-batch.c $(pkg-config --cflags --libs gimp-2.0) -o /rootfs/usr/local/bin/image-batch
+      mkdir -p /rootfs/usr/local/share/wasys
+      cp /fixture.png /rootfs/usr/local/share/wasys/source.png
     fi
     if [ "$2" = x11 ]; then
       apk add --no-cache gcc musl-dev linux-headers libxtst-dev libx11-dev

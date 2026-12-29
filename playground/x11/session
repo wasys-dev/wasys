@@ -26,8 +26,11 @@ if [ "$1" = gimp ]; then
     gimp "$@" --batch-interpreter=plug-in-script-fu-eval \
       -b '(let* ((img (car (gimp-image-new 64 48 RGB))) (w (car (gimp-image-width img))) (h (car (gimp-image-height img)))) (gimp-image-delete img) (gimp-message (string-append "GIMP_IMAGE=" (number->string w) "x" (number->string h))) (gimp-quit 0))'
   else
-    mkdir -p /tmp/plugins/image-batch
+    mkdir -p /tmp/plugins/image-batch /tmp/plugins/file-png
     cp /usr/local/bin/image-batch /tmp/plugins/image-batch/
+    png=$(find /usr/lib/gimp -name file-png -type f | head -1)
+    test -x "$png"
+    cp "$png" /tmp/plugins/file-png/
     gimp "$@" --batch-interpreter=plug-in-wasys-image -b image -b quit
   fi
   printf 'GIMP_VERSION=%s\n' "$version"
