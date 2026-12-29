@@ -2,7 +2,7 @@
 // CI-only. Select verified local artifacts, never a user-supplied module.
 import { createDemandBranchPolicy, limitColdRestaging } from './demand-translation.mjs';
 import { readZ2, diffZ2 } from './extract-z2.mjs';
-const z2Masks = { z0: 0, z1: 1, z2: 2, z4: 4 };
+const z2Masks = { z4: 4, protected: 4 };
 export async function runtimePair(profile) {
   const stock = profile === 'upstream';
   const z2Mask = Object.hasOwn(z2Masks, profile) ? z2Masks[profile] : null;

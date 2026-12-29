@@ -19,7 +19,7 @@ const hosted = process.env.PLAYGROUND_URL;
 const paired = process.env.OCI_RUNTIME_PAIRS === '1';
 if (paired) assert.ok(!hosted && app === 'python');
 const compareSingleStep = !hosted && !paired && process.env.COMPARE_SINGLE_STEP === '1';
-const zProfiles = ['z0', 'z1', 'z2', 'z4'];
+const zProfiles = ['z4', 'protected'];
 const zResults = new Map();
 
 function counter(value, label) {
@@ -241,6 +241,13 @@ async function run(mode) {
     const summary = paired && zProfiles.includes(mode) ? measureZ(mode, r.samples, times) : null;
     if (paired) await appendFile('python.jsonl', JSON.stringify({ mode, shellMs, times, ...r }) + '\n');
     if (summary) {
+      assert.equal(r.z2Mask, 4);
+      assert.equal(r.reuse.protected, mode === 'protected');
+      assert.equal(counter(r.reuse.promotions, 'protected promotions') > 0, r.reuse.protected);
+      assert.ok(counter(r.reuse.protectedBytes, 'protected bytes') <= 16 * 1024 * 1024);
+      assert.ok(counter(r.reuse.protectedEntries, 'protected entries') <= 8192);
+      Object.assign(summary, {emitted:r.reuse.emitted, hits:r.reuse.hits,
+        promotions:r.reuse.promotions, evicted:r.reuse.evicted});
       zResults.set(mode, summary);
       console.log('Z_PROFILE_RESULT', JSON.stringify(summary));
       console.log('Z_ATTRIBUTION', mode, JSON.stringify(r.z2Delta));
@@ -274,12 +281,12 @@ try {
     }
     if (failures.length) throw new AggregateError(failures, 'Incomplete comparison');
     assert.equal(zResults.size, zProfiles.length, 'missing Z profile results');
-    const baseline = zResults.get('z0');
+    const baseline = zResults.get('z4');
     console.log('Z_PROFILE_COMPARISON', JSON.stringify(zProfiles.map(mode => {
       const r = zResults.get(mode);
-      const minusZ0 = Object.fromEntries(['flushAll','jitCalls','decodes','pollOverflows','medianMs']
+      const minusZ4 = Object.fromEntries(['flushAll','jitCalls','decodes','pollOverflows','medianMs','emitted','hits','evicted']
         .map(key => [key, r[key] - baseline[key]]));
-      return {...r, minusZ0};
+      return {...r, minusZ4};
     })));
   } else if (hosted) {
     const r = await run('hosted');

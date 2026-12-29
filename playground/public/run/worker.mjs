@@ -40,7 +40,7 @@ async function boot({ name, command, cols, rows }) {
       log: () => {},
       extraImports(imports, kernel) {
         if (pair) pair.bind(kernel, imports.env.memory);
-        if (pair && !['z0','z1','z2','z4'].includes(profile)) return;
+        if (pair && !['z4','protected'].includes(profile)) return;
         const raw = { ...imports.wafex };
         for (const name of ['compile_snapshot', 'compile_snapshot_2page']) {
           const compile = raw[name];
@@ -57,6 +57,7 @@ async function boot({ name, command, cols, rows }) {
           expanded: true,
           shortBlocks: true,
           singleStepExactBytes: true,
+          protectHits: profile === 'protected',
         });
         imports.wafex = memo.imports;
       },
@@ -81,9 +82,15 @@ async function boot({ name, command, cols, rows }) {
       evicted: memo.snapshot.capacityEvictions,
       bytes: memo.snapshot.bytes,
       singleStep: memo.snapshot.singleStepExactBytesEnabled,
+      protected: memo.snapshot.protectHitsEnabled,
+      promotions: memo.snapshot.protectedPromotions,
+      demotions: memo.snapshot.protectedDemotions,
+      protectedBytes: memo.snapshot.protectedBytes,
+      protectedEntries: memo.snapshot.protectedEntries,
     } : null;
     memo?.snapshot.clear();
-    if (memo && (memo.snapshot.entries || memo.snapshot.bytes)) throw Error('Translation cache not released');
+    if (memo && (memo.snapshot.entries || memo.snapshot.bytes || memo.snapshot.protectedEntries ||
+        memo.snapshot.protectedBytes)) throw Error('Translation cache not released');
     const { active, installed, released } = measured?.stock ? {} : vm.slotStats;
     const lines = serial.replaceAll('\r', '');
     const match = Array.from(lines.matchAll(/^WASYS_EXIT=(\d+)$/gm)).at(-1);
