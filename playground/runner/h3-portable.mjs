@@ -382,7 +382,7 @@ export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096
     ++counts.recorded;
     return true;
   }
-  function lookupImpl(pc, bytes, limit, pages, record) {
+  function lookupImpl(pc, bytes, limit, pages, record, buffer, output, capacity) {
     // Record lookups are accounted separately by the bridge. They may touch
     // the live LRU, but must not change the verify-phase proof counters.
     if (record && frozen) return null;
@@ -408,14 +408,32 @@ export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096
             // Return fresh CIR and descriptors even when frozen. Same-PC hits
             // need no BigInt arithmetic or writes to the CIR header/body.
             const cirAt = entry.page ? 0 : entry.codeLen;
-            const cir = entry.storage.slice(cirAt, cirAt + entry.cirLen);
+            const into = buffer !== undefined && entry.cirLen <= capacity &&
+              entry.consumed >= 1 && entry.consumed <= 256;
+            // A direct replay must not partially publish a failed relocation.
+            // Check every relocated address in private storage before writing.
+            if (into && moved && entry.fixupCount) {
+              const src = view(entry.storage);
+              let valid = true;
+              for (let j = 0; j < entry.fixupCount; ++j) {
+                const at = cirAt + entry.cirLen + 2*j;
+                const offset = entry.storage[at] | (entry.storage[at + 1] << 8);
+                if (!userPC(src.getBigUint64(cirAt + offset, true) + delta)) {
+                  valid = false; break;
+                }
+              }
+              if (!valid) continue;
+            }
+            const cir = into ? new Uint8Array(buffer, output, entry.cirLen) :
+              entry.storage.slice(cirAt, cirAt + entry.cirLen);
+            if (into) cir.set(entry.storage.subarray(cirAt, cirAt + entry.cirLen));
             const d = moved ? view(cir) : null;
             if (moved) {
               d.setBigUint64(8, pc, true);
               if (entry.mask & 2) d.setBigUint64(16, fall, true);
               if (entry.mask & 4) d.setBigUint64(24, taken, true);
             }
-            const fixups = new Array(entry.fixupCount);
+            const fixups = into ? null : new Array(entry.fixupCount);
             let valid = true;
             for (let j = 0; j < entry.fixupCount; ++j) {
               const at = cirAt + entry.cirLen + 2*j;
@@ -425,7 +443,7 @@ export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096
                 if (!userPC(value)) { valid = false; break; }
                 d.setBigUint64(offset, value, true);
               }
-              fixups[j] = {offset, width:8};
+              if (fixups) fixups[j] = {offset, width:8};
             }
             if (!valid) continue;
             touch(entry, bucket);
@@ -435,6 +453,8 @@ export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096
               ++counts.hits;
               if (moved) ++counts.diffPC; else ++counts.samePC;
             }
+            if (into) return {written:entry.cirLen, consumed:entry.consumed,
+              sourcePC:entry.pc, fixupCount:entry.fixupCount};
             return {cir, consumed:entry.consumed, sourcePC:entry.pc, mask:entry.mask, fixups};
           }
           }
@@ -445,6 +465,9 @@ export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096
   }
   function lookup(pc, bytes, limit, pages) { return lookupImpl(pc, bytes, limit, pages, false); }
   function lookupRecord(pc, bytes, limit, pages) { return lookupImpl(pc, bytes, limit, pages, true); }
+  function lookupInto(pc, bytes, limit, pages, buffer, output, capacity) {
+    return lookupImpl(pc, bytes, limit, pages, false, buffer, output, capacity);
+  }
   function freeze() {
     if (!frozen) { frozen = true; ++counts.freezes; }
   }
@@ -470,5 +493,5 @@ export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096
       storageBytes:storageHeld, pageWindows, pageCount, pageRefs, pageFilledBytes:filledHeld,
       pageStorageBytes:pageCount * PAGE, frozen};
   }
-  return {remember, lookup, lookupRecord, freeze, clear, snapshot};
+  return {remember, lookup, lookupRecord, lookupInto, freeze, clear, snapshot};
 }

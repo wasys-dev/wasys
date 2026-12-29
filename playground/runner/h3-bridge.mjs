@@ -78,6 +78,33 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       (!portable && !coldGlobalMemo && !jitMemo) || (jitMemo && !portable))))
     throw Error('Invalid H3 rolling mode');
   const rolling=rollingFlag ? {cirWrites:0,jitWrites:0,coldWrites:0,released:false} : null;
+  const directFlag=globalThis.h3RollingDirect??false;
+  if (typeof directFlag!=='boolean' || (directFlag && (!rolling || !portable || globalThis.h3Replay!==true)))
+    throw Error('Invalid H3 rolling direct mode');
+  const direct=directFlag ? {writes:0,bytes:0,accepted:0,stageRejected:0,borrowedViews:0,
+    inputCopies:0,inputBytes:0,overlapCopies:0,sharedCopies:0,released:false} : null;
+  // The kernel's fetch view may overlap the caller's output. A shared
+  // buffer is always copied: a concurrent writer must not change our proof.
+  function inputView(mem,ptr,length) {
+    const bytes=new Uint8Array(mem.buffer,u32(ptr),u32(length));
+    if (typeof SharedArrayBuffer!=='undefined' && bytes.buffer instanceof SharedArrayBuffer) {
+      ++direct.sharedCopies; ++direct.inputCopies; direct.inputBytes+=bytes.length;
+      return bytes.slice();
+    }
+    ++direct.borrowedViews;
+    return bytes;
+  }
+  function ownInput(bytes,mem,overlap=false) {
+    if (!direct || bytes.buffer!==mem.buffer) return bytes;
+    ++direct.inputCopies; direct.inputBytes+=bytes.length;
+    if (overlap) ++direct.overlapCopies;
+    return bytes.slice();
+  }
+  function preserveBeforeWrite(bytes,mem,output,length) {
+    if (!direct || bytes.buffer!==mem.buffer) return bytes;
+    const out=u32(output), start=bytes.byteOffset;
+    return start<out+length && out<start+bytes.length ? ownInput(bytes,mem,true) : bytes;
+  }
   const jitProof={eligible:0,exact:0,moved:0,replayed:0,released:false};
   let replayLength=null;
   if (portable) {
@@ -182,6 +209,9 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     return result.block.byteLength;
   }
   function stagePortable(e,candidate,pc,mem,output,capacity) {
+    if (candidate.written!==undefined)
+      return Number(e.kwfex_abi10_cir_stage_draft(
+        pc,candidate.consumed,output,candidate.written))===1;
     if (candidate.cir.length>u32(capacity) || candidate.consumed<1 || candidate.consumed>256)
       return false;
     new Uint8Array(mem.buffer,u32(output),candidate.cir.length).set(candidate.cir);
@@ -202,6 +232,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       if (hit.moved) ++jitProof.moved;
       return copyResult(mem,output,capacity,countPtr,hit.result);
     }
+    if (direct) bytes=ownInput(bytes,mem);
     const result=compiler.compile(pc,bytes,limit,pages,options);
     if (cacheable) {
       const eligible=!!result.block && result.block.length<=u32(capacity) &&
@@ -243,7 +274,8 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     requestedPage=0n;
     const mem=memory();
     if (!mem) return 0;
-    const pc=asPC(pcArg), bytes=new Uint8Array(mem.buffer,u32(ptr),u32(length)).slice();
+    const pc=asPC(pcArg);
+    let bytes=direct ? inputView(mem,ptr,length) : new Uint8Array(mem.buffer,u32(ptr),u32(length)).slice();
     const limit=Math.min(64,Number(maxInstructions)), pages=mem.buffer.byteLength/65536;
     if (!Number.isSafeInteger(limit) || limit<1) throw Error('Invalid H3 instruction limit');
     ++m.requests;
@@ -262,6 +294,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     const e=kernel();
     if (enabled) {
       if (!configured) {
+        if (direct) bytes=ownInput(bytes,mem);
         if (Number(e.kwfex_abi10_cir_set_enabled(1,config.threshold))!==1)
           throw Error('H3 cold IR configuration failed');
         if (diagnostic !== 'diag-post' && compiler.preRAColdControl(1,1n)!==1n) throw Error('H3 Pre-RA enable failed');
@@ -296,18 +329,30 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         }
         // Only candidates produced by the previous child. Both arms still
         // require a live authorization and the same per-dispatch draft checks.
-        const candidate=phase==='verify' && portable.lookup(pc,bytes,coldLimit,pages);
+        let candidate=null;
+        if (phase==='verify') {
+          if (direct && globalThis.h3Replay===true) {
+            // A failed stage must fall back to the original input, even if
+            // the caller's output aliases the fetch window.
+            bytes=preserveBeforeWrite(bytes,mem,output,u32(capacity));
+            candidate=portable.lookupInto(pc,bytes,coldLimit,pages,mem.buffer,u32(output),u32(capacity));
+          } else candidate=portable.lookup(pc,bytes,coldLimit,pages);
+        }
         if (candidate && globalThis.h3Replay) {
+          const written=candidate.written;
+          if (written!==undefined) { ++direct.writes; direct.bytes+=written; }
           if (stagePortable(e,candidate,pc,mem,output,capacity)) {
             ++m.staged;
-            m.stagedBytes+=candidate.cir.length;
+            m.stagedBytes+=(written??candidate.cir.length);
             ++proof.replayed;
+            if (written!==undefined) ++direct.accepted;
             if (candidate.sourcePC!==pc) {
               ++proof.different;
-              if (candidate.fixups.length) ++proof.bodyDifferent;
+              if (candidate.fixupCount??candidate.fixups.length) ++proof.bodyDifferent;
             }
             return -5;
           }
+          if (written!==undefined) ++direct.stageRejected;
           ++proof.replayRejected;
         }
         // Only the path that would call the SB3 cold trial can consult
@@ -336,6 +381,8 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
           if (warmCandidate) {
             ++warm.hits;
             if (warmMode==='replay') {
+              if (warmCandidate.cir.length<=u32(capacity))
+                bytes=preserveBeforeWrite(bytes,mem,output,warmCandidate.cir.length);
               if (stagePortable(e,warmCandidate,pc,mem,output,capacity)) {
                 ++m.staged; m.stagedBytes+=warmCandidate.cir.length; ++warm.replayed;
                 if (warmCandidate.sourcePC!==pc) {
@@ -349,6 +396,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
             }
           }
         }
+        if (direct) bytes=ownInput(bytes,mem);
         ++m.coldCalls;
         // SB3 retains the normal tail/hoist options in its single-block
         // trial. SB2 emits a provisional unchained block and retries on decline.
@@ -488,6 +536,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       invalidations:memoStats.replacements} : null;
     return {mode, config, calls:m.coldCalls+m.jitCalls-jitProof.replayed, preRA, stats, linked:null, coldMemo,
       rolling:rolling ? {...rolling,phase,coldGlobalPhase} : null,
+      rollingDirect:direct ? {...direct} : null,
       jitProof:jitMemo ? {...jitMemo.snapshot(),...jitProof} : null,
       reasons:{...reasons},coldGlobal:coldGlobalMemo ? {...coldGlobalMemo.snapshot(),...coldGlobalProof} : null,
       portable:portable ? {...portable.snapshot(),...proof} : null,
@@ -561,6 +610,11 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
               (c && (c.entries || c.bytes || c.blockedEntries)))
             throw Error('Rolling memo release failed');
           rolling.released=true;
+          if (direct) {
+            if (direct.writes!==direct.accepted+direct.stageRejected)
+              throw Error('Rolling direct stage accounting failed');
+            direct.released=true;
+          }
         }
         final=snapshot();
         globalThis.readH3Stats=() => final;

@@ -328,7 +328,7 @@ try {
     const failures = [];
     const linkedRuns = [];
     const modes = process.env.OCI_H3 === '1' ?
-      ['sets-rolling-prefix-proof','prefix-64','sets-prefix-64','sets-rolling-prefix-64','sets-rolling-prefix-32','prefix-32']
+      ['sets-rolling-prefix-proof','upstream','sets-rolling-prefix-64','into-sets-rolling-prefix-64','sets-rolling-prefix-32','into-sets-rolling-prefix-32']
       : process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'
       ? ['upstream','linked-base','linked'] : ['upstream', 'drain', 'record'];
     if (process.env.CPU_PROFILE === 'reverse') modes.reverse();

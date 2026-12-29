@@ -2,6 +2,8 @@
 // Browser-only experiment. Use the identical compiler and CPU for both arms.
 export async function runtimePair(profile) {
   const requestedProfile = profile;
+  globalThis.h3RollingDirect = profile.startsWith('into-');
+  if (globalThis.h3RollingDirect) profile=profile.slice(5);
   globalThis.h3ContentSets = profile.startsWith('sets-');
   if (globalThis.h3ContentSets) profile=profile.slice(5);
   globalThis.h3Rolling = profile.startsWith('rolling-');
@@ -158,6 +160,13 @@ export async function runtimePair(profile) {
       }
       if (globalThis.h3Portable) {
         const {portable:after,rolling}=globalThis.readH3Stats();
+        if (globalThis.h3RollingDirect) {
+          const d=globalThis.readH3Stats().rollingDirect;
+          console.log('H3_INTO',JSON.stringify({mode:requestedProfile,...d}));
+          if (!d?.released || !d.accepted || d.accepted!==after.replayed ||
+              d.stageRejected || d.writes!==d.accepted || !d.bytes)
+            throw Error('Unbalanced direct replay '+JSON.stringify(d));
+        }
         if (globalThis.h3Rolling) {
           console.log('H3_REFRESH',JSON.stringify({mode:requestedProfile,...rolling}));
           if (!rolling?.released || !rolling.cirWrites || !rolling.jitWrites ||
