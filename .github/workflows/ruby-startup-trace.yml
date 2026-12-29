@@ -148,6 +148,11 @@ jobs:
           cat ruby-startup-trace-results/libruby-symbols.txt
       - name: Run normal-settings Ruby with startup trace
         run: node runner/ruby-startup-trace.mjs
+      - name: Install the WAT disassembler
+        if: always() && matrix.arm == 'startuptrace'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends --yes wabt
       - name: Disassemble the first startup compiler blocks
         if: always() && matrix.arm == 'startuptrace'
         run: |
