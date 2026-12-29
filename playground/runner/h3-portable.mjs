@@ -96,6 +96,15 @@ function inPage(pc, target) {
 function view(bytes) {
   return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 }
+// Only called with a proven, positive user PC. Write directly into the fresh
+// result instead of allocating a DataView for each relocated hit.
+function writeUserPC(bytes, at, value) {
+  const lo = Number(value & 0xffffffffn), hi = Number(value >> 32n);
+  bytes[at] = lo; bytes[at + 1] = lo >>> 8;
+  bytes[at + 2] = lo >>> 16; bytes[at + 3] = lo >>> 24;
+  bytes[at + 4] = hi; bytes[at + 5] = hi >>> 8;
+  bytes[at + 6] = hi >>> 16; bytes[at + 7] = hi >>> 24;
+}
 // Descriptors must come from the compiler's separate expanded proof. Never
 // infer a relocation from a numeric constant. Store only owned offsets.
 function readFixups(cir, fixups) {
@@ -524,12 +533,21 @@ export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096
     const storage = new Uint8Array(fixAt + 2 * offsets.length);
     if (!page) storage.set(bytes, 0);
     storage.set(cir, cirAt);
+    // The view points only at our owned storage. The extrema let lookup reject
+    // an out-of-range relocation before copying a candidate or building its
+    // result descriptors. A common signed delta preserves their ordering.
+    const fixView = offsets.length ? new DataView(storage.buffer, cirAt, cir.length) : null;
+    let fixMin = 0n, fixMax = 0n;
     for (let i = 0; i < offsets.length; ++i) {
       storage[fixAt + 2*i] = offsets[i] & 255;
       storage[fixAt + 2*i + 1] = offsets[i] >>> 8;
+      const value = fixView.getBigUint64(offsets[i], true);
+      if (i === 0 || value < fixMin) fixMin = value;
+      if (i === 0 || value > fixMax) fixMax = value;
     }
     const entry = {key, shape, group, pc, off, limit, pages, consumed, mask, ...proof, size,
-      codeLen:bytes.length, cirLen:cir.length, fixupCount:offsets.length, storage, page,
+      codeLen:bytes.length, cirLen:cir.length, fixupCount:offsets.length,
+      fixView, fixMin, fixMax, storage, page,
       words:page ? null : new Uint32Array(storage.buffer, 0, Math.floor(bytes.length / 4))};
     bucket.push(entry);
     group.entries.push(entry);
@@ -566,29 +584,25 @@ export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096
             const taken = moved && (entry.mask & 4) ? entry.taken + delta : entry.taken;
             if (moved && ((entry.mask === 7 && !branchAddress(pc, fall, allowRel32)) ||
                 ((entry.mask & 4) && !branchAddress(pc, taken, allowRel32)))) continue;
-            // Return fresh CIR and descriptors even when frozen. Same-PC hits
-            // need no BigInt arithmetic or writes to the CIR header/body.
+            if (moved && entry.fixupCount &&
+                (entry.fixMin + delta <= 0n || entry.fixMax + delta >= USER_END)) continue;
+            // Only materialize after every relocation is known to be valid.
+            // The public result remains independently mutable even when frozen.
             const cirAt = entry.page ? 0 : entry.codeLen;
             const cir = entry.storage.slice(cirAt, cirAt + entry.cirLen);
-            const d = moved ? view(cir) : null;
             if (moved) {
-              d.setBigUint64(8, pc, true);
-              if (entry.mask & 2) d.setBigUint64(16, fall, true);
-              if (entry.mask & 4) d.setBigUint64(24, taken, true);
+              writeUserPC(cir, 8, pc);
+              if (entry.mask & 2) writeUserPC(cir, 16, fall);
+              if (entry.mask & 4) writeUserPC(cir, 24, taken);
             }
             const fixups = new Array(entry.fixupCount);
-            let valid = true;
             for (let j = 0; j < entry.fixupCount; ++j) {
               const at = cirAt + entry.cirLen + 2*j;
               const offset = entry.storage[at] | (entry.storage[at + 1] << 8);
-              if (moved) {
-                const value = d.getBigUint64(offset, true) + delta;
-                if (!userPC(value)) { valid = false; break; }
-                d.setBigUint64(offset, value, true);
-              }
+              if (moved)
+                writeUserPC(cir, offset, entry.fixView.getBigUint64(offset, true) + delta);
               fixups[j] = {offset, width:8};
             }
-            if (!valid) continue;
             touch(entry, bucket);
             if (!record) {
               if (allowRel32 && ((entry.mask & 4 && !inPage(pc, taken)) ||

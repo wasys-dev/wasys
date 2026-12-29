@@ -437,3 +437,36 @@ test('RIP-relative dynamic proof rejects missing provenance and unsafe operation
   d.setUint8(75, 1);  // use that register as the load base
   assert.equal(putDynamic(createPortableCir({dynamicExit:true}), {...jump, cir:bad}), false);
 });
+
+test('relocation bounds reject a candidate before materializing and preserve older matches', () => {
+  for (const pageWindows of [false, true]) for (const forward of [false, true]) {
+    const f = fixture('ret'), input = new Uint8Array(f.bytes);
+    const d = dv(f.cir), otherPC = f.pc + DELTA;
+    // Two independently proved Const64 fields exercise both extrema.
+    f.cir.set([1, 8, 16, 0, 0, 1, 0, 0], 40);
+    f.cir.set([1, 8, 17, 0, 0, 1, 0, 0], 56);
+    d.setBigUint64(48, f.pc + 0x2000n, true);
+    d.setBigUint64(64, f.pc + 0x3000n, true);
+    const other = new Uint8Array(f.cir), od = dv(other);
+    od.setBigUint64(8, otherPC, true);
+    // The newest candidate lands exactly on an excluded user-PC boundary.
+    od.setBigUint64(forward ? 64 : 48, forward ? (1n << 47n) - DELTA : 2n * DELTA, true);
+    const fixups = [{offset:48, width:8}, {offset:64, width:8}];
+    const cache = createPortableCir({pageWindows});
+    assert.equal(cache.remember(f.pc, f.bytes, LIMIT, PAGES, f.cir, f.consumed, 1, fixups), true);
+    assert.equal(cache.remember(otherPC, f.bytes, LIMIT, PAGES, other, f.consumed, 1, fixups), true);
+    f.bytes[0] ^= 1; f.cir[0] ^= 1; other[0] ^= 1; fixups[0].offset = 0;
+    const target = forward ? otherPC + DELTA : f.pc - DELTA;
+    const hit = cache.lookup(target, input, LIMIT, PAGES), delta = target - f.pc;
+    assert.equal(hit.sourcePC, f.pc);
+    assert.deepEqual(hit.fixups, [{offset:48, width:8}, {offset:64, width:8}]);
+    assert.equal(dv(hit.cir).getBigUint64(48, true), f.pc + 0x2000n + delta);
+    assert.equal(dv(hit.cir).getBigUint64(64, true), f.pc + 0x3000n + delta);
+    hit.cir[48] ^= 1; hit.fixups[0].offset = 0;
+    const again = cache.lookup(target, input, LIMIT, PAGES);
+    assert.equal(dv(again.cir).getBigUint64(48, true), f.pc + 0x2000n + delta);
+    assert.equal(again.fixups[0].offset, 48);
+    assert.equal(cache.snapshot().entries, 2);
+    assert.equal(cache.snapshot().evictions, 0);
+  }
+});
