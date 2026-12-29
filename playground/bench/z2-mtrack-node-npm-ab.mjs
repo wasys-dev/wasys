@@ -198,7 +198,14 @@ async function runArm(browser, arm, round) {
     const s = await page.evaluate(() => ({ offset: window.serial.length, ms: performance.now() - window.start }));
     await page.keyboard.insertText(script + " && echo END''OK || echo END''BAD");
     await page.keyboard.press("Enter");
-    const m = await waitMarker(/END(OK|BAD)/, s.offset, timeoutMs);
+    let m;
+    try {
+      m = await waitMarker(/END(OK|BAD)/, s.offset, timeoutMs);
+    } catch (e) {
+      const tail = await page.evaluate((off) => window.serial.slice(off).slice(-400), s.offset).catch(() => "");
+      const cleanTail = tail.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "").replace(/\s+/g, " ").trim();
+      throw new Error(`${e.message} serial_tail="${cleanTail}"`);
+    }
     const out = (await page.evaluate(([a, b]) => window.serial.slice(a, b), [s.offset, m.end]))
       .replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "");
     assert.equal(m.match, "ENDOK", `command failed: ${script} tail=${out.slice(-240)}`);
@@ -244,26 +251,35 @@ async function runArm(browser, arm, round) {
     row.nodeVersion = nv.match;
     row.nodeOk = true;
 
-    // 2. sum=333328333350000 (startup + steady)
-    const work1 = await runCmd(WORK_CMD, WORK_RX, 125000);
-    row.workStartupMs = work1.elapsedMs;
-    row.sum1 = work1.match;
-    const work2 = await runCmd(WORK_CMD, WORK_RX, 125000);
-    row.workSteadyMs = work2.elapsedMs;
-    row.sum2 = work2.match;
-    row.sumOk = true;
-
-    // 3. npm -v (strict 125s timeout; capture error without masking failure so clean closure still runs!)
+    // 2. sum=333328333350000 (startup + steady; catch timeout so clean exit always records counters!)
     try {
-      const npmv = await runCmd(NPM_V_CMD, NPM_V_RX, 125000);
-      row.npmMs = npmv.elapsedMs;
-      row.npmVersion = npmv.match;
-      row.npmOk = true;
+      const work1 = await runCmd(WORK_CMD, WORK_RX, 125000);
+      row.workStartupMs = work1.elapsedMs;
+      row.sum1 = work1.match;
+      const work2 = await runCmd(WORK_CMD, WORK_RX, 125000);
+      row.workSteadyMs = work2.elapsedMs;
+      row.sum2 = work2.match;
+      row.sumOk = true;
     } catch (e) {
-      row.npmError = e.message.slice(0, 240);
-      // Try interrupting hung npm with Ctrl-C so clean exit measurement still runs.
+      row.sumError = e.message.slice(0, 480);
       await page.keyboard.press("Control+c").catch(() => {});
       await page.waitForTimeout(1000).catch(() => {});
+    }
+
+    // 3. npm -v (strict 125s timeout; skip if sum hung? still try after Ctrl-C only if sumOk)
+    if (row.sumOk) {
+      try {
+        const npmv = await runCmd(NPM_V_CMD, NPM_V_RX, 125000);
+        row.npmMs = npmv.elapsedMs;
+        row.npmVersion = npmv.match;
+        row.npmOk = true;
+      } catch (e) {
+        row.npmError = e.message.slice(0, 480);
+        await page.keyboard.press("Control+c").catch(() => {});
+        await page.waitForTimeout(1000).catch(() => {});
+      }
+    } else {
+      row.npmError = "skipped_after_sum_timeout";
     }
 
     // 4. Clean VM shutdown & full counters
@@ -308,6 +324,7 @@ async function runArm(browser, arm, round) {
         `exit="${row.stageText || ""}" closed=${row.shutdown?.compilerClosed ? 1 : 0} active=${row.shutdown?.active ?? -1} ` +
         `installed=${row.shutdown?.installed ?? -1} released=${row.shutdown?.released ?? -1} ` +
         `shutdown_json=${JSON.stringify(row.shutdown || null)}` +
+        (row.sumError ? ` sum_err="${row.sumError.replace(/\n/g, " ")}"` : "") +
         (row.npmError ? ` npm_err="${row.npmError.replace(/\n/g, " ")}"` : "") +
         (row.error ? ` err="${row.error.replace(/\n/g, " ")}"` : ""),
     );

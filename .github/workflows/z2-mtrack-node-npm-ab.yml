@@ -153,12 +153,13 @@ jobs:
                   }
           backend_path.write_text(backend_text)
           all_swapped = all(v.get('swapped') for v in swapped.values()) and len(swapped) == 2
+          only_k32 = swapped.get('kernel32.wasm', {}).get('swapped') and not swapped.get('kernel.wasm', {}).get('dstHits')
           kw_info = {
               'kwfexSha': kw_sha,
               'artifactId': kw_id,
               'zipSha256': sha256(kw_data).hexdigest(),
               'zipBytes': len(kw_data),
-              'runtimeWired': 'paired_kernel_and_kernel32_swapped' if all_swapped else 'partial_or_unmatched',
+              'runtimeWired': 'paired_kernel_and_kernel32_swapped' if all_swapped else ('kernel32_wasm_swapped' if only_k32 else 'partial_or_unmatched'),
               'swapped': swapped,
           }
           print('STAGED_KWFEX_PAIR', json.dumps(kw_info))
