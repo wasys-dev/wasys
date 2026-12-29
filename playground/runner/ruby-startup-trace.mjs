@@ -893,7 +893,7 @@ try {
             const start = BigInt('0x' + match[1]);
             const end = BigInt('0x' + match[2]);
             if (address < start || address >= end) continue;
-            const label = match[5] || `anonymous:${match[3]}:${index}`;
+            const label = match[5] || `anonymous:${match[3]}:${(end - start).toString(16)}`;
             const offset = BigInt('0x' + match[4]) + address - start;
             return `${label}@0x${offset.toString(16)}`;
           }
