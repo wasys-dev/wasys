@@ -3,7 +3,6 @@ import {createBoundedModuleReuse as baseline} from './baseline.mjs';
 import * as candidateModule from './candidate.mjs';
 
 const candidate = candidateModule.createBoundedModuleReuse;
-const candidateTicket = () => candidate({reuseHitTicket:true});
 
 // After Linux shuts down, replay only the cache policy. A positive integer
 // identifies the first admission. Zero records a miss. No guest time, Wasm
@@ -16,7 +15,7 @@ export function replay({start, lengths, data, used}) {
     return view;
   });
   if (offset !== used || inputs.length < 1000) throw Error('incomplete block window');
-  const factories = {baseline, candidate, candidateTicket};
+  const factories = {baseline, candidate};
   const history = {};
   function pass(arm, factory = factories[arm]) {
     const cache = factory();
@@ -41,12 +40,8 @@ export function replay({start, lengths, data, used}) {
     for (const k of ['bytes','entries','admissions','hits','misses','evictions','oversized'])
       if (ref.stats[k] !== stats[k]) throw Error('different ' + k);
   }
-  // Keep the original baseline/candidate warmup and ABBA windows as the
-  // subsequence. Each arm appears twice in each position of the six triplets.
-  const warmup = ['candidate', 'candidateTicket', 'baseline', 'candidateTicket', 'candidate'];
-  const names = {A:'baseline', B:'candidate', C:'candidateTicket'};
-  const measured = ['ABC', 'CBA', 'ACB', 'BAC', 'CAB', 'BCA']
-    .flatMap(order => [...order].map(x => names[x]));
+  const warmup = ['candidate','baseline','candidate'];
+  const measured = [...'ABBAABBAABBA'].map(x => x === 'A' ? 'baseline' : 'candidate');
   for (const arm of [...warmup, ...measured]) {
     const row = pass(arm);
     check(row);
@@ -66,14 +61,9 @@ export function replay({start, lengths, data, used}) {
   // {createBoundedModuleReuse, reset, snapshot} on candidateModule.replayDiagnostics.
   const diagnostic = candidateModule.replayDiagnostics;
   if (diagnostic) {
-    result.diagnostics = {};
-    for (const arm of ['candidate', 'candidateTicket']) {
-      diagnostic.reset();
-      const factory = () => diagnostic.createBoundedModuleReuse(
-        arm === 'candidateTicket' ? {reuseHitTicket:true} : undefined);
-      check(pass(arm, factory));
-      result.diagnostics[arm] = diagnostic.snapshot();
-    }
+    diagnostic.reset();
+    check(pass('candidate', diagnostic.createBoundedModuleReuse));
+    result.diagnostics = diagnostic.snapshot();
   }
   return result;
 }

@@ -273,9 +273,9 @@ async function run({jitless = false, singleStepExactBytes = false,
     for (const result of results) console.log('IDENTICAL_REPLAY', JSON.stringify(result));
     const instanceReport = await page.evaluate(async () => {
       const {replayInstances} = await import('/run/instance-replay.mjs');
-      return replayInstances(window.moduleTraces.find(r => r.start === 1200000));
+      return window.moduleTraces.map(replayInstances);
     });
-    console.log('INSTANCE_REPLAY', JSON.stringify(instanceReport));
+    for (const report of instanceReport) console.log('INSTANCE_REPLAY', JSON.stringify(report));
     row.correct = true;
   } catch (err) {
     row.error = err.message.slice(0, 300);

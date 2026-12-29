@@ -1,30 +1,15 @@
 // SPDX-License-Identifier: MIT
 import {createBoundedModuleReuse} from './baseline.mjs';
-import {createBoundedInstanceReuse as baseline} from './baseline-instance.mjs';
-import {createBoundedInstanceReuse as candidate} from './candidate-instance.mjs';
 
-// This is a small synthetic MIC block, not a captured guest module. Its run
-// function returns the old cell XOR the initial sentinel and then dirties it.
-const sentinel = [0x42, 0x80, 0x80, 0x80, 0x80, 0x10];
-const body = [0, 0x23, 0, ...sentinel, 0x85, 0x42, 1, 0x24, 0, 0x0b];
-const section = (id, bytes) => [id, bytes.length, ...bytes];
-const micBytes = Uint8Array.from([
-  0, 97, 115, 109, 1, 0, 0, 0,
-  ...section(1, [1, 0x60, 0, 1, 0x7e]),
-  ...section(2, [1, 3, 101, 110, 118, 6, 109, 101, 109, 111, 114, 121, 2, 0, 1]),
-  ...section(3, [1, 0]),
-  ...section(6, [1, 0x7e, 1, ...sentinel, 0x0b]),
-  ...section(7, [1, 3, 114, 117, 110, 0, 0]),
-  ...section(10, [1, body.length, ...body]),
-]);
-
-// Replay the module policy with unique admission IDs. The captured window
-// contains bytes, not live Module objects or publication/release events.
+// Reconstruct identities from the baseline module policy, starting cold at
+// each window. The trace has bytes, not live Module objects or publish events.
+// Every cacheable miss is assumed to have been successfully published.
 function identities({lengths, data, used}) {
   if (!(data instanceof Uint8Array) || !Number.isSafeInteger(used) ||
       used < 0 || used > data.byteLength || !Array.isArray(lengths) || lengths.length < 1000)
     throw Error('incomplete instance window');
   const ids = new Uint32Array(lengths.length);
+  const owned = new Uint8Array(lengths.length + 1);
   const cache = createBoundedModuleReuse();
   let offset = 0;
   try {
@@ -35,11 +20,13 @@ function identities({lengths, data, used}) {
       const ticket = cache.lookup(data.subarray(offset, offset + n));
       offset += n;
       ids[i] = ticket.module || i + 1;
-      if (!ticket.module && ticket.cacheable && !cache.publish(ticket, ids[i]))
-        throw Error('duplicate instance window admission');
+      if (!ticket.module && ticket.cacheable) {
+        if (!cache.publish(ticket, ids[i])) throw Error('duplicate instance window admission');
+        owned[ids[i]] = 1;
+      }
     }
     if (offset !== used) throw Error('invalid instance window size');
-    return ids;
+    return {ids, owned};
   } finally {
     cache.clear();
   }
@@ -90,88 +77,56 @@ function distribution(ids) {
     requestLag:lag, distinctDistance:distance}};
 }
 
-function prepare(factory, modules) {
-  const pool = factory({maxEntries:256, resetMIC:true});
-  const env = {memory:new WebAssembly.Memory({initial:1})};
-  const instantiate = module => new WebAssembly.Instance(module, {env});
-  const expected = new Array(modules.length);
-  try {
-    for (let i = 0; i < modules.length; ++i) {
-      const module = modules[i];
-      for (let attempt = 0; attempt < 8; ++attempt) {
-        const instance = pool.acquire(module, micBytes, false, instantiate, true);
-        if (typeof instance.exports.r !== 'function') {
-          if (pool.release(module, instance)) throw Error('unresettable MIC admitted');
-          continue;
-        }
-        if (instance.exports.run() !== 0n || !pool.release(module, instance))
-          throw Error('cannot warm MIC');
-        expected[i] = instance;
-        break;
-      }
-      if (!expected[i]) throw Error('MIC promotion unavailable');
+// Counts are based on each reconstructed module's occurrence count. Audit
+// threshold T means the first audit occurs on use T; the first possible
+// instance reuse is on use T+1, after the audited instance has been returned.
+function opportunities(order, frequency, owned) {
+  const occurrences = {first:0, second:0, third:0, fourth:0, fifthOrLater:0};
+  const frequencyHistogram = {};
+  let repeat = 0, ownedModules = 0;
+  for (const id of order) {
+    const count = frequency[id];
+    ++occurrences.first;
+    if (count >= 2) ++occurrences.second;
+    if (count >= 3) ++occurrences.third;
+    if (count >= 4) ++occurrences.fourth;
+    occurrences.fifthOrLater += Math.max(0, count - 4);
+    repeat += count - 1;
+    frequencyHistogram[count] = (frequencyHistogram[count] ?? 0) + 1;
+    ownedModules += owned[id];
+  }
+  const unownedModules = order.length - ownedModules;
+  const thresholds = {};
+  for (const threshold of [2, 3, 4, 8]) {
+    let ownedAudits = 0, requestsBeforeAudit = 0, instancesSavedUpperBound = 0;
+    for (const id of order) {
+      if (!owned[id]) continue;
+      const count = frequency[id];
+      if (count >= threshold) ++ownedAudits;
+      requestsBeforeAudit += Math.min(count, threshold - 1);
+      instancesSavedUpperBound += Math.max(0, count - threshold);
     }
-    return {pool, instantiate, expected};
-  } catch (error) {
-    pool.clear();
-    throw error;
+    thresholds[threshold] = {
+      ownedAudits,
+      totalAudits:ownedAudits + unownedModules,
+      ownedAuditsAvoidedInWindow:ownedModules - ownedAudits,
+      requestsBeforeAudit,
+      instancesSavedUpperBound,
+    };
   }
-}
-
-// Every selected identity is warmed, and each checkout is immediately
-// returned. The untimed pass dirties the cell to verify the actual reset.
-function exercise(arm, modules, sequence, dirty) {
-  const {pool, instantiate, expected} = arm;
-  const before = pool.snapshot();
-  for (const id of sequence) {
-    const module = modules[id];
-    const instance = pool.acquire(module, micBytes, false, instantiate, true);
-    if (instance !== expected[id] || (dirty && instance.exports.run() !== 0n) ||
-        !pool.release(module, instance)) throw Error('incorrect MIC checkout');
-  }
-  const after = pool.snapshot();
-  if (after.hits - before.hits !== sequence.length ||
-      after.micResetHits - before.micResetHits !== sequence.length ||
-      after.misses !== before.misses || after.micFailures !== before.micFailures)
-    throw Error('incorrect MIC reset count');
+  let eagerInstancesSavedUpperBound = 0;
+  for (const id of order)
+    if (owned[id]) eagerInstancesSavedUpperBound += frequency[id] - 1;
+  return {occurrences, frequencyHistogram, repeat, ownedModules, unownedModules,
+    eagerInstancesSavedUpperBound, thresholds};
 }
 
 export function replayInstances(window) {
-  if (window.start !== 1200000) return {start:window.start, skipped:true};
-  const ids = identities(window);
+  const {ids, owned} = identities(window);
   const {order, frequency, report} = distribution(ids);
-  // Select at most 256 real identities by frequency. Others contribute to
-  // the opportunity distribution only; filtering does not claim adjacency.
-  const selected = [...order].sort((a, b) => frequency[b] - frequency[a] || a - b).slice(0, 256);
-  const dense = new Int32Array(ids.length + 1).fill(-1);
-  selected.forEach((id, i) => { dense[id] = i; });
-  const sequence = Uint16Array.from(Array.from(ids, id => dense[id]).filter(id => id >= 0));
-  const modules = selected.map(() => new WebAssembly.Module(micBytes));
-  const arms = {};
-  const history = {baseline:[], candidate:[]};
-  const repetitions = 8;
-  try {
-    arms.baseline = prepare(baseline, modules);
-    arms.candidate = prepare(candidate, modules);
-    exercise(arms.baseline, modules, sequence, true);
-    exercise(arms.candidate, modules, sequence, true);
-    for (const name of 'ABBAABBAABBA'.split('').map(x => x === 'A' ? 'baseline' : 'candidate')) {
-      const t0 = performance.now();
-      for (let i = 0; i < repetitions; ++i) exercise(arms[name], modules, sequence, false);
-      history[name].push((performance.now() - t0) / repetitions);
-    }
-  } finally {
-    for (const arm of Object.values(arms)) arm.pool.clear();
-  }
-  const timings = {};
-  for (const [name, ms] of Object.entries(history)) {
-    const sorted = [...ms].sort((a, b) => a - b);
-    const medianMs = (sorted[2] + sorted[3]) / 2;
-    timings[name] = {ms, medianMs, nsPerCheckout:medianMs * 1e6 / sequence.length};
-  }
-  return {start:window.start, count:ids.length, ...report, proxy:{
-    kind:'warmed immediate-release MIC; synthetic Wasm, not guest runtime',
-    selectedIdentities:selected.length, selectedRequests:sequence.length,
-    omittedRequests:ids.length - sequence.length, repetitions, timings,
-  }};
+  return {start:window.start, count:ids.length, ...report,
+    ...opportunities(order, frequency, owned),
+    model:'cold window; successful publication; defer owned snapshots, audit unowned immediately',
+    upperBoundAssumptions:'all owned modules eligible and resettable, immediate return, no instance eviction; no pre-window history',
+  };
 }

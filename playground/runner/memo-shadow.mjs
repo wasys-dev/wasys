@@ -204,5 +204,9 @@ export function withShadow(raw, memory, options, counts = newShadowCounts()) {
       return p;
     };
   }
+  for (const [name, cache] of [['a', live], ['b', shadow]]) {
+    for (const key of ['bytes','entries','overlapSavedBytes','capacityEvictions'])
+      Object.defineProperty(counts, name + '_' + key, {enumerable:true, get:() => cache.snapshot[key] ?? 0});
+  }
   return {imports, snapshot:live.snapshot};
 }
