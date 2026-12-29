@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
-name: Isolate bound block runtime changes on x86-64 Linux Node in Chrome
+name: Compare module retention on x86-64 Linux Node and npm in Chrome
 on:
   push:
-    branches: [codex/contained-memo-ab]
+    branches: [codex/desktop-app-gate]
   workflow_dispatch:
 permissions:
   contents: read
@@ -12,7 +12,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        change: [memo, module]
+        change: [baseline, candidate]
     env:
       CHANGE: ${{ matrix.change }}
       BASE: 2788683d03ca2eb23159058e6b29fd8919fce247
@@ -78,7 +78,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: wasys-dev/wafex
-          ref: e6c46578112cdc834b0ef06b5ef661adb7d10d84
+          ref: 5add82302a789aa7b537eb0995db4c3218914f90
           sparse-checkout: |
             runtime
             test
@@ -86,26 +86,13 @@ jobs:
           path: _ci/runtime
           persist-credentials: false
       - name: Compare each cache policy independently
-        if: github.ref_name == 'codex/contained-memo-ab'
+        if: github.ref_name == 'codex/desktop-app-gate'
         run: |
           set -euo pipefail
           rt="$GITHUB_WORKSPACE/_ci/runtime"
           adapter="$GITHUB_WORKSPACE/_ci/adapter"
-          test "$(git -C "$rt" rev-parse HEAD~2)" = "$BASE"
-          test "$(git -C "$rt" diff --name-only "$BASE" HEAD -- runtime)" = $'runtime/bounded-module-reuse.mjs\nruntime/linked-memo.mjs'
-          case "$CHANGE" in
-            memo) patch_range=HEAD~2..HEAD~1 ;;
-            module) patch_range=HEAD~1..HEAD ;;
-            *) exit 1 ;;
-          esac
-          # Run adapter checks with the exact mix used in this matrix arm.
-          mix="$RUNNER_TEMP/mix"
-          cp -R "$rt/runtime" "$mix"
-          for file in block-reuse bounded-module-reuse instance-reuse linked-memo; do
-            git -C "$rt" show "$BASE:runtime/$file.mjs" > "$mix/$file.mjs"
-          done
-          git -C "$rt" diff -U1 "$patch_range" -- runtime | (cd "$mix" && patch -p2 --fuzz=0)
-          WAFEX_RUNTIME_DIR="$mix" node --test "$adapter"/test/wafex/runtime/*.test.mjs
+          test "$(git -C "$rt" rev-parse HEAD~1)" = "$BASE"
+          WAFEX_RUNTIME_DIR="$rt/runtime" node --test "$adapter"/test/wafex/runtime/*.test.mjs
           node --test "$rt"/test/{module-index,idle-mic,mic-batch,linked-memo,same-bytes}.test.mjs
           # The frozen SDK harness exposes measurement options not in the release.
           # Use the new slot owner and policy factories for BOTH arms.
@@ -118,7 +105,8 @@ jobs:
           import {createWafexHostRuntime as bind} from './host-adapter.mjs';
           import {createBlockReuse} from './block-reuse.mjs';
           export function createWafexHostRuntime(kernel, opts) {
-            return bind(kernel, {...opts, createReuse:createBlockReuse, resetMIC:true});
+            const createReuse = config => createBlockReuse({...config, protectRepeatModules: false});
+            return bind(kernel, {...opts, createReuse, resetMIC:true});
           }
           EOF
           export PAIRED_OCI="$RUNNER_TEMP/paired-node-image"
@@ -128,22 +116,15 @@ jobs:
           fi
           bash runner/stage-paired-node.sh
           export PAIRED_OFFLINE=1
-          for variant in baseline candidate candidate baseline; do
-            for file in block-reuse bounded-module-reuse instance-reuse linked-memo; do
-              dest="$target"
-              if [[ "$file" == linked-memo ]]; then dest=dist/run; fi
-              if [[ "$variant" == baseline ]]; then
-                git -C "$rt" show "$BASE:runtime/$file.mjs" > "$dest/$file.mjs"
-              else
-                cp "$mix/$file.mjs" "$dest/"
-              fi
-            done
-            sha256sum dist/run/{linked-memo,same-bytes}.mjs "$target"/{slot_host,host-adapter,block-reuse,instance-reuse,bounded-module-reuse}.mjs
-            LOOKUP_ARM="$variant" node runner/node-ready-stepwise.mjs | tee -a "$RUNNER_TEMP/lookup.log"
-          done
+          cp "$rt/runtime/linked-memo.mjs" dist/run/
+          if [[ "$CHANGE" == candidate ]]; then
+            sed -i 's/protectRepeatModules: false/protectRepeatModules: true/' "$target/slot_host.mjs"
+          fi
+          sha256sum dist/run/{linked-memo,same-bytes}.mjs "$target"/{slot_host,host-adapter,block-reuse,instance-reuse,bounded-module-reuse}.mjs
+          LOOKUP_ARM="$CHANGE" node runner/node-ready-stepwise.mjs 2>&1 | tee "$RUNNER_TEMP/lookup.log"
       - uses: actions/upload-artifact@v4
-        if: always() && github.ref_name == 'codex/contained-memo-ab'
+        if: always() && github.ref_name == 'codex/desktop-app-gate'
         with:
-          name: runtime-hit-abba-${{ matrix.change }}
+          name: node-npm-${{ matrix.change }}
           path: ${{ runner.temp }}/lookup.log
           retention-days: 7

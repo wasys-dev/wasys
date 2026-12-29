@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Run the same standalone Node eval in fresh guests across the memo A/B and jitless diagnostic.
+// Run a fixed Node workload and stock npm with normal V8 in both fresh Linux boots.
 import { strict as assert } from 'node:assert';
 import { once } from 'node:events';
 import { Readable } from 'node:stream';
@@ -183,30 +183,17 @@ async function run({jitless = false, singleStepExactBytes = false,
     assert.equal(hit.match, 'WASYS_NODE_EXIT 0');
     row.totalMs = Math.round(hit.ms - start.ms);
     if (runNpm) {
-      const peakPrelude = "const fs=require('node:fs');let done=false;function report(){if(done)return;done=true;const m=fs.readFileSync('/proc/self/status','utf8').match(/^VmHWM:\\s+(\\d+)/m);if(m)console.log('WASYS_NPM_PEAK_RSS_KB '+m[1])}process.on('exit',report);process.on('SIGTERM',()=>{report();console.log('WASYS_NPM_TERM');process.exit(143)})";
-      const npmProgram = jitless
-        ? 'timeout 300 node --jitless "$(readlink -f "$(command -v npm)")" -v'
-        : 'timeout 300 npm -v';
-      const npmStart = await send('printf "\\nWASYS_NPM_""BEGIN\\n"; ' +
-        'printf \'%s\\n\' ' + quote(peakPrelude) + ' > /tmp/wasys-npm-peak.cjs; ' +
-        'export NODE_OPTIONS=--require=/tmp/wasys-npm-peak.cjs; ' + npmProgram + '; npm_rc=$?; ' +
-        'printf "\\nWASYS_NPM_""RC %s\\n" "$npm_rc"; rm -f /tmp/wasys-npm-peak.cjs');
+      const npmStart = await send('printf "\\nWASYS_NPM_""BEGIN\\n"; timeout 300 npm -v; npm_rc=$?; ' +
+        'printf "\\nWASYS_NPM_""RC %s\\n" "$npm_rc"');
       const npmHit = await wait('^WASYS_NPM_RC ([0-9]+)$', npmStart.offset);
       const npmText = stripVTControlCharacters(await page.evaluate(
         offset => window.serial.slice(offset), npmStart.offset)).replaceAll('\r', '');
       const npmRc = Number(npmHit.match.split(' ')[1]);
       const npmVersion = npmText.split('\n').map(line => line.trim())
         .find(line => /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(line)) ?? null;
-      const peakValues = [...npmText.matchAll(/^WASYS_NPM_PEAK_RSS_KB (\d+)$/gm)]
-        .map(match => Number(match[1]));
-      const peakRssKiB = peakValues.length ? Math.max(...peakValues) : null;
-      // Alpine's BusyBox timeout reports 143; the Node preload records SIGTERM
-      // before exiting. GNU timeout reports 124. Require explicit timeout evidence.
-      const timedOut = npmRc === 124 ||
-        (npmRc === 143 && (/(?:^|\n)Terminated(?:\n|$)/.test(npmText) ||
-          /(?:^|\n)WASYS_NPM_TERM(?:\n|$)/.test(npmText)));
+      const timedOut = npmRc === 124 || (npmRc === 143 && npmText.includes('Terminated'));
       row.npm = {rc:npmRc, version:npmVersion, wallMs:Number((npmHit.ms - npmStart.ms).toFixed(3)),
-        timedOut, peakRssKiB, output:npmText.slice(-500)};
+        timedOut, output:npmText.slice(-500)};
       console.log('NODE_STEP_NPM', mode, JSON.stringify(row.npm));
     }
     await send('uname -m; exit');
@@ -255,14 +242,12 @@ async function run({jitless = false, singleStepExactBytes = false,
       assert.equal(shutdown.instanceReuse?.entries, 0,
         'idle Instance references were not cleared during shutdown');
     }
-    if (row.npm) {
-      assert.ok(row.npm.rc === 0 || row.npm.timedOut, 'npm -v failed outside its bounded timeout');
-      if (row.npm.rc === 0) assert.match(row.npm.version ?? '', /^\d+\.\d+\.\d+/);
-      assert.ok(row.profile.npm, 'missing npm -v callback/cache profile');
-      console.log('NODE_STEP_NPM_PROFILE', mode, JSON.stringify(row.profile.npm));
-    }
     console.log('NODE_STEP_SHUTDOWN', mode, JSON.stringify(row.shutdown));
-    row.correct = true;
+    if (row.npm) {
+      console.log('NODE_STEP_NPM_PROFILE', mode, JSON.stringify(row.profile.npm));
+      assert.ok(row.profile.npm, 'missing npm -v callback/cache profile');
+    }
+    row.correct = !runNpm || (row.npm.rc === 0 && row.npm.version === '11.21.3');
   } catch (err) {
     row.error = err.message.slice(0, 300);
     row.tail = await page.evaluate(() => window.serial.slice(-900)).catch(() => '');
@@ -278,17 +263,15 @@ try {
   console.log('NODE_STEP_BROWSER_VERSION', browser.version());
   const results = [];
   const variant = process.env.LOOKUP_ARM;
-  const arms = variant ? [{singleStepExactBytes:true, boundedModuleReuse:true, instanceReuse:true}] : [
-    {singleStepExactBytes:false, runNpm:true},
-    {singleStepExactBytes:true, boundedModuleReuse:true, instanceReuse:true, runNpm:true},
-    {jitless:true, runNpm:true},
-  ];
-  for (const options of arms) results.push(await run(options));
-  assert.ok(results.every(r => r.correct), 'one or more node arms failed');
+  assert.ok(['baseline', 'candidate'].includes(variant));
+  results.push(await run({singleStepExactBytes:true, boundedModuleReuse:true, instanceReuse:true, runNpm:true}));
+  assert.ok(!results[0].error, results[0].error);
   if (variant) {
     const [r] = results;
     const d = r.profile.windowDelta;
     const step = r.steps.at(-1);
+    assert.equal(r.shutdown.boundedModuleReuse.protectRepeatModules, variant === 'candidate');
+    if (variant === 'candidate') assert.ok(r.shutdown.boundedModuleReuse.protectedPromotions > 0);
     assert.equal(d.boundedModuleReuse.lookupFailures, 0);
     assert.equal(r.shutdown.instanceReuse?.micFailures ?? 0, 0);
     assert.equal(r.profile.instanceReuseEnabled, true);
@@ -311,6 +294,8 @@ try {
       modules:d.externalModuleConstructs, instances:d.externalInstanceConstructs,
       installed:r.shutdown.installed, released:r.shutdown.released,
       active:r.shutdown.active, closed:r.shutdown.compilerClosed}));
+    assert.equal(r.npm.rc, 0, 'stock npm -v did not exit successfully');
+    assert.equal(r.npm.version, '11.21.3', 'unexpected npm version for the pinned Node image');
     assert.equal((d.instanceReuse?.micResetHits ?? 0) > 0, true);
     assert.equal(d.externalInstanceConstructs + (d.instanceReuse?.micResetHits ?? 0), d.boundedModuleReuse.hits + d.boundedModuleReuse.misses);
   }
