@@ -717,7 +717,10 @@ async function run(mode) {
     assert.match(serial, /\nx86_64\n/);
     assert.match(serial, /reboot: Power down/);
     if (app === 'postgres') assert.match(serial, /PostgreSQL\) 17\.\d+/);
-    if (app === 'python') assert.equal(serial.match(/333328333350000/g)?.length ?? 0,
+    // The driver also carries the checksum in each PID/wait evidence record.
+    // Count standalone stdout lines independently of that JSON copy.
+    if (pressureDriver) assert.equal(serial.split('\n').filter(s => s.trim() === '333328333350000').length, 6);
+    else if (app === 'python') assert.equal(serial.match(/333328333350000/g)?.length ?? 0,
       pressurePc ? pcRecords.length : pressureRun ? 6 : 3);
     assert.equal(await page.locator('#stage').innerText(), 'Exited 0');
     const result = await page.evaluate(() => window.shutdowns);
