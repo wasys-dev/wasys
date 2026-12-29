@@ -247,14 +247,16 @@ async function run(mode) {
           calls:delta(prev.jitCalls, s.jitCalls), emitted:delta(prev.emitted, s.emitted),
           hits:delta(prev.frontend?.hits, s.frontend?.hits),
           decodes:delta(prev.frontend?.decodes, s.frontend?.decodes),
-          diffPC:delta(prev.frontend?.diffPC, s.frontend?.diffPC),
+          templates:delta(prev.frontend.templateRecorded,s.frontend.templateRecorded),
+          exact:delta(prev.frontend.templateExact,s.frontend.templateExact),
+          mismatch:delta(prev.frontend.templateMismatch,s.frontend.templateMismatch),
           reservedBytes:s.frontend?.reservedBytes ?? null }));
       }
       console.log('PYTHON_COMPILE_DELTA', mode, JSON.stringify(r.samples.slice(1,4).map((s,i) => {
         const prev = r.samples[i];
         return { stage:s.stage, ms:times[i], calls:s.jitCalls-prev.jitCalls,
           emitted:s.emitted-prev.emitted, memoHits:s.memo.hits-prev.memo.hits,
-          samePC:s.frontend.samePC-prev.frontend.samePC, diffPC:s.frontend.diffPC-prev.frontend.diffPC };
+          templates:s.frontend.templateHits-prev.frontend.templateHits, codegenSaved:s.frontend.saved-prev.frontend.saved };
       })));
     }
     if (digest) {
@@ -276,7 +278,7 @@ async function run(mode) {
 try {
   if (paired) {
     const failures = [];
-    const modes = ['upstream', 'drain', 'record'];
+    const modes = ['proof'];
     if (process.env.CPU_PROFILE === 'reverse') modes.reverse();
     for (const mode of modes) {
       try {

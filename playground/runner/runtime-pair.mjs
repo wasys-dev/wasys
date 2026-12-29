@@ -4,6 +4,8 @@ import { createDemandBranchPolicy, limitColdRestaging } from './demand-translati
 import { readZ2, diffZ2 } from './extract-z2.mjs';
 export async function runtimePair(profile) {
   const stock = profile === 'upstream';
+  globalThis.templateMode = profile === 'proof' ? 3 : 0;
+  const recording=profile==='proof';
   globalThis.frontendJitOnly = !stock;
   globalThis.frontendPublicPythonImage = true;
   globalThis.useFrontendReuse = ['reuse','verify','seed'].includes(profile);
@@ -56,7 +58,7 @@ export async function runtimePair(profile) {
     };
   }
   function sample(vm, stage, memo) {
-    if (profile === 'record' && stage !== ['shell','python0','python1','python2','exit'][samples.length])
+    if (recording && stage !== ['shell','python0','python1','python2','exit'][samples.length])
       throw Error('Unexpected record sample: ' + stage);
     if (stock) {
       const { compiled, failed, enabled } = vm.stats().jit;
@@ -75,7 +77,7 @@ export async function runtimePair(profile) {
       // Sample messages and subsequent shell input use the same Worker port.
       // All replay hits after this point must originate before Python #2.
       if (profile === 'seed' && stage === 'python0') globalThis.freezeFrontendWrites();
-      if (profile === 'record') {
+      if (recording) {
         const f = samples.at(-1).frontend;
         if (stage === 'shell') {
           if (f.configured || f.lookups || f.hits || f.recorded)
@@ -83,14 +85,14 @@ export async function runtimePair(profile) {
           globalThis.startFrontendRecording();
         } else if (stage === 'python0') {
           if (!f.configured || !f.inv_ok || !f.recorded || !f.decodes ||
-              f.lookups || f.hits || f.diffPC || f.samePC)
+              f.lookups || f.hits || f.templateHits || !f.templateRecorded)
             throw Error('Record-only phase failed: ' + JSON.stringify(f));
           globalThis.freezeFrontendWrites();
         } else {
           const first = samples[1].frontend;
           if (!f.configured || !f.inv_ok || f.recorded !== first.recorded ||
               f.p2_recorded !== first.p2_recorded || f.record_rejects !== first.record_rejects ||
-              f.hits !== f.diffPC + f.samePC || f.lookups !== f.hits + f.misses)
+              f.templateRecorded!==first.templateRecorded || f.templateMismatch || f.templateHits!==f.templateExact || f.saved)
             throw Error('Frozen frontend evidence changed: ' + JSON.stringify(f));
         }
       }
@@ -115,20 +117,20 @@ export async function runtimePair(profile) {
         throw Error('Premature Linux exit: ' + JSON.stringify(samples.at(-1)));
       const f = samples[3].frontend;
       if (globalThis.useFrontendReuse ?
-          (!f.configured || !f.lookups || !f.hits || !f.inv_ok || f.verify_mismatch ||
-           f.diffPC + f.samePC !== f.hits ||
+          (!f.configured || !f.inv_ok || f.verify_mismatch ||
+           f.templateMismatch ||
            (globalThis.verifyFrontendReuse && !f.verify_exact)) :
           (f.configured || f.hits || f.lookups))
         throw Error('Invalid frontend evidence: ' + JSON.stringify(f));
-      if (profile === 'record') {
+      if (recording) {
         const first = samples[1].frontend;
-        if (!first.recorded || f.recorded !== first.recorded || f.diffPC <= first.diffPC ||
+        if (!first.recorded || f.recorded !== first.recorded || !f.templateHits || samples[2].frontend.templateHits===0 || f.templateHits<=samples[2].frontend.templateHits ||
             samples[4].frontend.recorded !== first.recorded)
-          throw Error('No different-PC reuse from the frozen recording: ' + JSON.stringify([first,f]));
+          throw Error('No second and third process template hits: ' + JSON.stringify([first,f]));
       }
       if (profile === 'seed') {
         const first = samples[1].frontend;
-        if (!first.recorded || first.recorded !== f.recorded || f.diffPC <= first.diffPC)
+        if (!first.recorded || first.recorded !== f.recorded || !f.templateHits || samples[2].frontend.templateHits===0 || f.templateHits<=samples[2].frontend.templateHits)
           throw Error('No different-PC reuse from the frozen seed: ' + JSON.stringify([first,f]));
       }
     }

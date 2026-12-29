@@ -18,7 +18,7 @@ import zipfile
 
 REPOSITORY = "wasys-dev/wafex"
 WORKFLOW = ".github/workflows/ci.yml"
-BRANCH = "codex/frontend-record-only"
+BRANCH = "codex/z3-cold-frontend-reuse"
 SHA = r"[0-9a-f]{40}"
 MAX_METADATA = 8 * 1024 * 1024
 MAX_ARCHIVE = 256 * 1024 * 1024
@@ -148,7 +148,8 @@ def import_frontend():
         log = member(bundle, "checks/z3-w500-dyn-python.log", MAX_METADATA)
         expected = checksum(log, rb"([0-9a-f]{64})[ \t]+(?:[^\r\n]*/)?reuse-compiler\.wasm",
                             "reuse-compiler.wasm")
-        if hashlib.sha256(compiler).hexdigest() != expected:
+        if (hashlib.sha256(compiler).hexdigest() != expected or
+                expected != "52708ef6f1b6411b752a83717f63c2994ea94d7c6425f053666e98a5e35599a6"):
             raise ValueError("reuse compiler checksum mismatch")
     reuse_receipt["sha256"] = expected
 

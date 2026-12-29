@@ -84,6 +84,7 @@ for (const arm of ['off', 'session']) {
     assert.equal(frontendControl(0, 1n, 4096), 1n, 'frontend reuse configuration failed');
     assert.equal(frontendControl(2, 0n, flags), 1n, 'frontend reuse flags failed');
     assert.equal(frontendControl(10, 0n, 1), 1n, 'frontend syscall rebind configuration failed');
+    assert.equal(frontendControl(11,0n,globalThis.templateMode),1n,'template mode');
     frontendConfigured=true;
   }
   if (globalThis.useFrontendReuse===true) configureFrontendReuse();
@@ -92,7 +93,8 @@ for (const arm of ['off', 'session']) {
     const names=['lookups','hits','misses','skipped','decodes','recorded','record_rejects',
       'size','evictions','verify_exact','verify_mismatch','imported','import_failed',
       'wire_bytes','inv_ok','p2_skips','verify_p2_aborts','status5_aborts','p1_hits','p2_hits','p2_recorded','p2_peek_hits',
-      'diffPC','samePC'];
+      'templateHits','templateMisses','templateRecorded','templateDeclines','saved',
+      'templateExact','templateMismatch','templateEvictions'];
     const stats={configured:frontendConfigured,reservedMaps,reservedBytes};
     names.forEach((name, i) => { stats[name]=Number(frontendControl(1, 0n, i)); });
     const rej={};
@@ -133,13 +135,13 @@ for (const arm of ['off', 'session']) {
   // A restored IR body bypasses the decoder. Require a fresh hit for this
   // synchronous request, never a previous hit or merely the feature flag.
   replace('      let inWasm = true;', `
-      const hitsBefore=wantFrontendReuse ? frontendControl(1,0n,1) : null;
+      const hitsBefore=wantFrontendReuse ? frontendControl(1,0n,1)+frontendControl(1,0n,26) : null;
       frontendRequestMode=null;
       let inWasm = true;`);
   replace('        assert(result && result.telemetry.reads>0);', `
         assert(result && (result.telemetry.reads>0 ||
           (result.telemetry.reads===0 && wantFrontendReuse &&
-           frontendControl(1,0n,1)===hitsBefore+1n)), 'no decode or confirmed frontend hit');`);
+           frontendControl(1,0n,1)+frontendControl(1,0n,26)===hitsBefore+1n)), 'no decode or confirmed frontend hit');`);
   replace('        e.WafexCloseCompiler();', `
         if (typeof e.WafexFrontendReuseControl==='function') frontendFinal=readFrontendReuse();
         e.WafexCloseCompiler();`);
