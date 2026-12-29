@@ -47,7 +47,7 @@ export async function runtimePair(profile) {
   if (!stock && profile !== 'h3-base' && profile !== 'x86-exp' && !experiment) throw Error('Unknown execution profile');
   const mode = experiment ? 'hybrid' : 'jit';
   globalThis.h3Config = experiment ?
-    Object.freeze({ coldSB: Number(experiment[1]), threshold: Number(heat?.[1] ?? experiment[2]), ac: 0, chainMode }) : null;
+    Object.freeze({ coldSB: Number(experiment[1]), threshold: combined?.[2]==='proof' ? 64 : Number(heat?.[1] ?? experiment[2]), ac: 0, chainMode }) : null;
   async function load(file) {
     const response = await fetch('/' + file + '.wasm');
     if (!response.ok) throw Error('Missing ' + file);
