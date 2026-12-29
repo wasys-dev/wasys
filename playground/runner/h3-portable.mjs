@@ -62,7 +62,7 @@ function readFixups(cir, fixups) {
 }
 // Accept only the three proof/terminator combinations. Inactive fields must
 // be zero, so no old PC can survive in an unrelocated header field.
-function readProof(pc, cir, mask) {
+function readProof(pc, cir, mask, consumed) {
   if (!bytesView(cir) || cir.length < HEADER || (cir.length - HEADER) % RECORD !== 0) return null;
   const d = view(cir);
   if (d.getUint32(0, true) !== 0x33524943 || d.getUint32(4, true) !== cir.length ||
@@ -77,6 +77,10 @@ function readProof(pc, cir, mask) {
     return {fall, taken};
   if (mask === 7 && term === 2 && cond < 16 && inPage(pc, fall) && inPage(pc, taken))
     return {fall, taken};
+  // CALL proof covers both the direct target and the exact pushed return.
+  // The return must be the end of this authorized, single-page decode.
+  if (mask === 7 && term === 3 && cond === 0 && fall === pc + BigInt(consumed) &&
+      inPage(pc, fall) && inPage(pc, taken)) return {fall, taken};
   return null;
 }
 
@@ -112,7 +116,7 @@ export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096
     if (!requestOK(pc, bytes, limit, pages) || !Number.isSafeInteger(consumed) ||
         consumed < 1 || consumed > bytes.length || !bytesView(cir) ||
         maxEntries === 0 || bytes.length + cir.length > maxBytes) return reject();
-    const proof = readProof(pc, cir, mask);
+    const proof = readProof(pc, cir, mask, consumed);
     if (!proof || view(cir).getUint16(34, true) > limit) return reject();
     const bodyFixups = readFixups(cir, fixups);
     if (!bodyFixups) return reject();
