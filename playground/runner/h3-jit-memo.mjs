@@ -74,10 +74,10 @@ function pcField(block,pc) {
       if (match) {
         if (found!==-1 || section!==block.length-19 || end!==block.length ||
             block[section+1]!==17 || block[section+2]!==8 ||
-            name.next!==section+11 || end-name.next!==8) return -1;
+            name.next+name.value!==section+11 || end-name.next-name.value!==8) return -1;
         const view=new DataView(block.buffer,block.byteOffset,block.byteLength);
-        if (view.getBigUint64(name.next,true)!==pc) return -1;
-        found=name.next;
+        if (view.getBigUint64(name.next+name.value,true)!==pc) return -1;
+        found=name.next+name.value;
       }
     }
     p=end;
