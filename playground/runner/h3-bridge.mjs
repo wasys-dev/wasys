@@ -20,7 +20,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   const enabled=requested!==null;
   if (enabled ? mode!=='hybrid' : mode!=='jit') throw Error('Invalid H3 execution mode');
   if (enabled && (!requested || ![2,3].includes(requested.coldSB) ||
-      ![0,1].includes(requested.ac) || ![16,32,64,128,256].includes(requested.threshold) ||
+      ![0,1].includes(requested.ac) || ![16,32,64,128,256,512,1024].includes(requested.threshold) ||
       ![0,1,2].includes(requested.chainMode ?? 0)))
     throw Error('Invalid H3 cold policy');
   const config=enabled ? Object.freeze({
@@ -439,7 +439,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         const e=kernel();
         if (enabled && !checked) throw Error('H3 kernel not checked');
         if (enabled && !controlsReady) {
-          if (Number(e.kwfex_abi10_write_policy(globalThis.h3WritePolicy))!==1)
+          if (globalThis.h3WritePolicy && Number(e.kwfex_abi10_write_policy(globalThis.h3WritePolicy))!==1)
             throw Error('Write policy not enabled');
           if (Number(e.kwfex_abi10_cir_chain_set_enabled(config.chainMode))!==1)
             throw Error('H3 chain mode configuration failed');

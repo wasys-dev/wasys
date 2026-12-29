@@ -2,7 +2,7 @@
 // Browser-only experiment. Use the identical compiler and CPU for both arms.
 export async function runtimePair(profile) {
   const requestedProfile = profile;
-  const heat = /^decline-(16|32|64|128|256)$/.exec(profile);
+  const heat = /^decline-(16|32|64|128|256|512|1024)$/.exec(profile);
   if (heat) profile='decline-replay';
   globalThis.h3ColdGlobal = profile === 'decline-proof' ? 'verify' : profile==='decline-replay' ? 'replay' : null;
   if (globalThis.h3ColdGlobal) profile=globalThis.h3ColdGlobal==='verify' ? 'pages-proof' : 'pages-replay';

@@ -2,7 +2,7 @@
 """Import the exact memory32 kernel and compiler paired by the H3 CI build.
 
 Run from the wasys root with GH_TOKEN. The values below come from
-kwfex 31371bfc:scripts/hybrid/prepare-inputs.sh and the two successful runs.
+kwfex d2b2326f:scripts/hybrid/prepare-inputs.sh and the two successful runs.
 To update the pair, update both pins and the compiler's wasm_sha together.
 """
 
@@ -24,25 +24,24 @@ spec.loader.exec_module(drain)
 # CI run head differs from the synthetic PR merge used to name artifacts.
 KERNEL = {
     "repo": "wasys-dev/kwfex", "repo_id": 1513618541,
-    "workflow": ".github/workflows/hybrid.yml", "branch": "codex/h3-w536-rebind",
-    "event": "workflow_dispatch", "run": 52578197526,
-    "head": "f01c647375460caf158bc770f2da4ac69ce68a76",
-    "build": "f01c647375460caf158bc770f2da4ac69ce68a76",
-    "artifact": 18169339651, "prefix": "experimental-linux-cir",
-    "archive_bytes": 13388843, "wasm_sha": "4452988e4f586be7d0c59ed3844b7d73a818c4d0c105fe5d8df2be706538558b",
-    "archive_sha": "b3e26f97c80f400c8042e954ae84ab58b36fb699fbcc35968adc8bf44319e428",
+    "workflow": ".github/workflows/hybrid.yml", "branch": "codex/h3-w538-cir-preval",
+    "run": 52584033791,
+    "head": "9a07f3133f3298409709711724b22807c68f081b",
+    "build": "d2b2326f3cc889d99f9cf5e37a5270b617153cf9",
+    "artifact": 18172941599, "prefix": "experimental-linux-cir",
+    "archive_bytes": 13331471, "wasm_sha": "65916ad5d77262ae31fdef019cc7cb152d5b520aa756e64c37d48a164b79c587",
+    "archive_sha": "470f527e0a8d396bf40528d60c80d83c98c4368af71dc36c331a45243653c34b",
 }
 COMPILER = {
     "repo": "wasys-dev/wafex", "repo_id": 1457269669,
-    "workflow": ".github/workflows/ci.yml", "branch": "codex/h3-w536-python-fastpath",
-    "run": 52566171158, "head": "3ade7318cd32628447df09d92cfa08bca511c022",
-    "build": "13048871d8e09bc908308a82b2ccaf0424e84d5b",
-    "artifact": 18165835082, "prefix": "experimental-cir",
-    "archive_bytes": 1932448,
-    "archive_sha": "3605d725a02350e37aac491c5549dda1175ee7fcc31b8281771236cde0fa6485",
-    "wasm_sha": "39b233dc569aa8bc77765304b27c7a4b906f49a0c827b0c03d49c70792f7a021",
+    "workflow": ".github/workflows/ci.yml", "branch": "codex/h3-w538-cir-preval",
+    "run": 52582550759, "head": "643eb6b90ba749f4fb2b3af60f1cca78eafea100",
+    "build": "17fc75df9e7440987091e7d3f19aca44b3f9ca5e",
+    "artifact": 18170721945, "prefix": "experimental-cir",
+    "archive_bytes": 1933952,
+    "archive_sha": "065eb473d7a52be7396e3734b9c8d2ae5075db82c52dea6ba2ef3e508255d347",
+    "wasm_sha": "9f6ca1f94ada7f758859e81e54f6624f447d4012cc32ed7b704426a4660716d5",
 }
-
 
 # The candidate adds portable CIR and JIT entry binding. Keep validating the original
 # kernel/CPU manifest separately, and record all three identities in the log.
@@ -78,9 +77,6 @@ def open_pinned(pin):
     if pin is RELOC_EXPORTER:
         if commit.get("sha") != pin["head"] or parents != ["9c767046907baa5eb1140956e0edd1961bdf78d2"]:
             raise ValueError("unexpected isolated compiler revision")
-    elif pin is KERNEL:
-        if commit.get("sha") != pin["head"] or parents != ["31371bfcfaff23ab1e009d3476287a22222774ac"]:
-            raise ValueError("unexpected write policy revision")
     elif commit.get("sha") != pin["build"] or len(parents) != 2 or parents[1] != pin["head"]:
         raise ValueError(f"unexpected merge commit for {pin['repo']}")
 
@@ -158,7 +154,7 @@ def import_h3():
         cap = member(bundle, "cir-linux/sidecar_cap.txt", 32)
         revision = member(bundle, "cir-linux/revision.txt", 64)
     if cap.strip() != b"32768" or revision.strip() != COMPILER["build"].encode():
-        raise ValueError("unexpected W536 sidecar capacity or revision")
+        raise ValueError("unexpected W538 sidecar capacity or revision")
     if sha(compiler) != COMPILER["wasm_sha"]:
         raise ValueError("paired compiler SHA-256 mismatch")
 
