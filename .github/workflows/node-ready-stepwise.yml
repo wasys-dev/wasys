@@ -98,13 +98,18 @@ jobs:
           }
           EOF
           export PAIRED_OCI="$RUNNER_TEMP/paired-node-image"
+          if ! command -v skopeo >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq skopeo
+          fi
+          bash runner/stage-paired-node.sh
+          export PAIRED_OFFLINE=1
           for variant in baseline candidate candidate baseline; do
             ref=HEAD
             if [[ "$variant" == baseline ]]; then ref=HEAD^; fi
             git -C "$rt" show "$ref:runtime/bounded-module-reuse.mjs" > "$target/bounded-module-reuse.mjs"
             sha256sum "$target"/{slot_host,host-adapter,instance-reuse,bounded-module-reuse}.mjs
             LOOKUP_ARM="$variant" node runner/node-ready-stepwise.mjs | tee -a "$RUNNER_TEMP/lookup.log"
-            export PAIRED_OFFLINE=1
           done
       - uses: actions/upload-artifact@v4
         if: always() && github.ref_name == 'codex/module-lookup-lanes-ab'
