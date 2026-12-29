@@ -19,6 +19,8 @@ assert.ok(Object.hasOwn(images, app));
 const hosted = process.env.PLAYGROUND_URL;
 const paired = process.env.OCI_RUNTIME_PAIRS === '1';
 if (paired) assert.ok(!hosted && app === 'python');
+const startProfileRound=Number(process.env.WAFEX_H3_START_PROFILE ?? '0');
+assert.ok([0,1,3].includes(startProfileRound));
 const compareSingleStep = !hosted && process.env.COMPARE_SINGLE_STEP === '1';
 // Record-only evidence. The first Python launch records, the next two reuse
 // frozen entries, and shutdown must retain the same recording and free slots.
@@ -133,7 +135,7 @@ async function run(mode) {
     await page.route('**/run/worker.mjs', async (route) =>
       route.fulfill({
         response: await route.fetch(),
-        body: paired ? worker.replace("const profile = 'release';", "const profile = '" + mode + "';")
+        body: paired ? worker.replace("const profile = 'release';", "const profile = '" + mode + "';" + (startProfileRound ? " globalThis.h3HotAttribution=true;" : ""))
           : mode === 'base' ? control : worker,
       }),
     );
@@ -183,9 +185,10 @@ async function run(mode) {
       await page.evaluate((value) => window.runtimeWorker.postMessage({ type: 'sample', value }), stage);
     }
     if (paired) await sample('shell');
-    async function send(cmd) {
+    async function send(cmd, beforeEnter=null) {
       await page.locator('.xterm-helper-textarea').focus();
       await page.keyboard.insertText(cmd);
+      if (beforeEnter) await beforeEnter();
       const t = await page.evaluate(() => performance.now());
       await page.keyboard.press('Enter');
       return t;
@@ -198,8 +201,18 @@ async function run(mode) {
           : app === 'python'
             ? "python3 -c 'print(sum(i*i for i in range(100000)))'"
             : 'for j in 1 2 3 4 5 6 7 8 9 10; do /bin/true || { j=0; break; }; done; test "$j" = 10';
-      const t = await send(task + " && echo GOOD''" + i + " || echo FAIL''" + i);
-      times.push(Math.round((await marker('GOOD' + i)) - t));
+      let profiler;
+      try {
+        if (startProfileRound===i+1)
+          profiler=await (await import('./worker-start-profile.mjs')).profileStartWorker(chrome,i+1);
+        const t=await send(task + " && echo GOOD''" + i + " || echo FAIL''" + i,
+          profiler ? ()=>profiler.start() : null);
+        const elapsed=Math.round((await marker('GOOD' + i)) - t);
+        times.push(elapsed);
+        if (profiler) await profiler.stop(elapsed);
+      } finally {
+        if (profiler) await profiler.close();
+      }
       if (paired) await sample('python' + i);
     }
     let hotMs;
@@ -262,7 +275,7 @@ async function run(mode) {
           ...diff(end.stats,prev.stats,['promotedEntries','insnsExecuted','authRejects']),
         };
       });
-      console.log('H3_ROUND', JSON.stringify({mode,shellMs,times,hotMs,delta,installed:r.installed,released:r.released}));
+      if (!startProfileRound) console.log('H3_ROUND', JSON.stringify({mode,shellMs,times,hotMs,delta,installed:r.installed,released:r.released}));
     }
     if (paired && !r.stock && !r.h3) {
       for (const key of ['emitted','calls','hits','hints','evicted']) {
@@ -312,8 +325,8 @@ async function run(mode) {
       assert.equal(r.id, digest);
       assert.equal(r.received, 0);
     } else digest = r.id;
-    if (paired) await appendFile('python.jsonl', JSON.stringify({ mode, shellMs, times, ...r }) + '\n');
-    console.log('EXEC_RESULT', JSON.stringify({ app, mode, shellMs, times, ...r }), serial.slice(-185));
+    if (paired && !startProfileRound) await appendFile('python.jsonl', JSON.stringify({ mode, shellMs, times, ...r }) + '\n');
+    if (!startProfileRound) console.log('EXEC_RESULT', JSON.stringify({ app, mode, shellMs, times, ...r }), serial.slice(-185));
     return r;
   } finally {
     console.log(
@@ -328,7 +341,7 @@ try {
   if (paired) {
     const failures = [];
     const linkedRuns = [];
-    const modes = process.env.OCI_H3 === '1' ?
+    const modes = startProfileRound ? ['online-lease-defer-hot-exact-shared-sets-rolling-prefix-64'] : process.env.OCI_H3 === '1' ?
       ['online-lease-defer-hot-exact-shared-sets-rolling-prefix-proof', 'upstream', 'lease-defer-hot-exact-shared-sets-rolling-prefix-64', 'online-lease-defer-hot-exact-shared-sets-rolling-prefix-64', 'online-lease-defer-hot-exact-shared-sets-rolling-prefix-256']
       : process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'
       ? ['upstream','linked-base','linked'] : ['upstream', 'drain', 'record'];
