@@ -115,7 +115,7 @@ test('reject invalid proofs, masks and page boundaries', () => {
   assert.equal(cache.snapshot().entries, 0);
 });
 
-test('authorization uses page offset, request parameters and the consumed bytes', () => {
+test('authorization uses page offset, request parameters and the entire decode window', () => {
   const f = fixture('ret'), cache = createPortableCir();
   assert.equal(remember(cache, f), true);
   const changed = new Uint8Array(f.bytes);
@@ -123,7 +123,7 @@ test('authorization uses page offset, request parameters and the consumed bytes'
   assert.equal(cache.lookup(f.pc + DELTA, changed, LIMIT, PAGES), null);
   changed[f.consumed - 1] ^= 1;
   changed[f.consumed] ^= 1;
-  assert.ok(cache.lookup(f.pc + DELTA, changed, LIMIT, PAGES));
+  assert.equal(cache.lookup(f.pc + DELTA, changed, LIMIT, PAGES), null);
   assert.equal(cache.lookup(f.pc + DELTA + 1n, f.bytes, LIMIT, PAGES), null);
   assert.equal(cache.lookup(f.pc + DELTA, f.bytes, LIMIT - 1, PAGES), null);
   assert.equal(cache.lookup(f.pc + DELTA, f.bytes, LIMIT, PAGES + 1), null);
@@ -133,7 +133,7 @@ test('authorization uses page offset, request parameters and the consumed bytes'
 test('owned copies, LRU eviction and clear', () => {
   const f = fixture('ret'), expected = new Uint8Array(f.cir);
   const original = new Uint8Array(f.bytes);
-  const size = f.cir.length + f.consumed;
+  const size = f.cir.length + f.bytes.length;
   const cache = createPortableCir({maxEntries:2, maxBytes:2 * size});
   assert.equal(remember(cache, f), true);
   f.bytes[0] ^= 1;
@@ -165,7 +165,7 @@ test('owned copies, LRU eviction and clear', () => {
 
 test('byte and bucket budgets reject or evict without retaining caller views', () => {
   const f = fixture('ret');
-  const tiny = createPortableCir({maxBytes:f.cir.length + f.consumed - 1});
+  const tiny = createPortableCir({maxBytes:f.cir.length + f.bytes.length - 1});
   assert.equal(remember(tiny, f), false);
   const cache = createPortableCir({maxEntries:32});
   for (let i = 0; i < 17; ++i) {

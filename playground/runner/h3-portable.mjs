@@ -27,9 +27,11 @@ function requestOK(pc, bytes, limit, pages) {
 function keyFor(pc, bytes, limit, pages) {
   return offset(pc) + ':' + limit + ':' + pages + ':' + bytes.length;
 }
-function samePrefix(entry, bytes) {
-  if (entry.consumed > bytes.length) return false;
-  for (let i = 0; i < entry.consumed; ++i)
+// Even bytes after the last decoded instruction can change where the decoder
+// stops. In particular, a page-end short block can grow under the same prefix.
+function sameInput(entry, bytes) {
+  if (entry.code.length !== bytes.length) return false;
+  for (let i = 0; i < entry.code.length; ++i)
     if (entry.code[i] !== bytes[i]) return false;
   return true;
 }
@@ -90,7 +92,7 @@ export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096
     const reject = () => { ++counts.rejected; return false; };
     if (!requestOK(pc, bytes, limit, pages) || !Number.isSafeInteger(consumed) ||
         consumed < 1 || consumed > bytes.length || !bytesView(cir) ||
-        maxEntries === 0 || consumed + cir.length > maxBytes) return reject();
+        maxEntries === 0 || bytes.length + cir.length > maxBytes) return reject();
     const proof = readProof(pc, cir, mask);
     if (!proof || view(cir).getUint16(34, true) > limit) return reject();
     const key = keyFor(pc, bytes, limit, pages);
@@ -99,13 +101,13 @@ export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096
     // remain independent and can never match without comparing their bytes.
     if (bucket) {
       for (const entry of bucket) {
-        if (entry.pc === pc && entry.consumed === consumed && samePrefix(entry, bytes)) {
+        if (entry.pc === pc && entry.consumed === consumed && sameInput(entry, bytes)) {
           remove(entry);
           break;
         }
       }
     }
-    const size = consumed + cir.length;
+    const size = bytes.length + cir.length;
     while (lru.size >= maxEntries || bytesHeld + size > maxBytes) {
       remove(lru.keys().next().value);
       ++counts.evictions;
@@ -120,7 +122,7 @@ export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096
     if (!bucket) { bucket = []; buckets.set(key, bucket); }
     // Copy even Buffer and subarray inputs. Neither caller-owned view is retained.
     const entry = {key, pc, consumed, mask, ...proof, size,
-      code: new Uint8Array(bytes.subarray(0, consumed)), cir: new Uint8Array(cir)};
+      code: new Uint8Array(bytes), cir: new Uint8Array(cir)};
     bucket.push(entry);
     lru.set(entry, true);
     bytesHeld += size;
@@ -135,7 +137,7 @@ export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096
       if (bucket) {
         for (let i = bucket.length - 1; i >= 0; --i) {
           const entry = bucket[i];
-          if (!samePrefix(entry, bytes)) continue;
+          if (!sameInput(entry, bytes)) continue;
           const delta = pc - entry.pc;
           const fall = entry.mask === 7 ? entry.fall + delta : 0n;
           const taken = entry.mask & 4 ? entry.taken + delta : 0n;
