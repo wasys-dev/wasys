@@ -2,6 +2,7 @@
 // CI adapter for the pinned Node H3 mode-3, memory32 experiment. The kernel
 // owns the gate, draft authorization, execution revalidation and promotion.
 import {readCirExecStats} from './cir-bridge.mjs';
+import {createCirMemo} from './cir-memo.mjs';
 
 const u32 = value => typeof value === 'bigint' ? Number(value) : Number(value) >>> 0;
 const asPC = value => typeof value === 'bigint' ? value : BigInt(value);
@@ -26,6 +27,40 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       typeof compiler.getPreRAColdStats!=='function') throw Error('Missing H3 compiler controls');
 
   const base=createImports(compiler, memory);
+  if (globalThis.h3CirMemo!==undefined && typeof globalThis.h3CirMemo!=='boolean')
+    throw Error('Invalid H3 CIR memo flag');
+  if (!enabled && globalThis.h3CirMemo===true) throw Error('CIR memo requires H3');
+  // One memo per VM and immutable compile policy. The SDK key additionally
+  // checks the exact PC, all input bytes, cold instruction limit and pages.
+  const memo=enabled && globalThis.h3CirMemo===true
+    ? createCirMemo({expanded:true,segmented:true}) : null;
+  if (memo && globalThis.h3Diagnostic)
+    throw Error('CIR memo requires the normal H3 authorization policy');
+  const memoEvents=memo ? {
+    staged:0, stageRejected:0, invalidCandidates:0, nativeFallbacks:0, unsupportedFormats:0,
+    releasedEntries:0, releasedBytes:0, released:false,
+  } : null;
+  function validMemo(hit, pc, bytes, limit, capacity) {
+    if (!(hit?.cir instanceof Uint8Array) || hit.cir.byteLength<40 ||
+        hit.cir.byteLength>u32(capacity) || hit.cir.byteLength>16384 ||
+        !Number.isSafeInteger(hit.consumedBytes) || hit.consumedBytes<=0 ||
+        hit.consumedBytes>bytes.byteLength || hit.consumedBytes>256 ||
+        !Number.isSafeInteger(hit.decoded) || hit.decoded<=0 || hit.decoded>limit) return false;
+    const header=new DataView(hit.cir.buffer,hit.cir.byteOffset,hit.cir.byteLength);
+    return header.getUint32(0)===0x43495233 &&
+      header.getUint32(4,true)===hit.cir.byteLength && header.getBigUint64(8,true)===pc;
+  }
+  function rememberMemo(pc, bytes, limit, pages, cold, guestLen) {
+    if (!memo) return;
+    const cir=cold.coldIR;
+    if (!(cir instanceof Uint8Array) || cir.byteLength<4 ||
+        new DataView(cir.buffer,cir.byteOffset,4).getUint32(0)!==0x43495233) {
+      ++memoEvents.unsupportedFormats;
+      return;
+    }
+    // The SDK copies and validates the complete CIR3 header and source key.
+    memo.remember(pc,bytes,limit,pages,{cir,consumedBytes:guestLen,decoded:cold.telemetry.decoded});
+  }
   const diagnostic = globalThis.h3Diagnostic;
   const recent = new Map(), chronological=[];
   if (diagnostic) globalThis.reportIR = ip => {
@@ -97,6 +132,31 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       }
       if (Number(e.kwfex_abi10_cir_can_attempt(pc))!==0) {
         ++m.attempts;
+        const coldLimit=Math.min(32,limit);
+        let fromMemo=false;
+        if (memo) {
+          const hit=memo.lookup(pc,bytes,coldLimit,pages);
+          if (hit) {
+            if (validMemo(hit,pc,bytes,coldLimit,capacity)) {
+              new Uint8Array(mem.buffer,u32(output),hit.cir.byteLength).set(hit.cir);
+              // The same kernel stage and subsequent execution authorization
+              // are required on every hit. No cached permission is retained.
+              if (Number(e.kwfex_abi10_cir_stage_draft(
+                  pc,hit.consumedBytes,output,hit.cir.byteLength))===1) {
+                ++m.staged;
+                m.stagedBytes+=hit.cir.byteLength;
+                ++memoEvents.staged;
+                return -5;
+              }
+              ++m.stageRejected;
+              ++memoEvents.stageRejected;
+            } else ++memoEvents.invalidCandidates;
+            // A failed authorization concerns this draft only. Retry the
+            // normal compiler without dropping unrelated translations.
+            fromMemo=true;
+            ++memoEvents.nativeFallbacks;
+          }
+        }
         ++m.coldCalls;
         // SB3 retains the normal tail/hoist options in its single-block
         // trial. SB2 emits a provisional unchained block and retries on decline.
@@ -124,6 +184,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
               }
               ++m.staged;
               m.stagedBytes+=cold.coldIR.byteLength;
+              if(!fromMemo) rememberMemo(pc,bytes,coldLimit,pages,cold,guestLen);
               return -5;
             }
             ++m.stageRejected;
@@ -171,7 +232,10 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     if (final) return final;
     const stats=readCirExecStats(kernelExports(),memory());
     const preRA=compiler.getPreRAColdStats();
-    return {mode, config, calls:m.coldCalls+m.jitCalls, preRA, stats, linked:null, coldMemo:null,
+    const memoStats=memo ? memo.snapshot() : null;
+    const coldMemo=memoStats ? {...memoStats,...memoEvents,
+      invalidations:memoStats.replacements} : null;
+    return {mode, config, calls:m.coldCalls+m.jitCalls, preRA, stats, linked:null, coldMemo,
       cold:enabled ? {compileCalls:m.coldCalls, attempts:m.attempts, hits:m.staged,
         fallbacks:m.fallbacks, declined:m.declined, gateRejected:m.gateRejected,
         stageRejected:m.stageRejected, tooLarge:m.tooLarge, directBlocks:m.directBlocks, needPage:m.needPage,
@@ -200,6 +264,15 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     },
     release() {
       if (!final) {
+        if (memo) {
+          const before=memo.snapshot();
+          memo.clear();
+          const after=memo.snapshot();
+          if (after.entries || after.storageBytes) throw Error('CIR memo release failed');
+          memoEvents.releasedEntries+=before.entries;
+          memoEvents.releasedBytes+=before.storageBytes;
+          memoEvents.released=true;
+        }
         final=snapshot();
         globalThis.readH3Stats=() => final;
       }

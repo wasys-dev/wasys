@@ -4,7 +4,8 @@ export async function runtimePair(profile) {
   const trace = profile.startsWith('diag-');
   globalThis.h3Diagnostic = trace ? profile : null;
   const stock = profile === 'upstream';
-  const experiment = /^h3-sb([23])-t(16|32|64)$/.exec(trace ? 'h3-sb2-t64' : profile);
+  globalThis.h3CirMemo = profile === 'h3-exact';
+  const experiment = /^h3-sb([23])-t(16|32|64)$/.exec(trace ? 'h3-sb2-t64' : globalThis.h3CirMemo ? 'h3-sb3-t64' : profile);
   if (!stock && profile !== 'h3-base' && !experiment) throw Error('Unknown execution profile');
   const mode = experiment ? 'hybrid' : 'jit';
   globalThis.h3Config = experiment ?
@@ -51,12 +52,12 @@ export async function runtimePair(profile) {
       samples.push({ stage, compiled, failed, enabled });
       return;
     }
-    const { calls, preRA, stats, cold, h3 } = vm.executionStats;
+    const { calls, preRA, stats, cold, coldMemo, h3 } = vm.executionStats;
     const backend = stage === 'exit' ? undefined : readBackend();
     if (backend && (backend.activeSlots + backend.released !== backend.installed ||
         !backend.multiblock || backend.directMode !== 3))
       throw Error('Unexpected runtime configuration or slots ' + JSON.stringify(backend));
-    samples.push({ stage, backend, calls, preRA, stats, cold, bridge:h3 });
+    samples.push({ stage, backend, calls, preRA, stats, cold, coldMemo, bridge:h3 });
   }
   async function finish(vm) {
     if (trace) console.error('H3_DIAG '+JSON.stringify(vm.executionStats));
@@ -68,6 +69,12 @@ export async function runtimePair(profile) {
     } else {
       await vm.close();
       const exec = vm.executionStats;
+      if (globalThis.h3CirMemo) {
+        const after = globalThis.readH3Stats().coldMemo;
+        if (!after.released || after.entries || after.storageBytes || !after.staged ||
+            after.invalidCandidates || after.hits !== after.staged+after.stageRejected)
+          throw Error('Invalid exact CIR reuse or cleanup '+JSON.stringify(after));
+      }
       const s = exec.stats;
       if (exec.mode !== mode || exec.preRA?.mode !== (experiment && profile !== 'diag-post' ? 1 : 0) || !exec.preRA.lowerCalls || !(exec.calls > 0) || s.rollbackFailed !== 0 ||
           s.registerWhileBusyViolations !== 0 || s.fixtureCirExports !== 0 ||

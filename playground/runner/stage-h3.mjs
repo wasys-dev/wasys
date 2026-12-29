@@ -2,10 +2,13 @@
 // Run after the paired build, with the pinned 7300bcd4 SDK in dist/off.
 // Only disposable SDK files are changed. The matching H3 compiler and kernel
 // must be imported by CI from the pinned d4f5e05c/e82aec9a artifacts first.
-import {copyFile, readFile, writeFile} from 'node:fs/promises';
+import {access, copyFile, readFile, writeFile} from 'node:fs/promises';
 import {strict as assert} from 'node:assert';
 
 const dir='dist/off/@wasys-dev/unkernel/dist/trackb/';
+// Reuse the pinned SDK's own MIT memo implementation and byte comparator.
+await access(dir+'cir-memo.mjs');
+await access(dir+'same-bytes.mjs');
 let execution=await readFile(dir+'execution.mjs','utf8');
 let snapshot=await readFile(dir+'snapshot-compiler.mjs','utf8');
 const cir=await readFile(dir+'cir-bridge.mjs','utf8');
