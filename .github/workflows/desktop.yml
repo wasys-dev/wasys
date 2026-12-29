@@ -2,8 +2,8 @@
 name: Desktop experiments
 on:
   push:
-    branches: [codex/gimp-linux-acceptance]
-    paths: ['playground/x11/**', '.github/workflows/desktop.yml']
+    branches: [codex/gimp-cache-ab]
+    paths: ['playground/x11/**', 'playground/public/linux.mjs', 'playground/public/desktop/**', '.github/workflows/desktop.yml']
   pull_request:
     paths: ['playground/oci/**', 'playground/x11/**', 'playground/public/desktop/**', '.github/workflows/desktop.yml']
   workflow_dispatch:
@@ -16,7 +16,7 @@ jobs:
       matrix:
         app: ${{ fromJSON(github.event_name == 'push' && '["gimp-fixed"]' || '["x11","blender","oci","gimp","gimp-script","gimp-fixed","x11-fixed"]') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 80
     defaults:
       run:
         working-directory: playground
@@ -29,6 +29,18 @@ jobs:
           node-version: '25.9.0'
       - run: npm ci --ignore-scripts
       - run: npm run build
+      - uses: actions/checkout@v4
+        with:
+          repository: wasys-dev/wafex
+          ref: 2788683d03ca2eb23159058e6b29fd8919fce247
+          sparse-checkout: runtime
+          path: _ci/runtime
+          persist-credentials: false
+      - name: Stage identical memo code for both configurations
+        run: |
+          mkdir -p dist/run
+          cp ../_ci/runtime/runtime/{linked-memo,same-bytes}.mjs dist/run/
+          sha256sum dist/run/{linked-memo,same-bytes}.mjs
       - run: |
           if [ "$APP" = oci ]; then
             sh oci/python.sh
@@ -45,7 +57,31 @@ jobs:
         run: timeout 1650 node x11/probe.mjs "$APP"
         env:
           APP: '${{ matrix.app }}'
-      - if: matrix.app != 'gimp-script'
+      - if: matrix.app == 'gimp-fixed'
+        name: Compare two clean Chrome boots on the same GIMP disk
+        run: |
+          set -euo pipefail
+          if ! command -v convert >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends imagemagick
+          fi
+          sha256sum dist/lab/apps.ext4 dist/v0.1.0/x86_64/wafex/compiler.wasm
+          for enabled in 0 1; do
+            GIMP_MEMO="$enabled" timeout 2150 node x11/browser.mjs gimp 2>&1 | tee "gimp-$enabled.log"
+            mv app.png "app-$enabled.png"
+            mv gimp-edited.png "gimp-edited-$enabled.png"
+          done
+          python3 - <<'PY'
+          import subprocess
+          # GIMP may write time metadata. Compare decoded RGBA, not the PNG container.
+          def rgba(arm):
+              return subprocess.check_output(['convert', f'gimp-edited-{arm}.png', '-depth', '8', 'RGBA:-'])
+          raw = rgba(0)
+          if len(raw) != 640*400*4 or raw != rgba(1):
+              raise SystemExit('GIMP image dimensions or decoded pixels differ')
+          print('GIMP_RGBA_EQUAL', len(raw))
+          PY
+      - if: matrix.app != 'gimp-script' && matrix.app != 'gimp-fixed'
         run: timeout 2150 node x11/browser.mjs "${APP%-fixed}"
         env:
           APP: '${{ matrix.app }}'
@@ -54,6 +90,7 @@ jobs:
         with:
           name: lab-${{ matrix.app }}
           path: |
-            playground/app.png
-            playground/gimp-edited.png
+            playground/app*.png
+            playground/gimp-edited*.png
+            playground/gimp-*.log
             playground/dist/lab/installed

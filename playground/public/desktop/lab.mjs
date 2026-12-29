@@ -177,7 +177,9 @@ function launch() {
     $('time').textContent = Math.floor((performance.now() - started) / 1000) + ' s';
   }, 500);
   pending = displayOpen = launched = connected = stopping = false;
-  const current = (worker = new Worker('/linux.mjs', { type: 'module' }));
+  const memo = new URL(location.href).searchParams.get('gimpMemo');
+  const workerUrl = '/linux.mjs' + (app === 'gimp' && memo !== null ? '?gimpMemo=' + encodeURIComponent(memo) : '');
+  const current = (worker = new Worker(workerUrl, { type: 'module' }));
   current.onerror = (e) => {
     if (worker === current) stop(false, 'Worker error', e.message);
   };

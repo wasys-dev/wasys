@@ -23,6 +23,39 @@ async function alpine() {
 }
 
 async function boot({ file, app, cols, rows }) {
+  const startedAt = performance.now();
+  const memoParam = new URL(self.location.href).searchParams.get('gimpMemo');
+  if (memoParam !== null && memoParam !== '0' && memoParam !== '1')
+    throw Error('gimpMemo must be 0 or 1');
+  const measure = app === 'gimp';
+  const memoEnabled = measure && memoParam === '1';
+  // The optional module is supplied by the cache A/B build. A missing module
+  // must fail the enabled run rather than silently falling back to raw calls.
+  const createLinkedMemo = memoEnabled ? (await import('./run/linked-memo.mjs')).createLinkedMemo : null;
+  let memo, compilerCalls = 0, compileRequests = 0, emitted = 0;
+  const stages = { boot: 0 };
+  const mark = (name) => {
+    if (measure && stages[name] === undefined) stages[name] = Math.round(performance.now() - startedAt);
+  };
+  let lineBuffer = '';
+  function observe(part) {
+    if (!measure) return;
+    lineBuffer += part.replaceAll('\r', '');
+    if (/^\/ # /m.test(lineBuffer)) mark('shellReady');
+    const lines = lineBuffer.split('\n');
+    lineBuffer = lines.pop();
+    for (const line of lines) {
+      if (line === 'X_SERVER') mark('xServer');
+      else if (line.startsWith('GIMP_IMAGE=')) mark('image');
+      else if (line.startsWith('GIMP_XCF=')) mark('xcf');
+      else if (line.startsWith('GIMP_PNG=')) mark('png');
+      else if (line === 'GIMP_PNG_END') mark('transferEnd');
+      else if (line.startsWith('GIMP_VERSION=')) mark('version');
+      else if (line.startsWith('STATUS=')) mark('status');
+      else if (line.includes('reboot: Power down')) mark('powerDown');
+    }
+    if (lineBuffer.length > 8192) lineBuffer = lineBuffer.slice(-4096);
+  }
   // Local File objects support byte ranges directly without uploading a disk.
   const distro = URL.createObjectURL(file || (await alpine()));
   const meter = setInterval(() => {
@@ -39,8 +72,39 @@ async function boot({ file, app, cols, rows }) {
       display: app === 'x11' || app === 'gimp' ? { width: 640, height: 400 } : false,
       net: false,
       vsock: false,
+      ...(measure ? { allowModuleReuse: false, allowInstanceReuse: false } : {}),
       log: () => {},
-      extraImports({ unkernel }) {
+      extraImports(imports) {
+        const { unkernel } = imports;
+        if (measure) {
+          const raw = { ...imports.wafex };
+          const names = ['compile_snapshot', 'compile_snapshot_2page'];
+          for (const name of names) {
+            const compile = raw[name];
+            if (typeof compile !== 'function') throw Error('Missing wafex import: ' + name);
+            raw[name] = (...args) => {
+              compilerCalls++;
+              const result = compile(...args);
+              if (result >= 8) emitted++;
+              return result;
+            };
+          }
+          if (memoEnabled) {
+            memo = createLinkedMemo(raw, () => imports.env.memory, {
+              twoPage: true, branchHints: true, expanded: true, shortBlocks: true,
+              singleStepExactBytes: true,
+            });
+          }
+          const dispatchImports = memo?.imports ?? raw;
+          for (const name of names) {
+            const dispatch = dispatchImports[name];
+            dispatchImports[name] = (...args) => {
+              compileRequests++;
+              return dispatch(...args);
+            };
+          }
+          imports.wafex = dispatchImports;
+        }
         const install = unkernel.kw_host_jit_compile;
         unkernel.kw_host_jit_compile = (...args) => {
           const result = install(...args);
@@ -49,17 +113,42 @@ async function boot({ file, app, cols, rows }) {
         };
       },
       onOutput(data) {
-        send('output', typeof data === 'string' ? data : decode.decode(data, { stream: true }));
+        const part = typeof data === 'string' ? data : decode.decode(data, { stream: true });
+        observe(part);
+        send('output', part);
       },
     });
+    mark('connected');
     send('connected');
     const { code } = await vm.exited;
     await vm.close();
+    mark('closed');
     const { active, installed, released } = vm.slotStats;
     if (code || active || !installed || installed !== released || !vm.compilerClosedClean)
       throw Error('Incomplete shutdown (exit ' + code + ', ' + active + ' active slots)');
-    send('stopped', { code, installed, released, active, observed: count, compilerClosed: true });
+    let gimp;
+    if (measure) {
+      if (memoEnabled !== !!memo) throw Error('GIMP memo switch was not applied');
+      const snapshot = memo?.snapshot;
+      const hits = snapshot?.hits ?? 0;
+      const hints = snapshot?.branchHintHits ?? 0;
+      const bytesBeforeClear = snapshot?.bytes ?? 0;
+      const entriesBeforeClear = snapshot?.entries ?? 0;
+      snapshot?.clear();
+      const bytesAfterClear = snapshot?.bytes ?? 0;
+      const entriesAfterClear = snapshot?.entries ?? 0;
+      if (!compilerCalls || compileRequests !== compilerCalls + hits ||
+          bytesAfterClear || entriesAfterClear || (memoEnabled && (!hits || !bytesBeforeClear)))
+        throw Error('GIMP memo accounting failed');
+      gimp = {
+        memoEnabled, compileRequests, compilerCalls, emitted, hits, hints,
+        bytesBeforeClear, entriesBeforeClear, bytesAfterClear, entriesAfterClear,
+        wallMs: stages.closed, stages,
+      };
+    }
+    send('stopped', { code, installed, released, active, observed: count, compilerClosed: true, ...(gimp ? { gimp } : {}) });
   } finally {
+    memo?.snapshot.clear();
     clearInterval(meter);
     URL.revokeObjectURL(distro);
   }

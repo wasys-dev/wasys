@@ -8,6 +8,8 @@ import { serve } from '../server.mjs';
 import { inspectFrame } from './assert-frame.mjs';
 const app = process.argv[2];
 assert.ok(['x11', 'blender', 'oci', 'gimp'].includes(app));
+const gimpMemo = process.env.GIMP_MEMO ?? '0';
+assert.ok(gimpMemo === '0' || gimpMemo === '1', 'GIMP_MEMO must be 0 or 1');
 const server = serve();
 await once(server, 'listening');
 const browser = await chromium.launch({ channel: 'chrome' });
@@ -20,9 +22,11 @@ page.on('console', (msg) => {
 });
 page.on('pageerror', (e) => errors.push(e.message));
 try {
-  await page.goto('http://127.0.0.1:' + server.address().port + '/desktop/');
+  await page.goto('http://127.0.0.1:' + server.address().port + '/desktop/' +
+    (app === 'gimp' ? '?gimpMemo=' + gimpMemo : ''));
   await page.locator('#' + app).click();
   await page.locator('#file').setInputFiles('dist/lab/apps.ext4');
+  const runStarted = Date.now();
   await page.locator('#run').click();
   if (app === 'x11') {
     await page.waitForSelector('[data-mode=running],[data-mode=error]', { timeout: 270000 });
@@ -111,6 +115,36 @@ try {
     s.code === 0 && s.active === 0 && s.compilerClosed && s.installed > 0 && s.installed === s.released,
   );
   assert.deepEqual(errors, []);
+  if (app === 'gimp') {
+    const g = s.gimp;
+    assert.ok(g, 'Missing GIMP cache accounting');
+    assert.equal(g.memoEnabled, gimpMemo === '1');
+    assert.ok(g.compilerCalls > 0 && g.compileRequests > 0 && g.emitted > 0);
+    assert.equal(g.compileRequests, g.compilerCalls + g.hits);
+    assert.equal(g.bytesAfterClear, 0);
+    assert.equal(g.entriesAfterClear, 0);
+    if (gimpMemo === '1') {
+      assert.ok(g.hits > 0 && g.bytesBeforeClear > 0 && g.entriesBeforeClear > 0);
+    } else {
+      assert.equal(g.hits, 0);
+      assert.equal(g.hints, 0);
+      assert.equal(g.bytesBeforeClear, 0);
+      assert.equal(g.entriesBeforeClear, 0);
+    }
+    for (const stage of ['connected', 'shellReady', 'xServer', 'image', 'xcf', 'png', 'transferEnd',
+      'version', 'status', 'powerDown', 'closed']) {
+      assert.ok(Number.isFinite(g.stages[stage]), 'Missing GIMP stage: ' + stage);
+    }
+    const phaseMs = {
+      startup: g.stages.shellReady,
+      xStartup: g.stages.xServer - g.stages.shellReady,
+      image: g.stages.image - g.stages.xServer,
+      roundTrip: g.stages.png - g.stages.image,
+      transfer: g.stages.transferEnd - g.stages.png,
+      shutdown: g.stages.closed - g.stages.transferEnd,
+    };
+    console.log('GIMP_CACHE_AB', JSON.stringify({ ...g, phaseMs, browserWallMs: Date.now() - runStarted }));
+  }
   console.log(browser.version(), app, s, output.slice(-360));
 } catch (e) {
   console.log(errors.slice(-4), (await page.locator('body').textContent()).slice(0, 410));
