@@ -146,8 +146,9 @@ async function boot({ name, command, cols, rows }) {
           branchHintBypasses: cache.branchHintBypasses,
           capacityEvictions: cache.capacityEvictions,
           sharedPageBytes: cache.sharedPageBytes ?? 0,
-          overlap: cache.sharedOverlappingInputBytes ?? 0,
-          sharingEnabled: cache.overlappingInputsEnabled,
+          jitMissAfterEviction: cache.jitMissAfterEviction,
+          maxPayloadBytes: cache.maxPayloadBytes,
+          maxEntries: cache.maxEntries,
           sharedInputBytes: cache.sharedInputBytes ?? 0,
           entries: cache.entries,
           twoPageEntries: cache.twoPageEntries,
@@ -339,8 +340,9 @@ async function boot({ name, command, cols, rows }) {
           memoBranchHintBypasses: delta('memo', 'branchHintBypasses'),
           memoCapacityEvictions: delta('memo', 'capacityEvictions'),
           memoShare: end?.memo?.sharedPageBytes,
-          memoOverlap: end?.memo?.overlap,
-          sharingEnabled: end?.memo?.sharingEnabled,
+          afterEviction: delta('memo', 'jitMissAfterEviction'),
+          memoBudget: end?.memo?.maxPayloadBytes,
+          memoEntryLimit: end?.memo?.maxEntries,
           memoInputShare: end?.memo?.sharedInputBytes,
           memoEntries: end?.memo?.entries,
           memoBytes: end?.memo?.bytes,
@@ -551,7 +553,7 @@ async function boot({ name, command, cols, rows }) {
           };
         }
         memo = createLinkedMemo(raw, () => imports.env.memory, {
-          reuseOverlappingInputs: false,
+          largeWorkingSet: false,
           twoPage: true,
           branchHints: true,
           expanded: true,

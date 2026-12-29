@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Compare byte-exact snapshot sharing for the same Node sums on x86-64 Linux.
+// Measure capacity misses with identical byte checks on x86-64 Linux.
 import { strict as assert } from 'node:assert';
 import { once } from 'node:events';
 import { Readable } from 'node:stream';
@@ -270,7 +270,10 @@ try {
     const [r] = results;
     const d = r.profile.windowDelta;
     const step = r.steps.at(-1);
-    assert.equal(d.sharingEnabled, variant === 'candidate');
+    assert.equal(d.memoBudget, (variant === 'candidate' ? 64 : 32) * 1024 * 1024);
+    assert.equal(d.memoEntryLimit, variant === 'candidate' ? 32768 : 16384);
+    assert.ok(d.memoBytes <= d.memoBudget && d.memoEntries <= d.memoEntryLimit);
+    assert.ok(Number.isSafeInteger(d.afterEviction) && d.afterEviction >= 0 && d.afterEviction <= d.memoMissKeyAbsent);
     assert.equal(d.boundedModuleReuse.lookupFailures, 0);
     assert.equal(r.shutdown.instanceReuse?.micFailures ?? 0, 0);
     assert.equal(r.profile.instanceReuseEnabled, true);
@@ -279,16 +282,17 @@ try {
     assert.equal(r.shutdown.installed, r.shutdown.released);
     assert.equal(d.wafexAdapter.compileErrors, 0);
     assert.ok(d.boundedModuleReuse.fullComparisons >= d.boundedModuleReuse.hits);
-    console.log('LOOKUP_RESULT', JSON.stringify({variant, change:process.env.CHANGE, readyMs:r.readyMs,
+    console.log('LOOKUP_RESULT', JSON.stringify({variant, readyMs:r.readyMs,
       comparisons:d.boundedModuleReuse.fullComparisons, comparisonBytes:d.boundedModuleReuse.comparisonBytes,
       hintHits:d.memoBranchHintHits, hintMisses:d.memoBranchHintMisses,
-      entries:d.memoEntries, bytes:d.memoBytes, shared:d.memoShare, firstShared:d.memoInputShare, overlap:d.memoOverlap, twoPageEntries:d.twoPageEntries,
-      twoPageMisses:d.twoPageMisses, evictions:d.memoCapacityEvictions, absent:d.memoMissKeyAbsent,
+      entries:d.memoEntries, bytes:d.memoBytes, shared:d.memoShare, firstShared:d.memoInputShare, twoPageEntries:d.twoPageEntries,
+      twoPageMisses:d.twoPageMisses, memoEvictions:d.memoCapacityEvictions, absent:d.memoMissKeyAbsent,
+      afterEviction:d.afterEviction, jitOutputs:r.profile.sum100000.emitted, budget:d.memoBudget,
       wallMs:step.wallMs, guestMs:Number(step.ns) / 1e6, sum:step.sum,
       compilerCalls:r.profile.sum100000.compileCalls,
       linkedRequests:d.linkedMemoCallbackCalls, nonCompilerMs:d.linkedMemoNonCompilerCallbackTimeMs,
       rawMs:d.rawCompilerCallbackTimeMs, memoHits:d.memoHits, memoMisses:d.memoMisses,
-      reuseHits:d.instanceReuse.hits, evictions:d.instanceReuse.evictions,
+      reuseHits:d.instanceReuse.hits, instanceEvictions:d.instanceReuse.evictions,
       mic:d.instanceReuse?.micResetHits ?? 0, promotions:d.instanceReuse?.micPromotions ?? 0, instanceMs:d.externalInstanceConstructTimeMs,
       hits:d.boundedModuleReuse.hits, misses:d.boundedModuleReuse.misses,
       modules:d.externalModuleConstructs, instances:d.externalInstanceConstructs,
