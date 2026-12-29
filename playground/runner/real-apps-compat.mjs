@@ -14,7 +14,7 @@ assert.match(compiler ?? '', /^[a-f0-9]{64}$/, 'pinned Wafex compiler digest');
 const imageMapPath = process.env.C3_IMAGE_MAP_PATH;
 assert.ok(imageMapPath, 'ephemeral Actions-built OCI image map');
 const imageMap = JSON.parse(await readFile(imageMapPath, 'utf8'));
-assert.deepEqual(Object.keys(imageMap).sort(), ['c3-b3-gcc', 'c3-b3-postgres', 'c3-b3-tools', 'c3-b3-web']);
+assert.deepEqual(Object.keys(imageMap).sort(), ['c3-b4-media', 'c3-b4-php', 'c3-b4-tools']);
 for (const imageInfo of Object.values(imageMap)) {
   assert.match(imageInfo.manifestDigest, /^sha256:[a-f0-9]{64}$/);
   assert.match(imageInfo.archiveSha256, /^[a-f0-9]{64}$/);
@@ -443,6 +443,95 @@ int main(void) {
 C
 gcc -O2 -pthread -std=c11 -msse2 -mfpmath=sse -Wall -Wextra -Werror /tmp/c3-stress.c -o /tmp/c3-stress
 /tmp/c3-stress`,
+  ffmpeg: String.raw`set -eu
+video_src='testsrc=size=96x64:rate=5:duration=2,format=yuv444p'
+audio_src='sine=frequency=997:sample_rate=48000:duration=2'
+ffmpeg -hide_banner -loglevel error -threads 1 -f lavfi -i "$video_src" -f lavfi -i "$audio_src" \
+  -map 0:v:0 -map 1:a:0 -frames:v 10 -c:v ffv1 -level 3 -pix_fmt yuv444p -c:a flac -y /tmp/c3-media.mkv
+ffmpeg -hide_banner -loglevel error -threads 1 -f lavfi -i "$video_src" -frames:v 10 \
+  -pix_fmt yuv444p -f rawvideo -y /tmp/c3-video-source.yuv
+ffmpeg -hide_banner -loglevel error -threads 1 -i /tmp/c3-media.mkv -map 0:v:0 -frames:v 10 \
+  -pix_fmt yuv444p -f rawvideo -y /tmp/c3-video-decoded.yuv
+video_source_sha=$(sha256sum /tmp/c3-video-source.yuv | awk '{print $1}')
+video_decoded_sha=$(sha256sum /tmp/c3-video-decoded.yuv | awk '{print $1}')
+test "$video_source_sha" = "$video_decoded_sha"
+frames=$(ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of default=noprint_wrappers=1 /tmp/c3-media.mkv)
+test "$frames" = 10
+ffmpeg -hide_banner -loglevel error -threads 1 -f lavfi -i "$audio_src" -t 2 -map 0:a:0 -ac 1 -ar 48000 \
+  -c:a pcm_s16le -f s16le -y /tmp/c3-audio-source.pcm
+ffmpeg -hide_banner -loglevel error -threads 1 -i /tmp/c3-media.mkv -map 0:a:0 -ac 1 -ar 48000 \
+  -c:a pcm_s16le -f s16le -y /tmp/c3-audio-decoded.pcm
+audio_source_sha=$(sha256sum /tmp/c3-audio-source.pcm | awk '{print $1}')
+audio_decoded_sha=$(sha256sum /tmp/c3-audio-decoded.pcm | awk '{print $1}')
+test "$audio_source_sha" = "$audio_decoded_sha"
+audio_bytes=$(wc -c </tmp/c3-audio-decoded.pcm | tr -d ' ')
+test "$audio_bytes" = 192000
+version=$(ffmpeg -version | awk 'NR==1 {print $3}')
+echo "FFMPEG_OK version=$version frames=$frames video_sha256=$video_decoded_sha audio_samples=96000 audio_sha256=$audio_decoded_sha encode=ffv1/flac decode=lossless"`,
+  php: String.raw`set -eu
+php84 <<'PHP'
+<?php
+$expected = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';
+$sha = hash('sha256', 'abc');
+if ($sha !== $expected) { throw new RuntimeException('sha256'); }
+$json = json_encode(['rows' => [7, 14, 21], 'ok' => true], JSON_THROW_ON_ERROR);
+$decoded = json_decode($json, true, 512, JSON_THROW_ON_ERROR);
+if ($decoded !== ['rows' => [7, 14, 21], 'ok' => true]) { throw new RuntimeException('json'); }
+$payload = str_repeat('PHP deterministic zlib payload ', 1024);
+$compressed = gzdeflate($payload, 9);
+if (gzinflate($compressed) !== $payload) { throw new RuntimeException('zlib'); }
+if (preg_match('/^(wasys)-([0-9]{3})$/', 'wasys-169', $matches) !== 1 || $matches[2] !== '169') {
+  throw new RuntimeException('pcre');
+}
+$pipes = [];
+$process = proc_open([PHP_BINARY, '-r', 'fwrite(STDOUT, "child-ok"); exit(7);'],
+  [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+if (!is_resource($process)) { throw new RuntimeException('proc_open'); }
+fclose($pipes[0]);
+$child = stream_get_contents($pipes[1]);
+fclose($pipes[1]);
+fclose($pipes[2]);
+$childRc = proc_close($process);
+if ($child !== 'child-ok' || $childRc !== 7) { throw new RuntimeException('proc_open result'); }
+printf("PHP_OK version=%s sha256=verified json=roundtrip zlib=roundtrip pcre=verified proc=child-ok/7\n", PHP_VERSION);
+PHP`,
+  multiprocess: String.raw`set -eu
+bc_sum=$(printf '%s\n' 'n=100000; n*(n+1)*(2*n+1)/6' | bc)
+test "$bc_sum" = 333338333350000
+mkdir -p /tmp/c3-multi
+gawk 'BEGIN { for (i=1; i<=4096; i++) printf "%d:%d\n", i, i*i }' >/tmp/c3-multi/payload.txt
+awk_sum=$(gawk -F: '{sum += $2} END {printf "%.0f", sum}' /tmp/c3-multi/payload.txt)
+test "$awk_sum" = 22914881536
+tar -C /tmp/c3-multi -cf /tmp/c3-payload.tar payload.txt
+gzip -c /tmp/c3-payload.tar >/tmp/c3-payload.tar.gz
+gzip -dc /tmp/c3-payload.tar.gz >/tmp/c3-payload-restored.tar
+mkdir -p /tmp/c3-restored
+tar -C /tmp/c3-restored -xf /tmp/c3-payload-restored.tar
+cmp /tmp/c3-multi/payload.txt /tmp/c3-restored/payload.txt
+payload_sha=$(sha256sum /tmp/c3-restored/payload.txt | awk '{print $1}')
+test "$payload_sha" = "$(sha256sum /tmp/c3-multi/payload.txt | awk '{print $1}')"
+pids=''
+for worker in 1 2 3 4; do
+  sh -c 'n=0; while [ "$n" -lt 10000 ]; do n=$((n + 1)); done; test "$n" -eq 10000' &
+  pids="$pids $!"
+done
+for worker_pid in $pids; do wait "$worker_pid"; done
+rm -f /tmp/c3-signal-ready /tmp/c3-signal-log
+sh -c "trap 'echo SIGNAL_USR1; exit 23' USR1; : >/tmp/c3-signal-ready; while :; do :; done" >/tmp/c3-signal-log 2>&1 &
+signal_pid=$!
+ready=0
+for attempt in $(seq 1 100000); do
+  if [ -e /tmp/c3-signal-ready ]; then ready=1; break; fi
+done
+test "$ready" = 1
+kill -USR1 "$signal_pid"
+set +e
+wait "$signal_pid"
+signal_rc=$?
+set -e
+test "$signal_rc" = 23
+grep -q '^SIGNAL_USR1$' /tmp/c3-signal-log
+echo "MULTIPROCESS_OK bc=$bc_sum gawk=$awk_sum workers=4 signal=USR1/23 tar=gzip-roundtrip payload_sha256=$payload_sha"`,
 };
 
 const expectedMarkers = {
@@ -457,15 +546,15 @@ const expectedMarkers = {
   compression: new RegExp(`^COMPRESSION_OK bytes=262144 sha256=${deterministicPayloadSha256} zstd=roundtrip xz=roundtrip bzip2=roundtrip$`, 'm'),
   'lua-jq': /^LUA_OK version=Lua 5\.4 table=42 coroutine=ready\/done\nJQ_OK count=3 sum=42 first=7$/m,
   gcc: /^GCC_OK threads=40000 cas=40000 signals=1 mmap=verified qsort=5050 matrix=2080\.0$/m,
+  ffmpeg: /^FFMPEG_OK version=\S+ frames=10 video_sha256=[a-f0-9]{64} audio_samples=96000 audio_sha256=[a-f0-9]{64} encode=ffv1\/flac decode=lossless$/m,
+  php: /^PHP_OK version=\S+ sha256=verified json=roundtrip zlib=roundtrip pcre=verified proc=child-ok\/7$/m,
+  multiprocess: /^MULTIPROCESS_OK bc=333338333350000 gawk=22914881536 workers=4 signal=USR1\/23 tar=gzip-roundtrip payload_sha256=[a-f0-9]{64}$/m,
 };
-const apps = ['postgres', 'nginx', 'compression', 'lua-jq', 'redis', 'gcc'];
+const apps = ['ffmpeg', 'php', 'multiprocess'];
 const appImages = {
-  postgres: 'c3-b3-postgres',
-  nginx: 'c3-b3-web',
-  compression: 'c3-b3-tools',
-  'lua-jq': 'c3-b3-tools',
-  redis: 'c3-b3-tools',
-  gcc: 'c3-b3-gcc',
+  ffmpeg: 'c3-b4-media',
+  php: 'c3-b4-php',
+  multiprocess: 'c3-b4-tools',
 };
 const reportImages = Object.fromEntries(Object.entries(imageMap).map(([name, info]) => [name, {
   manifestDigest: info.manifestDigest,
@@ -475,7 +564,7 @@ const reportImages = Object.fromEntries(Object.entries(imageMap).map(([name, inf
 
 const server = (await import('../server.mjs')).serve(0, async (req, res) => {
   const url = new URL(req.url ?? '/', 'http://127.0.0.1');
-  const match = /^\/api\/oci\/library\/(c3-b3-gcc|c3-b3-postgres|c3-b3-tools|c3-b3-web)\/(manifests|blobs)\/([^/]+)$/.exec(url.pathname);
+  const match = /^\/api\/oci\/library\/(c3-b4-media|c3-b4-php|c3-b4-tools)\/(manifests|blobs)\/([^/]+)$/.exec(url.pathname);
   if (match) {
     if (req.method !== 'GET' || req.headers['x-wasys-image'] !== '1' || url.search) {
       res.writeHead(403, { 'Content-Type': 'text/plain' }).end('Invalid local OCI image request');
@@ -541,8 +630,11 @@ try {
     report.apps.push(row);
     const context = await browser.newContext();
     const page = await context.newPage();
+    const startedAt = performance.now();
     let serial = '';
     const shutdowns = [];
+    let shutdownResolve;
+    const shutdownEvent = new Promise((resolve) => { shutdownResolve = resolve; });
     const responseChecks = [];
     await page.addInitScript(() => {
       window.serial = '';
@@ -559,7 +651,11 @@ try {
     page.on('console', (message) => {
       const value = message.text();
       if (value.startsWith('Image shutdown ')) {
-        try { shutdowns.push(JSON.parse(value.slice(15))); } catch {}
+        try {
+          const shutdown = JSON.parse(value.slice(15));
+          shutdowns.push(shutdown);
+          shutdownResolve(shutdown);
+        } catch {}
       }
     });
     page.on('response', (response) => {
@@ -586,12 +682,7 @@ try {
       row.resolvedImageDigest = await page.locator('#digest').getAttribute('title');
       assert.match(row.resolvedImageDigest ?? '', /^sha256:[a-f0-9]{64}$/, 'resolved Alpine image digest');
       assert.equal(row.resolvedImageDigest, expectedImageDigest, 'ephemeral image manifest digest');
-      const expectedWorkload = app === 'nginx'
-        ? `C3_EXPECTED_WEB_SHA256=${webBodySha256}\n`
-        : app === 'compression'
-          ? `C3_EXPECTED_PAYLOAD_SHA256=${deterministicPayloadSha256}\n`
-          : '';
-      const program = 'set -eu\ntest "$(uname -m)" = x86_64\necho "C3_ARCH=$(uname -m)"\n' + expectedWorkload + scripts[app];
+      const program = 'set -eu\ntest "$(uname -m)" = x86_64\necho "C3_ARCH=$(uname -m)"\n' + scripts[app];
       const encoded = Buffer.from(program, 'utf8').toString('base64');
       const base64Path = `/tmp/c3-${app}.b64`;
       let stageSequence = 0;
@@ -638,14 +729,21 @@ try {
       row.guestStage = await page.locator('#stage').innerText();
       row.guestCleanExit = row.guestStage === 'Exited 0';
       assert.equal(row.guestCleanExit, true, 'guest clean exit');
-      await page.waitForTimeout(500);
+      await shutdownEvent;
       await Promise.all(responseChecks);
       row.shutdown = shutdowns.at(-1) ?? null;
+      row.wallMs = Math.round(performance.now() - startedAt);
+      row.retired = row.shutdown?.reuse?.evicted ?? null;
+      row.compiled = row.shutdown?.reuse?.emitted ?? null;
+      row.installed = row.shutdown?.installed ?? null;
+      row.released = row.shutdown?.released ?? null;
       assert.equal(row.compilerResponses.length > 0, true, 'pinned preview compiler was fetched');
       assert.equal(row.shutdown?.compilerClosed, true, 'compiler closed');
       assert.equal(row.shutdown?.active, 0, 'zero active slots');
       assert.ok(row.shutdown?.installed > 0, 'slot installs observed');
       assert.equal(row.shutdown?.installed, row.shutdown?.released, 'balanced slot releases');
+      assert.ok(row.wallMs > 0, 'same-run workload wall time');
+      assert.ok(row.retired >= 0 && row.compiled > 0, 'memo retirement and compiled output counters');
       assert.equal(row.shutdown?.id, row.resolvedImageDigest, 'resolved image digest in shutdown report');
       assert.equal(row.arch, 'x86_64', 'x86-64 Alpine guest');
       assert.equal(row.pass, true, `${app} workload output and exit`);
@@ -663,8 +761,10 @@ try {
           await page.keyboard.insertText('exit');
           await page.keyboard.press('Enter');
           await page.waitForSelector('#stage[data-mode=off],#stage[data-mode=error]', { timeout: 90000 });
-          await page.waitForTimeout(500);
-          row.shutdown = shutdowns.at(-1) ?? null;
+          if (await page.locator('#stage').innerText() === 'Exited 0') {
+            await shutdownEvent;
+            row.shutdown = shutdowns.at(-1) ?? null;
+          }
         }
       } catch (cleanupError) {
         row.cleanupError = String(cleanupError?.message ?? cleanupError).slice(0, 400);
@@ -672,6 +772,7 @@ try {
       console.error('REAL_APP_FAILED', app, row.error, JSON.stringify(row.shutdown));
     } finally {
       row.logFile = `${app}.log`;
+      row.wallMs ??= Math.round(performance.now() - startedAt);
       await writeFile(`${outputDir}/${app}.log`, await page.evaluate(() => window.serial).catch(() => serial));
       await context.close();
     }
@@ -682,4 +783,4 @@ try {
 }
 
 await writeFile(`${outputDir}/results.json`, JSON.stringify(report, null, 2) + '\n');
-if (report.apps.length !== 6 || report.apps.some((row) => !row.pass)) process.exitCode = 1;
+if (report.apps.length !== 3 || report.apps.some((row) => !row.pass)) process.exitCode = 1;

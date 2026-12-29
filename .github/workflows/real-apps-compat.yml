@@ -8,6 +8,7 @@ on:
       - playground/runner/real-apps-compat.mjs
       - playground/runner/real-apps-image.Dockerfile
       - playground/runner/real-apps-batch3-*.Dockerfile
+      - playground/runner/real-apps-batch4-*.Dockerfile
   workflow_dispatch:
 permissions:
   actions: read
@@ -31,14 +32,14 @@ jobs:
       - uses: docker/setup-buildx-action@v3
         with:
           driver: docker-container
-      - name: Build four small ephemeral OCI images for Batch 3
+      - name: Build three small ephemeral OCI images for Batch 4
         run: |
           set -euo pipefail
           image_map='{}'
-          for spec in 'postgres:real-apps-batch3-postgres.Dockerfile' 'web:real-apps-batch3-web.Dockerfile' 'tools:real-apps-batch3-tools.Dockerfile' 'gcc:real-apps-batch3-gcc.Dockerfile'; do
+          for spec in 'media:real-apps-batch4-media.Dockerfile' 'php:real-apps-batch4-php.Dockerfile' 'tools:real-apps-batch4-tools.Dockerfile'; do
             name=${spec%%:*}
             dockerfile=${spec#*:}
-            image_ref="c3-b3-$name:latest"
+            image_ref="c3-b4-$name:latest"
             image_tar="$RUNNER_TEMP/$image_ref.oci.tar"
             image_dir="$RUNNER_TEMP/$image_ref-oci"
             docker buildx build --platform linux/amd64 --file "$PWD/runner/$dockerfile" --tag "$image_ref" --output "type=oci,dest=$image_tar" "$PWD/runner"
@@ -51,10 +52,10 @@ jobs:
             layer_bytes=$(jq -er '[.layers[].size] | add' "$image_manifest_file")
             test "$layer_bytes" -lt 104857600
             image_archive_sha=$(sha256sum "$image_tar" | cut -d' ' -f1)
-            image_map=$(jq -cn --argjson old "$image_map" --arg name "c3-b3-$name" --arg dir "$image_dir" --arg manifest "$image_manifest" --arg archive "$image_archive_sha" --argjson layers "$layer_bytes" '$old + {($name): {dir: $dir, manifestDigest: $manifest, archiveSha256: $archive, compressedLayerBytes: $layers}}')
+            image_map=$(jq -cn --argjson old "$image_map" --arg name "c3-b4-$name" --arg dir "$image_dir" --arg manifest "$image_manifest" --arg archive "$image_archive_sha" --argjson layers "$layer_bytes" '$old + {($name): {dir: $dir, manifestDigest: $manifest, archiveSha256: $archive, compressedLayerBytes: $layers}}')
             echo "Built $image_ref manifest=$image_manifest compressed_layers=$layer_bytes archive=$image_archive_sha"
           done
-          image_map_path="$RUNNER_TEMP/c3-batch3-image-map.json"
+          image_map_path="$RUNNER_TEMP/c3-batch4-image-map.json"
           printf '%s\n' "$image_map" > "$image_map_path"
           echo "C3_IMAGE_MAP_PATH=$image_map_path" >> "$GITHUB_ENV"
           cat "$image_map_path"
@@ -89,7 +90,7 @@ jobs:
           echo "Verified Wafex $SOURCE run=$RUN_ID artifact=$ARTIFACT_ID archive=$EXPECTED_ARCHIVE_SHA256 compiler=$compiler_sha"
       - name: Install the exact compiler into the ephemeral local preview
         run: node runner/preview.mjs "$RUNNER_TEMP/compiler.wasm"
-      - name: Run PostgreSQL, Nginx, compression, Lua and jq, and GCC workloads
+      - name: Run FFmpeg, PHP and multi-process precision workloads
         run: node runner/real-apps-compat.mjs
       - name: Assert normal settings, exact outputs, and balanced clean shutdowns
         run: |
@@ -97,15 +98,16 @@ jobs:
           jq -e --arg run '52600153672' --arg source '238650c98fd7164105713b97abe85d1e538e54f2' --arg artifact '18177014279' --arg archive '9ecb2d1326a3bbdd566d599231d5d3b088106bd8597ed0f706a41c36134c5b53' --arg compiler 'b9f0f991b6a9afc40d501ee7cff23e7980fab3d00df484cec9b8dd2e3a257a7c' '
             .wafexRunId == $run and .wafexSource == $source and .compilerArtifactId == $artifact and
             .compilerArtifactDigest == $archive and .compilerSha256 == $compiler and
-            (.images | keys | length) == 4 and all(.images[]; .compressedLayerBytes < 104857600 and (.manifestDigest | test("^sha256:[a-f0-9]{64}$")) and (.archiveSha256 | test("^[a-f0-9]{64}$"))) and
+            (.images | keys | length) == 3 and all(.images[]; .compressedLayerBytes < 104857600 and (.manifestDigest | test("^sha256:[a-f0-9]{64}$")) and (.archiveSha256 | test("^[a-f0-9]{64}$"))) and
             .diagnosticArm == null and .settings.instructionLimit == 64 and .settings.tailChaining == true and
             .settings.linkedMemo == "enabled" and .settings.aslr == "unchanged" and .settings.featureOverrides == [] and
-            (.apps | length) == 6 and all(.apps[]; .pass == true and .rc == 0 and
+            (.apps | length) == 3 and all(.apps[]; .pass == true and .rc == 0 and .wallMs > 0 and
               .arch == "x86_64" and .guestCleanExit == true and .outputMarker != null and (.compilerResponses | length) > 0 and
               (.resolvedImageDigest | test("^sha256:[a-f0-9]{64}$")) and .resolvedImageDigest == .expectedImageDigest and .shutdown.id == .resolvedImageDigest and
               all(.compilerResponses[]; . == $compiler) and
               .shutdown.compilerClosed == true and .shutdown.active == 0 and
-              .shutdown.installed > 0 and .shutdown.installed == .shutdown.released)
+              .shutdown.installed > 0 and .shutdown.installed == .shutdown.released and
+              .shutdown.reuse.emitted > 0 and .shutdown.reuse.evicted >= 0 and .shutdown.reuse.calls > 0)
           ' real-apps-compat-results/results.json
       - uses: actions/upload-artifact@v4
         if: always()
