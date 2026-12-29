@@ -2,7 +2,7 @@
 name: Compare Pre-RA single-block interpretation in Chrome on x86-64 Linux
 on:
   push:
-    branches: [codex/h3-prefix-ab]
+    branches: [codex/h3-hot-attribution]
 permissions:
   contents: read
   actions: read
@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        order: [forward, reverse]
+        order: [forward]
     env:
       CPU_PROFILE: ${{ matrix.order }}
     runs-on: ubuntu-24.04
@@ -92,7 +92,7 @@ jobs:
       - name: Launch the same Python ELF for cold starts and an in-process loop, then close Linux
         working-directory: playground
         run: |
-          OCI_RUNTIME_PAIRS=1 OCI_H3=1 node runner/exec.mjs python
+          H3_HOT_ATTRIBUTION=1 OCI_RUNTIME_PAIRS=1 OCI_H3=1 node runner/exec.mjs python
       - uses: actions/upload-artifact@v4
         if: always()
         with:

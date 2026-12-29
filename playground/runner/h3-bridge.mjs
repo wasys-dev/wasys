@@ -16,6 +16,102 @@ const kernelNames = [
   'can_attempt', 'stage_draft', 'exec_stats', 'chain_set_enabled', 'chain_stats',
 ];
 
+// Diagnostic registry of Wasm blocks offered to the host. It never changes
+// module bytes. Exact bytes are retained within a bounded window; only hashes
+// and summaries are returned to the profiler.
+function createHotRegistry() {
+  const maxEntries=4096,maxBytes=32*1024*1024,maxBucket=32;
+  const buckets=new Map(), lru=new Map();
+  const counts={offered:0,windowOffered:0,evictions:0,oversize:0};
+  let held=0,measuring=false,done=false;
+  function remove(entry) {
+    if (!lru.delete(entry)) return;
+    held-=entry.bytes.length;
+    const bucket=buckets.get(entry.key), i=bucket.indexOf(entry);
+    if (i>=0) bucket.splice(i,1);
+    if (!bucket.length) buckets.delete(entry.key);
+    ++counts.evictions;
+  }
+  function hint(bytes) {
+    let h=Math.imul(bytes.length,0x9e3779b1);
+    for (let i=0;i<=8;++i)
+      h=Math.imul(h^bytes[Math.floor((bytes.length-1)*i/8)],0x85ebca6b);
+    return h>>>0;
+  }
+  function equal(a,b) {
+    if (a.length!==b.length) return false;
+    for (let i=0;i<a.length;++i) if (a[i]!==b[i]) return false;
+    return true;
+  }
+  function trailer(bytes) {
+    const p=bytes.length-19;
+    if (p<8 || bytes[p]!==0 || bytes[p+1]!==17 || bytes[p+2]!==8 ||
+        bytes[p+3]!==119 || bytes[p+4]!==97 || bytes[p+5]!==102 ||
+        bytes[p+6]!==101 || bytes[p+7]!==120 || bytes[p+8]!==46) return null;
+    const abi=bytes[p+9]===112 && bytes[p+10]===99 ? 'pc' :
+      bytes[p+9]===102 && bytes[p+10]===112 ? 'fp' : null;
+    if (!abi) return null;
+    const pc=new DataView(bytes.buffer,bytes.byteOffset+p+11,8).getBigUint64(0,true);
+    return {abi,pc:pc.toString(16)};
+  }
+  function note(pc,kind,bytes) {
+    if (done || !(bytes instanceof Uint8Array) || !bytes.length) return;
+    ++counts.offered;
+    if (measuring) ++counts.windowOffered;
+    if (bytes.length>maxBytes) { ++counts.oversize; return; }
+    const key=hint(bytes);
+    let bucket=buckets.get(key), entry=bucket?.find(e=>equal(e.bytes,bytes));
+    if (!entry) {
+      while (lru.size>=maxEntries || held+bytes.length>maxBytes)
+        remove(lru.keys().next().value);
+      bucket=buckets.get(key);
+      if (bucket && bucket.length>=maxBucket) {
+        remove(bucket[0]); bucket=buckets.get(key);
+      }
+      if (!bucket) { bucket=[]; buckets.set(key,bucket); }
+      const copy=new Uint8Array(bytes);
+      entry={key,bytes:copy,trailer:trailer(copy),offered:0,windowOffered:0,
+        kinds:{jit:0,cold:0},pcs:[],pcOverflow:false};
+      bucket.push(entry); held+=copy.length;
+    } else lru.delete(entry);
+    lru.set(entry,true);
+    ++entry.offered;
+    if (measuring) ++entry.windowOffered;
+    ++entry.kinds[kind];
+    if (typeof pc==='bigint' && !entry.pcs.includes(pc)) {
+      if (entry.pcs.length<8) entry.pcs.push(pc);
+      else entry.pcOverflow=true;
+    }
+  }
+  function begin() {
+    if (measuring || done) throw Error('Invalid hot attribution phase');
+    measuring=true;
+    return true;
+  }
+  async function finish() {
+    if (!measuring || done) throw Error('Invalid hot attribution finish');
+    measuring=false; done=true;
+    if (!globalThis.crypto?.subtle) throw Error('SHA-256 unavailable in worker');
+    const entries=[...lru.keys()], modules=[], retainedBytes=held;
+    buckets.clear(); lru.clear(); held=0;
+    for (let i=0;i<entries.length;i+=64) {
+      const group=entries.slice(i,i+64);
+      const hashes=await Promise.all(group.map(e=>crypto.subtle.digest('SHA-256',e.bytes)));
+      for (let j=0;j<group.length;++j) {
+        const e=group[j];
+        const sha256=Array.from(new Uint8Array(hashes[j]),v=>v.toString(16).padStart(2,'0')).join('');
+        modules.push({sha256,bytes:e.bytes.length,trailer:e.trailer,offered:e.offered,
+          windowOffered:e.windowOffered,kinds:e.kinds,pcs:e.pcs.map(pc=>pc.toString(16)),
+          pcOverflow:e.pcOverflow});
+      }
+    }
+    return {counts:{...counts},retainedBytes,maxBytes,maxEntries,modules};
+  }
+  function clear() { done=true; measuring=false; buckets.clear(); lru.clear(); held=0; }
+  function snapshot() { return {...counts,entries:lru.size,bytes:held,done}; }
+  return {note,begin,finish,clear,snapshot};
+}
+
 export function createH3Execution(mode, compiler, createImports, memory, kernelExports, requested) {
   const enabled=requested!==null;
   if (enabled ? mode!=='hybrid' : mode!=='jit') throw Error('Invalid H3 execution mode');
@@ -23,6 +119,14 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       ![0,1].includes(requested.ac) || ![16,32,64,128,256].includes(requested.threshold) ||
       ![0,1,2].includes(requested.chainMode ?? 0)))
     throw Error('Invalid H3 cold policy');
+  const hotFlag=globalThis.h3HotAttribution??false;
+  if (typeof hotFlag!=='boolean' || (hotFlag && (!enabled || globalThis.h3Diagnostic)))
+    throw Error('Invalid H3 hot attribution mode');
+  const hot=hotFlag ? createHotRegistry() : null;
+  if (hot) {
+    globalThis.beginH3HotAttribution=()=>hot.begin();
+    globalThis.finishH3HotAttribution=()=>hot.finish();
+  }
   const config=enabled ? Object.freeze({
     coldSB:requested.coldSB, ac:requested.ac, threshold:requested.threshold,
     chainMode:requested.chainMode ?? 0,
@@ -162,7 +266,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     }
     return e;
   }
-  function copyResult(mem, output, capacity, countPtr, result) {
+  function copyResult(mem, output, capacity, countPtr, result, pc, kind) {
     if (result.needBranchPage!==undefined) {
       requestedPage=asPC(result.needBranchPage);
       ++m.needBranchPage;
@@ -172,6 +276,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     if (!result.block || result.block.byteLength>u32(capacity)) return 0;
     new Uint8Array(mem.buffer,u32(output),result.block.byteLength).set(result.block);
     new DataView(mem.buffer).setUint32(u32(countPtr),result.telemetry.decoded,true);
+    if (hot) hot.note(pc,kind,result.block);
     return result.block.byteLength;
   }
   function stagePortable(e,candidate,pc,mem,output,capacity) {
@@ -193,7 +298,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       replayLength=hit.consumed;
       ++jitProof.replayed;
       if (hit.moved) ++jitProof.moved;
-      return copyResult(mem,output,capacity,countPtr,hit.result);
+      return copyResult(mem,output,capacity,countPtr,hit.result,pc,'jit');
     }
     const result=compiler.compile(pc,bytes,limit,pages,options);
     if (cacheable) {
@@ -212,7 +317,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       }
       if (eligible && phase==='record') jitMemo.remember(pc,bytes,limit,pages,{block:result.block,telemetry:{decoded:result.telemetry.decoded}},consumed);
     }
-    return copyResult(mem,output,capacity,countPtr,result);
+    return copyResult(mem,output,capacity,countPtr,result,pc,'jit');
   }
   function compileSnapshot(pcArg, ptr, length, countPtr, output, capacity, maxInstructions) {
     replayLength=null;
@@ -295,7 +400,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
           throw Error('Non-decline block in cold global memo');
         if (coldGlobalHit && coldGlobalMode==='replay') {
           if (coldGlobalHit.result.block.length<=u32(capacity)) {
-            const size=copyResult(mem,output,capacity,countPtr,coldGlobalHit.result);
+            const size=copyResult(mem,output,capacity,countPtr,coldGlobalHit.result,pc,'cold');
             if (size>0) {
               replayLength=coldGlobalHit.consumed;
               ++coldGlobalProof.replayed;
@@ -409,7 +514,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         if (cold.block && config.coldSB===3) {
           // Node SB3 adopts this already adapted, normally chained block.
           // Count it only after it actually fits and is copied to the kernel.
-          const size=copyResult(mem,output,capacity,countPtr,cold);
+          const size=copyResult(mem,output,capacity,countPtr,cold,pc,'cold');
           if (size>0) ++m.directBlocks;
           return size;
         }
@@ -452,6 +557,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     const coldMemo=memoStats ? {...memoStats,...memoEvents,
       invalidations:memoStats.replacements} : null;
     return {mode, config, calls:m.coldCalls+m.jitCalls-jitProof.replayed, preRA, stats, linked:null, coldMemo,
+      hotAttribution:hot ? hot.snapshot() : null,
       jitProof:jitMemo ? {...jitMemo.snapshot(),...jitProof} : null,
       reasons:{...reasons},coldGlobal:coldGlobalMemo ? {...coldGlobalMemo.snapshot(),...coldGlobalProof} : null,
       portable:portable ? {...portable.snapshot(),...proof} : null,
@@ -490,6 +596,11 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     },
     release() {
       if (!final) {
+        if (hot) {
+          hot.clear();
+          delete globalThis.beginH3HotAttribution;
+          delete globalThis.finishH3HotAttribution;
+        }
         if (coldGlobalMemo) {
           coldGlobalMemo.clear();
           const after=coldGlobalMemo.snapshot();

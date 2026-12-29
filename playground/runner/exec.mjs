@@ -18,7 +18,10 @@ const images = {
 assert.ok(Object.hasOwn(images, app));
 const hosted = process.env.PLAYGROUND_URL;
 const paired = process.env.OCI_RUNTIME_PAIRS === '1';
+const hotAttribution = process.env.H3_HOT_ATTRIBUTION === '1';
 if (paired) assert.ok(!hosted && app === 'python');
+if (hotAttribution) assert.ok(paired && !hosted && app==='python' && process.env.OCI_H3==='1',
+  'Hot attribution requires the local H3 Python workload');
 const compareSingleStep = !hosted && process.env.COMPARE_SINGLE_STEP === '1';
 // Record-only evidence. The first Python launch records, the next two reuse
 // frozen entries, and shutdown must retain the same recording and free slots.
@@ -130,10 +133,12 @@ async function run(mode) {
       ? worker.replace('singleStepExactBytes: true', 'singleStepExactBytes: false')
       : worker.replace('imports.wafex = memo.imports;', 'imports.wafex = raw;');
     assert.notEqual(control, worker);
+    if (hotAttribution) assert.ok(worker.includes("const profile = 'release';"));
     await page.route('**/run/worker.mjs', async (route) =>
       route.fulfill({
         response: await route.fetch(),
-        body: paired ? worker.replace("const profile = 'release';", "const profile = '" + mode + "';")
+        body: paired ? worker.replace("const profile = 'release';", "const profile = '" + mode + "';" +
+          (hotAttribution ? ' globalThis.h3HotAttribution=true;' : ''))
           : mode === 'base' ? control : worker,
       }),
     );
@@ -206,10 +211,40 @@ async function run(mode) {
     if (process.env.OCI_H3 === '1') {
       // One more process, with a warm-up outside the interval. Serial timestamps
       // come from the browser. Split markers so terminal echo cannot match.
-      const hot = "f=lambda:sum(i*i for i in range(100000)); f(); print(\"HOT\"+\"BEGIN\",flush=True); print(\"HOT\"+\"END\",sum(f() for _ in range(12)),flush=True)";
+      // The optional probe prints only executable file names and mapping
+      // ranges for this guest process, before the sampled interval.
+      const mapsProbe='import os,json; _maps=[[*p[0].split("-"),p[2],os.path.basename(p[5].strip())] for l in open("/proc/self/maps") if len(p:=l.split(None,5))==6 and "x" in p[1] and p[5].startswith("/")][:256]; print("H3"+"MAPS "+json.dumps(_maps,separators=(",",":")),flush=True); ';
+      const hot = hotAttribution ?
+        mapsProbe + 'f=lambda:sum(i*i for i in range(100000)); f(); print("WAIT"+"PROFILE",flush=True); input(); print("HOT"+"BEGIN",flush=True); print("HOT"+"END",sum(f() for _ in range(12)),flush=True); input()' :
+        "f=lambda:sum(i*i for i in range(100000)); f(); print(\"HOT\"+\"BEGIN\",flush=True); print(\"HOT\"+\"END\",sum(f() for _ in range(12)),flush=True)";
       await send("python3 -c '" + hot + "' && echo HOT''PASS");
-      const startHot = await marker('HOTBEGIN');
-      hotMs = Math.round((await marker('HOTEND 3999940000200000')) - startHot);
+      let profiler, maps;
+      try {
+        if (hotAttribution) {
+          await marker('WAITPROFILE');
+          const line=await page.evaluate(()=>{
+            const i=window.serial.lastIndexOf('H3MAPS ');
+            return i<0 ? null : window.serial.slice(i+7).split('\n',1)[0];
+          });
+          assert.ok(line,'Missing guest executable mappings');
+          maps=JSON.parse(line);
+          assert.ok(Array.isArray(maps) && maps.length>0 && maps.length<=256 &&
+            maps.every(r=>Array.isArray(r) && r.length===4 &&
+              r.slice(0,3).every(v=>typeof v==='string' && /^[0-9a-f]+$/i.test(v)) &&
+              typeof r[3]==='string'),'Invalid guest executable mappings');
+          profiler=await (await import('./worker-hot-profile.mjs')).profileHotWorker(chrome,mode);
+          await profiler.start();
+          await page.keyboard.press('Enter');
+        }
+        const startHot = await marker('HOTBEGIN');
+        hotMs = Math.round((await marker('HOTEND 3999940000200000')) - startHot);
+        if (profiler) {
+          await profiler.stop(maps);
+          await page.keyboard.press('Enter');
+        }
+      } finally {
+        if (profiler) await profiler.close();
+      }
       await marker('HOTPASS');
       assert.ok(hotMs > 0);
     }
@@ -328,7 +363,7 @@ try {
     const failures = [];
     const linkedRuns = [];
     const modes = process.env.OCI_H3 === '1' ?
-      ['upstream','decline-64','record-64','prefix-64','prefix-32','prefix-256']
+      ['prefix-64']
       : process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'
       ? ['upstream','linked-base','linked'] : ['upstream', 'drain', 'record'];
     if (process.env.CPU_PROFILE === 'reverse') modes.reverse();
