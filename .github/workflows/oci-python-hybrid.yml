@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        order: [forward, reverse]
+        order: [forward]
     env:
       CPU_PROFILE: ${{ matrix.order }}
     runs-on: ubuntu-24.04

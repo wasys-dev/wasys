@@ -81,7 +81,7 @@ for (const arm of ['off', 'session']) {
   }
   function configureFrontendReuse(flags=globalThis.verifyFrontendReuse ? 1 : 0) {
     if (frontendConfigured) return;
-    assert.equal(frontendControl(0, 1n, 4096), 1n, 'frontend reuse configuration failed');
+    assert.equal(frontendControl(0, 1n, 16384), 1n, 'frontend reuse configuration failed');
     assert.equal(frontendControl(2, 0n, flags), 1n, 'frontend reuse flags failed');
     assert.equal(frontendControl(10, 0n, 1), 1n, 'frontend syscall rebind configuration failed');
     assert.equal(frontendControl(11,0n,globalThis.templateMode),1n,'template mode');

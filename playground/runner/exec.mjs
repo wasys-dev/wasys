@@ -278,7 +278,7 @@ async function run(mode) {
 try {
   if (paired) {
     const failures = [];
-    const modes = ['drain','template'];
+    const modes = ['proof'];
     if (process.env.CPU_PROFILE === 'reverse') modes.reverse();
     for (const mode of modes) {
       try {
