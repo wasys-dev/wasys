@@ -484,6 +484,7 @@ async function runArm(browser, arm, round) {
     row.stageText = stageText;
     row.shutdown = shutdown;
     row.z2Counters = shutdown?.z2Counters || doneMsg?.z2Counters || liveC || null;
+    row.z2MTrackDiag = shutdown?.z2MTrackDiag || doneMsg?.z2MTrackDiag || null;
     row.pcPhases = pcSnaps;
     row.mtrackActivate = mtAct;
     row.served = srv.getServed();
@@ -517,6 +518,9 @@ async function runArm(browser, arm, round) {
     log(row);
     if (row.mtrackActivate) {
       console.log(`Z2_W594_MTRACK_ACTIVATE arm=${row.arm}`, JSON.stringify(row.mtrackActivate));
+    }
+    if (row.z2MTrackDiag) {
+      console.log(`Z2_W598_MTRACK_DIAG arm=${row.arm}`, JSON.stringify(row.z2MTrackDiag));
     }
     for (const p of row.pcPhases || []) {
       console.log(

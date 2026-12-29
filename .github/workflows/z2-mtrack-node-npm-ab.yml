@@ -11,11 +11,11 @@ on:
       wafex_sha:
         description: 'Pinned C1 wafex SHA'
         type: string
-        default: '11952c51910a0e7396cbf4077303545b183fc444'
+        default: '6356d1a5c7dea6417b4a3aad2f473adda43eda3a'
       wafex_snapshot_artifact_id:
         description: 'Pinned C1 wafex snapshot artifact ID'
         type: string
-        default: '18131301849'
+        default: '18134377924'
       kwfex_sha:
         description: 'Pinned C2 kwfex SHA'
         type: string
@@ -37,9 +37,9 @@ on:
         type: string
         default: '0'
       mtrack_enable_export:
-        description: 'Optional C2 Turn 21 kernel export name to call for 4-way opt-in gate'
+        description: 'C2 Turn 21 kernel export name to call for 4-way opt-in gate'
         type: string
-        default: ''
+        default: 'kwfex_abi10_mtrack_enable_opt_in_v1'
       mtrack_enable_arg:
         description: 'Optional integer argument for mtrack_enable_export (empty for 0-arg)'
         type: string
@@ -77,14 +77,14 @@ jobs:
       - name: Stage baseline and paired C1+C2 artifacts (verify revisions & sha256)
         env:
           GH_TOKEN: ${{ github.token }}
-          WAFEX_SHA: ${{ inputs.wafex_sha || '11952c51910a0e7396cbf4077303545b183fc444' }}
-          WAFEX_ARTIFACT_ID: ${{ inputs.wafex_snapshot_artifact_id || '18131301849' }}
+          WAFEX_SHA: ${{ inputs.wafex_sha || '6356d1a5c7dea6417b4a3aad2f473adda43eda3a' }}
+          WAFEX_ARTIFACT_ID: ${{ inputs.wafex_snapshot_artifact_id || '18134377924' }}
           KWFEX_SHA: ${{ inputs.kwfex_sha || 'b2e16f8e49bb0c5eaed99d006994206bb85855b4' }}
           KWFEX_ARTIFACT_ID: ${{ inputs.kwfex_artifact_id || '18125922034' }}
           BASE_SHA: ${{ inputs.baseline_compiler_sha || '827a8f86cdc8e3f239143db28dc6fd3becc45bab' }}
           BASE_ARTIFACT_ID: ${{ inputs.baseline_artifact_id || '18057420391' }}
           Z2_MTRACK_OPT_IN: ${{ inputs.mtrack_opt_in || '0' }}
-          Z2_MTRACK_ENABLE_EXPORT: ${{ inputs.mtrack_enable_export || '' }}
+          Z2_MTRACK_ENABLE_EXPORT: ${{ inputs.mtrack_enable_export || 'kwfex_abi10_mtrack_enable_opt_in_v1' }}
           Z2_MTRACK_ENABLE_ARG: ${{ inputs.mtrack_enable_arg || '1' }}
           Z2_PC_TELEMETRY: ${{ inputs.pc_telemetry || '0' }}
         run: |
@@ -203,7 +203,8 @@ jobs:
                   'cacheKeyBit': 9,
                   'executorSetter': 'WafexSetExternalMMMTrackEnabledV1(1)',
                   'executorGetter': 'WafexExternalMMMTrackEnabledV1()',
-                  'kernelReadyGate': 'kwfex_abi10_mtrack_set_wafex_barrier_ready(cpu, 1)',
+                  'kernelReadyGate': 'kwfex_abi10_mtrack_enable_opt_in_v1(1)',
+                  'startupAttestationBit': '0x80000000 on wafex.multiblock_enabled import (ON arm only)',
                   'enableExport': mtrack_enable_export,
                   'enableArg': mtrack_enable_arg,
                   'optIn': '1' if mtrack_opt_in else '0',
@@ -353,6 +354,7 @@ jobs:
                 const info = {
                   optIn: 1,
                   flagHex: '0x02000000',
+                  startupAttestationBit: '0x80000000',
                   setRc,
                   getRc,
                   enableExport: __z2MTrackCfg.enableExport,
@@ -361,6 +363,7 @@ jobs:
                   hasDescribe: typeof exps.kwfex_code_describe_page_v1 === 'function',
                   hasBegin: typeof exps.kwfex_code_write_begin_v1 === 'function',
                   hasCommit: typeof exps.kwfex_code_write_commit_v1 === 'function',
+                  mtrackDiagExport: Object.keys(exps).find((k) => /^kwfex_abi10_mtrack_diag/.test(k)) || null,
                 };
                 _pm({ type: 'progress', value: { z2MTrackActivate: info } });
                 if (getRc !== 1) {
@@ -408,7 +411,17 @@ jobs:
                 msg = { ...msg, value: { ...msg.value, z2Counters: { ...__z2C }, z2Ts: Math.round(_lastFlush) } };
               } else if (msg && (msg.type === 'done' || msg.type === 'stopped') && msg.value && typeof msg.value === 'object') {
                 _emitFinal();
-                msg = { ...msg, value: { ...msg.value, z2Counters: { ...__z2C } } };
+                let z2MTrackDiag = null;
+                if (globalThis.__z2MTrackOptIn === 1 && globalThis.__z2KernelRef?.exports) {
+                  const _e = globalThis.__z2KernelRef.exports;
+                  const _dk = Object.keys(_e).find((k) => /^kwfex_abi10_mtrack_diag/.test(k));
+                  if (_dk && typeof _e[_dk] === 'function' && _e.memory?.buffer) {
+                    try {
+                      z2MTrackDiag = { export: _dk, words: Array.from(new BigUint64Array(_e.memory.buffer, Number(_e[_dk]()), 16), Number) };
+                    } catch {}
+                  }
+                }
+                msg = { ...msg, value: { ...msg.value, z2Counters: { ...__z2C }, ...(z2MTrackDiag ? { z2MTrackDiag } : {}) } };
               }
               return _pm(msg, ...rest);
             };
@@ -462,11 +475,24 @@ jobs:
                           raise ValueError(f'{root}: expected 1 wasys-backend.js, got {wb_hits}')
                       wb_path = wb_hits[0]
                       wb_text = wb_path.read_text()
+                      import re as _re
                       if wb_text.count('kernelRef = kernel') != 1:
                           raise ValueError(f'{wb_path}: kernelRef anchor count {wb_text.count("kernelRef = kernel")} != 1')
                       wb_text = wb_text.replace('kernelRef = kernel', 'kernelRef = (globalThis.__z2KernelRef = kernel)', 1)
+                      # C2 Turn 21 3-step Guard-On attestation: set reserved bit 0x80000000 on
+                      # wafex.multiblock_enabled import (ON arm only; OFF keeps bit clear).
+                      wb_mb_pat = r'(multiblock_enabled\s*:\s*\(\)\s*=>\s*)([^,\n}]+)'
+                      wb_mb_hits = _re.findall(wb_mb_pat, wb_text)
+                      if len(wb_mb_hits) != 1:
+                          raise ValueError(f'{wb_path}: multiblock_enabled anchor count {len(wb_mb_hits)} != 1')
+                      wb_text = _re.sub(
+                          wb_mb_pat,
+                          lambda m: m.group(1) + f'(({m.group(2).strip()}) | (globalThis.__z2MTrackOptIn===1?0x80000000:0)) >>> 0',
+                          wb_text,
+                          count=1,
+                      )
                       wb_path.write_text(wb_text)
-                      wb_seam = {'path': str(wb_path), 'kernelRefPatched': True}
+                      wb_seam = {'path': str(wb_path), 'kernelRefPatched': True, 'multiblockAttestationBit': '0x80000000'}
                   print('INSTRUMENTED_SNAPSHOT_COMPILER', json.dumps({'path': str(sc_path), 'pcTelemetry': pc_telemetry, 'mtrackOptIn': arm_mt, 'wasysBackendSeam': wb_seam}))
           PY
       - name: Run normal-V8 node:26-alpine A/B
@@ -474,7 +500,7 @@ jobs:
           Z2_ROUNDS: ${{ inputs.rounds || '1' }}
           Z2_ARMS: ${{ inputs.arms || 'baseline,c1_c2_candidate' }}
           Z2_MTRACK_OPT_IN: ${{ inputs.mtrack_opt_in || '0' }}
-          Z2_MTRACK_ENABLE_EXPORT: ${{ inputs.mtrack_enable_export || '' }}
+          Z2_MTRACK_ENABLE_EXPORT: ${{ inputs.mtrack_enable_export || 'kwfex_abi10_mtrack_enable_opt_in_v1' }}
           Z2_MTRACK_ENABLE_ARG: ${{ inputs.mtrack_enable_arg || '1' }}
           Z2_PC_TELEMETRY: ${{ inputs.pc_telemetry || '0' }}
         run: node bench/z2-mtrack-node-npm-ab.mjs
