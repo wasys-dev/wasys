@@ -2,6 +2,8 @@
 // Browser-only experiment. Use the identical compiler and CPU for both arms.
 export async function runtimePair(profile) {
   const requestedProfile = profile;
+  globalThis.h3WarmRecord = profile==='warm-proof' ? 'verify' : profile==='warm-replay' ? 'replay' : null;
+  if (globalThis.h3WarmRecord) profile='pages-replay';
   globalThis.pageWindows = profile==='pages-proof' || profile==='pages-replay';
   if (globalThis.pageWindows) profile=profile==='pages-proof' ? 'rel32-proof' : 'rel32-replay';
   globalThis.h3WritePolicy = profile==='wide-w1' ? 1 : profile==='wide-w3' ? 3 : 0;
@@ -101,6 +103,14 @@ export async function runtimePair(profile) {
     } else {
       await vm.close();
       const exec = vm.executionStats;
+      if (globalThis.h3WarmRecord) {
+        const w=globalThis.readH3Stats().warmRecord;
+        console.log('RECORD_RESULT '+JSON.stringify(w));
+        if (!w.released || !w.hits || w.mismatched || w.stageRejected ||
+            w.hits!==w.verified+w.replayed ||
+            (globalThis.h3WarmRecord==='verify' ? w.replayed : w.verified))
+          throw Error('Record replay validation failed '+JSON.stringify(w));
+      }
       if (globalThis.h3PcMode) {
         const last=globalThis.readPcModules(), memo=globalThis.readH3Stats().jitProof;
         if (!last.enabled || last.invalid || last.instances!==vm.slotStats.installed ||
