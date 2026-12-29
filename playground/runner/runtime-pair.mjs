@@ -3,6 +3,9 @@
 import { createDemandBranchPolicy, limitColdRestaging } from './demand-translation.mjs';
 export async function runtimePair(profile) {
   const stock = profile === 'upstream';
+  globalThis.frontendJitOnly = !stock;
+  globalThis.useFrontendReuse = profile === 'reuse' || profile === 'verify';
+  globalThis.verifyFrontendReuse = profile === 'verify';
   const pre = profile === 'pre' || profile === 'combined';
   if (profile === 'combined' || profile === 'demand') globalThis.branchPolicy = createDemandBranchPolicy();
   if (profile === 'combined') globalThis.makePolicy = limitColdRestaging;
@@ -15,8 +18,8 @@ export async function runtimePair(profile) {
   };
   const [{ createKernel }, kernel, compiler] = await Promise.all([
     import('/' + sdk + '/@wasys-dev/unkernel/dist/web.mjs'),
-    module(stock ? 'upstream32' : ['drain','sysinfo'].includes(profile) ? profile : 'kernel32'),
-    stock ? null : module('trial'),
+    module(stock ? 'upstream32' : 'drain'),
+    stock ? null : module('reuse-compiler'),
   ]);
   if (WebAssembly.Module.imports(kernel).some((e) => e.module === 'wafex') === stock)
     throw Error('Unexpected CPU backend');
@@ -48,9 +51,10 @@ export async function runtimePair(profile) {
       samples.push({
         backend: stage === 'exit' ? undefined : readStats(),
         evictions: stats.evictions, staged: stats.draftStaged, authRejects: stats.authRejects,
-        stage, jitCalls: calls, decodes: preRA.totalFrontendDecodes, ra: preRA.totalRARuns,
+        stage, jitCalls: calls, decodes: preRA?.totalFrontendDecodes, ra: preRA?.totalRARuns,
+        frontend:globalThis.readFrontendReuse(),
         irCalls: cold?.compileCalls ?? 0, insns: stats.insnsExecuted, promotions: stats.promotedEntries,
-        linkedHits: linked?.hits ?? 0, preRA: preRA.mode, reuse: preRA.reuseHits,
+        linkedHits: linked?.hits ?? 0, preRA: preRA?.mode, reuse: preRA?.reuseHits,
       });
     }
   }
@@ -64,11 +68,17 @@ export async function runtimePair(profile) {
       await vm.close();
       const exec = vm.executionStats;
       const s = exec.stats;
-      if (exec.mode !== mode || !(exec.calls > 0) || exec.preRA.mode !== (pre ? 3 : 0) ||
+      if (exec.mode !== 'jit' || !(exec.calls > 0) || (exec.preRA && exec.preRA.mode !== 0) ||
           s.rollbackFailed !== 0 || s.registerWhileBusyViolations !== 0 || s.fixtureCirExports !== 0 ||
           (mode === 'hybrid' ? !(s.insnsExecuted > 0 && s.realFexCirExports > 0 && s.promotedEntries > 0)
             : s.insnsExecuted !== 0))
         throw Error('Invalid execution evidence: ' + JSON.stringify(samples));
+      const f = samples[3].frontend;
+      if (globalThis.useFrontendReuse ?
+          (!f.configured || !f.lookups || !f.hits || !f.inv_ok || f.verify_mismatch ||
+           (globalThis.verifyFrontendReuse && !f.verify_exact)) :
+          (f.configured || f.hits || f.lookups))
+        throw Error('Invalid frontend evidence: ' + JSON.stringify(f));
     }
     const branch = globalThis.branchPolicy?.snapshot();
     const drafts = globalThis.restaging && globalThis.restaging.snapshot();

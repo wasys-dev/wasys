@@ -40,7 +40,7 @@ async function boot({ name, command, cols, rows }) {
       log: () => {},
       extraImports(imports, kernel) {
         if (pair) pair.bind(kernel, imports.env.memory);
-        if (pair && !['playground','demand','drain','sysinfo'].includes(profile)) return;
+        if (pair && !['drain','reuse','verify'].includes(profile)) return;
         const raw = { ...imports.wafex };
         for (const name of ['compile_snapshot', 'compile_snapshot_2page']) {
           const compile = raw[name];

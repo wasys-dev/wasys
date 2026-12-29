@@ -33,7 +33,7 @@ for (const arm of ['off', 'session']) {
   function configureFrontendReuse() {
     if (frontendConfigured) return;
     assert.equal(frontendControl(0, 1n, 4096), 1n, 'frontend reuse configuration failed');
-    assert.equal(frontendControl(2, 0n, 0), 1n, 'frontend reuse flags failed');
+    assert.equal(frontendControl(2, 0n, globalThis.verifyFrontendReuse ? 1 : 0), 1n, 'frontend reuse flags failed');
     assert.equal(frontendControl(10, 0n, 1), 1n, 'frontend syscall rebind configuration failed');
     frontendConfigured=true;
   }
@@ -42,7 +42,7 @@ for (const arm of ['off', 'session']) {
     if (frontendFinal) return frontendFinal;
     const names=['lookups','hits','misses','skipped','decodes','recorded','record_rejects',
       'size','evictions','verify_exact','verify_mismatch','imported','import_failed',
-      'wire_bytes','inv_ok','p2_skips','verify_p2_aborts','status5_aborts'];
+      'wire_bytes','inv_ok','p2_skips','verify_p2_aborts','status5_aborts','p1_hits','p2_hits','p2_recorded','p2_peek_hits'];
     const stats={configured:frontendConfigured};
     names.forEach((name, i) => { stats[name]=Number(frontendControl(1, 0n, i)); });
     const rej={};

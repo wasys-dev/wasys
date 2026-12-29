@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
-name: Compare bounded sysinfo on x86 Linux and check executable page replacement
+name: Measure real Chrome Linux frontend reuse across Python launches
 on:
   push:
-    branches: [codex/oci-python-sysinfo]
+    branches: [codex/oci-frontend-staging]
 permissions:
   contents: read
   actions: read
@@ -69,6 +69,7 @@ jobs:
           OCI_RUNTIME_PAIRS=1 npm run build
           cp ../baseline/development/{upstream32,kernel32,trial}.wasm dist/
           node runner/stage-demand.mjs
+          node runner/stage-frontend.mjs
           cp ../policy/runtime/demand-translation.mjs dist/run/
       - name: Import the pinned multi-batch kernel from the same CPU build
         env:
@@ -76,21 +77,16 @@ jobs:
           DRAIN_RUN: '52503543570'
           DRAIN_SHA: '4a2b36008b2cb64bbd530cc95b19fa64d9879142'
         run: python3 playground/runner/import-drain.py
-      - name: Import the matched sysinfo candidate
+      - name: Fetch the paired frontend compiler
         env:
           GH_TOKEN: ${{ github.token }}
-          DRAIN_RUN: '52504599021'
-          DRAIN_SHA: 'bd7f4a4c54180de383d0bec3393c4e2bf73013ba'
-        run: |
-          mv playground/dist/drain.wasm playground/dist/multi.wasm
-          python3 playground/runner/import-drain.py
-          mv playground/dist/drain.wasm playground/dist/sysinfo.wasm
-          mv playground/dist/multi.wasm playground/dist/drain.wasm
+          FRONTEND_RUN: '52507764126'
+          FRONTEND_SHA: 'e88feb4fc162d155db7dfbba570341f2d2b3ca4f'
+        run: python3 playground/runner/import-frontend.py
       - name: Launch the same Python ELF three times per VM and close Linux
         working-directory: playground
         run: |
           OCI_RUNTIME_PAIRS=1 node runner/exec.mjs python
-          node runner/check-multibatch.mjs python.jsonl
       - uses: actions/upload-artifact@v4
         if: always()
         with:

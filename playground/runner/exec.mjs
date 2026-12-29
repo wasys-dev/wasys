@@ -5,7 +5,6 @@ import { once } from 'node:events';
 import { Readable } from 'node:stream';
 import { appendFile, readFile } from 'node:fs/promises';
 import registry from '../registry.mjs';
-import {checkRevocation} from './check-cache-revocation.mjs';
 
 const app = process.argv[2];
 const images = {
@@ -136,10 +135,6 @@ async function run(mode) {
       times.push(Math.round((await marker('GOOD' + i)) - t));
       if (paired) await sample('python' + i);
     }
-    if (mode === 'sysinfo' && process.env.CPU_PROFILE === 'forward') {
-      await checkRevocation(send, marker);
-      console.log('VERIFIED_RX_REPLACEMENT', mode);
-    }
     await send('uname -m; exit');
     await page.waitForSelector('#stage[data-mode=off],#stage[data-mode=error]', { timeout: 90000 });
     const serial = await page.evaluate(() => window.serial);
@@ -180,8 +175,9 @@ async function run(mode) {
 try {
   if (paired) {
     const failures = [];
-    const modes = ['upstream', 'drain', 'sysinfo'];
+    const modes = ['upstream', 'drain', 'reuse'];
     if (process.env.CPU_PROFILE === 'reverse') modes.reverse();
+    else modes.push('verify');
     for (const mode of modes) {
       try {
         await run(mode);
