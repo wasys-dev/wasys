@@ -2,7 +2,7 @@
 name: Ruby startup compiler trace follow-up (diagnostic)
 on:
   push:
-    branches: [codex/ruby-startup-trace]
+    branches: [codex/c3-ruby-siphash-trace]
     paths:
       - .github/workflows/ruby-startup-trace.yml
       - playground/runner/ruby-startup-trace.mjs
@@ -13,15 +13,26 @@ permissions:
   contents: read
 jobs:
   ruby-startup-trace:
+    name: Ruby startup trace (${{ matrix.snapshot }})
     strategy:
       fail-fast: false
       max-parallel: 4
       matrix:
         include:
-          - arm: seedstatetrace
-            launches: '2'
-          - arm: default64
-            launches: '12'
+          - arm: startuptrace
+            snapshot: known-good-640d
+            launches: '1'
+            wafex_run_id: '52497766723'
+            wafex_artifact_id: '18135805201'
+            wafex_source: '640d26ccde8aff6e66465451262bf35912ede78e'
+            wafex_branch_source: '640d26ccde8aff6e66465451262bf35912ede78e'
+          - arm: startuptrace
+            snapshot: current-pr-6d
+            launches: '1'
+            wafex_run_id: '52532867831'
+            wafex_artifact_id: '18151110743'
+            wafex_source: 'f16b008d34fa7136a37303b40bbba439ef644466'
+            wafex_branch_source: '6d5970524e8acc347ff0ef2bb637aa29ff9ded11'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
@@ -39,23 +50,29 @@ jobs:
           node-version: '25.9.0'
       - run: npm ci --ignore-scripts
       - run: npm run build
-      - name: Stage the exact PR 145 backport compiler
+      - name: Stage the exact pinned Wafex snapshot
         env:
           GH_TOKEN: ${{ github.token }}
-          RUN_ID: '52497766723'
-          SOURCE: '640d26ccde8aff6e66465451262bf35912ede78e'
+          RUN_ID: ${{ matrix.wafex_run_id }}
+          ARTIFACT_ID: ${{ matrix.wafex_artifact_id }}
+          SOURCE: ${{ matrix.wafex_source }}
+          BRANCH_SOURCE: ${{ matrix.wafex_branch_source }}
         run: |
           set -euo pipefail
-          gh api "repos/wasys-dev/wafex/actions/runs/$RUN_ID/artifacts" > "$RUNNER_TEMP/artifacts.json"
-          read -r id archive_hash < <(jq -er --arg name "snapshot-$SOURCE" '.artifacts[] | select(.name==$name and .expired==false) | [.id, .digest] | @tsv' "$RUNNER_TEMP/artifacts.json")
-          gh api "repos/wasys-dev/wafex/actions/artifacts/$id/zip" > "$RUNNER_TEMP/compiler.zip"
+          gh api "repos/wasys-dev/wafex/actions/artifacts/$ARTIFACT_ID" > "$RUNNER_TEMP/artifact.json"
+          jq -e --arg name "snapshot-$SOURCE" --arg run "$RUN_ID" '.name==$name and .expired==false and (.workflow_run.id|tostring)==$run' "$RUNNER_TEMP/artifact.json" >/dev/null
+          archive_hash=$(jq -er '.digest | sub("^sha256:"; "")' "$RUNNER_TEMP/artifact.json")
+          gh api "repos/wasys-dev/wafex/actions/artifacts/$ARTIFACT_ID/zip" > "$RUNNER_TEMP/compiler.zip"
           echo "${archive_hash#sha256:}  $RUNNER_TEMP/compiler.zip" | sha256sum -c -
           test "$(unzip -p "$RUNNER_TEMP/compiler.zip" revisions.txt | head -1)" = "$SOURCE"
           unzip -p "$RUNNER_TEMP/compiler.zip" compiler.wasm > "$RUNNER_TEMP/compiler.wasm"
           digest=$(sha256sum "$RUNNER_TEMP/compiler.wasm" | cut -d' ' -f1)
           echo "PREVIEW_SOURCE=$SOURCE" >> "$GITHUB_ENV"
           echo "PREVIEW_DIGEST=$digest" >> "$GITHUB_ENV"
-          echo "Compiler source $SOURCE, wasm SHA-256 $digest, artifact $id"
+          echo "PREVIEW_ARTIFACT_ID=$ARTIFACT_ID" >> "$GITHUB_ENV"
+          echo "WAFEX_RUN_ID=$RUN_ID" >> "$GITHUB_ENV"
+          echo "WAFEX_BRANCH_SOURCE=$BRANCH_SOURCE" >> "$GITHUB_ENV"
+          echo "Compiler source $SOURCE, branch source $BRANCH_SOURCE, wasm SHA-256 $digest, artifact $ARTIFACT_ID"
       - name: Install the compiler into the local preview only
         run: node runner/preview.mjs "$RUNNER_TEMP/compiler.wasm"
       - name: Build and verify the transient musl getrandom capture shim
@@ -257,7 +274,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ruby-startup-trace-${{ matrix.arm }}-first-divergent-state
+          name: ruby-startup-trace-${{ matrix.snapshot }}-startup-ring
           path: playground/ruby-startup-trace-results/
           if-no-files-found: warn
           retention-days: 14

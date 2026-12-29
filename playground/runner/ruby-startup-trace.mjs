@@ -30,13 +30,13 @@ await once(server, 'listening');
 
 const diagnosticArm = process.env.C3_DIAG_ARM ?? 'default64';
 const launchCount = Number(process.env.C3_LAUNCHES ?? 30);
-assert.ok(['default64', 'all1', 'all2_notail', 'notail64', 'seedcapture', 'seedreplay', 'seedlimitmatrix', 'seedoffsetsearch', 'seedpairverify', 'seedstatetrace', 'siphashtrace', 'nocache', 'noaslr', 'fixedseed', 'nostage16a4d6', 'pc1_16a4d6', 'pc1_pair', 'pc1_three', 'pc1_four'].includes(diagnosticArm), 'known diagnostic arm');
+assert.ok(['default64', 'all1', 'all2_notail', 'notail64', 'seedcapture', 'seedreplay', 'seedlimitmatrix', 'seedoffsetsearch', 'seedpairverify', 'seedstatetrace', 'siphashtrace', 'startuptrace', 'nocache', 'noaslr', 'fixedseed', 'nostage16a4d6', 'pc1_16a4d6', 'pc1_pair', 'pc1_three', 'pc1_four'].includes(diagnosticArm), 'known diagnostic arm');
 assert.ok(Number.isInteger(launchCount) && launchCount >= 1 && launchCount <= 30, 'launch count is between 1 and 30');
-const detailedTrace = launchCount === 1 || ['seedreplay', 'seedstatetrace', 'pc1_16a4d6', 'pc1_pair', 'pc1_three', 'pc1_four'].includes(diagnosticArm);
+const detailedTrace = (launchCount === 1 && diagnosticArm !== 'startuptrace') || ['seedreplay', 'seedstatetrace', 'pc1_16a4d6', 'pc1_pair', 'pc1_three', 'pc1_four'].includes(diagnosticArm);
 
 function instrumentWorker(source, arm) {
   const declaration = `let vm;
-let c3TraceInvocation = null;
+let c3TraceInvocation = ${arm === 'startuptrace' ? -1 : 'null'};
 let c3TraceTotal = 0;
 let c3TraceStored = 0;
 let c3TraceRecords = [];
@@ -56,7 +56,8 @@ let c3StateFrameBase = null;
 let c3StateFrameScan = null;
 let c3MemoryTraceImports = [];
 const c3DiagArm = ${JSON.stringify(arm)};
-const c3FullTrace = ${launchCount === 1};
+const c3StartupTrace = c3DiagArm === 'startuptrace';
+const c3FullTrace = ${launchCount === 1 && diagnosticArm !== 'startuptrace'};
 const c3DetailedTrace = ${detailedTrace};
 const c3ExactHashes = new Set([
   '456d0292e4334202', '7f8b59cb7a6eafdb', '92143def186f053f',
@@ -239,7 +240,7 @@ const send = (type, value) => postMessage({ type, value });`;
             let page2Hash = null, page2Head = null, page2Hex = null;
             let pcValue = null, relativePc = null;
             if (tracing) {
-              const keepTraceData = c3FullTrace || c3TraceTotal < 512 || c3RubyBase === null ||
+              const keepTraceData = c3StartupTrace || c3FullTrace || c3TraceTotal < 512 || c3RubyBase === null ||
                 (c3DetailedTrace && c3RubyBase !== null && c3PostAnchorCalls < 16000);
               pc = typeof args[0] === 'bigint' ? args[0].toString(16) : Number(args[0]).toString(16);
               if (keepTraceData) {
@@ -247,7 +248,7 @@ const send = (type, value) => postMessage({ type, value });`;
                   const input = new Uint8Array(imports.env.memory.buffer, inputPtr, inputLength);
                   inputHash = c3Hash(input);
                   inputHead = Array.from(input.subarray(0, 32), b => b.toString(16).padStart(2, '0')).join('');
-                  if (c3TraceTotal < 256 || c3ExactHashes.has(inputHash))
+                  if (!c3StartupTrace && (c3TraceTotal < 256 || c3ExactHashes.has(inputHash)))
                     inputHex = Array.from(input, b => b.toString(16).padStart(2, '0')).join('');
                 } catch {}
               }
@@ -385,7 +386,7 @@ const send = (type, value) => postMessage({ type, value });`;
             }
             if (tracing) {
               const status = c3Number(result);
-              const keepRecord = (c3DetailedTrace && (c3FullTrace || c3TraceTotal < 512 || captureFullBlock ||
+              const keepRecord = c3StartupTrace || (c3DetailedTrace && (c3FullTrace || c3TraceTotal < 512 || captureFullBlock ||
                 (c3RubyBase !== null && c3PostAnchorCalls <= 16000))) || captureFullBlock;
               let decoded = null, moduleHash = null, moduleHead = null, moduleHex = null, moduleLength = 0;
               try {
@@ -395,7 +396,7 @@ const send = (type, value) => postMessage({ type, value });`;
                   const moduleBytes = new Uint8Array(memory, outputPtr, moduleLength);
                   moduleHash = c3Hash(moduleBytes);
                   moduleHead = Array.from(moduleBytes.subarray(0, 24), b => b.toString(16).padStart(2, '0')).join('');
-                  if (c3TraceTotal < 256 || c3ExactHashes.has(inputHash) || captureFullBlock)
+                  if (!c3StartupTrace && (c3TraceTotal < 256 || c3ExactHashes.has(inputHash) || captureFullBlock))
                     moduleHex = Array.from(moduleBytes, b => b.toString(16).padStart(2, '0')).join('');
                   if (countPtr >= 0 && countPtr <= memory.byteLength - 4)
                     decoded = new DataView(memory).getUint32(countPtr, true);
@@ -440,21 +441,23 @@ const send = (type, value) => postMessage({ type, value });`;
                     : null,
                 ]);
                 c3TraceStored++;
+                if (c3StartupTrace && c3TraceRecords.length > 128) c3TraceRecords.shift();
               }
-              if (captureFullBlock) {
+              if (captureFullBlock || (c3StartupTrace && c3TraceTotal % 32 === 0)) {
                 send('diagnostic-batch', {
                   invocation: c3TraceInvocation,
                   total: c3TraceTotal,
-                  records: c3TraceRecords,
-                  recordsComplete: !c3DetailedTrace || c3TraceTotal === c3TraceStored,
-                  recordsCollected: c3DetailedTrace,
+                  records: c3TraceRecords.slice(),
+                  recordsComplete: !c3StartupTrace && (!c3DetailedTrace || c3TraceTotal === c3TraceStored),
+                  recordsCollected: c3DetailedTrace || c3StartupTrace,
+                  startupRing: c3StartupTrace,
                   arm: c3DiagArm,
                   rubyAnchorPc: c3RubyAnchorPc,
                   rubyBase: c3RubyBase === null ? null : c3RubyBase.toString(16),
                   limitCounts: c3TraceLimitCounts,
                   branchStageOverrideCount: c3BranchStageOverrideCount,
                 });
-                c3TraceRecords = [];
+                if (!c3StartupTrace) c3TraceRecords = [];
               }
             }
             return result;
@@ -465,6 +468,12 @@ const send = (type, value) => postMessage({ type, value });`;
   const serialLine = "      serial = (serial + part).slice(-4096);";
   assert.equal(source.split(serialLine).length, 2, 'worker output handler');
   source = source.replace(serialLine, `      const begin = part.match(/C3TRACE_BEGIN_(\\d+)/);
+      if (begin && c3DiagArm === 'startuptrace' && c3TraceInvocation === -1) {
+        send('diagnostic', {invocation: -1, total: c3TraceTotal, records: c3TraceRecords.slice(),
+          recordsComplete: false, recordsCollected: true, startupRing: true, arm: c3DiagArm,
+          rubyAnchorPc: c3RubyAnchorPc, rubyBase: c3RubyBase === null ? null : c3RubyBase.toString(16),
+          limitCounts: c3TraceLimitCounts, branchStageOverrideCount: c3BranchStageOverrideCount});
+      }
       if (begin) {
         c3TraceInvocation = Number(begin[1]);
         c3TraceTotal = 0;
@@ -488,8 +497,9 @@ const send = (type, value) => postMessage({ type, value });`;
       const end = part.match(/C3TRACE_END_(\\d+)/);
       if (end && c3TraceInvocation === Number(end[1])) {
         send('diagnostic', {invocation: c3TraceInvocation, total: c3TraceTotal, records: c3TraceRecords,
-          recordsComplete: !c3DetailedTrace || c3TraceTotal === c3TraceStored,
-          recordsCollected: c3DetailedTrace,
+          startupRing: c3StartupTrace,
+          recordsComplete: !c3StartupTrace && (!c3DetailedTrace || c3TraceTotal === c3TraceStored),
+          recordsCollected: c3DetailedTrace || c3StartupTrace,
           arm: c3DiagArm, rubyAnchorPc: c3RubyAnchorPc,
           rubyBase: c3RubyBase === null ? null : c3RubyBase.toString(16), limitCounts: c3TraceLimitCounts,
           branchStageOverrideCount: c3BranchStageOverrideCount,
@@ -609,7 +619,13 @@ await page.addInitScript(() => {
             window.c3PartialDiagnostics.push(partial);
           }
           if (data.type === 'diagnostic-before') partial.preCompile.push(data.value);
-          else {
+          else if (data.value.startupRing) {
+            partial.total = data.value.total;
+            partial.records = data.value.records.slice(-128);
+            partial.rubyAnchorPc = data.value.rubyAnchorPc;
+            partial.rubyBase = data.value.rubyBase;
+            partial.limitCounts = data.value.limitCounts;
+          } else {
             partial.total = data.value.total;
             partial.records.push(...data.value.records);
             partial.rubyAnchorPc = data.value.rubyAnchorPc;
@@ -621,7 +637,9 @@ await page.addInitScript(() => {
           const index = window.c3PartialDiagnostics.findIndex((row) => row.invocation === data.value.invocation);
           if (index >= 0) {
             const partial = window.c3PartialDiagnostics.splice(index, 1)[0];
-            data.value.records = partial.records.concat(data.value.records);
+            data.value.records = data.value.startupRing
+              ? partial.records.slice(-128)
+              : partial.records.concat(data.value.records);
             data.value.preCompile = partial.preCompile;
             data.value.rubyAnchorPc ??= partial.rubyAnchorPc;
             data.value.rubyBase ??= partial.rubyBase;
@@ -760,6 +778,10 @@ try {
     const processMap = successMap?.[1] ?? crashMap?.[1] ?? null;
     const row = { invocation: i, pass, rc: rc ? Number(rc[1]) : null, applicationOutput: pass ? expected : null, bug, hashWitness: hashWitnessValue, randomBytes, replayStatus, text, processMap, trace };
     results.push(row);
+    if (diagnosticArm === 'startuptrace' && i === 0) {
+      const startupTrace = await page.evaluate(() => window.diagnostics.find((entry) => entry.invocation === -1));
+      if (startupTrace) diagnostics.push(startupTrace);
+    }
     diagnostics.push(trace);
     if (diagnosticArm === 'seedpairverify') {
       assert.equal(trace.offsetMode, offsetConfig.mode, 'pair verification mode reached the compiler worker');
@@ -1050,6 +1072,7 @@ try {
   exitError = error;
   try {
     failureSnapshot = await page.evaluate(() => ({
+      diagnostics: window.diagnostics,
       partialDiagnostics: window.c3PartialDiagnostics,
       guestSerialTail: window.serial.slice(-12000),
       stageText: document.querySelector('#stage')?.innerText ?? null,
@@ -1103,7 +1126,7 @@ try {
       stateTraceComparison: null,
       offsetSearch,
       pairVerification,
-      diagnostics: [...diagnosticsForReport(), ...partialsForReport(failureSnapshot?.partialDiagnostics ?? [])],
+      diagnostics: [...diagnosticsForReport(), ...(failureSnapshot?.diagnostics ?? []), ...partialsForReport(failureSnapshot?.partialDiagnostics ?? [])],
       shutdown,
       stdlibSmoke,
       guestCleanExit,
