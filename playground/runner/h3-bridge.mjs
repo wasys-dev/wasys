@@ -43,6 +43,28 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   const proof={verified:0, mismatched:0, different:0, bodyDifferent:0, bodyEligible:0, maskEligible:0, released:false,
     replayed:0, replayRejected:0};
   let phase='idle';
+  const reasons = Object.create(null);
+  const coldGlobalMode=globalThis.h3ColdGlobal??null;
+  if (coldGlobalMode!==null && (!['verify','replay'].includes(coldGlobalMode) ||
+      !enabled || config.coldSB!==3 || globalThis.h3Diagnostic ||
+      typeof compiler.getUsedBranchPage!=='function'))
+    throw Error('Invalid H3 cold global mode');
+  // This instance contains only SB3 cold-decline blocks. The normal JIT memo
+  // below is deliberately separate, even when both use the same compiler.
+  const coldGlobalMemo=coldGlobalMode ? createJitMemo() : null;
+  const coldGlobalProof=coldGlobalMemo ? {eligible:0,exact:0,moved:0,replayed:0,
+    capacityFallbacks:0,released:false} : null;
+  let coldGlobalPhase='idle';
+  if (coldGlobalMemo) globalThis.setColdGlobalPhase=next=>{
+    if (coldGlobalPhase==='idle' && next==='record') {
+      // Binding must be enabled before the first recorded cold trial.
+      if (compiler.preRAColdControl(4,1n)!==1n) throw Error('No cold global PC binding');
+      if (compiler.preRAColdControl(6,1n)!==1n || compiler.preRAColdControl(7,1n)!==1n)
+        throw Error('Missing cold entry control');
+      coldGlobalPhase=next;
+    } else if (coldGlobalPhase==='record' && next==='verify') coldGlobalPhase=next;
+    else throw Error('Unexpected cold global phase '+coldGlobalPhase+' -> '+next);
+  };
   const jitMemo=globalThis.h3PcMode ? createJitMemo() : null;
   const jitProof={eligible:0,exact:0,moved:0,replayed:0,released:false};
   let replayLength=null;
@@ -255,6 +277,25 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
           }
           ++proof.replayRejected;
         }
+        // Only the path that would call the SB3 cold trial can consult
+        // this memo. Live can_attempt and both CIR paths have already run.
+        // A rejected CIR draft still takes the original fresh compile path.
+        const coldGlobalHit=coldGlobalMemo && coldGlobalPhase==='verify' && !candidate && !fromMemo
+          ? coldGlobalMemo.lookup(pc,bytes,limit,pages) : null;
+        if (coldGlobalHit && coldGlobalHit.result.coldDeclined!==true)
+          throw Error('Non-decline block in cold global memo');
+        if (coldGlobalHit && coldGlobalMode==='replay') {
+          if (coldGlobalHit.result.block.length<=u32(capacity)) {
+            const size=copyResult(mem,output,capacity,countPtr,coldGlobalHit.result);
+            if (size>0) {
+              replayLength=coldGlobalHit.consumed;
+              ++coldGlobalProof.replayed;
+              if (coldGlobalHit.moved) ++coldGlobalProof.moved;
+              ++m.declined; ++m.directBlocks;
+              return size;
+            }
+          } else ++coldGlobalProof.capacityFallbacks;
+        }
         ++m.coldCalls;
         // SB3 retains the normal tail/hoist options in its single-block
         // trial. SB2 emits a provisional unchained block and retries on decline.
@@ -263,6 +304,44 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
           multiblock:false, tailChaining:config.coldSB===3, hoistFastMem:config.coldSB===3,
           inlineTlb:false, mem32Table32:true,
         });
+        if (coldGlobalMemo) {
+          if (coldGlobalPhase!=='idle') {
+            const cause=cold.coldIR ? compiler.postRaReason() :
+              (cold.block ? 'jit:'+cold.rejectReason+':'+cold.rejectOpName : '');
+            if(cause) reasons[cause]=(reasons[cause]??0)+1;
+          }
+          // Control 5 certifies the compiler's pure PC-template contract.
+          // A valid final wafex.pc field alone is not a relocation proof.
+          const eligible=cold.coldDeclined===true && cold.coldIR===undefined &&
+            cold.needPage===undefined && cold.needBranchPage===undefined &&
+            cold.block instanceof Uint8Array && cold.block.length>0 &&
+            cold.block.length<=u32(capacity) && Number.isSafeInteger(cold.telemetry?.decoded) &&
+            cold.telemetry.decoded>0 && cold.telemetry.decoded<=coldLimit && typeof cold.rejectReason==='string' &&
+            typeof cold.rejectOpName==='string' && compiler.getUsedBranchPage()===0n &&
+            compiler.preRAColdControl(5)===1n;
+          const consumed=Number(compiler.getLastDecodedBytes());
+          if (eligible) ++coldGlobalProof.eligible;
+          if (coldGlobalHit) {
+            const expected=coldGlobalHit.result;
+            if (!eligible || consumed!==coldGlobalHit.consumed ||
+                cold.telemetry?.decoded!==expected.telemetry.decoded ||
+                cold.rejectReason!==expected.rejectReason || cold.rejectOpName!==expected.rejectOpName ||
+                cold.block.length!==expected.block.length ||
+                !cold.block.every((v,i)=>v===expected.block[i]))
+              throw Error('Cold global disagrees with fresh SB3 trial at '+pc.toString(16));
+            ++coldGlobalProof.exact;
+            if (coldGlobalHit.moved) ++coldGlobalProof.moved;
+          }
+          if (eligible && coldGlobalPhase==='record' && !candidate && !fromMemo) {
+            // limit is the original request; the SB3 limit is min(32, limit).
+            // The private memo checks the entire snapshot, offset and pages,
+            // and validates/patches only the compiler-bound PC field.
+            coldGlobalMemo.remember(pc,bytes,limit,pages,{
+              block:cold.block,telemetry:{decoded:cold.telemetry.decoded},coldDeclined:true,
+              rejectReason:cold.rejectReason,rejectOpName:cold.rejectOpName,
+            },consumed);
+          }
+        }
         if (candidate && !globalThis.h3Replay) compareFresh(candidate,pc,cold);
         if (cold.needBranchPage!==undefined) {
           requestedPage=asPC(cold.needBranchPage);
@@ -343,6 +422,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       invalidations:memoStats.replacements} : null;
     return {mode, config, calls:m.coldCalls+m.jitCalls-jitProof.replayed, preRA, stats, linked:null, coldMemo,
       jitProof:jitMemo ? {...jitMemo.snapshot(),...jitProof} : null,
+      reasons:{...reasons},coldGlobal:coldGlobalMemo ? {...coldGlobalMemo.snapshot(),...coldGlobalProof} : null,
       portable:portable ? {...portable.snapshot(),...proof} : null,
       cold:enabled ? {compileCalls:m.coldCalls, attempts:m.attempts, hits:m.staged,
         fallbacks:m.fallbacks, declined:m.declined, gateRejected:m.gateRejected,
@@ -377,6 +457,14 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     },
     release() {
       if (!final) {
+        if (coldGlobalMemo) {
+          coldGlobalMemo.clear();
+          const after=coldGlobalMemo.snapshot();
+          if (after.entries || after.bytes || after.blockedEntries)
+            throw Error('Cold global memo release failed');
+          coldGlobalProof.released=true;
+          delete globalThis.setColdGlobalPhase;
+        }
         if (jitMemo) {
           jitMemo.clear();
           jitProof.released=true;

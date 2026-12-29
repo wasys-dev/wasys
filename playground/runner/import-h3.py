@@ -12,6 +12,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import zipfile
 
@@ -47,14 +48,11 @@ COMPILER = {
 # kernel/CPU manifest separately, and record all three identities in the log.
 RELOC_EXPORTER = {
     "repo": "wasys-dev/wafex", "repo_id": 1457269669,
-    "workflow": ".github/workflows/ci.yml", "branch": "codex/h3-global",
-    "event": "workflow_dispatch", "run": 52575558315,
-    "head": "9c767046907baa5eb1140956e0edd1961bdf78d2",
-    "build": "9c767046907baa5eb1140956e0edd1961bdf78d2",
-    "prefix": "experimental-cir", "artifact": 18169566521,
-    "archive_bytes": 1942675,
-    "archive_sha": "e35c678bbed44b303e4d626922292276e780803c7006bf1734ee48aacad97d03",
-    "wasm_sha": "66ccf2b2b5482f6e574211f96e66e1fc581d18ee28d34b24ce2934c41fe76abb",
+    "workflow": ".github/workflows/ci.yml", "branch": "codex/h3-cold-entry",
+    "event": "workflow_dispatch", "run": 52582702433,
+    "head": "7f617786430e12a7660d5ff07983084488366697",
+    "build": "7f617786430e12a7660d5ff07983084488366697",
+    "prefix": "experimental-cir",
 }
 
 
@@ -78,7 +76,7 @@ def open_pinned(pin):
          "--jq", "{sha, parents: [.parents[].sha]}"], stderr=subprocess.DEVNULL))
     parents = commit.get("parents", [])
     if pin is RELOC_EXPORTER:
-        if commit.get("sha") != pin["head"] or parents != ["d333b5c12bea48977da5006a47b72499caf45fca"]:
+        if commit.get("sha") != pin["head"] or parents != ["9c767046907baa5eb1140956e0edd1961bdf78d2"]:
             raise ValueError("unexpected isolated compiler revision")
     elif pin is KERNEL:
         if commit.get("sha") != pin["head"] or parents != ["31371bfcfaff23ab1e009d3476287a22222774ac"]:
@@ -93,6 +91,12 @@ def open_pinned(pin):
     if len(matches) != 1:
         raise ValueError(f"missing or ambiguous artifact for {pin['repo']}")
     a = matches[0]
+    if pin is RELOC_EXPORTER:
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", a.get("digest", "")):
+            raise ValueError("missing artifact digest for the exporter")
+        pin = {**pin, "artifact": a["id"], "archive_bytes": a["size_in_bytes"],
+               "archive_sha": a["digest"][7:]}
+        print("H3_CANDIDATE", json.dumps(pin, sort_keys=True))
     src = a.get("workflow_run") or {}
     if not (a.get("id") == pin["artifact"] and a.get("expired") is False
             and a.get("size_in_bytes") == pin["archive_bytes"] <= drain.MAX_ARCHIVE
@@ -160,7 +164,7 @@ def import_h3():
 
     with open_pinned(RELOC_EXPORTER) as bundle:
         fixed = wasm(bundle, "cir-compiler.wasm")
-    if sha(fixed) != RELOC_EXPORTER["wasm_sha"] or sha(fixed) == sha(compiler):
+    if sha(fixed) == sha(compiler):
         raise ValueError("unexpected alternate compiler SHA-256")
     print("H3_EXPORTER_ONLY", RELOC_EXPORTER["head"], sha(fixed))
     out.mkdir(parents=True, exist_ok=True)

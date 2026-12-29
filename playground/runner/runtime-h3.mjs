@@ -2,6 +2,8 @@
 // Browser-only experiment. Use the identical compiler and CPU for both arms.
 export async function runtimePair(profile) {
   const requestedProfile = profile;
+  globalThis.h3ColdGlobal = profile === 'decline-proof' ? 'verify' : profile==='decline-replay' ? 'replay' : null;
+  if (globalThis.h3ColdGlobal) profile=globalThis.h3ColdGlobal==='verify' ? 'pages-proof' : 'pages-replay';
   globalThis.pageWindows = profile==='pages-proof' || profile==='pages-replay';
   if (globalThis.pageWindows) profile=profile==='pages-proof' ? 'rel32-proof' : 'rel32-replay';
   globalThis.h3WritePolicy = profile==='wide-w1' ? 1 : profile==='wide-w3' ? 3 : 0;
@@ -86,6 +88,12 @@ export async function runtimePair(profile) {
       throw Error('Unexpected runtime configuration or slots ' + JSON.stringify(backend));
     samples.push({ stage, backend, calls, preRA, stats, cold, coldMemo, bridge:h3, portable,
       pc:globalThis.readPcModules?.(), jitProof:globalThis.readH3Stats().jitProof });
+    if (globalThis.h3ColdGlobal) {
+      const snap = globalThis.readH3Stats();
+      Object.assign(samples.at(-1), {fallback:snap.coldGlobal, reasons:snap.reasons});
+      if (stage === 'shell') globalThis.setColdGlobalPhase('record');
+      if (stage === 'python0') globalThis.setColdGlobalPhase('verify');
+    }
     if (globalThis.h3Portable) {
       if (stage === 'shell') globalThis.setPortablePhase('record');
       if (stage === 'python0') globalThis.setPortablePhase('verify');
@@ -101,6 +109,18 @@ export async function runtimePair(profile) {
     } else {
       await vm.close();
       const exec = vm.executionStats;
+      if (globalThis.h3ColdGlobal) {
+        const s=globalThis.readH3Stats();
+        const f=s.coldGlobal;
+        console.log('COLD_MEMO_END '+JSON.stringify(f));
+        if (!f.released || f.bytes || f.entries || f.capacityFallbacks || f.hits!==f.exact+f.replayed ||
+            !f.moved || (globalThis.h3ColdGlobal==='verify' ? f.replayed : f.exact))
+          throw Error('Unproven cold fallback reuse '+JSON.stringify(f));
+        for (const i of [2,3]) {
+          if (samples[i].fallback.moved<=samples[i-1].fallback.moved)
+            throw Error('Missing relocated SB3 hit');
+        }
+      }
       if (globalThis.h3PcMode) {
         const last=globalThis.readPcModules(), memo=globalThis.readH3Stats().jitProof;
         if (!last.enabled || last.invalid || last.instances!==vm.slotStats.installed ||

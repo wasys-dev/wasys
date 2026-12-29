@@ -57,6 +57,25 @@ snapshot=replace(snapshot, 'return {block,telemetry:result.telemetry};',
   'return {block,telemetry:result.telemetry,\n'+
   '          ...(coldTrial && coldDecline ? {coldDeclined:true, ...coldDecline} : {})};');
 snapshot=replace(snapshot,'    getLastDecodedBytes() {',
+  `    postRaReason() {
+      assert(!closed && !busy);
+      const part = base => {
+        let s = '';
+        for (let n=0;n<6;n++) {
+          let v=e.WafexPreRAColdStats(base+n);
+          for(let i=0;i<8;i++) {
+            const x=Number(v&255n);
+            if(!x) return s;
+            s+=String.fromCharCode(x);
+            v>>=8n;
+          }
+        }
+        return s;
+      };
+      const reason=part(128);
+      return reason ? reason+':'+part(134) : '';
+    },
+`+
   '    coldMask() { assert(!closed && !busy); return Number(e.WafexPreRAColdStats(10)); },\n'+
   '    coldProof() {\n'+
   '      assert(!closed && !busy);\n'+
