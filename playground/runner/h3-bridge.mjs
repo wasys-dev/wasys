@@ -371,6 +371,8 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     const e=kernel();
     if (enabled) {
       if (!configured) {
+        if (globalThis.h3InstructionHeat && Number(e.kwfex_abi10_cir_instruction_heat())!==1)
+          throw Error('Cannot select instruction heat before first CIR use');
         if (Number(e.kwfex_abi10_cir_set_enabled(1,config.threshold))!==1)
           throw Error('H3 cold IR configuration failed');
         if (diagnostic !== 'diag-post' && compiler.preRAColdControl(1,1n)!==1n) throw Error('H3 Pre-RA enable failed');
