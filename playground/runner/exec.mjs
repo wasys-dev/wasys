@@ -205,8 +205,18 @@ async function run(mode) {
           : app === 'python'
             ? "python3 -c 'print(sum(i*i for i in range(100000)))'"
             : 'for j in 1 2 3 4 5 6 7 8 9 10; do /bin/true || { j=0; break; }; done; test "$j" = 10';
-      const t = await send(task + " && echo GOOD''" + i + " || echo FAIL''" + i);
-      times.push(Math.round((await marker('GOOD' + i)) - t));
+      const sampleRound=process.env.CPU_PROFILE==='reverse' ? 3 : 1;
+      const probe=cliWorkload && i+1===sampleRound
+        ? await (await import('./worker-start-profile.mjs')).profileStartWorker(chrome,i+1,mode) : null;
+      try {
+        if (probe) await probe.start();
+        const t = await send(task + " && echo GOOD''" + i + " || echo FAIL''" + i);
+        const elapsed=Math.round((await marker('GOOD' + i)) - t);
+        times.push(elapsed);
+        if (probe) await probe.stop(elapsed);
+      } finally {
+        if (probe) await probe.close();
+      }
       if (cliWorkload) {
         const lines=await page.evaluate(()=>window.serial.split('\n'));
         assert.equal(lines.filter(line=>line===cliExpected).length,i+1,
@@ -218,10 +228,18 @@ async function run(mode) {
     if (process.env.OCI_H3 === '1' && !cliWorkload) {
       // One more process, with a warm-up outside the interval. Serial timestamps
       // come from the browser. Split markers so terminal echo cannot match.
-      const hot = "f=lambda:sum(i*i for i in range(100000)); f(); print(\"HOT\"+\"BEGIN\",flush=True); print(\"HOT\"+\"END\",sum(f() for _ in range(12)),flush=True)";
+      const hot = "f=lambda:sum(i*i for i in range(100000)); f(); print(\"HOT\"+\"BEGIN\",flush=True); input(); print(\"HOT\"+\"END\",sum(f() for _ in range(12)),flush=True)";
       await send("python3 -c '" + hot + "' && echo HOT''PASS");
-      const startHot = await marker('HOTBEGIN');
-      hotMs = Math.round((await marker('HOTEND 3999940000200000')) - startHot);
+      await marker('HOTBEGIN');
+      const probe=await (await import('./worker-start-profile.mjs')).profileStartWorker(chrome,'hot',mode);
+      try {
+        await probe.start();
+        const startHot=await send('1');
+        hotMs = Math.round((await marker('HOTEND 3999940000200000')) - startHot);
+        await probe.stop(hotMs);
+      } finally {
+        await probe.close();
+      }
       await marker('HOTPASS');
       assert.ok(hotMs > 0);
     }
@@ -352,8 +370,8 @@ try {
   if (paired) {
     const failures = [];
     const linkedRuns = [];
-    const variant = 'edge-online-joint-defer-hot-exact-shared-sets-rolling-prefix-64';
-    const modes = process.env.OCI_H3 === '1' ? ['upstream',variant,'batch-'+variant,'pfn-batch-'+variant]
+    const variant = 'edge-online-joint-defer-hot-exact-shared-sets-rolling-prefix-32';
+    const modes = process.env.OCI_H3 === '1' ? ['upstream','pfn-batch-'+variant]
       : process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'
       ? ['upstream','linked-base','linked'] : ['upstream', 'drain', 'record'];
     if (process.env.CPU_PROFILE === 'reverse') modes.reverse();
