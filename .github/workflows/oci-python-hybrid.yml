@@ -7,6 +7,21 @@ permissions:
   contents: read
   actions: read
 jobs:
+  linked-memo:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: wasys-dev/wafex
+          ref: ad537dba5886011f381362fed7bad3028a6eee0f
+          persist-credentials: false
+          sparse-checkout: |
+            runtime
+            test
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '25.9.0'
+      - run: node --test test/linked-memo.test.mjs
   producer:
     runs-on: ubuntu-24.04
     timeout-minutes: 24

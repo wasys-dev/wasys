@@ -14,6 +14,25 @@ for (const arm of ['off', 'session']) {
   // One diagnostic per loaded SDK module, even if a compiler is recreated.
   src='let frontendFailureReported=false;\n'+src;
 
+  // The standalone compiler's libc owns the linear break. memory.grow
+  // alone doesn't advance it. Claim a mapping before FEX writes to it.
+  replace('  const mappings = new Map();', `
+  const mappings = new Map();
+  let reservedMaps=0, reservedBytes=0;
+  function reserveCompilerMap(length) {
+    const begin=memory.buffer.byteLength;
+    const end=begin+Math.ceil(length/65536)*65536;
+    assert(Number.isSafeInteger(end));
+    assert.equal(typeof e.__wasm_brk_update,'function','missing SDK break export');
+    assert.equal(e.__wasm_brk_update(_cptr(end)),_cptr(end),'cannot reserve compiler mapping');
+    assert(memory.buffer.byteLength>=end);
+    if (!reservedMaps++) console.log('[compiler heap] claimed first map '+begin+'..'+end);
+    reservedBytes+=end-begin;
+    return _cptr(begin);
+  }`);
+  replace('const p=_cptr(Number(memory.grow(compilerMem32?Math.ceil(b/65536):BigInt(Math.ceil(b/65536))))*65536);',
+    'const p=reserveCompilerMap(b);');
+
   // The frontend-only Z3 compiler does not include the separate Pre-RA CI
   // exports. Keep the normal checks for hybrid, standard, and partial exports.
   replace('  const readPreRAColdStats = configurePreRACi(e);', `
@@ -39,7 +58,7 @@ for (const arm of ['off', 'session']) {
                 multiblock:wantMultiblock, inlineTlb:wantInlineTlb, compat32:wantCompat32, branchPage:wantBranchPage},
               markers:{capture:captureMarkers, count:markerCountTotal, callbacks:markerCallbacks,
                 batchExpected:markerBatchExpected, batchReceived:markerBatchReceived, first:markers?.[0] ?? null},
-              memoryBytes:memory.buffer.byteLength, stats, statsFresh,
+              memoryBytes:memory.buffer.byteLength, reservedMaps, reservedBytes, stats, statsFresh,
               result:result ? {bytes:result.block?.byteLength ?? 0, decoded:telemetry?.decoded,
                 blocks:telemetry?.blocks, ops:telemetry?.ops, reads:telemetry?.reads} : null,
               guestHex:globalThis.frontendPublicPythonImage===true
@@ -74,7 +93,7 @@ for (const arm of ['off', 'session']) {
       'size','evictions','verify_exact','verify_mismatch','imported','import_failed',
       'wire_bytes','inv_ok','p2_skips','verify_p2_aborts','status5_aborts','p1_hits','p2_hits','p2_recorded','p2_peek_hits',
       'diffPC','samePC'];
-    const stats={configured:frontendConfigured};
+    const stats={configured:frontendConfigured,reservedMaps,reservedBytes};
     names.forEach((name, i) => { stats[name]=Number(frontendControl(1, 0n, i)); });
     const rej={};
     for (let i=0; i<32; ++i) {
