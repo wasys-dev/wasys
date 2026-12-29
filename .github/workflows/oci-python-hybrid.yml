@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
-name: Measure Z4 slot pressure over six Python processes on Chrome Linux
+name: Isolate executable address reuse across six independent Python processes
 on:
   push:
-    branches: [codex/oci-z4-pressure]
+    branches: [codex/oci-pressure-pc]
 permissions:
   contents: read
   actions: read
@@ -14,7 +14,7 @@ jobs:
         order: [forward]
     env:
       CPU_PROFILE: ${{ matrix.order }}
-      Z4_PRESSURE: '1'
+      Z4_PRESSURE_PC: '1'
     runs-on: ubuntu-24.04
     timeout-minutes: 26
     steps:

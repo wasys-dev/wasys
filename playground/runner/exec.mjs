@@ -5,6 +5,7 @@ import { once } from 'node:events';
 import { Readable } from 'node:stream';
 import { appendFile, readFile, writeFile, mkdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
+import { deflateSync } from 'node:zlib';
 import registry from '../registry.mjs';
 
 const app = process.argv[2];
@@ -16,7 +17,8 @@ const images = {
 };
 assert.ok(Object.hasOwn(images, app));
 const hosted = process.env.PLAYGROUND_URL;
-const z4Pressure = process.env.Z4_PRESSURE === '1';
+const z4PressurePc = process.env.Z4_PRESSURE_PC === '1';
+const z4Pressure = process.env.Z4_PRESSURE === '1' || z4PressurePc;
 const paired = process.env.OCI_RUNTIME_PAIRS === '1' || z4Pressure;
 if (paired) assert.ok(!hosted && app === 'python');
 const compareSingleStep = !hosted && !paired && process.env.COMPARE_SINGLE_STEP === '1';
@@ -49,6 +51,143 @@ function measureZ(mode, samples, times) {
   assert.ok(times.length === 3 && times.every(t => Number.isFinite(t) && t >= 0));
   return {mode, ...delta, medianMs:[...times].sort((a,b) => a-b)[1]};
 }
+// This guest-only probe does not depend on setarch being installed. It
+// re-execs the same Python ELF after setting Linux ADDR_NO_RANDOMIZE, then
+// verifies the flag, PID and executable mappings in the new image.
+const pcScript = String.raw`import json, os, sys
+
+def unsupported(reason):
+    print('Z4PC=' + json.dumps({'status': 'unsupported', 'reason': str(reason)}), flush=True)
+    raise SystemExit(77)
+
+try:
+    import ctypes
+    libc = ctypes.CDLL(None, use_errno=True)
+    try:
+        personality = libc.personality
+        personality.argtypes = [ctypes.c_ulong]
+        personality.restype = ctypes.c_int
+    except AttributeError:
+        if os.uname().machine != 'x86_64':
+            unsupported('unknown personality syscall number')
+        syscall = libc.syscall
+        syscall.restype = ctypes.c_long
+        def personality(value):
+            return syscall(ctypes.c_long(135), ctypes.c_ulong(value))
+    def get_personality():
+        ctypes.set_errno(0)
+        value = personality(0xffffffff)
+        if value == -1:
+            raise OSError(ctypes.get_errno(), 'personality query failed')
+        return value
+    flag = 0x0040000  # Linux ADDR_NO_RANDOMIZE
+    st = os.stat('/proc/self/exe')
+    identity = str(st.st_dev) + ':' + str(st.st_ino)
+    if len(sys.argv) == 3:
+        old = get_personality()
+        ctypes.set_errno(0)
+        if personality(old | flag) == -1:
+            raise OSError(ctypes.get_errno(), 'setting ADDR_NO_RANDOMIZE failed')
+        if not get_personality() & flag:
+            unsupported('ADDR_NO_RANDOMIZE not set')
+        # Pause before exec so the host can sample the wrapper separately.
+        print('Z4PC_READY' + sys.argv[2] + '=' + str(os.getpid()), flush=True)
+        if sys.stdin.readline() != chr(10):
+            unsupported('missing host acknowledgement')
+        bootstrap = 'import base64,sys,zlib;exec(zlib.decompress(base64.b64decode(sys.argv[1])))'
+        os.execve(sys.executable, [sys.executable, '-c', bootstrap, sys.argv[1], 'after', identity, sys.argv[2]], os.environ)
+        unsupported('execve returned')
+    if len(sys.argv) != 5 or sys.argv[2] != 'after':
+        raise ValueError('invalid probe arguments')
+    flags = get_personality()
+    if not flags & flag:
+        unsupported('ADDR_NO_RANDOMIZE lost across execve')
+    if identity != sys.argv[3]:
+        unsupported('ELF identity changed across execve')
+    exe = os.readlink('/proc/self/exe')
+    main, libpython = [], []
+    with open('/proc/self/maps', encoding='utf-8') as maps:
+        for line in maps:
+            fields = line.split(None, 5)
+            if len(fields) != 6 or 'x' not in fields[1]:
+                continue
+            path = fields[5].strip()
+            segment = [fields[0], fields[1], fields[2]]
+            if path == exe:
+                main.append(segment)
+            elif os.path.basename(path).startswith('libpython') and '.so' in os.path.basename(path):
+                libpython.append([path] + segment)
+    if not main:
+        unsupported('executable ELF mappings unavailable')
+    print('Z4PC=' + json.dumps({'status': 'ok', 'pid': os.getpid(), 'ppid': os.getppid(),
+          'personality': flags, 'elf': identity, 'exe': exe, 'text': main, 'libpython': libpython},
+          sort_keys=True), flush=True)
+    print(sum(i*i for i in range(100000)), flush=True)
+except (OSError, AttributeError, ImportError, ValueError) as exc:
+    unsupported(exc)
+`;
+// Compression keeps the command below the Linux tty canonical line limit.
+const pcBootstrap = 'import base64,sys,zlib;exec(zlib.decompress(base64.b64decode(sys.argv[1])))';
+const pcCommand = "python3 -c '" + pcBootstrap + "' '" + deflateSync(pcScript).toString('base64') + "'";
+
+// Each target interval starts while its wrapper is blocked before execve.
+// The preceding interval includes wrapper startup. The target interval also
+// includes exec, probe output and the shell's completion marker. Wall times
+// include the host sampling handshake and are not benchmark timings.
+function pcWindows(samples, records) {
+  const read = (s) => {
+    assert.ok(s?.slots, 'missing PC phase slot counters');
+    const { active, installed, released, fullRejects, capacity } = s.slots;
+    for (const [key, value] of Object.entries({ active, installed, released, fullRejects, capacity,
+      jitCalls: s.jitCalls, decodes: s.decodes, hits: s.backend?.hits, misses: s.backend?.misses }))
+      counter(value, s.stage + '.' + key);
+    assert.equal(installed, active + released, 'PC phase slot accounting');
+    assert.ok(active <= capacity && capacity > 0, 'PC phase capacity');
+    return { active, installed, released, fullRejects, capacity, jitCalls: s.jitCalls,
+      decodes: s.decodes, hits: s.backend.hits, misses: s.backend.misses };
+  };
+  const difference = (a, b) => {
+    assert.equal(a.capacity, b.capacity, 'PC phase capacity changed');
+    const keys = ['installed', 'released', 'fullRejects', 'jitCalls', 'decodes', 'hits', 'misses'];
+    for (const key of keys) assert.ok(b[key] >= a[key], 'PC phase counter decreased: ' + key);
+    return { ...Object.fromEntries(keys.map(key => [key, b[key] - a[key]])),
+      activeBefore: a.active, activeAfter: b.active, capacity: b.capacity };
+  };
+  let previous = read(samples[0]);
+  return records.map((r, i) => {
+    const ready = read(samples.find(s => s.stage === 'pcReady' + i));
+    const done = read(samples.find(s => s.stage === 'python' + i));
+    const out = { pid: r.pid, wrapper: difference(previous, ready), target: difference(ready, done) };
+    previous = done;
+    return out;
+  });
+}
+
+function assessPc(records, failure) {
+  if (failure) return { status: 'unsupported', reason: failure.reason, records };
+  assert.equal(records.length, 6, 'incomplete PC probe');
+  const first = records[0], pids = new Set();
+  for (const r of records) {
+    assert.ok(Number.isSafeInteger(r.pid) && r.pid > 0 && Number.isSafeInteger(r.ppid) && r.ppid > 0,
+      'invalid guest PID');
+    assert.ok(Number.isSafeInteger(r.personality) && (r.personality & 0x0040000),
+      'probe did not verify ADDR_NO_RANDOMIZE');
+    assert.ok(typeof r.elf === 'string' && r.elf && Array.isArray(r.text) && r.text.length,
+      'missing ELF identity or text mappings');
+    if (r.pid !== r.readyPid)
+      return { status: 'unsupported', reason: 'PID changed across execve', records };
+    if (pids.has(r.pid)) return { status: 'unsupported', reason: 'PID reused', records };
+    pids.add(r.pid);
+    if (r.ppid !== first.ppid) return { status: 'unsupported', reason: 'shell parent changed', records };
+    if (r.elf !== first.elf || r.exe !== first.exe)
+      return { status: 'unsupported', reason: 'ELF identity changed', records };
+    if (JSON.stringify(r.text) !== JSON.stringify(first.text) ||
+        JSON.stringify(r.libpython) !== JSON.stringify(first.libpython))
+      return { status: 'unsupported', reason: 'executable mappings differ', records };
+  }
+  return { status: 'verified', records };
+}
+
 // Slot counters are read from the guest's slot manager before shutdown.
 // Full rejects detect failed allocations between samples. A transient full
 // pool with no allocation attempt is visible only if sampled at that point.
@@ -151,6 +290,7 @@ console.log(chrome.version(), app);
 let digest;
 async function run(mode) {
   const pressureRun = z4Pressure && mode === 'z4';
+  const pressurePc = z4PressurePc && mode === 'z4';
   const page = await ctx.newPage();
   page.on('console', (m) => {
     if (m.type() === 'error') console.error('Browser', m.text().slice(0, 210));
@@ -224,7 +364,7 @@ async function run(mode) {
     async function sample(stage) {
       await page.evaluate((value) => window.runtimeWorker.postMessage({ type: 'sample', value }), stage);
     }
-    if (paired) await sample(pressureRun ? 'shell-pressure' : 'shell');
+    if (paired) await sample(pressurePc ? 'shell-pressure-pc' : pressureRun ? 'shell-pressure' : 'shell');
     async function send(cmd) {
       await page.locator('.xterm-helper-textarea').focus();
       await page.keyboard.insertText(cmd);
@@ -233,20 +373,53 @@ async function run(mode) {
       return t;
     }
     const times = [];
-    const freshOutputs = [];
+    const freshOutputs = [], pcRecords = [];
+    let pcFailure = null;
     for (let i = 0; i < (pressureRun ? 6 : app === 'postgres' ? 1 : 3); i++) {
       const task =
-        app === 'postgres'
+        pressurePc ? pcCommand + ' ' + i : app === 'postgres'
           ? 'postgres --version'
           : app === 'python'
             ? "python3 -c 'print(sum(i*i for i in range(100000)))'"
             : 'for j in 1 2 3 4 5 6 7 8 9 10; do /bin/true || { j=0; break; }; done; test "$j" = 10';
       const offset = pressureRun ? await page.evaluate(() => window.serial.length) : 0;
-      const t = await send(task + " && echo GOOD''" + i + " || echo FAIL''" + i);
-      times.push(Math.round((await marker('GOOD' + i, pressureRun ? 300000 : 150000)) - t));
+      const command = pressurePc ? task + "; echo PCDONE''" + i :
+        task + " && echo GOOD''" + i + " || echo FAIL''" + i;
+      const t = await send(command);
+      let readyPid = null;
+      if (pressurePc) {
+        const ready = 'Z4PC_READY' + i + '=', done = 'PCDONE' + i;
+        await page.waitForFunction(({ ready, done }) => window.serial.split('\n').slice(0,-1).some(line=>line.trim().startsWith(ready)) ||
+          window.serial.includes(done) || document.querySelector('#stage[data-mode=error]'),
+          { ready, done }, { timeout: 300000 });
+        const prefix = await page.evaluate(n => window.serial.slice(n), offset);
+        const line = prefix.split('\n').map(s => s.trim()).find(s => s.startsWith(ready));
+        if (line) {
+          readyPid = Number(line.slice(ready.length));
+          assert.ok(Number.isSafeInteger(readyPid) && readyPid > 0, 'invalid ready PID');
+          await sample('pcReady' + i);
+          await page.keyboard.press('Enter');
+        }
+      }
+      times.push(Math.round((await marker((pressurePc ? 'PCDONE' : 'GOOD') + i,
+        pressureRun ? 300000 : 150000)) - t));
       if (pressureRun) {
         const output = await page.evaluate(n => window.serial.slice(n), offset);
-        const n = output.split('\n').filter(line => line.trim() === '333328333350000').length;
+        const lines = output.split('\n').map(line => line.trim());
+        if (pressurePc) {
+          const markers = lines.filter(line => line.startsWith('Z4PC='));
+          assert.equal(markers.length, 1, 'missing or repeated PC probe result: ' + i);
+          const record = JSON.parse(markers[0].slice(5));
+          if (record.status === 'unsupported') {
+            pcFailure = record;
+            await sample('pressure-unsupported');
+            break;
+          }
+          assert.equal(record.status, 'ok', 'invalid PC probe status');
+          assert.ok(readyPid, 'missing PC ready acknowledgement');
+          pcRecords.push({ ...record, readyPid });
+        }
+        const n = lines.filter(line => line === '333328333350000').length;
         freshOutputs.push(n);
         assert.equal(n, 1, 'Python round ' + i + ': missing or repeated fresh output');
       }
@@ -258,7 +431,8 @@ async function run(mode) {
     assert.match(serial, /\nx86_64\n/);
     assert.match(serial, /reboot: Power down/);
     if (app === 'postgres') assert.match(serial, /PostgreSQL\) 17\.\d+/);
-    if (app === 'python') assert.equal(serial.match(/333328333350000/g)?.length, pressureRun ? 6 : 3);
+    if (app === 'python') assert.equal(serial.match(/333328333350000/g)?.length ?? 0,
+      pressurePc ? pcRecords.length : pressureRun ? 6 : 3);
     assert.equal(await page.locator('#stage').innerText(), 'Exited 0');
     const result = await page.evaluate(() => window.shutdowns);
     assert.equal(result.length, 1, 'missing or repeated shutdown');
@@ -272,9 +446,13 @@ async function run(mode) {
     if (paired) {
       assert.equal(r.profile, mode);
       assert.equal(r.stock, mode === 'upstream');
-      assert.deepEqual(r.samples.map((s) => s.stage), pressureRun
-        ? ['shell','python0','python1','python2','python3','python4','python5','exit']
-        : ['shell','python0','python1','python2','exit']);
+      const expected = pressurePc
+        ? ['shell', ...pcRecords.flatMap((_, i) => ['pcReady' + i, 'python' + i]),
+          ...(pcFailure ? [...(r.samples.at(-3)?.stage === 'pcReady' + pcRecords.length
+            ? ['pcReady' + pcRecords.length] : []), 'pressure-unsupported'] : []), 'exit']
+        : pressureRun ? ['shell','python0','python1','python2','python3','python4','python5','exit']
+          : ['shell','python0','python1','python2','exit'];
+      assert.deepEqual(r.samples.map((s) => s.stage), expected);
       if (mode === 'upstream') {
         for (const s of r.samples) {
           assert.equal(s.enabled, true, 'upstream JIT disabled');
@@ -289,8 +467,8 @@ async function run(mode) {
         assert.equal(r.released, r.installed, 'slot leak');
         assert.equal(r.reuse?.singleStep, true, mode + ': linked memo configuration');
         for (const key of ['calls','emitted','hits','hints','evicted','bytes']) counter(r.reuse[key], mode + '.memo.' + key);
-        assert.ok(r.reuse.emitted > 0 && r.reuse.emitted <= r.reuse.calls && r.reuse.hits > 0,
-          mode + ': linked memo inactive');
+        assert.ok(r.reuse.emitted > 0 && r.reuse.emitted <= r.reuse.calls &&
+          (pcFailure || r.reuse.hits > 0), mode + ': linked memo inactive');
         assert.ok(r.reuse.bytes <= 32 * 1024 * 1024, mode + ': linked memo over budget');
       }
     }
@@ -304,13 +482,22 @@ async function run(mode) {
       assert.ok(typeof r.id === 'string' && r.id.length > 0, 'missing pressure image identity');
       // A single cold VM may download its image; later arms normally reuse it.
     }
-    const pressureSummary = pressureRun ? measurePressure(r, times, freshOutputs) : null;
+    const pcSummary = pressurePc ? { ...assessPc(pcRecords, pcFailure),
+      windows: pcWindows(r.samples, pcRecords) } : null;
+    const pressureRow = pressurePc ? { ...r, samples: r.samples.filter(s => !s.stage.startsWith('pcReady')) } : r;
+    const pressureSummary = pressureRun && !pcFailure ? measurePressure(pressureRow, times, freshOutputs) : null;
     const summary = paired && !pressureRun && zProfiles.includes(mode) ? measureZ(mode, r.samples, times) : null;
     if (paired) await appendFile('python.jsonl', JSON.stringify({ mode, shellMs, times, ...r,
-      ...(pressureRun ? { pressure: pressureSummary } : {}) }) + '\n');
+      ...(pressureRun ? { pressure: pressureSummary } : {}),
+      ...(pressurePc ? { pressurePc: pcSummary } : {}) }) + '\n');
+    if (pcSummary) console.log('Z4_PRESSURE_PC_RESULT', JSON.stringify(pcSummary));
     if (pressureSummary) {
       console.log('Z4_PRESSURE_RESULT', JSON.stringify(pressureSummary));
-      assert.equal(pressureSummary.saturated, false, 'Z4 slot pool reached capacity');
+      if (!pcSummary || pcSummary.status === 'verified')
+        assert.equal(pressureSummary.saturated, false, 'Z4 slot pool reached capacity');
+    }
+    if (pcSummary) {
+      if (pcSummary.status === 'unsupported') process.exitCode = 77;
     }
     if (summary) {
       zResults.set(mode, summary);

@@ -30,7 +30,7 @@ export async function runtimePair(profile) {
   };
   const samples = [];
   let readStats, readZ2Stats, enableDiagnostic, readPressureSlots;
-  let pressure = false;
+  let pressure = false, pressurePc = false;
   function bind(kernel, memory) {
     // extraImports runs before instantiation. Enable only when the shell
     // sample arrives, before the first command enters this Worker.
@@ -71,9 +71,10 @@ export async function runtimePair(profile) {
   function sample(vm, stage) {
     // The CI worker receives only the stage name, so the first sample also
     // selects pressure mode. Normal profiles never read the slot diagnostics.
-    if (stage === 'shell-pressure') {
+    if (stage === 'shell-pressure' || stage === 'shell-pressure-pc') {
       if (profile !== 'z4' || pressure || samples.length) throw Error('Invalid Z4 pressure start');
       pressure = true;
+      pressurePc = stage === 'shell-pressure-pc';
       stage = 'shell';
     }
     if (stock) {
@@ -110,13 +111,26 @@ export async function runtimePair(profile) {
             : s.insnsExecuted !== 0))
         throw Error('Invalid execution evidence: ' + JSON.stringify(samples));
       if (z2Run) {
-        const expected = pressure
-          ? 'shell,python0,python1,python2,python3,python4,python5,exit'
-          : 'shell,python0,python1,python2,exit';
-        if (samples.map(s => s.stage).join(',') !== expected)
+        const unsupported = pressure && samples.at(-2)?.stage === 'pressure-unsupported';
+        const completed = samples.filter(s => /^python[0-5]$/.test(s.stage)).length;
+        const expected = ['shell'];
+        for (let i = 0; i < completed; ++i) {
+          if (pressurePc) expected.push('pcReady' + i);
+          expected.push('python' + i);
+        }
+        if (unsupported) {
+          if (pressurePc && samples.at(-3)?.stage === 'pcReady' + completed)
+            expected.push('pcReady' + completed);
+          expected.push('pressure-unsupported');
+        }
+        expected.push('exit');
+        if (completed > (pressure ? 6 : 3) || (!unsupported && completed !== (pressure ? 6 : 3)) ||
+            samples.map(s => s.stage).join(',') !== expected.join(','))
           throw Error('Incomplete Z2 samples: ' + JSON.stringify(samples.map(s => s.stage)));
-        z2Delta = diffZ2(samples[0].z2, samples[3].z2);
-        if (pressure) z4PressureDelta = diffZ2(samples[0].z2, samples[6].z2);
+        const last = completed ? samples.find(s => s.stage === 'python' + (completed - 1)) : samples[0];
+        const third = completed >= 3 ? samples.find(s => s.stage === 'python2') : null;
+        z2Delta = third ? diffZ2(samples[0].z2, third.z2) : null;
+        if (pressure) z4PressureDelta = unsupported ? null : diffZ2(samples[0].z2, last.z2);
       }
     }
     const branch = globalThis.branchPolicy?.snapshot();
