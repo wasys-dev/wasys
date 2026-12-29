@@ -250,7 +250,8 @@ const send = (type, value) => postMessage({ type, value });`;
                   const input = new Uint8Array(imports.env.memory.buffer, inputPtr, inputLength);
                   inputHash = c3Hash(input);
                   inputHead = Array.from(input.subarray(0, 32), b => b.toString(16).padStart(2, '0')).join('');
-                  if (!c3StartupTrace && (c3TraceTotal < 256 || c3ExactHashes.has(inputHash)))
+                  if ((c3StartupTrace && c3TraceTotal < 16) ||
+                      (!c3StartupTrace && (c3TraceTotal < 256 || c3ExactHashes.has(inputHash))))
                     inputHex = Array.from(input, b => b.toString(16).padStart(2, '0')).join('');
                 } catch {}
               }
@@ -398,7 +399,8 @@ const send = (type, value) => postMessage({ type, value });`;
                   const moduleBytes = new Uint8Array(memory, outputPtr, moduleLength);
                   moduleHash = c3Hash(moduleBytes);
                   moduleHead = Array.from(moduleBytes.subarray(0, 24), b => b.toString(16).padStart(2, '0')).join('');
-                  if (!c3StartupTrace && (c3TraceTotal < 256 || c3ExactHashes.has(inputHash) || captureFullBlock))
+                  if ((c3StartupTrace && c3TraceTotal < 16) ||
+                      (!c3StartupTrace && (c3TraceTotal < 256 || c3ExactHashes.has(inputHash) || captureFullBlock)))
                     moduleHex = Array.from(moduleBytes, b => b.toString(16).padStart(2, '0')).join('');
                   if (countPtr >= 0 && countPtr <= memory.byteLength - 4)
                     decoded = new DataView(memory).getUint32(countPtr, true);

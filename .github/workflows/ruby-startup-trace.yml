@@ -141,6 +141,31 @@ jobs:
           cat ruby-startup-trace-results/libruby-symbols.txt
       - name: Run Ruby with deterministic startup entropy and block limits
         run: node runner/ruby-startup-trace.mjs
+      - name: Disassemble the first startup compiler blocks
+        if: always() && matrix.arm == 'startuptrace'
+        run: |
+          set -euo pipefail
+          result=ruby-startup-trace-results/results.json
+          test -s "$result"
+          mkdir -p "ruby-startup-trace-results/${{ matrix.snapshot }}-blocks"
+          for call in 0 1; do
+            record=$(jq -ce --argjson call "$call" '.diagnostics[] | select(.invocation==0) | .prefix[$call] // empty' "$result") || continue
+            input=$(jq -er '.[13] // empty' <<< "$record")
+            wasm=$(jq -er '.[14] // empty' <<< "$record")
+            pc=$(jq -er '.[1]' <<< "$record")
+            prefix="ruby-startup-trace-results/${{ matrix.snapshot }}-blocks/call-$call"
+            printf '%s' "$input" | xxd -r -p > "$prefix-input.bin"
+            printf '%s' "$wasm" | xxd -r -p > "$prefix.wasm"
+            objdump -D -b binary -m i386:x86-64 --adjust-vma="0x$pc" "$prefix-input.bin" > "$prefix-x86.txt"
+            wasm2wat --enable-all "$prefix.wasm" > "$prefix.wat"
+            printf '%s\n' "$record" > "$prefix-record.json"
+            echo "${{ matrix.snapshot }} call $call at guest PC 0x$pc"
+            sed -n '1,80p' "$prefix-x86.txt"
+            sed -n '1,100p' "$prefix.wat"
+          done
+          if compgen -G "ruby-startup-trace-results/${{ matrix.snapshot }}-blocks/*" >/dev/null; then
+            sha256sum ruby-startup-trace-results/${{ matrix.snapshot }}-blocks/* > "ruby-startup-trace-results/${{ matrix.snapshot }}-blocks/SHA256SUMS"
+          fi
       - name: Extract and disassemble the isolated x86 block and emitted Wasm
         if: always() && matrix.arm == 'seedoffsetsearch'
         env:
