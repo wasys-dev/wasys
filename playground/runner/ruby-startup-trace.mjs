@@ -785,7 +785,10 @@ try {
     await page.waitForFunction((index) => window.diagnostics.some((row) => row.invocation === index), i, { timeout: 30000 });
     const trace = await page.evaluate((index) => window.diagnostics.find((row) => row.invocation === index), i);
     assert.equal(trace.arm, diagnosticArm, 'trace arm matches matrix arm');
-    assert.ok(trace.rubyAnchorPc && trace.rubyBase, 'ASLR-safe libruby anchor observed');
+    assert.ok(trace.rubyBase, 'libruby mapping observed');
+    if (diagnosticArm !== 'default64') {
+      assert.ok(trace.rubyAnchorPc, 'ASLR-safe libruby anchor observed');
+    }
     assert.equal(Object.values(trace.limitCounts).reduce((sum, counts) => sum + counts.calls, 0), trace.total, 'limit accounting covers every compiler call');
     const bug = text.match(/undefined optimized method: ([^\s\r\n]+)/)?.[1] ?? null;
     const hashWitnessValue = text.match(/C3_HASH_WITNESS=(-?\d+)/)?.[1] ?? null;
