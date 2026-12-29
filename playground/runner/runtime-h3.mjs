@@ -2,6 +2,8 @@
 // Browser-only experiment. Use the identical compiler and CPU for both arms.
 export async function runtimePair(profile) {
   const requestedProfile = profile;
+  globalThis.h3ContentSets = profile.startsWith('sets-');
+  if (globalThis.h3ContentSets) profile=profile.slice(5);
   globalThis.h3Rolling = profile.startsWith('rolling-');
   if (globalThis.h3Rolling) profile=profile.slice(8);
   globalThis.h3Prefix = profile.startsWith('prefix-');

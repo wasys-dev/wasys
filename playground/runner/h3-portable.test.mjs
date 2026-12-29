@@ -222,3 +222,14 @@ test('rel32 target carries no mapping and must remain a user address after a mov
   d.setBigUint64(24, f.pc + (1n << 36n), true);
   assert.equal(remember(createPortableCir({allowRel32:true}), f), false);
 });
+
+test('content sets split same-offset libraries and still enforce the global entry cap',()=>{
+  const f=fixture('ret');
+  const cache=createPortableCir({contentSets:true,maxEntries:20});
+  const code=i=>{ const bytes=new Uint8Array(f.bytes); bytes[0]=i; return bytes; };
+  for(let i=0;i<21;++i) assert.ok(remember(cache,{...f,bytes:code(i)}));
+  assert.equal(cache.snapshot().bucketEvictions,0);
+  assert.equal(cache.snapshot().entries,20);
+  assert.equal(cache.lookup(f.pc,code(0),LIMIT,PAGES),null);
+  for(let i=1;i<=20;++i) assert.ok(cache.lookup(f.pc,code(i),LIMIT,PAGES));
+});

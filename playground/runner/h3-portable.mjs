@@ -147,7 +147,7 @@ function readProof(pc, cir, mask, consumed, allowRel32) {
 }
 
 export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096,
-    allowRel32 = false, pageWindows = false} = {}) {
+    allowRel32 = false, pageWindows = false, contentSets = false} = {}) {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 0 ||
       !Number.isSafeInteger(maxEntries) || maxEntries < 0 || typeof pageWindows !== 'boolean')
     throw new RangeError('Invalid portable CIR budget or pageWindows option');
@@ -244,7 +244,7 @@ export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096
   }
 
   // The prefix index speeds lookup. Shape groups retain the original
-  // per-(offset, limit, pages, length) bucket cap and recency policy.
+  // per-(offset, limit, pages, length) cap, optionally split by prefix.
   function shapeGroup(shape, off, len, limit, pages) {
     const groups = shapes.get(shape);
     if (groups) for (const g of groups)
@@ -306,7 +306,12 @@ export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096
     if (pageWindows && PAGE + cir.length + 2 * offsets.length > maxBytes) {
       ++counts.badRequest; return reject();
     }
-    const shape = shapeKey(off, bytes.length, limit, pages), key = bucketKey(shape, bytes);
+    const requestShape = shapeKey(off, bytes.length, limit, pages);
+    const key = bucketKey(requestShape, bytes);
+    // Two libraries commonly put functions at the same page offset. Give
+    // unrelated code prefixes independent victim sets. Neither the lookup
+    // predicate nor the global entry and storage limits are relaxed.
+    const shape = contentSets ? key : requestShape;
     let bucket = buckets.get(key);
     // Preserve independent versions and ASLR source PCs. Hash collisions
     // never replace a record without a complete request and byte comparison.
