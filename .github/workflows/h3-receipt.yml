@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: MIT
+name: Validate the frame receipt bridge
+on:
+  push:
+    branches: [codex/h3-receipts-check]
+permissions:
+  contents: read
+jobs:
+  receipts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: wasys-dev/unkernel
+          ref: 7300bcd4319b002141e73c88e45067a880d656ef
+          path: sdk
+          sparse-checkout: js/trackb
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 25.9.0
+      - run: |
+          set -euo pipefail
+          target=playground/dist/off/@wasys-dev/unkernel/dist/trackb
+          mkdir -p "$target"
+          cp sdk/js/trackb/*.mjs "$target"
+          cp playground/runner/h3-{bridge,portable,jit-memo,fixed-pc}.mjs "$target"
+          H3_STAGED_BRIDGE=1 node --test playground/runner/h3-{bridge-pfn,jit-memo}.test.mjs
