@@ -49,9 +49,9 @@ COMPILER = {
 RELOC_EXPORTER = {
     "repo": "wasys-dev/wafex", "repo_id": 1457269669,
     "workflow": ".github/workflows/ci.yml", "branch": "codex/h3-shared-prefix",
-    "event": "workflow_dispatch", "run": 52595736506,
-    "head": "2682a0e8a9c782235e8da537799d64351d9adda0",
-    "build": "2682a0e8a9c782235e8da537799d64351d9adda0",
+    "event": "workflow_dispatch", "run": 52596484126,
+    "head": "c5627770786ccd938957c9a6730ca2d22546c03c",
+    "build": "c5627770786ccd938957c9a6730ca2d22546c03c",
     "prefix": "experimental-cir",
 }
 
@@ -76,7 +76,7 @@ def open_pinned(pin):
          "--jq", "{sha, parents: [.parents[].sha]}"], stderr=subprocess.DEVNULL))
     parents = commit.get("parents", [])
     if pin is RELOC_EXPORTER:
-        if commit.get("sha") != pin["head"] or parents != ["bc16f9a72f06d06c7848bfeabee942e876fe8b5a"]:
+        if commit.get("sha") != pin["head"] or parents != ["2682a0e8a9c782235e8da537799d64351d9adda0"]:
             raise ValueError("unexpected isolated compiler revision")
     elif pin is KERNEL:
         if commit.get("sha") != pin["head"] or parents != ["31371bfcfaff23ab1e009d3476287a22222774ac"]:
