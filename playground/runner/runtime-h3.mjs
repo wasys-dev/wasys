@@ -63,9 +63,9 @@ export async function runtimePair(profile) {
       return;
     }
     const { calls, preRA, stats, cold, coldMemo, h3, portable, jitCensus } = vm.executionStats;
-    if (globalThis.h3JitCensus) {
+    if (globalThis.h3JitCensus && stage!=='exit') {
       if (!jitCensus || typeof globalThis.markH3JitCensus!=='function')
-        throw Error('Missing H3 census');
+        throw Error('Missing H3 census at '+stage);
       globalThis.markH3JitCensus(stage);
     }
     const backend = stage === 'exit' ? undefined : readBackend();

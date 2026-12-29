@@ -161,6 +161,7 @@ function createJitCensus(readInstalled) {
   }
   function close() {
     if (closed) return;
+    advance('exit');
     sync(); records.clear(); buckets.clear(); held=0; closed=true;
   }
   return {offer,advance,snapshot,close};
