@@ -2,6 +2,10 @@
 // Browser-only experiment. Use the identical compiler and CPU for both arms.
 export async function runtimePair(profile) {
   const requestedProfile = profile;
+  globalThis.h3Protect=profile.startsWith('protect-');
+  if (globalThis.h3Protect) profile=profile.slice(8);
+  globalThis.h3Room=profile.startsWith('room-');
+  if (globalThis.h3Room) profile=profile.slice(5);
   globalThis.h3InheritHot = profile.startsWith('hot-');
   if (globalThis.h3InheritHot) profile=profile.slice(4);
   globalThis.h3Plain = profile.startsWith('exact-');

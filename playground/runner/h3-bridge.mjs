@@ -79,7 +79,8 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     } else if (coldGlobalPhase==='record' && next==='verify') coldGlobalPhase=next;
     else throw Error('Unexpected cold global phase '+coldGlobalPhase+' -> '+next);
   };
-  const jitMemo=globalThis.h3PcMode ? createJitMemo({frame:frameBinding}) : null;
+  const jitMemo=globalThis.h3PcMode ? createJitMemo({frame:frameBinding,
+    protect:!!globalThis.h3Protect,room:!!globalThis.h3Room}) : null;
   const rollingFlag=globalThis.h3Rolling??false;
   if (typeof rollingFlag!=='boolean' || (rollingFlag && (!enabled || globalThis.h3Diagnostic ||
       (!portable && !coldGlobalMemo && !jitMemo) || (jitMemo && !portable))))
