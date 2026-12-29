@@ -5,7 +5,9 @@ export async function runtimePair(profile) {
   globalThis.h3Diagnostic = trace ? profile : null;
   const stock = profile === 'upstream';
   globalThis.h3CirMemo = profile === 'h3-exact';
-  const experiment = /^h3-sb([23])-t(16|32|64)$/.exec(trace ? 'h3-sb2-t64' : globalThis.h3CirMemo ? 'h3-sb3-t64' : profile);
+  globalThis.h3Portable = profile === 'h3-proof';
+  const experiment = /^h3-sb([23])-t(16|32|64)$/.exec(trace ? 'h3-sb2-t64' :
+    globalThis.h3CirMemo || globalThis.h3Portable ? 'h3-sb3-t64' : profile);
   if (!stock && profile !== 'h3-base' && !experiment) throw Error('Unknown execution profile');
   const mode = experiment ? 'hybrid' : 'jit';
   globalThis.h3Config = experiment ?
@@ -52,12 +54,16 @@ export async function runtimePair(profile) {
       samples.push({ stage, compiled, failed, enabled });
       return;
     }
-    const { calls, preRA, stats, cold, coldMemo, h3 } = vm.executionStats;
+    const { calls, preRA, stats, cold, coldMemo, h3, portable } = vm.executionStats;
     const backend = stage === 'exit' ? undefined : readBackend();
     if (backend && (backend.activeSlots + backend.released !== backend.installed ||
         !backend.multiblock || backend.directMode !== 3))
       throw Error('Unexpected runtime configuration or slots ' + JSON.stringify(backend));
-    samples.push({ stage, backend, calls, preRA, stats, cold, coldMemo, bridge:h3 });
+    samples.push({ stage, backend, calls, preRA, stats, cold, coldMemo, bridge:h3, portable });
+    if (globalThis.h3Portable) {
+      if (stage === 'shell') globalThis.setPortablePhase('record');
+      if (stage === 'python0') globalThis.setPortablePhase('verify');
+    }
   }
   async function finish(vm) {
     if (trace) console.error('H3_DIAG '+JSON.stringify(vm.executionStats));
@@ -69,6 +75,15 @@ export async function runtimePair(profile) {
     } else {
       await vm.close();
       const exec = vm.executionStats;
+      if (globalThis.h3Portable) {
+        const after=globalThis.readH3Stats().portable;
+        if (!after.released || after.entries || after.bytes || after.mismatched ||
+            after.verified!==after.hits || !after.different ||
+            samples[1].portable.recorded!==after.recorded ||
+            samples[2].portable.different===0 ||
+            samples[3].portable.different<=samples[2].portable.different)
+          throw Error('Invalid CIR differential or cleanup '+JSON.stringify(after));
+      }
       if (globalThis.h3CirMemo) {
         const after = globalThis.readH3Stats().coldMemo;
         if (!after.released || after.entries || after.storageBytes || !after.staged ||

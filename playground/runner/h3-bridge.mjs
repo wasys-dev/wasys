@@ -3,6 +3,7 @@
 // owns the gate, draft authorization, execution revalidation and promotion.
 import {readCirExecStats} from './cir-bridge.mjs';
 import {createCirMemo} from './cir-memo.mjs';
+import {createPortableCir} from './h3-portable.mjs';
 
 const u32 = value => typeof value === 'bigint' ? Number(value) : Number(value) >>> 0;
 const asPC = value => typeof value === 'bigint' ? value : BigInt(value);
@@ -34,6 +35,34 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   // checks the exact PC, all input bytes, cold instruction limit and pages.
   const memo=enabled && globalThis.h3CirMemo===true
     ? createCirMemo({expanded:true,segmented:true}) : null;
+  const portable=globalThis.h3Portable ?
+    createPortableCir({maxBytes:32*1024*1024,maxEntries:32768}) : null;
+  const proof={verified:0, mismatched:0, different:0, maskEligible:0, released:false};
+  let phase='idle';
+  if (portable) {
+    if (!enabled || memo || globalThis.h3Diagnostic || config.coldSB!==3)
+      throw Error('Unexpected relocation policy');
+    globalThis.setPortablePhase=next=>{
+      if ((phase==='idle' && next==='record') || (phase==='record' && next==='verify')) phase=next;
+      else throw Error('Unexpected phase transition '+phase+' -> '+next);
+    };
+  }
+  function compareFresh(candidate,pc,cold) {
+    const expected=candidate.cir, actual=cold.coldIR;
+    const mask=compiler.coldMask(), consumed=Number(compiler.getLastDecodedBytes());
+    const diff=actual ? expected.findIndex((v,i)=>actual[i]!==v) : -1;
+    if (actual?.length!==expected.length || diff!==-1 ||
+        mask!==candidate.mask || consumed!==candidate.consumed) {
+      if (!proof.mismatched++) console.error('H3_MISMATCH '+JSON.stringify({
+        pc:pc.toString(16),source:candidate.sourcePC.toString(16),diff,mask,consumed,
+        priorMask:candidate.mask,priorBytes:candidate.consumed,
+        expected:expected.length,actual:actual?.length,old:expected[diff],now:actual?.[diff],
+      }));
+    } else {
+      ++proof.verified;
+      if (candidate.sourcePC!==pc) ++proof.different;
+    }
+  }
   if (memo && globalThis.h3Diagnostic)
     throw Error('CIR memo requires the normal H3 authorization policy');
   const memoEvents=memo ? {
@@ -157,6 +186,8 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
             ++memoEvents.nativeFallbacks;
           }
         }
+        // Always execute the newly compiled result, even on a complete match.
+        const candidate=phase==='verify' && portable.lookup(pc,bytes,coldLimit,pages);
         ++m.coldCalls;
         // SB3 retains the normal tail/hoist options in its single-block
         // trial. SB2 emits a provisional unchained block and retries on decline.
@@ -165,6 +196,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
           multiblock:false, tailChaining:config.coldSB===3, hoistFastMem:config.coldSB===3,
           inlineTlb:false, mem32Table32:true,
         });
+        if (candidate) compareFresh(candidate,pc,cold);
         if (cold.needBranchPage!==undefined) {
           requestedPage=asPC(cold.needBranchPage);
           ++m.needBranchPage;
@@ -185,6 +217,11 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
               ++m.staged;
               m.stagedBytes+=cold.coldIR.byteLength;
               if(!fromMemo) rememberMemo(pc,bytes,coldLimit,pages,cold,guestLen);
+              if (phase==='record') {
+                const mask=compiler.coldMask();
+                if (mask) ++proof.maskEligible;
+                portable.remember(pc,bytes,coldLimit,pages,cold.coldIR,guestLen,mask);
+              }
               return -5;
             }
             ++m.stageRejected;
@@ -236,6 +273,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     const coldMemo=memoStats ? {...memoStats,...memoEvents,
       invalidations:memoStats.replacements} : null;
     return {mode, config, calls:m.coldCalls+m.jitCalls, preRA, stats, linked:null, coldMemo,
+      portable:portable ? {...portable.snapshot(),...proof} : null,
       cold:enabled ? {compileCalls:m.coldCalls, attempts:m.attempts, hits:m.staged,
         fallbacks:m.fallbacks, declined:m.declined, gateRejected:m.gateRejected,
         stageRejected:m.stageRejected, tooLarge:m.tooLarge, directBlocks:m.directBlocks, needPage:m.needPage,
@@ -264,6 +302,11 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     },
     release() {
       if (!final) {
+        if (portable) {
+          portable.clear();
+          proof.released=true;
+          delete globalThis.setPortablePhase;
+        }
         if (memo) {
           const before=memo.snapshot();
           memo.clear();

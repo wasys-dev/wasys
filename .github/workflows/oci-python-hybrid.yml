@@ -67,6 +67,7 @@ jobs:
         run: |
           python3 playground/runner/import-h3.py
           cd playground
+          node --test runner/h3-portable.test.mjs
           node runner/stage-h3.mjs
           cp runner/runtime-h3.mjs dist/run/runtime-pair.mjs
       - uses: actions/cache@v4

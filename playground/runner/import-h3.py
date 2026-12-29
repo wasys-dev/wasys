@@ -45,12 +45,12 @@ COMPILER = {
 
 # The candidate changes the CIR exporter only. Keep validating the original
 # kernel/CPU manifest separately, and record all three identities in the log.
-WIDTH_FIX = {
+RELOC_EXPORTER = {
     "repo": "wasys-dev/wafex", "repo_id": 1457269669,
-    "workflow": ".github/workflows/ci.yml", "branch": "codex/h3-register-width",
-    "event": "workflow_dispatch", "run": 52557300937,
-    "head": "95c144672059a70859dd40863c41d325d43d5058",
-    "build": "95c144672059a70859dd40863c41d325d43d5058",
+    "workflow": ".github/workflows/ci.yml", "branch": "codex/h3-cir-location",
+    "event": "workflow_dispatch", "run": 52558684551,
+    "head": "3cf11f5cd75144d53a45c4c1972481b2e03d6c73",
+    "build": "3cf11f5cd75144d53a45c4c1972481b2e03d6c73",
     "prefix": "experimental-cir",
 }
 
@@ -74,8 +74,8 @@ def open_pinned(pin):
         ["gh", "api", f"repos/{pin['repo']}/git/commits/{pin['build']}",
          "--jq", "{sha, parents: [.parents[].sha]}"], stderr=subprocess.DEVNULL))
     parents = commit.get("parents", [])
-    if pin is WIDTH_FIX:
-        if commit.get("sha") != pin["head"] or parents != [COMPILER["head"]]:
+    if pin is RELOC_EXPORTER:
+        if commit.get("sha") != pin["head"] or parents != ["95c144672059a70859dd40863c41d325d43d5058"]:
             raise ValueError("unexpected isolated compiler revision")
     elif commit.get("sha") != pin["build"] or len(parents) != 2 or parents[1] != pin["head"]:
         raise ValueError(f"unexpected merge commit for {pin['repo']}")
@@ -87,7 +87,7 @@ def open_pinned(pin):
     if len(matches) != 1:
         raise ValueError(f"missing or ambiguous artifact for {pin['repo']}")
     a = matches[0]
-    if pin is WIDTH_FIX:
+    if pin is RELOC_EXPORTER:
         if not re.fullmatch(r"sha256:[0-9a-f]{64}", a.get("digest", "")):
             raise ValueError("missing artifact digest for the exporter")
         pin = {**pin, "artifact": a["id"], "archive_bytes": a["size_in_bytes"],
@@ -154,11 +154,11 @@ def import_h3():
     if sha(compiler) != COMPILER["wasm_sha"]:
         raise ValueError("paired compiler SHA-256 mismatch")
 
-    with open_pinned(WIDTH_FIX) as bundle:
+    with open_pinned(RELOC_EXPORTER) as bundle:
         fixed = wasm(bundle, "cir-compiler.wasm")
     if sha(fixed) == sha(compiler):
-        raise ValueError("expected a distinct compiler for the width experiment")
-    print("H3_EXPORTER_ONLY", WIDTH_FIX["head"], sha(fixed))
+        raise ValueError("expected a distinct compiler for the relocation experiment")
+    print("H3_EXPORTER_ONLY", RELOC_EXPORTER["head"], sha(fixed))
     out.mkdir(parents=True, exist_ok=True)
     kernel_out.write_bytes(kernel)
     compiler_out.write_bytes(fixed)

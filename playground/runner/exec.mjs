@@ -244,6 +244,8 @@ async function run(mode) {
         const diff = (a,b,names) => Object.fromEntries(names.map(name => [name,a[name]-b[name]]));
         return {
           ...(end.coldMemo ? diff(end.coldMemo,prev.coldMemo,['lookups','hits','staged','stored']) : {}),
+          ...(end.portable ? diff(end.portable,prev.portable,['lookups','hits','maskEligible',
+            'recorded','rejected','evictions','verified','mismatched','different']) : {}),
           ...diff(end.preRA,prev.preRA,['totalFrontendDecodes','totalRARuns','exportHits','lowerCalls']),
           ...diff(end.backend,prev.backend,['installed','evictions','invalidations','dispatches','tailHits','flushAll','rebind']),
           ...diff(end.stats,prev.stats,['promotedEntries','insnsExecuted','authRejects']),
@@ -315,7 +317,7 @@ try {
   if (paired) {
     const failures = [];
     const linkedRuns = [];
-    const modes = process.env.H3_DIAGNOSTIC ? ['diag-pre','diag-post'] : process.env.OCI_H3 === '1' ? ['h3-sb3-t64','h3-exact']
+    const modes = process.env.H3_DIAGNOSTIC ? ['diag-pre','diag-post'] : process.env.OCI_H3 === '1' ? ['h3-sb3-t64','h3-proof']
       : process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'
       ? ['upstream','linked-base','linked'] : ['upstream', 'drain', 'record'];
     if (process.env.CPU_PROFILE === 'reverse') modes.reverse();

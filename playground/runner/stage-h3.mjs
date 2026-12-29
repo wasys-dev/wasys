@@ -57,6 +57,7 @@ snapshot=replace(snapshot, 'return {block,telemetry:result.telemetry};',
   'return {block,telemetry:result.telemetry,\n'+
   '          ...(coldTrial && coldDecline ? {coldDeclined:true, ...coldDecline} : {})};');
 snapshot=replace(snapshot,'    getLastDecodedBytes() {',
+  '    coldMask() { assert(!closed && !busy); return Number(e.WafexPreRAColdStats(10)); },\n'+
   '    preRAColdControl(op, arg=0n) {\n'+
   "      assert(!closed && !busy && typeof e.WafexPreRAColdControl==='function');\n"+
   '      return e.WafexPreRAColdControl(op >>> 0, BigInt(arg));\n'+
@@ -68,5 +69,6 @@ execution=replace(execution,'export function createExecution(mode, compiler, cre
   "  if (Object.hasOwn(globalThis,'h3Config'))\n"+
   '    return createH3Execution(mode,compiler,createImports,memory,kernelExports,globalThis.h3Config);');
 await copyFile(new URL('./h3-bridge.mjs',import.meta.url),dir+'h3-bridge.mjs');
+await copyFile(new URL('./h3-portable.mjs',import.meta.url),dir+'h3-portable.mjs');
 await writeFile(dir+'snapshot-compiler.mjs',snapshot);
 await writeFile(dir+'execution.mjs',execution);
