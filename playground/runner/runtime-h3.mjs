@@ -2,6 +2,8 @@
 // Browser-only experiment. Use the identical compiler and CPU for both arms.
 export async function runtimePair(profile) {
   const requestedProfile = profile;
+  globalThis.h3Lease=profile.startsWith('lease-');
+  if (globalThis.h3Lease) profile=profile.slice(6);
   const deferred=profile.startsWith('defer-');
   if (deferred) profile=profile.slice(6);
   globalThis.h3InheritHot = profile.startsWith('hot-');
@@ -159,6 +161,9 @@ export async function runtimePair(profile) {
             last.plainExact.installedHits!==last.plainExact.hits ||
             last.plainExact.installedHits+last.plainExact.misses!==last.plain))
           throw Error('Invalid exact module counts '+JSON.stringify(last));
+        if (globalThis.h3Lease && (!last.plainExact?.stateless || last.plainExact.active ||
+            last.plainExact.retained || last.plainExact.reused > last.plainExact.installedHits))
+          throw Error('Unexpected lease balance '+JSON.stringify(last));
         if (globalThis.h3InheritHot && (!memo.inheritedMoved ||
             memo.inheritedMoved>memo.inherited || memo.inherited>memo.hits))
           throw Error('No authenticated hot code inheritance '+JSON.stringify(memo));
