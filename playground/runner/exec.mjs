@@ -244,6 +244,7 @@ async function run(mode) {
         if (r.stock) return {compiled:end.compiled-prev.compiled};
         const diff = (a,b,names) => Object.fromEntries(names.map(name => [name,a[name]-b[name]]));
         return {
+          refusal:end.bridge.refusal.map((n,i)=>n-prev.bridge.refusal[i]),
           binding:diff(end.bridge,prev.bridge,['withBranch','secondPage','unavailable','plain','bound','fixedReplay','fixedProof']),
           ...(end.coldMemo ? diff(end.coldMemo,prev.coldMemo,['lookups','hits','staged','stored']) : {}),
           ...(end.portable ? diff(end.portable,prev.portable,['lookups','hits','maskEligible','farRecorded','farHits','badRequest','badHeader','badBody','noMask','indirectStored','indirectHits','indirectMoved','bucketEvictions','storageBytes','pageCount','pageReuses','pageConflicts','pageFilledBytes',

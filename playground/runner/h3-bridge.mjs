@@ -51,6 +51,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     replayed:0, replayRejected:0};
   let phase='idle';
   const reasons = Object.create(null);
+  const refusal = new Uint32Array(32);
   const coldGlobalMode=globalThis.h3ColdGlobal??null;
   if (coldGlobalMode!==null && (!['verify','replay'].includes(coldGlobalMode) ||
       !enabled || config.coldSB!==3 || globalThis.h3Diagnostic ||
@@ -236,6 +237,10 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       const eligible=!!result.block && result.block.length<=u32(capacity) &&
         compiler.preRAColdControl(5)===1n && compiler.getUsedBranchPage()===0n;
       if (eligible) ++jitProof.eligible;
+      if (!hit && !eligible && result.block) {
+        const n=Number(compiler.preRAColdControl(10));
+        ++refusal[n>=0 && n<31 ? n : 31];
+      }
       if (!hit) ++m[eligible ? 'bound' : result.block ? 'plain' : 'unavailable'];
       const consumed=compiler.getLastDecodedBytes();
       if (hit) {
@@ -560,7 +565,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         fallbacks:m.fallbacks, declined:m.declined, gateRejected:m.gateRejected,
         stageRejected:m.stageRejected, tooLarge:m.tooLarge, directBlocks:m.directBlocks, needPage:m.needPage,
         needBranchPage:m.needBranchPage, stagedBytes:m.stagedBytes} : null,
-      h3:{...m}};
+      h3:{...m,refusal:Array.from(refusal)}};
   }
   globalThis.readH3Stats=snapshot;
   return {
