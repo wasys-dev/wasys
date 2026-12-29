@@ -1,20 +1,15 @@
 # SPDX-License-Identifier: MIT
-name: Isolate runtime hit costs on x86-64 Linux Node in Chrome
+name: Replay identical Linux Node Wasm block streams after Chrome shutdown
 on:
   push:
-    branches: [codex/runtime-hit-cost-ab]
+    branches: [codex/runtime-identical-replay]
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   node-ready:
-    strategy:
-      fail-fast: false
-      max-parallel: 2
-      matrix:
-        change: [module, combined, instance, memo]
     env:
-      CHANGE: ${{ matrix.change }}
+      CHANGE: replay
       BASE: d6f4f5d7841b897f54b6f075dfa78b6b8cb7c82a
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -85,40 +80,50 @@ jobs:
           fetch-depth: 4
           path: _ci/runtime
           persist-credentials: false
-      - name: Compare each change and their combination against the same baseline
-        if: github.ref_name == 'codex/runtime-hit-cost-ab'
+      - name: Record one guest and compare identical input bytes in the browser
+        if: github.ref_name == 'codex/runtime-identical-replay'
         run: |
           set -euo pipefail
           rt="$GITHUB_WORKSPACE/_ci/runtime"
           adapter="$GITHUB_WORKSPACE/_ci/adapter"
           test "$(git -C "$rt" rev-parse HEAD~3)" = "$BASE"
           test "$(git -C "$rt" diff --name-only "$BASE" HEAD -- runtime)" = $'runtime/bounded-module-reuse.mjs\nruntime/instance-reuse.mjs\nruntime/linked-memo.mjs'
-          case "$CHANGE" in
-            module) files=(bounded-module-reuse) ;;
-            instance) files=(instance-reuse) ;;
-            memo) files=(linked-memo) ;;
-            combined) files=(bounded-module-reuse instance-reuse linked-memo) ;;
-            *) exit 1 ;;
-          esac
-          # Run adapter checks with the exact mix used in this matrix arm.
-          mix="$RUNNER_TEMP/mix"
-          cp -R "$rt/runtime" "$mix"
-          for file in bounded-module-reuse instance-reuse linked-memo; do
-            git -C "$rt" show "$BASE:runtime/$file.mjs" > "$mix/$file.mjs"
-          done
-          for file in "${files[@]}"; do cp "$rt/runtime/$file.mjs" "$mix/"; done
-          WAFEX_RUNTIME_DIR="$mix" node --test "$adapter"/test/wafex/runtime/*.test.mjs
-          node --test "$rt"/test/{module-index,idle-mic,mic-batch,linked-memo,same-bytes}.test.mjs
-          # The frozen SDK harness exposes measurement options not in the release.
-          # Use the new slot owner and policy factories for BOTH arms.
           target=dist/modules/@wasys-dev/unkernel/dist/trackb
           cp "$adapter/backends/wafex/wasm/slot_host.mjs" "$target/host-adapter.mjs"
           cp "$rt"/runtime/{block-reuse,bounded-module-reuse,instance-reuse,same-bytes,snapshot-block,fastmem-helpers-wasm}.mjs "$target/"
           cp "$rt/runtime/same-bytes.mjs" dist/run/
+          cp "$rt/runtime/linked-memo.mjs" dist/run/
+          git -C "$rt" show "$BASE:runtime/bounded-module-reuse.mjs" > dist/run/baseline.mjs
+          cp "$rt/runtime/bounded-module-reuse.mjs" dist/run/candidate.mjs
+          cp runner/module-replay.mjs dist/run/
           cat > "$target/slot_host.mjs" <<'EOF'
           export * from './host-adapter.mjs';
           import {createWafexHostRuntime as bind} from './host-adapter.mjs';
-          import {createBlockReuse} from './block-reuse.mjs';
+          import {createBlockReuse as factory} from './block-reuse.mjs';
+          function createBlockReuse(options) {
+            const cache = factory(options);
+            const prepare = cache.prepare;
+            let ordinal = 0, batch = null;
+            cache.prepare = function (bytes) {
+              ++ordinal;
+              if (ordinal === 1 || ordinal === 1200000) {
+                batch = {start:ordinal, lengths:[], data:new Uint8Array(24 * 1024 * 1024), used:0};
+              }
+              if (batch) {
+                if (batch.used + bytes.length <= batch.data.length) {
+                  batch.data.set(bytes, batch.used);
+                  batch.lengths.push(bytes.length);
+                  batch.used += bytes.length;
+                }
+                if (batch.lengths.length === 32768 || batch.data.length - batch.used < 65536) {
+                  self.postMessage({type:'moduleTrace',value:batch}, [batch.data.buffer]);
+                  batch = null;
+                }
+              }
+              return prepare.call(cache, bytes);
+            };
+            return cache;
+          }
           export function createWafexHostRuntime(kernel, opts) {
             return bind(kernel, {...opts, createReuse:createBlockReuse, resetMIC:true});
           }
@@ -130,22 +135,11 @@ jobs:
           fi
           bash runner/stage-paired-node.sh
           export PAIRED_OFFLINE=1
-          for variant in baseline candidate candidate baseline; do
-            for file in bounded-module-reuse instance-reuse linked-memo; do
-              dest="$target"
-              if [[ "$file" == linked-memo ]]; then dest=dist/run; fi
-              if [[ "$variant" == baseline ]]; then
-                git -C "$rt" show "$BASE:runtime/$file.mjs" > "$dest/$file.mjs"
-              else
-                cp "$mix/$file.mjs" "$dest/"
-              fi
-            done
-            sha256sum dist/run/{linked-memo,same-bytes}.mjs "$target"/{slot_host,host-adapter,instance-reuse,bounded-module-reuse}.mjs
-            LOOKUP_ARM="$variant" node runner/node-ready-stepwise.mjs | tee -a "$RUNNER_TEMP/lookup.log"
-          done
+          sha256sum dist/run/{baseline,candidate}.mjs
+          LOOKUP_ARM=trace node runner/node-ready-stepwise.mjs | tee "$RUNNER_TEMP/lookup.log"
       - uses: actions/upload-artifact@v4
-        if: always() && github.ref_name == 'codex/runtime-hit-cost-ab'
+        if: always() && github.ref_name == 'codex/runtime-identical-replay'
         with:
-          name: runtime-hit-abba-${{ matrix.change }}
+          name: fixed-module-trace-summary
           path: ${{ runner.temp }}/lookup.log
           retention-days: 7

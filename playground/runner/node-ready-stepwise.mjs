@@ -101,6 +101,7 @@ async function run({jitless = false, singleStepExactBytes = false,
     window.serial = '';
     window.events = [];
     window.nodeReadyProfiles = [];
+    window.moduleTraces = [];
     const Native = Worker;
     window.Worker = class extends Native {
       constructor(script, ...args) {
@@ -116,6 +117,8 @@ async function run({jitless = false, singleStepExactBytes = false,
             window.events.push([window.serial.length, performance.now()]);
           } else if (data.type === 'nodeReadyProfile') {
             window.nodeReadyProfiles.push(data.value);
+          } else if (data.type === 'moduleTrace') {
+            window.moduleTraces.push(data.value);
           }
         });
       }
@@ -262,6 +265,12 @@ async function run({jitless = false, singleStepExactBytes = false,
       console.log('NODE_STEP_NPM_PROFILE', mode, JSON.stringify(row.profile.npm));
     }
     console.log('NODE_STEP_SHUTDOWN', mode, JSON.stringify(row.shutdown));
+    const results = await page.evaluate(async () => {
+      const {replay} = await import('/run/module-replay.mjs');
+      return window.moduleTraces.map(replay);
+    });
+    assert.deepEqual(results.map(r => r.start), [1, 1200000]);
+    for (const result of results) console.log('IDENTICAL_REPLAY', JSON.stringify(result));
     row.correct = true;
   } catch (err) {
     row.error = err.message.slice(0, 300);
