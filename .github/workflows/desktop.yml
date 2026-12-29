@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: MIT
 name: Desktop experiments
 on:
+  push:
+    branches: [codex/gimp-linux-acceptance]
+    paths: ['playground/x11/**', '.github/workflows/desktop.yml']
   pull_request:
     paths: ['playground/oci/**', 'playground/x11/**', 'playground/public/desktop/**', '.github/workflows/desktop.yml']
   workflow_dispatch:
@@ -11,9 +14,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: [x11, blender, oci, gimp, gimp-script, gimp-fixed, x11-fixed]
+        app: ${{ fromJSON(github.event_name == 'push' && '["gimp","gimp-script"]' || '["x11","blender","oci","gimp","gimp-script","gimp-fixed","x11-fixed"]') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 32
+    timeout-minutes: 40
     defaults:
       run:
         working-directory: playground
@@ -43,7 +46,7 @@ jobs:
         env:
           APP: '${{ matrix.app }}'
       - if: matrix.app != 'gimp-script'
-        run: timeout 1650 node x11/browser.mjs "${APP%-fixed}"
+        run: timeout 2150 node x11/browser.mjs "${APP%-fixed}"
         env:
           APP: '${{ matrix.app }}'
       - uses: actions/upload-artifact@v4

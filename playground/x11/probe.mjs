@@ -146,6 +146,8 @@ try {
     gimp: script ? /GIMP_IMAGE=64x48/ : /GIMP_IMAGE=64x48 RGB=19,117,209 DELETED/,
   };
   console.log({ code, ...vm.slotStats, compilerClosed: vm.compilerClosedClean });
+  if (app === 'gimp' && !/^GIMP_VERSION=GNU Image Manipulation Program version 2\.10\.\d+.*$/m.test(serial))
+    throw Error('Missing GIMP version');
   if (
     code !== 0 ||
     !/^STATUS=0$/m.test(serial) ||

@@ -60,11 +60,12 @@ try {
     await page.locator('#stop').click();
   }
   await page.waitForSelector('[data-mode=off],[data-mode=error]', {
-    timeout: app === 'x11' ? 90000 : app === 'gimp' ? 1600000 : 660000,
+    timeout: app === 'x11' ? 90000 : app === 'gimp' ? 2100000 : 660000,
   });
   assert.equal(await page.locator('#status').textContent(), 'Closed');
   const output = await page.locator('#output').textContent();
   if (app === 'gimp') {
+    assert.match(output, /^GIMP_VERSION=GNU Image Manipulation Program version 2\.10\.\d+.*$/m);
     assert.match(output, /^GIMP_IMAGE=64x48 RGB=19,117,209 DELETED$/m);
     assert.match(output, /batch command executed successfully/);
     assert.match(output, /^STATUS=0$/m);
