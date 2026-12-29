@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
-// Browser-only experiment. Use the identical compiler and CPU for both arms.
+// Browser-only experiment. Compare two compiler builds with the same Linux CPU.
 export async function runtimePair(profile) {
   const requestedProfile = profile;
+  const reference=profile.startsWith('ref-');
+  if (reference) profile=profile.slice(4);
   globalThis.h3Online=profile.startsWith('online-');
   if (globalThis.h3Online) profile=profile.slice(7);
   globalThis.h3FirstUse=profile.startsWith('first-');
@@ -68,7 +70,7 @@ export async function runtimePair(profile) {
   const [{ createKernel }, kernel, compiler] = await Promise.all([
     import('/off/@wasys-dev/unkernel/dist/web.mjs'),
     load(stock ? 'upstream32' : 'h3-kernel'),
-    stock ? null : load('h3-compiler'),
+    stock ? null : load(reference ? 'h3-reference' : 'h3-compiler'),
   ]);
   if (WebAssembly.Module.imports(kernel).some(e => e.module === 'wafex') === stock)
     throw Error('Unexpected CPU backend');
