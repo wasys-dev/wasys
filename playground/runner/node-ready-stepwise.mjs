@@ -300,6 +300,8 @@ try {
     console.log('LOOKUP_RESULT', JSON.stringify({variant, change:process.env.CHANGE, readyMs:r.readyMs,
       comparisons:d.boundedModuleReuse.fullComparisons, comparisonBytes:d.boundedModuleReuse.comparisonBytes,
       hintHits:d.memoBranchHintHits, hintMisses:d.memoBranchHintMisses,
+      entries:d.memoEntries, bytes:d.memoBytes, shared:d.memoShare, twoPageEntries:d.twoPageEntries,
+      twoPageMisses:d.twoPageMisses, evictions:d.memoCapacityEvictions, absent:d.memoMissKeyAbsent,
       wallMs:step.wallMs, guestMs:Number(step.ns) / 1e6, sum:step.sum,
       compilerCalls:r.profile.sum100000.compileCalls,
       linkedRequests:d.linkedMemoCallbackCalls, nonCompilerMs:d.linkedMemoNonCompilerCallbackTimeMs,
