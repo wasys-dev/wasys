@@ -19,6 +19,16 @@ assert.ok(Object.hasOwn(images, app));
 const hosted = process.env.PLAYGROUND_URL;
 const paired = process.env.OCI_RUNTIME_PAIRS === '1';
 if (paired) assert.ok(!hosted && app === 'python');
+const startupOnly = process.env.WAFEX_H3_STARTUP_ONLY === '1';
+const startupSite = process.env.WAFEX_H3_STARTUP_SITE ?? '0';
+if (startupOnly) {
+  assert.ok(paired && !hosted && app === 'python' && process.env.OCI_H3 === '1',
+    'Startup-only workload requires local paired H3 Python');
+  assert.ok(['0','1'].includes(startupSite), 'WAFEX_H3_STARTUP_SITE must be 0 or 1');
+}
+const workloadTag = startupOnly ? {workload:'startup-only', site:startupSite === '1'} : {};
+const startupCommand = 'python3 ' + (startupSite === '1' ? '' : '-S ') +
+  `-c 'print("ST"+"ARTUP",pow(7,5,101)+sum((3**5,7*11,13**2)),":".join(map(str,sorted([9,2,7]))))'`;
 const compareSingleStep = !hosted && process.env.COMPARE_SINGLE_STEP === '1';
 // Record-only evidence. The first Python launch records, the next two reuse
 // frozen entries, and shutdown must retain the same recording and free slots.
@@ -196,14 +206,14 @@ async function run(mode) {
         app === 'postgres'
           ? 'postgres --version'
           : app === 'python'
-            ? "python3 -c 'print(sum(i*i for i in range(100000)))'"
+            ? startupOnly ? startupCommand : "python3 -c 'print(sum(i*i for i in range(100000)))'"
             : 'for j in 1 2 3 4 5 6 7 8 9 10; do /bin/true || { j=0; break; }; done; test "$j" = 10';
       const t = await send(task + " && echo GOOD''" + i + " || echo FAIL''" + i);
       times.push(Math.round((await marker('GOOD' + i)) - t));
       if (paired) await sample('python' + i);
     }
     let hotMs;
-    if (process.env.OCI_H3 === '1') {
+    if (process.env.OCI_H3 === '1' && !startupOnly) {
       // One more process, with a warm-up outside the interval. Serial timestamps
       // come from the browser. Split markers so terminal echo cannot match.
       const hot = "f=lambda:sum(i*i for i in range(100000)); f(); print(\"HOT\"+\"BEGIN\",flush=True); print(\"HOT\"+\"END\",sum(f() for _ in range(12)),flush=True)";
@@ -219,7 +229,12 @@ async function run(mode) {
     assert.match(serial, /\nx86_64\n/);
     assert.match(serial, /reboot: Power down/);
     if (app === 'postgres') assert.match(serial, /PostgreSQL\) 17\.\d+/);
-    if (app === 'python') assert.equal(serial.match(/333328333350000/g)?.length, 3);
+    if (app === 'python') {
+      if (startupOnly) {
+        const lines = [...serial.matchAll(/^STARTUP .*$/gm)].map(m => m[0]);
+        assert.deepEqual(lines, Array(3).fill('STARTUP 530 2:7:9'), 'Startup workload output');
+      } else assert.equal(serial.match(/333328333350000/g)?.length, 3);
+    }
     assert.equal(await page.locator('#stage').innerText(), 'Exited 0');
     assert.equal(result.length, 1);
     const r = result[0];
@@ -262,7 +277,7 @@ async function run(mode) {
           ...diff(end.stats,prev.stats,['promotedEntries','insnsExecuted','authRejects']),
         };
       });
-      console.log('H3_ROUND', JSON.stringify({mode,shellMs,times,hotMs,delta,installed:r.installed,released:r.released}));
+      console.log('H3_ROUND', JSON.stringify({mode,...workloadTag,shellMs,times,hotMs,delta,installed:r.installed,released:r.released}));
     }
     if (paired && !r.stock && !r.h3) {
       for (const key of ['emitted','calls','hits','hints','evicted']) {
@@ -312,8 +327,9 @@ async function run(mode) {
       assert.equal(r.id, digest);
       assert.equal(r.received, 0);
     } else digest = r.id;
-    if (paired) await appendFile('python.jsonl', JSON.stringify({ mode, shellMs, times, ...r }) + '\n');
-    console.log('EXEC_RESULT', JSON.stringify({ app, mode, shellMs, times, ...r }), serial.slice(-185));
+    if (paired) await appendFile(startupOnly ? 'python-startup-' + (startupSite === '1' ? 'site' : 'nosite') + '.jsonl' : 'python.jsonl',
+      JSON.stringify({ mode, ...workloadTag, shellMs, times, ...r }) + '\n');
+    console.log('EXEC_RESULT', JSON.stringify({ app, mode, ...workloadTag, shellMs, times, ...r }), serial.slice(-185));
     return r;
   } finally {
     console.log(
@@ -329,7 +345,7 @@ try {
     const failures = [];
     const linkedRuns = [];
     const modes = process.env.OCI_H3 === '1' ?
-      ['online-lease-defer-hot-exact-shared-sets-rolling-prefix-proof', 'upstream', 'lease-defer-hot-exact-shared-sets-rolling-prefix-64', 'online-lease-defer-hot-exact-shared-sets-rolling-prefix-64', 'online-lease-defer-hot-exact-shared-sets-rolling-prefix-256']
+      ['upstream', 'online-lease-defer-hot-exact-shared-sets-rolling-prefix-64','online-lease-defer-hot-exact-shared-sets-rolling-prefix-256']
       : process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'
       ? ['upstream','linked-base','linked'] : ['upstream', 'drain', 'record'];
     if (process.env.CPU_PROFILE === 'reverse') modes.reverse();
