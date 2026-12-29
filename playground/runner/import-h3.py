@@ -58,20 +58,20 @@ COMPILER = {
 # kernel/CPU manifest separately, and record all three identities in the log.
 RELOC_EXPORTER = {
     "repo": "wasys-dev/wafex", "repo_id": 1457269669,
-    "workflow": ".github/workflows/ci.yml", "branch": "codex/h3-pc-moves",
-    "event": "workflow_dispatch", "run": 52617618952,
-    "head": "9cf88f03c9f38e56187ce66df8bbe55652049edc",
-    "build": "9cf88f03c9f38e56187ce66df8bbe55652049edc",
+    "workflow": ".github/workflows/ci.yml", "branch": "codex/h3-tls-live",
+    "event": "workflow_dispatch", "run": 52626046037,
+    "head": "83509014652574863ab358c935ef531b9fa62f29",
+    "build": "83509014652574863ab358c935ef531b9fa62f29",
     "prefix": "experimental-cir",
 }
 
 
 REFERENCE = {
     "repo": "wasys-dev/wafex", "repo_id": 1457269669,
-    "workflow": ".github/workflows/ci.yml", "branch": "codex/h3-share-rip",
-    "event": "workflow_dispatch", "run": 52604299322,
-    "head": "1fdb4c7fe78e8a93e7156de302f018d0ee3927c3",
-    "build": "1fdb4c7fe78e8a93e7156de302f018d0ee3927c3",
+    "workflow": ".github/workflows/ci.yml", "branch": "codex/h3-pc-moves",
+    "event": "workflow_dispatch", "run": 52617618952,
+    "head": "9cf88f03c9f38e56187ce66df8bbe55652049edc",
+    "build": "9cf88f03c9f38e56187ce66df8bbe55652049edc",
     "prefix": "experimental-cir",
 }
 
@@ -96,10 +96,10 @@ def open_pinned(pin):
          "--jq", "{sha, parents: [.parents[].sha]}"], stderr=subprocess.DEVNULL))
     parents = commit.get("parents", [])
     if pin is RELOC_EXPORTER:
-        if commit.get("sha") != pin["head"] or parents != ["eafe9461a68fbd65015a5a8cb586275053e37b41"]:
+        if commit.get("sha") != pin["head"] or parents != ["dc307574d9dfee92578db3ff4ca7b53a5798ba2c"]:
             raise ValueError("unexpected isolated compiler revision")
     elif pin is REFERENCE:
-        if commit.get("sha") != pin["head"] or parents != ["825aababa9d0346d9af4a776f3684067b7a8f6f4"]:
+        if commit.get("sha") != pin["head"] or parents != ["eafe9461a68fbd65015a5a8cb586275053e37b41"]:
             raise ValueError("unexpected reference compiler revision")
     elif commit.get("sha") != pin["build"] or len(parents) != 2 or parents[1] != pin["head"]:
         raise ValueError(f"unexpected merge commit for {pin['repo']}")
