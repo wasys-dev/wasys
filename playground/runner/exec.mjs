@@ -180,6 +180,22 @@ async function run(mode) {
     }
     if (mode !== 'upstream')
       assert.ok(r.compilerClosed && !r.active && r.installed > 0 && r.installed === r.released);
+    if (paired && !r.stock) {
+      for (const key of ['emitted','calls','hits','hints','evicted']) {
+        let previous = 0;
+        for (const s of r.samples) {
+          assert.ok(Number.isSafeInteger(s.memo[key]) && s.memo[key] >= previous, s.stage + ': ' + key);
+          previous = s.memo[key];
+        }
+        assert.equal(previous, r.reuse[key], 'exit ' + key);
+      }
+      console.log('PYTHON_COMPILE_DELTA', mode, JSON.stringify(r.samples.slice(1,4).map((s,i) => {
+        const prev = r.samples[i];
+        return { stage:s.stage, ms:times[i], calls:s.jitCalls-prev.jitCalls,
+          emitted:s.emitted-prev.emitted, memoHits:s.memo.hits-prev.memo.hits,
+          samePC:s.frontend.samePC-prev.frontend.samePC, diffPC:s.frontend.diffPC-prev.frontend.diffPC };
+      })));
+    }
     if (digest) {
       assert.equal(r.id, digest);
       assert.equal(r.received, 0);

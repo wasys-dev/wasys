@@ -43,7 +43,7 @@ export async function runtimePair(profile) {
         active: b[15], evictions: b[16], direct: b[26], resolves: b[27], resolved: b[28] };
     };
   }
-  function sample(vm, stage) {
+  function sample(vm, stage, memo) {
     if (profile === 'record' && stage !== ['shell','python0','python1','python2','exit'][samples.length])
       throw Error('Unexpected record sample: ' + stage);
     if (stock) {
@@ -55,7 +55,7 @@ export async function runtimePair(profile) {
         backend: stage === 'exit' ? undefined : readStats(),
         evictions: stats.evictions, staged: stats.draftStaged, authRejects: stats.authRejects,
         stage, jitCalls: calls, decodes: preRA?.totalFrontendDecodes, ra: preRA?.totalRARuns,
-        frontend:globalThis.readFrontendReuse(),
+        frontend:globalThis.readFrontendReuse(), memo, emitted: memo.emitted,
         irCalls: cold?.compileCalls ?? 0, insns: stats.insnsExecuted, promotions: stats.promotedEntries,
         linkedHits: linked?.hits ?? 0, preRA: preRA?.mode, reuse: preRA?.reuseHits,
       });
@@ -83,8 +83,8 @@ export async function runtimePair(profile) {
       }
     }
   }
-  async function finish(vm) {
-    sample(vm, 'exit');
+  async function finish(vm, memo) {
+    sample(vm, 'exit', memo);
     if (stock) {
       const last = samples.at(-1);
       if ((await vm.stop()).code || !last.enabled || !(last.compiled > 0) || last.failed !== 0)

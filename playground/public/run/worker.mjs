@@ -9,6 +9,7 @@ let vm;
 // Replaced only in the isolated CI browser. No public runtime selection.
 const profile = 'release';
 let pair;
+let readMemo = () => undefined;
 const send = (type, value) => postMessage({ type, value });
 const report = (m) => send('progress', m);
 async function boot({ name, command, cols, rows }) {
@@ -58,6 +59,10 @@ async function boot({ name, command, cols, rows }) {
           shortBlocks: true,
           singleStepExactBytes: true,
         });
+        readMemo = () => ({
+          calls, emitted, hits: memo.snapshot.hits - memo.snapshot.branchHintHits,
+          hints: memo.snapshot.branchHintHits, evicted: memo.snapshot.capacityEvictions,
+        });
         imports.wafex = memo.imports;
       },
       onOutput(data) {
@@ -73,7 +78,7 @@ async function boot({ name, command, cols, rows }) {
     const { code, reason } = await vm.exited;
     if (pair && (code || !serial.includes('reboot: Power down')))
       console.error('Early Linux stop', code, reason, serial.slice(-500));
-    const measured = pair ? await pair.finish(vm) : null;
+    const measured = pair ? await pair.finish(vm, readMemo()) : null;
     if (!pair) await vm.close();
     const reuse = memo ? {
       calls,
@@ -109,6 +114,6 @@ onmessage = ({ data: { type, value } }) => {
       .then(() => send('cleared', null))
       .catch(error);
   if (type === 'input') vm?.write(value);
-  if (type === 'sample' && pair && vm) pair.sample(vm, value);
+  if (type === 'sample' && pair && vm) pair.sample(vm, value, readMemo());
   if (type === 'size') vm?.resize(value.cols, value.rows);
 };
