@@ -18,6 +18,47 @@ function displayUrl(url) {
   try { return short(new URL(url).pathname); } catch { return null; }
 }
 
+// Count body bytes and identify the actual entry points of sampled modules.
+// No measurement includes parsing or compiling this post-run metadata.
+function sampledShape(bytes) {
+  let off=8;
+  function u32() {
+    let v=0;
+    for (let i=0;i<5 && off<bytes.length;++i) {
+      const b=bytes[off++];
+      v+=(b&127)*2**(7*i);
+      if (!(b&128) && v<=0xffffffff) return v;
+    }
+    throw Error('Invalid Wasm section length');
+  }
+  const entries=[], bodies=[];
+  while (off<bytes.length) {
+    const id=bytes[off++], size=u32(), end=off+size;
+    if (end>bytes.length) throw Error('Invalid Wasm section');
+    if (id===7) {
+      const count=u32();
+      for (let j=0;j<count;++j) {
+        const length=u32();
+        off+=length;
+        const kind=bytes[off++], index=u32();
+        if (kind===0) entries.push(index);
+      }
+    } else if (id===10) {
+      const count=u32();
+      for (let j=0;j<count;++j) {
+        const length=u32();
+        bodies.push(length);
+        off+=length;
+      }
+    }
+    if (off>end) throw Error('Truncated Wasm metadata');
+    off=end;
+  }
+  const funcs=WebAssembly.Module.imports(new WebAssembly.Module(bytes))
+    .filter(i=>i.kind==='function');
+  return {size:bytes.length, entries, bodies, imports:funcs.length};
+}
+
 export async function profileStartWorker(browser,round,mode) {
   assert.ok(round===1 || round===3 || round==='hot','Invalid Python launch number');
   const cdp=await browser.newBrowserCDPSession();
@@ -159,7 +200,11 @@ export async function profileStartWorker(browser,round,mode) {
               category='wf-block-shape';
           } catch { /* unrecognized */ }
         }
-        resolved.set(g.id,{category,hash,reason:category==='wasm-unknown' ? 'hash-unmatched' : null});
+        let shape;
+        if (category==='wf-block-hash' || category==='kw-block-shape') {
+          try { shape=sampledShape(bytes); } catch { /* leave shape unknown */ }
+        }
+        resolved.set(g.id,{category,hash,shape,reason:category==='wasm-unknown' ? 'hash-unmatched' : null});
       }
       const categories=new Map(), totals={code:{samples:0,us:0},runtime:{samples:0,us:0},unknown:{samples:0,us:0}};
       const functions=new Map();
@@ -194,6 +239,14 @@ export async function profileStartWorker(browser,round,mode) {
             const m=generated.get(identity);
             f.bytes=m.bytes; f.trailer=m.trailer; f.lanes=m.kinds;
           }
+          const shape=resolved.get(row.id)?.shape;
+          if (shape && index!==null && index>=shape.imports && index-shape.imports<shape.bodies.length) {
+            f.body=shape.bodies[index-shape.imports];
+            f.exported=shape.entries.includes(index);
+            f.bytes=shape.size;
+            f.imports=shape.imports;
+            f.bodies=shape.bodies.slice(0,12);
+          }
           functions.set(key,f);
         }
         f.samples+=row.samples; f.us+=row.us;
@@ -201,6 +254,15 @@ export async function profileStartWorker(browser,round,mode) {
       const sort=(a,b)=>b.us-a.us || b.samples-a.samples;
       const all=[...functions.values()].sort(sort);
       const select=(predicate,n)=>all.filter(predicate).slice(0,n);
+      const shaped=all.filter(f=>f.body>0);
+      assert.ok(shaped.length,'No sampled Wasm body resolved');
+      const histogram={};
+      for (const f of shaped) {
+        const group=(f.exported?'exported':'internal')+'-'+(f.body<256?'small':f.body<1024?'medium':'large');
+        histogram[group]=(histogram[group]??0)+f.us;
+      }
+      console.log('H3_BODY_SAMPLES',JSON.stringify({mode,histogram,top:shaped.slice(0,16).map(
+        f=>[f.index,f.exported,f.body,f.bytes,f.us,f.imports,f.bodies])}));
       const wallUs=profile.endTime-profile.startTime;
       assert.ok(Number.isFinite(wallUs) && wallUs>0,'Invalid CDP profile duration');
       console.log('H3_START_PROFILE',JSON.stringify({mode,round,commandMs,intervalUs:1000,
