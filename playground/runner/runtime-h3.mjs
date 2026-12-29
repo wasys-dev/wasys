@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: MIT
+// Browser-only experiment. Use the identical compiler and CPU for both arms.
+export async function runtimePair(profile) {
+  const stock = profile === 'upstream';
+  const experiment = /^h3-sb([23])-t(16|32|64)$/.exec(profile);
+  if (!stock && profile !== 'h3-base' && !experiment) throw Error('Unknown execution profile');
+  const mode = experiment ? 'hybrid' : 'jit';
+  globalThis.h3Config = experiment ?
+    Object.freeze({ coldSB: Number(experiment[1]), threshold: Number(experiment[2]), ac: 0 }) : null;
+  async function load(file) {
+    const response = await fetch('/' + file + '.wasm');
+    if (!response.ok) throw Error('Missing ' + file);
+    return WebAssembly.compile(await response.arrayBuffer());
+  }
+  const [{ createKernel }, kernel, compiler] = await Promise.all([
+    import('/off/@wasys-dev/unkernel/dist/web.mjs'),
+    load(stock ? 'upstream32' : 'h3-kernel'),
+    stock ? null : load('h3-compiler'),
+  ]);
+  if (WebAssembly.Module.imports(kernel).some(e => e.module === 'wafex') === stock)
+    throw Error('Unexpected CPU backend');
+  const options = {
+    cpus: 1, jit: true, cmdline: 'console=hvc0 rdinit=/init',
+    ...(stock ? { kernel } : { wafexRuntime: { kernel, compiler, mode } }),
+  };
+  const samples = [];
+  let readBackend;
+  function bind(instance, memory) {
+    if (stock) return;
+    readBackend = () => {
+      const e = instance.exports;
+      const read = (fn) => {
+        const address = Number(fn());
+        return Array.from(new BigUint64Array(memory.buffer, address, 32), Number);
+      };
+      const b = read(e.kwfex_abi10_backend_stats);
+      const f = e.kwfex_abi10_flush_diag ? read(e.kwfex_abi10_flush_diag) : [];
+      return {
+        activeSlots:b[6], installed:b[7], released:b[8], hits:b[12], misses:b[13], compiles:b[14],
+        resident:b[15], evictions:b[16], invalidations:b[18], retired:b[19], multiblock:b[22],
+        directMode:b[23], dispatches:b[25], tailHits:b[26], resolves:b[27], resolved:b[28],
+        flushAll:f[0], rebind:f[6], pollOverflows:f[23],
+      };
+    };
+  }
+  function sample(vm, stage) {
+    if (stock) {
+      const { compiled, failed, enabled } = vm.stats().jit;
+      samples.push({ stage, compiled, failed, enabled });
+      return;
+    }
+    const { calls, preRA, stats, cold, h3 } = vm.executionStats;
+    const backend = stage === 'exit' ? undefined : readBackend();
+    if (backend && (backend.activeSlots + backend.released !== backend.installed ||
+        !backend.multiblock || backend.directMode !== 3))
+      throw Error('Unexpected runtime configuration or slots ' + JSON.stringify(backend));
+    samples.push({ stage, backend, calls, preRA, stats, cold, bridge:h3 });
+  }
+  async function finish(vm) {
+    sample(vm, 'exit');
+    if (stock) {
+      const last = samples.at(-1);
+      if ((await vm.stop()).code || !last.enabled || !(last.compiled > 0) || last.failed !== 0)
+        throw Error('Upstream execution failed');
+    } else {
+      await vm.close();
+      const exec = vm.executionStats;
+      const s = exec.stats;
+      if (exec.mode !== mode || exec.preRA?.mode !== (experiment ? 1 : 0) || !exec.preRA.lowerCalls || !(exec.calls > 0) || s.rollbackFailed !== 0 ||
+          s.registerWhileBusyViolations !== 0 || s.fixtureCirExports !== 0 ||
+          (experiment ? !(s.insnsExecuted > 0 && s.realFexCirExports > 0 && s.promotedEntries > 0)
+            : s.insnsExecuted !== 0))
+        throw Error('Invalid execution evidence: ' + JSON.stringify(samples.at(-1)));
+    }
+    return { profile, samples, stock, h3:true };
+  }
+  return { createKernel, options, sample, finish, bind };
+}

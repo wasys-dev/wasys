@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: MIT
+// CI adapter for the pinned Node H3 mode-3, memory32 experiment. The kernel
+// owns the gate, draft authorization, execution revalidation and promotion.
+import {readCirExecStats} from './cir-bridge.mjs';
+
+const u32 = value => typeof value === 'bigint' ? Number(value) : Number(value) >>> 0;
+const asPC = value => typeof value === 'bigint' ? value : BigInt(value);
+const normalOptions = Object.freeze({
+  multiblock:true, tailChaining:true, hoistFastMem:true, inlineTlb:false, mem32Table32:true,
+});
+const kernelNames = [
+  'set_enabled', 'rebind_set_enabled', 'anti_churn_set_enabled',
+  'can_attempt', 'stage_draft', 'exec_stats',
+];
+
+export function createH3Execution(mode, compiler, createImports, memory, kernelExports, requested) {
+  const enabled=requested!==null;
+  if (enabled ? mode!=='hybrid' : mode!=='jit') throw Error('Invalid H3 execution mode');
+  if (enabled && (!requested || requested.coldSB!==2 ||
+      ![0,1].includes(requested.ac) || ![16,32,64].includes(requested.threshold)))
+    throw Error('H3 requires coldSB=2, ac=0/1, threshold=16/32/64');
+  const config=enabled ? Object.freeze({
+    coldSB:2, ac:requested.ac, threshold:requested.threshold,
+  }) : null;
+  if (typeof compiler.preRAColdControl!=='function' ||
+      typeof compiler.getPreRAColdStats!=='function') throw Error('Missing H3 compiler controls');
+
+  const base=createImports(compiler, memory);
+  let configured=false, checked=false, controlsReady=false, requestedPage=0n, final=null;
+  const m={
+    requests:0, coldCalls:0, jitCalls:0, attempts:0, staged:0, declined:0,
+    fallbacks:0, gateRejected:0, stageRejected:0, tooLarge:0,
+    needPage:0, needBranchPage:0, stagedBytes:0,
+  };
+  function kernel() {
+    const e=kernelExports();
+    if (!checked) {
+      for (const n of kernelNames)
+        if (typeof e?.['kwfex_abi10_cir_'+n]!=='function') throw Error('Missing H3 kernel export: '+n);
+      checked=true;
+    }
+    return e;
+  }
+  function copyResult(mem, output, capacity, countPtr, result) {
+    if (result.needBranchPage!==undefined) {
+      requestedPage=asPC(result.needBranchPage);
+      ++m.needBranchPage;
+      return 5;
+    }
+    if (result.needPage!==undefined) { ++m.needPage; return -1; }
+    if (!result.block || result.block.byteLength>u32(capacity)) return 0;
+    new Uint8Array(mem.buffer,u32(output),result.block.byteLength).set(result.block);
+    new DataView(mem.buffer).setUint32(u32(countPtr),result.telemetry.decoded,true);
+    return result.block.byteLength;
+  }
+  function jit(mem, pc, bytes, limit, countPtr, output, capacity, branchPage) {
+    ++m.jitCalls;
+    const options=branchPage===undefined ? normalOptions : {...normalOptions,branchPage};
+    const result=compiler.compile(pc,bytes,limit,mem.buffer.byteLength/65536,options);
+    return copyResult(mem,output,capacity,countPtr,result);
+  }
+  function compileSnapshot(pcArg, ptr, length, countPtr, output, capacity, maxInstructions) {
+    requestedPage=0n;
+    const mem=memory();
+    if (!mem) return 0;
+    const pc=asPC(pcArg), bytes=new Uint8Array(mem.buffer,u32(ptr),u32(length)).slice();
+    const limit=Math.min(64,Number(maxInstructions)), pages=mem.buffer.byteLength/65536;
+    if (!Number.isSafeInteger(limit) || limit<1) throw Error('Invalid H3 instruction limit');
+    ++m.requests;
+    const e=kernel();
+    if (enabled) {
+      if (!configured) {
+        if (Number(e.kwfex_abi10_cir_set_enabled(1,config.threshold))!==1)
+          throw Error('H3 cold IR configuration failed');
+        if (compiler.preRAColdControl(1,1n)!==1n) throw Error('H3 Pre-RA enable failed');
+        configured=true;
+      }
+      if (Number(e.kwfex_abi10_cir_can_attempt(pc))!==0) {
+        ++m.attempts;
+        ++m.coldCalls;
+        // W534: cold_sb=2 discards an emitted provisional JIT block and
+        // redoes the full ordinary JIT request after a cold decline.
+        const cold=compiler.compile(pc,bytes,Math.min(32,limit),pages,{
+          coldTrial:true, coldProbe:false, coldReadOnly:false,
+          multiblock:false, tailChaining:false, hoistFastMem:false,
+          inlineTlb:false, mem32Table32:true,
+        });
+        if (cold.needBranchPage!==undefined) {
+          requestedPage=asPC(cold.needBranchPage);
+          ++m.needBranchPage;
+          return 5;
+        }
+        if (cold.needPage!==undefined) { ++m.needPage; return -1; }
+        if (cold.coldIR) {
+          const guestLen=Number(compiler.getLastDecodedBytes());
+          if (cold.coldIR.byteLength<=u32(capacity) && guestLen>0 &&
+              guestLen<=bytes.byteLength && guestLen<=256) {
+            new Uint8Array(mem.buffer,u32(output),cold.coldIR.byteLength).set(cold.coldIR);
+            if (Number(e.kwfex_abi10_cir_stage_draft(
+                pc,guestLen,output,cold.coldIR.byteLength))===1) {
+              ++m.staged;
+              m.stagedBytes+=cold.coldIR.byteLength;
+              return -5;
+            }
+            ++m.stageRejected;
+          } else ++m.tooLarge;
+        }
+        if (cold.coldDeclined) ++m.declined;
+        ++m.fallbacks;
+      } else ++m.gateRejected;
+    }
+    // A rejected draft never publishes its provisional output. Recompile
+    // using the original, owned input and full normal options.
+    return jit(mem,pc,bytes,limit,countPtr,output,capacity);
+  }
+  function compileSnapshot2Page(pcArg,p1Ptr,p1Len,p2BaseArg,p2Ptr,p2Len,
+      countPtr,output,capacity,maxInstructions,flags) {
+    requestedPage=0n;
+    const mem=memory();
+    if (!mem) return 0;
+    const pc=asPC(pcArg), p2Base=asPC(p2BaseArg), size=u32(p2Len);
+    const bytes=new Uint8Array(mem.buffer,u32(p1Ptr),u32(p1Len)).slice();
+    const limit=Math.min(64,Number(maxInstructions));
+    if (!Number.isSafeInteger(limit) || limit<1) throw Error('Invalid H3 instruction limit');
+    const want=(u32(flags)&0x01000000)!==0;
+    let staged=false;
+    try {
+      if (want && p2Base!==0n && size>0) {
+        if (size>4096 || (p2Base&4095n)!==0n) return 0;
+        compiler.stageBranchPage(p2Base,new Uint8Array(mem.buffer,u32(p2Ptr),size).slice());
+        staged=true;
+      } else compiler.clearBranchPage();
+      // This is the native Node two-page bridge, including its staging cleanup.
+      return jit(mem,pc,bytes,limit,countPtr,output,capacity,want && staged);
+    } finally {
+      if (staged) compiler.clearBranchPage();
+    }
+  }
+  function snapshot() {
+    if (final) return final;
+    const stats=readCirExecStats(kernelExports(),memory());
+    const preRA=compiler.getPreRAColdStats();
+    return {mode, config, calls:m.coldCalls+m.jitCalls, preRA, stats, linked:null, coldMemo:null,
+      cold:enabled ? {compileCalls:m.coldCalls, attempts:m.attempts, hits:m.staged,
+        fallbacks:m.fallbacks, declined:m.declined, gateRejected:m.gateRejected,
+        stageRejected:m.stageRejected, tooLarge:m.tooLarge, needPage:m.needPage,
+        needBranchPage:m.needBranchPage, stagedBytes:m.stagedBytes} : null,
+      h3:{...m}};
+  }
+  globalThis.readH3Stats=snapshot;
+  return {
+    imports:{
+      ...base,
+      mode0_enabled() {
+        const e=kernel();
+        if (enabled && !checked) throw Error('H3 kernel not checked');
+        if (enabled && !controlsReady) {
+          if (Number(e.kwfex_abi10_cir_rebind_set_enabled(1))!==1)
+            throw Error('H3 execution-page revalidation unavailable');
+          if (config.ac && Number(e.kwfex_abi10_cir_anti_churn_set_enabled(1))!==1)
+            throw Error('H3 anti-churn configuration failed');
+          controlsReady=true;
+        }
+        return 1;
+      },
+      get_requested_branch_page() { const page=requestedPage; requestedPage=0n; return page; },
+      compile_snapshot:compileSnapshot,
+      compile_snapshot_2page:compileSnapshot2Page,
+    },
+    release() {
+      if (!final) {
+        final=snapshot();
+        globalThis.readH3Stats=() => final;
+      }
+    },
+    snapshot,
+  };
+}

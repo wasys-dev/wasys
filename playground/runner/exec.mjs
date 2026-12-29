@@ -202,6 +202,17 @@ async function run(mode) {
       times.push(Math.round((await marker('GOOD' + i)) - t));
       if (paired) await sample('python' + i);
     }
+    let hotMs;
+    if (process.env.OCI_H3 === '1') {
+      // One more process, with a warm-up outside the interval. Serial timestamps
+      // come from the browser. Split markers so terminal echo cannot match.
+      const hot = "f=lambda:sum(i*i for i in range(100000)); f(); print(\"HOT\"+\"BEGIN\",flush=True); print(\"HOT\"+\"END\",sum(f() for _ in range(12)),flush=True)";
+      await send("python3 -c '" + hot + "' && echo HOT''PASS");
+      const startHot = await marker('HOTBEGIN');
+      hotMs = Math.round((await marker('HOTEND 3999940000200000')) - startHot);
+      await marker('HOTPASS');
+      assert.ok(hotMs > 0);
+    }
     await send('uname -m; exit');
     await page.waitForSelector('#stage[data-mode=off],#stage[data-mode=error]', { timeout: 90000 });
     const serial = await page.evaluate(() => window.serial);
@@ -224,7 +235,22 @@ async function run(mode) {
     if (mode !== 'upstream')
       assert.ok(r.compilerClosed && !r.active && r.installed > 0 && r.installed === r.released);
     if (paired && mode === 'record') checkRecordGate(r);
-    if (paired && !r.stock) {
+    if (process.env.OCI_H3 === '1') {
+      assert.equal(r.h3, true);
+      r.hotMs = hotMs;
+      const delta = r.samples.slice(1,4).map((end,i) => {
+        const prev = r.samples[i];
+        if (r.stock) return {compiled:end.compiled-prev.compiled};
+        const diff = (a,b,names) => Object.fromEntries(names.map(name => [name,a[name]-b[name]]));
+        return {
+          ...diff(end.preRA,prev.preRA,['totalFrontendDecodes','totalRARuns','exportHits','lowerCalls']),
+          ...diff(end.backend,prev.backend,['installed','evictions','invalidations','dispatches','tailHits','flushAll','rebind']),
+          ...diff(end.stats,prev.stats,['promotedEntries','insnsExecuted','authRejects']),
+        };
+      });
+      console.log('H3_ROUND', JSON.stringify({mode,shellMs,times,hotMs,delta,installed:r.installed,released:r.released}));
+    }
+    if (paired && !r.stock && !r.h3) {
       for (const key of ['emitted','calls','hits','hints','evicted']) {
         let previous = 0;
         for (const s of r.samples) {
@@ -288,7 +314,8 @@ try {
   if (paired) {
     const failures = [];
     const linkedRuns = [];
-    const modes = process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'
+    const modes = process.env.OCI_H3 === '1' ? ['upstream','h3-base','h3-sb2-t16','h3-sb2-t64']
+      : process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'
       ? ['upstream','linked-base','linked'] : ['upstream', 'drain', 'record'];
     if (process.env.CPU_PROFILE === 'reverse') modes.reverse();
     for (const mode of modes) {
