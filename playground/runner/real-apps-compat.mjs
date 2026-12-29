@@ -124,7 +124,9 @@ printf "PERL_OK version=%s sum=%d sha256=verified\n", $^V, $sum;
   redis: String.raw`set -eu
 redis-server --daemonize yes --port 6379 --bind 127.0.0.1 --dir /tmp --dbfilename c3-redis.rdb --save '' --appendonly no --pidfile /tmp/c3-redis.pid --logfile /tmp/c3-redis.log
 trap 'redis-cli shutdown nosave >/dev/null 2>&1 || true' EXIT
-test "$(redis-cli ping)" = PONG
+sleep 1
+ping=$(redis-cli ping 2>/tmp/c3-redis-cli.err || true)
+if [ "$ping" != PONG ]; then cat /tmp/c3-redis.log /tmp/c3-redis-cli.err; exit 1; fi
 redis-cli set c3:key value >/dev/null
 test "$(redis-cli get c3:key)" = value
 redis-cli mset c3:a 10 c3:b 20 c3:c 30 >/dev/null
