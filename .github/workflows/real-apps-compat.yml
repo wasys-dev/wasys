@@ -6,6 +6,7 @@ on:
     paths:
       - .github/workflows/real-apps-compat.yml
       - playground/runner/real-apps-compat.mjs
+      - playground/runner/real-apps-image.Dockerfile
   workflow_dispatch:
 permissions:
   actions: read
@@ -26,6 +27,24 @@ jobs:
           node-version: '25.9.0'
       - run: npm ci --ignore-scripts
       - run: npm run build
+      - name: Build an ephemeral Alpine image with the tested applications
+        run: |
+          set -euo pipefail
+          image_tar="$RUNNER_TEMP/c3-real-apps.oci.tar"
+          image_dir="$RUNNER_TEMP/c3-real-apps-oci"
+          docker buildx build --platform linux/amd64 --file "$PWD/runner/real-apps-image.Dockerfile" --tag c3-real-apps:latest --output "type=oci,dest=$image_tar" "$PWD/runner"
+          mkdir "$image_dir"
+          tar -xf "$image_tar" -C "$image_dir"
+          test -s "$image_dir/index.json"
+          image_manifest=$(jq -er '.manifests[] | select(.platform.os == "linux" and .platform.architecture == "amd64") | .digest' "$image_dir/index.json")
+          [[ "$image_manifest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          image_archive_sha=$(sha256sum "$image_tar" | cut -d' ' -f1)
+          {
+            echo "C3_OCI_DIR=$image_dir"
+            echo "C3_OCI_ARCHIVE_SHA256=$image_archive_sha"
+            echo "C3_IMAGE_MANIFEST_DIGEST=$image_manifest"
+          } >> "$GITHUB_ENV"
+          echo "Built local-only Alpine tools image manifest=$image_manifest archive=$image_archive_sha"
       - name: Verify and stage the exact Wafex PR 169 snapshot
         env:
           GH_TOKEN: ${{ github.token }}
@@ -62,14 +81,15 @@ jobs:
       - name: Assert normal settings, exact outputs, and balanced clean shutdowns
         run: |
           set -euo pipefail
-          jq -e --arg run '52600153672' --arg source '238650c98fd7164105713b97abe85d1e538e54f2' --arg artifact '18177014279' --arg archive '9ecb2d1326a3bbdd566d599231d5d3b088106bd8597ed0f706a41c36134c5b53' --arg compiler 'b9f0f991b6a9afc40d501ee7cff23e7980fab3d00df484cec9b8dd2e3a257a7c' '
+          jq -e --arg run '52600153672' --arg source '238650c98fd7164105713b97abe85d1e538e54f2' --arg artifact '18177014279' --arg archive '9ecb2d1326a3bbdd566d599231d5d3b088106bd8597ed0f706a41c36134c5b53' --arg compiler 'b9f0f991b6a9afc40d501ee7cff23e7980fab3d00df484cec9b8dd2e3a257a7c' --arg image_manifest "$C3_IMAGE_MANIFEST_DIGEST" --arg image_archive "$C3_OCI_ARCHIVE_SHA256" '
             .wafexRunId == $run and .wafexSource == $source and .compilerArtifactId == $artifact and
             .compilerArtifactDigest == $archive and .compilerSha256 == $compiler and
+            .imageManifestDigest == $image_manifest and .ociArchiveSha256 == $image_archive and
             .diagnosticArm == null and .settings.instructionLimit == 64 and .settings.tailChaining == true and
             .settings.linkedMemo == "enabled" and .settings.aslr == "unchanged" and .settings.featureOverrides == [] and
             (.apps | length) == 5 and all(.apps[]; .pass == true and .rc == 0 and
               .arch == "x86_64" and .guestCleanExit == true and .outputMarker != null and (.compilerResponses | length) > 0 and
-              (.resolvedImageDigest | test("^sha256:[a-f0-9]{64}$")) and .shutdown.id == .resolvedImageDigest and
+              (.resolvedImageDigest | test("^sha256:[a-f0-9]{64}$")) and .resolvedImageDigest == $image_manifest and .shutdown.id == .resolvedImageDigest and
               all(.compilerResponses[]; . == $compiler) and
               .shutdown.compilerClosed == true and .shutdown.active == 0 and
               .shutdown.installed > 0 and .shutdown.installed == .shutdown.released)

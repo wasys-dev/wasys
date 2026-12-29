@@ -5,18 +5,17 @@ import { createHash } from 'node:crypto';
 import { strict as assert } from 'node:assert';
 import { once } from 'node:events';
 import { Readable } from 'node:stream';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import registry from '../registry.mjs';
 
 const compiler = process.env.PREVIEW_DIGEST;
 assert.match(compiler ?? '', /^[a-f0-9]{64}$/, 'pinned Wafex compiler digest');
-const images = {
-  openssl: 'alpine/openssl:3.5.10',
-  sqlite: 'alpine/sqlite:3.53.2',
-  git: 'alpine/git:2.54.1',
-  ruby: 'ruby@sha256:116b27bdc5453ebb6f185d635b64cda3ab95415035b9467f8f21622762fbfe2f',
-  gcc: 'n0madic/alpine-gcc:14.3.0',
-};
+const image = 'c3-real-apps:latest';
+const ociDir = process.env.C3_OCI_DIR;
+assert.ok(ociDir, 'ephemeral Actions-built OCI image directory');
+assert.match(process.env.C3_OCI_ARCHIVE_SHA256 ?? '', /^[a-f0-9]{64}$/);
+assert.match(process.env.C3_IMAGE_MANIFEST_DIGEST ?? '', /^sha256:[a-f0-9]{64}$/);
 const outputDir = 'real-apps-compat-results';
 await mkdir(outputDir, { recursive: true });
 
@@ -24,6 +23,7 @@ const scripts = {
   openssl: String.raw`set -eu
 sha256=$(printf abc | openssl dgst -sha256 | awk '{print $NF}')
 sha512=$(printf abc | openssl dgst -sha512 | awk '{print $NF}')
+version=$(openssl version | awk '{print $2}')
 test "$sha256" = ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
 test "$sha512" = ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f
 printf 'C3 OpenSSL signing payload\n' >/tmp/c3-message
@@ -32,7 +32,7 @@ openssl pkey -in /tmp/c3-rsa.pem -pubout -out /tmp/c3-rsa-public.pem
 openssl dgst -sha256 -sign /tmp/c3-rsa.pem -out /tmp/c3-signature /tmp/c3-message
 verified=$(openssl dgst -sha256 -verify /tmp/c3-rsa-public.pem -signature /tmp/c3-signature /tmp/c3-message)
 test "$verified" = 'Verified OK'
-echo "OPENSSL_OK sha256=$sha256 sha512=$sha512 rsa=verified"`,
+echo "OPENSSL_OK version=$version sha256=$sha256 sha512=$sha512 rsa=verified"`,
   sqlite: String.raw`set -eu
 sqlite3 /tmp/c3-app.db <<'SQL'
 PRAGMA foreign_keys=ON;
@@ -52,7 +52,8 @@ sqlite3 -batch -noheader /tmp/c3-app.db 'BEGIN; INSERT INTO entries VALUES(501,0
 test "$(sqlite3 -batch -noheader /tmp/c3-app.db 'SELECT count(*) FROM entries;')" = 500
 integrity=$(sqlite3 -batch -noheader /tmp/c3-app.db 'PRAGMA integrity_check;')
 test "$integrity" = ok
-echo "SQLITE_OK rows=500 sum=375750 groups=5 rollback=ok integrity=$integrity"`,
+version=$(sqlite3 --version | awk '{print $1}')
+echo "SQLITE_OK version=$version rows=500 sum=375750 groups=5 rollback=ok integrity=$integrity"`,
   git: String.raw`set -eu
 mkdir -p /tmp/c3-git && cd /tmp/c3-git
 git init -q
@@ -71,7 +72,8 @@ git diff HEAD^ HEAD -- data.txt | grep -q '^+beta$'
 git gc --prune=now >/tmp/c3-gc.log 2>&1
 git fsck --full --no-reflogs >/tmp/c3-fsck.log 2>&1
 test ! -s /tmp/c3-fsck.log
-echo 'GIT_OK commits=2 diff=verified gc=ok fsck=ok'`,
+version=$(git --version | awk '{print $3}')
+echo "GIT_OK version=$version commits=2 diff=verified gc=ok fsck=ok"`,
   ruby: String.raw`set -eu
 ruby - <<'RUBY'
 require 'json'
@@ -108,7 +110,7 @@ raise 'threads' unless thread_sum == 7_998_000
 fiber = Fiber.new { Fiber.yield(:ready); :done }
 raise 'fiber yield' unless fiber.resume == :ready
 raise 'fiber result' unless fiber.resume == :done
-puts "RUBY_OK sha256=verified hmac=verified gcm=roundtrip json=roundtrip zlib=roundtrip thread=#{thread_sum} fiber=done ripper=ok"
+puts "RUBY_OK version=#{RUBY_VERSION} sha256=verified hmac=verified gcm=roundtrip json=roundtrip zlib=roundtrip thread=#{thread_sum} fiber=done ripper=ok"
 RUBY`,
   gcc: String.raw`set -eu
 cat >/tmp/c3-app.c <<'C'
@@ -120,7 +122,7 @@ int main(void) {
   for (uint64_t i = 0; i < 100000; ++i) sum += i * i;
   const uint32_t bits = (UINT32_C(0x12345678) << 8) | UINT32_C(0x5a);
   if (sum != UINT64_C(333328333350000) || bits != UINT32_C(0x3456785a)) return 1;
-  printf("GCC_OK sum=%llu bits=%08x\n", (unsigned long long)sum, bits);
+  printf("GCC_OK version=%s sum=%llu bits=%08x\n", __VERSION__, (unsigned long long)sum, bits);
   return 0;
 }
 C
@@ -129,14 +131,49 @@ gcc -O2 -std=c11 -Wall -Wextra -Werror /tmp/c3-app.c -o /tmp/c3-app
 };
 
 const expectedMarkers = {
-  openssl: /^OPENSSL_OK sha256=ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad sha512=ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f rsa=verified$/m,
-  sqlite: /^SQLITE_OK rows=500 sum=375750 groups=5 rollback=ok integrity=ok$/m,
-  git: /^GIT_OK commits=2 diff=verified gc=ok fsck=ok$/m,
-  ruby: /^RUBY_OK sha256=verified hmac=verified gcm=roundtrip json=roundtrip zlib=roundtrip thread=7998000 fiber=done ripper=ok$/m,
-  gcc: /^GCC_OK sum=333328333350000 bits=3456785a$/m,
+  openssl: /^OPENSSL_OK version=\S+ sha256=ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad sha512=ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f rsa=verified$/m,
+  sqlite: /^SQLITE_OK version=\S+ rows=500 sum=375750 groups=5 rollback=ok integrity=ok$/m,
+  git: /^GIT_OK version=\S+ commits=2 diff=verified gc=ok fsck=ok$/m,
+  ruby: /^RUBY_OK version=\S+ sha256=verified hmac=verified gcm=roundtrip json=roundtrip zlib=roundtrip thread=7998000 fiber=done ripper=ok$/m,
+  gcc: /^GCC_OK version=.+ sum=333328333350000 bits=3456785a$/m,
 };
 
 const server = (await import('../server.mjs')).serve(0, async (req, res) => {
+  const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+  const match = /^\/api\/oci\/library\/c3-real-apps\/(manifests|blobs)\/([^/]+)$/.exec(url.pathname);
+  if (match) {
+    if (req.method !== 'GET' || req.headers['x-wasys-image'] !== '1' || url.search) {
+      res.writeHead(403, { 'Content-Type': 'text/plain' }).end('Invalid local OCI image request');
+      return;
+    }
+    const [, kind, reference] = match;
+    let file;
+    let contentType;
+    if (kind === 'manifests' && reference === 'latest') {
+      file = join(ociDir, 'index.json');
+      contentType = 'application/vnd.oci.image.index.v1+json';
+    } else {
+      const digest = /^sha256:([a-f0-9]{64})$/.exec(reference);
+      if (!digest) {
+        res.writeHead(400, { 'Content-Type': 'text/plain' }).end('Invalid OCI digest');
+        return;
+      }
+      file = join(ociDir, 'blobs', 'sha256', digest[1]);
+      contentType = kind === 'manifests' ? 'application/vnd.oci.image.manifest.v1+json' : 'application/octet-stream';
+    }
+    try {
+      const bytes = await readFile(file);
+      res.writeHead(200, {
+        'Content-Type': contentType,
+        'Content-Length': bytes.length,
+        'Cache-Control': 'no-store',
+        'Cross-Origin-Resource-Policy': 'same-origin',
+      }).end(bytes);
+    } catch {
+      res.writeHead(404, { 'Content-Type': 'text/plain' }).end('Missing local OCI object');
+    }
+    return;
+  }
   const response = await registry.fetch(
     new Request('http://127.0.0.1:' + server.address().port + req.url, { headers: req.headers }),
     {},
@@ -153,7 +190,9 @@ const report = {
   compilerArtifactId: process.env.WAFEX_ARTIFACT_ID,
   compilerArtifactDigest: process.env.WAFEX_ARTIFACT_DIGEST,
   compilerSha256: compiler,
-  imageRefs: images,
+  imageRef: image,
+  ociArchiveSha256: process.env.C3_OCI_ARCHIVE_SHA256,
+  imageManifestDigest: process.env.C3_IMAGE_MANIFEST_DIGEST,
   diagnosticArm: process.env.C3_DIAG_ARM ?? null,
   settings: { instructionLimit: 64, tailChaining: true, linkedMemo: 'enabled', aslr: 'unchanged', featureOverrides: [] },
   apps: [],
@@ -161,7 +200,6 @@ const report = {
 
 try {
   for (const app of Object.keys(scripts)) {
-    const image = images[app];
     const row = { app, imageRef: image, resolvedImageDigest: null, pass: false, rc: null, arch: null, guestCleanExit: false, outputMarker: null, compilerResponses: [], shutdown: null };
     report.apps.push(row);
     const context = await browser.newContext();
@@ -176,7 +214,7 @@ try {
         constructor(...args) {
           super(...args);
           this.addEventListener('message', ({ data }) => {
-            if (data.type === 'output') window.serial += data.value.replaceAll('\\r', '');
+            if (data.type === 'output') window.serial += data.value.replaceAll('\r', '');
           });
         }
       };
@@ -210,19 +248,21 @@ try {
       assert.ok(await page.evaluate(() => /# /.test(window.serial)), 'Alpine shell prompt');
       row.resolvedImageDigest = await page.locator('#digest').getAttribute('title');
       assert.match(row.resolvedImageDigest ?? '', /^sha256:[a-f0-9]{64}$/, 'resolved Alpine image digest');
-      if (image.includes('@sha256:')) assert.equal(row.resolvedImageDigest, image.slice(image.indexOf('@') + 1), 'pinned Alpine image digest');
+      assert.equal(row.resolvedImageDigest, process.env.C3_IMAGE_MANIFEST_DIGEST, 'ephemeral image manifest digest');
       const program = 'set -eu\ntest "$(uname -m)" = x86_64\necho "C3_ARCH=$(uname -m)"\n' + scripts[app];
       const encoded = Buffer.from(program, 'utf8').toString('base64');
       const base64Path = `/tmp/c3-${app}.b64`;
+      let stageSequence = 0;
       async function sendLine(command) {
+        const marker = `C3_STAGE_OK_${app}_${stageSequence++}`;
         const lineOffset = await page.evaluate(() => window.serial.length);
         await page.locator('.xterm-helper-textarea').focus();
-        await page.keyboard.insertText(command);
+        await page.keyboard.insertText(`${command} && printf '\\n${marker}\\n'`);
         await page.keyboard.press('Enter');
         await page.waitForFunction(
-          (offset) => /(?:^|\n)[^\n]*[#$] $/.test(window.serial.slice(offset)) ||
+          ({ offset, marker }) => window.serial.slice(offset).split('\n').some((line) => line.replaceAll('\r', '') === marker) ||
             document.querySelector('#stage[data-mode=error]'),
-          lineOffset,
+          { offset: lineOffset, marker },
           { timeout: 90000, polling: 50 },
         );
       }
@@ -236,7 +276,7 @@ try {
       await page.keyboard.press('Enter');
       await page.waitForFunction(
         ({ app, offset }) => new RegExp('C3_APP_DONE:' + app + ':[0-9]+\\n').test(window.serial.slice(offset)) &&
-          /(?:^|\n)[^\n]*[#$] $/.test(window.serial.slice(offset)) ||
+          /(?:^|\n)[^\n]*[#$] /.test(window.serial.slice(offset)) ||
           document.querySelector('#stage[data-mode=error]'),
         { app, offset },
         { timeout: 720000, polling: 100 },
