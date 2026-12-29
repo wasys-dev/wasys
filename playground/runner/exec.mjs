@@ -49,7 +49,7 @@ async function run(mode) {
   const page = await ctx.newPage();
   const result = [];
   page.on('console', (m) => {
-    if (m.type() === 'error') console.error('Browser', m.text().slice(0, 210));
+    if (m.type() === 'error') console.error('Browser', m.text().slice(0, 2600));
     if (m.text().startsWith('Image shutdown ')) result.push(JSON.parse(m.text().slice(15)));
   });
   page.on('requestfailed', (r) =>

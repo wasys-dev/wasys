@@ -37,7 +37,7 @@ async function boot({ name, command, cols, rows }) {
       memoryMiB: 512,
       net: false,
       vsock: false,
-      log: () => {},
+      log: (line) => { if (pair && /abort|error|panic|trap|fail/i.test(line)) console.error(String(line).slice(0, 1024)); },
       extraImports(imports, kernel) {
         if (pair) pair.bind(kernel, imports.env.memory);
         if (pair && !['drain','reuse','verify'].includes(profile)) return;
@@ -70,7 +70,9 @@ async function boot({ name, command, cols, rows }) {
         send('output', part);
       },
     });
-    const { code } = await vm.exited;
+    const { code, reason } = await vm.exited;
+    if (pair && (code || !serial.includes('reboot: Power down')))
+      console.error('Early Linux stop', code, reason, serial.slice(-500));
     const measured = pair ? await pair.finish(vm) : null;
     if (!pair) await vm.close();
     const reuse = memo ? {

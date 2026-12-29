@@ -20,6 +20,21 @@ for (const arm of ['off', 'session']) {
     ? null : configurePreRACi(e);`);
   replace('      return readPreRAColdStats();', '      return readPreRAColdStats?.() ?? null;');
 
+  // Report the failing JIT request before the compiler is discarded. Logging
+  // must never replace the original exception, even if the console fails.
+  replace('      } catch (err) {\n        if (inWasm || err instanceof WebAssembly.RuntimeError) {', `      } catch (err) {
+        if (globalThis.frontendJitOnly===true) {
+          try {
+            console.error('[frontend compile failure] ' + JSON.stringify({
+              pc:'0x'+address.toString(16), size:snapshot.byteLength, limit,
+              markers:{capture:captureMarkers, count:markerCountTotal, callbacks:markerCallbacks,
+                batchExpected:markerBatchExpected, batchReceived:markerBatchReceived, first:markers?.[0] ?? null},
+              stack:String(err?.stack ?? err).slice(0,4096),
+            }));
+          } catch { /* Preserve the original compiler error. */ }
+        }
+        if (inWasm || err instanceof WebAssembly.RuntimeError) {`);
+
   // Wafex 9a1e9b97: WAFEX_SNAPSHOT_FLAG_FRONTEND_REUSE and
   // WafexFrontendReuseControl are available only in the reuse compiler.
   replace("  const markerBatchProtocol=typeof e.WafexCompileSnapshot==='function' &&", `
@@ -65,6 +80,15 @@ for (const arm of ['off', 'session']) {
       if (wantFrontendReuse) configureFrontendReuse();
       pc=address; input=snapshot; count=limit; pages=memoryPages;`);
   replace('        wantBranchPage=false;', '        wantBranchPage=false;\n        wantFrontendReuse=false;');
+  // A restored IR body bypasses the decoder. Require a fresh hit for this
+  // synchronous request, never a previous hit or merely the feature flag.
+  replace('      let inWasm = true;', `
+      const hitsBefore=wantFrontendReuse ? frontendControl(1,0n,1) : null;
+      let inWasm = true;`);
+  replace('        assert(result && result.telemetry.reads>0);', `
+        assert(result && (result.telemetry.reads>0 ||
+          (result.telemetry.reads===0 && wantFrontendReuse &&
+           frontendControl(1,0n,1)===hitsBefore+1n)), 'no decode or confirmed frontend hit');`);
   replace('        e.WafexCloseCompiler();', `
         if (typeof e.WafexFrontendReuseControl==='function') frontendFinal=readFrontendReuse();
         e.WafexCloseCompiler();`);

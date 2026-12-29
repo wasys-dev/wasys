@@ -73,6 +73,8 @@ export async function runtimePair(profile) {
           (mode === 'hybrid' ? !(s.insnsExecuted > 0 && s.realFexCirExports > 0 && s.promotedEntries > 0)
             : s.insnsExecuted !== 0))
         throw Error('Invalid execution evidence: ' + JSON.stringify(samples));
+      if (samples.length !== 5)
+        throw Error('Premature Linux exit: ' + JSON.stringify(samples.at(-1)));
       const f = samples[3].frontend;
       if (globalThis.useFrontendReuse ?
           (!f.configured || !f.lookups || !f.hits || !f.inv_ok || f.verify_mismatch ||
