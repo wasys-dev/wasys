@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Browser-only experiment. Use the identical compiler and CPU for both arms.
 export async function runtimePair(profile) {
+  const requestedProfile = profile;
+  globalThis.h3Rel32 = profile === 'rel32-proof' || profile === 'rel32-replay';
+  if (globalThis.h3Rel32) profile = profile === 'rel32-proof' ? 'xpage256-JITproof' : 'xpage256-JITreplay';
   const trace = profile.startsWith('diag-');
   globalThis.h3Diagnostic = trace ? profile : null;
   const stock = profile === 'upstream';
@@ -104,7 +107,8 @@ export async function runtimePair(profile) {
       }
       if (globalThis.h3Portable) {
         const after=globalThis.readH3Stats().portable;
-        if (!after.released || after.entries || after.bytes || after.mismatched ||
+        if ((globalThis.h3Rel32 && !(after.farHits > 0 && after.farRecorded > 0)) ||
+            !after.released || after.entries || after.bytes || after.mismatched ||
             after.replayRejected || (globalThis.h3Replay ? after.replayed : after.verified)!==after.hits ||
             !after.different || samples[1].portable.hits!==0 ||
             samples[1].portable.recorded!==after.recorded ||
@@ -135,7 +139,7 @@ export async function runtimePair(profile) {
             : s.insnsExecuted !== 0))
         throw Error('Invalid execution evidence: ' + JSON.stringify(samples.at(-1)));
     }
-    return { profile, samples, stock, h3:true };
+    return { profile:requestedProfile, samples, stock, h3:true };
   }
   return { createKernel, options, sample, finish, bind };
 }

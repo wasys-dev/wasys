@@ -39,7 +39,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   const memo=enabled && globalThis.h3CirMemo===true
     ? createCirMemo({expanded:true,segmented:true}) : null;
   const portable=globalThis.h3Portable ?
-    createPortableCir({maxBytes:32*1024*1024,maxEntries:32768}) : null;
+    createPortableCir({maxBytes:32*1024*1024,maxEntries:32768,allowRel32:globalThis.h3Rel32}) : null;
   const proof={verified:0, mismatched:0, different:0, bodyDifferent:0, bodyEligible:0, maskEligible:0, released:false,
     replayed:0, replayRejected:0};
   let phase='idle';
@@ -52,6 +52,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     globalThis.setPortablePhase=next=>{
       if ((phase==='idle' && next==='record') || (phase==='record' && next==='verify')) phase=next;
       else throw Error('Unexpected phase transition '+phase+' -> '+next);
+      if (next==="verify") portable.freeze();
       if (jitMemo && next==='record' && compiler.preRAColdControl(4,1n)!==1n)
         throw Error('No PC binding control');
     };

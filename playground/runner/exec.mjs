@@ -245,7 +245,7 @@ async function run(mode) {
         const diff = (a,b,names) => Object.fromEntries(names.map(name => [name,a[name]-b[name]]));
         return {
           ...(end.coldMemo ? diff(end.coldMemo,prev.coldMemo,['lookups','hits','staged','stored']) : {}),
-          ...(end.portable ? diff(end.portable,prev.portable,['lookups','hits','maskEligible',
+          ...(end.portable ? diff(end.portable,prev.portable,['lookups','hits','maskEligible','farRecorded','farHits','badRequest','badHeader','badBody','noMask','bucketEvictions','evictions','storageBytes',
             'recorded','bodyEligible','bodyDifferent','rejected','verified','mismatched','different','replayed','replayRejected']) : {}),
           ...(end.pc ? {jit:diff(end.jitProof,prev.jitProof,['hits','eligible','exact','replayed','moved']),
             modules:diff(end.pc,prev.pc,['hits','moved','misses','plain','evictions'])} : {}),
@@ -322,7 +322,7 @@ try {
     const failures = [];
     const linkedRuns = [];
     const modes = process.env.OCI_H3 === '1' ?
-      ['upstream','x86-exp','xpage256','xpage256-CIR-replay','xpage256-JITproof','xpage256-JITreplay']
+      ['rel32-proof']
       : process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'
       ? ['upstream','linked-base','linked'] : ['upstream', 'drain', 'record'];
     if (process.env.CPU_PROFILE === 'reverse') modes.reverse();

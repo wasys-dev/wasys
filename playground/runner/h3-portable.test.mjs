@@ -208,3 +208,17 @@ test('byte and bucket budgets reject or evict without retaining caller views', (
     assert.equal(cache.lookup(f.pc, shared, LIMIT, PAGES), null);
   }
 });
+
+test('rel32 target carries no mapping and must remain a user address after a move', () => {
+  const f = fixture('jmp'), d = dv(f.cir), target = f.pc - 0x8000n;
+  d.setBigUint64(24, target, true);
+  dv(f.bytes).setInt32(13, Number(target - f.pc) - 17, true);
+  assert.equal(remember(createPortableCir(), f), false);
+  const memo = createPortableCir({allowRel32:true});
+  assert.equal(remember(memo, f), true);
+  memo.freeze();
+  assert.equal(dv(memo.lookup(f.pc + DELTA, f.bytes, LIMIT, PAGES).cir).getBigUint64(24, true), target + DELTA);
+  assert.equal(memo.lookup(4096n + (f.pc & 4095n), f.bytes, LIMIT, PAGES), null);
+  d.setBigUint64(24, f.pc + (1n << 36n), true);
+  assert.equal(remember(createPortableCir({allowRel32:true}), f), false);
+});
