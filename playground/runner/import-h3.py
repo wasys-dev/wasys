@@ -2,7 +2,7 @@
 """Import the exact memory32 kernel and compiler paired by the H3 CI build.
 
 Run from the wasys root with GH_TOKEN. The values below come from
-kwfex 31371bfc:scripts/hybrid/prepare-inputs.sh and the two successful runs.
+kwfex scripts/hybrid/prepare-inputs.sh and the two successful runs.
 To update the pair, update both pins and the compiler's wasm_sha together.
 """
 
@@ -21,58 +21,36 @@ spec = importlib.util.spec_from_file_location(
 drain = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(drain)
 
-# CI run head differs from the synthetic PR merge used to name artifacts.
+# Both artifacts were produced by workflow_dispatch on pinned heads.
 KERNEL = {
     "repo": "wasys-dev/kwfex",
     "repo_id": 1513618541,
     "workflow": ".github/workflows/hybrid.yml",
-    "branch": "codex/h3-w541-dirty-gpr-epoch",
-    "event": "pull_request",
-    "run": 52600741030,
-    "head": "92ea42e026843a83c4cc943ee323ec6482fecf33",
-    "build": "5b5eb1ab11d9e29ac9fc1cdfa4112ea381d639fb",
-    "artifact": 18179446579,
+    "branch": "codex/h3-pfn-frame",
+    "event": "workflow_dispatch",
+    "run": 52625850130,
+    "head": "012a4b97c6ec655a77a5a94bc5d782c9aaeeef89",
+    "build": "012a4b97c6ec655a77a5a94bc5d782c9aaeeef89",
+    "artifact": 18190442249,
     "prefix": "experimental-linux-cir",
-    "archive_bytes": 13330985,
-    "wasm_sha": "8919aa84a9906c2cad230f7d22049056c5d1abb24cf6c0a1add61c7b7c544682",
-    "archive_sha": "ea07ec8f5e9043ea89f8f6e2c0190c55000393de1be33b3fbd238e2ad675ef89"
+    "archive_bytes": 13412407,
+    "wasm_sha": "9d4c07dc7dc97710cc8d0f0d8350eba6ff13e4f243f62d998cfd4a41dff4a9c0",
+    "archive_sha": "e994494939ae4af877b414cb01a4a5c2cb25bf6eaa83806fb0a6f43841cddc80"
 }
 COMPILER = {
     "repo": "wasys-dev/wafex",
     "repo_id": 1457269669,
     "workflow": ".github/workflows/ci.yml",
-    "branch": "codex/h3-w541-dirty-gpr-epoch",
-    "run": 52598515721,
-    "head": "f5d64d894cd2f8226ee1818324540a50dcff25b9",
-    "build": "1a0f75bee257566b84c611b9e50037ab8a2516ba",
-    "artifact": 18178198370,
+    "branch": "codex/h3-frame-chain",
+    "run": 52623405191,
+    "head": "db970148e4a1271366dc771b11e4cf6cf186fa4d",
+    "build": "db970148e4a1271366dc771b11e4cf6cf186fa4d",
+    "artifact": 18188557341,
     "prefix": "experimental-cir",
-    "archive_bytes": 1934970,
-    "archive_sha": "e04989eed1cdc28b4be909b35889908578785b3e250b54e9930311915b514308",
-    "wasm_sha": "199f944bf19bd663502029e7c21cadcdb6d5a8489cff425d1bbf3a8a4aedfd24",
-    "event": "pull_request"
-}
-
-
-# The candidate adds portable CIR and JIT entry binding. Keep validating the original
-# kernel/CPU manifest separately, and record all three identities in the log.
-RELOC_EXPORTER = {
-    "repo": "wasys-dev/wafex", "repo_id": 1457269669,
-    "workflow": ".github/workflows/ci.yml", "branch": "codex/h3-pc-moves",
-    "event": "workflow_dispatch", "run": 52617618952,
-    "head": "9cf88f03c9f38e56187ce66df8bbe55652049edc",
-    "build": "9cf88f03c9f38e56187ce66df8bbe55652049edc",
-    "prefix": "experimental-cir",
-}
-
-
-REFERENCE = {
-    "repo": "wasys-dev/wafex", "repo_id": 1457269669,
-    "workflow": ".github/workflows/ci.yml", "branch": "codex/h3-share-rip",
-    "event": "workflow_dispatch", "run": 52604299322,
-    "head": "1fdb4c7fe78e8a93e7156de302f018d0ee3927c3",
-    "build": "1fdb4c7fe78e8a93e7156de302f018d0ee3927c3",
-    "prefix": "experimental-cir",
+    "archive_bytes": 1946495,
+    "archive_sha": "c0a302e1100f9d60e9cd616ff56119a13a5094e34ee62b13580a95ab8c5ab8af",
+    "wasm_sha": "f609103fbee08adebae717c51af13747d6796228884af744adeda1609c15dc5c",
+    "event": "workflow_dispatch"
 }
 
 
@@ -90,19 +68,16 @@ def open_pinned(pin):
             and (info.get("head_repository") or {}).get("id") == pin["repo_id"]):
         raise ValueError(f"unexpected CI run metadata for {pin['repo']}")
 
-    # Confirm the artifact build is the merge of this run's PR head.
+    # Check both dispatch heads and their exact parents.
     commit = json.loads(subprocess.check_output(
         ["gh", "api", f"repos/{pin['repo']}/git/commits/{pin['build']}",
          "--jq", "{sha, parents: [.parents[].sha]}"], stderr=subprocess.DEVNULL))
     parents = commit.get("parents", [])
-    if pin is RELOC_EXPORTER:
-        if commit.get("sha") != pin["head"] or parents != ["eafe9461a68fbd65015a5a8cb586275053e37b41"]:
-            raise ValueError("unexpected isolated compiler revision")
-    elif pin is REFERENCE:
-        if commit.get("sha") != pin["head"] or parents != ["825aababa9d0346d9af4a776f3684067b7a8f6f4"]:
-            raise ValueError("unexpected reference compiler revision")
-    elif commit.get("sha") != pin["build"] or len(parents) != 2 or parents[1] != pin["head"]:
-        raise ValueError(f"unexpected merge commit for {pin['repo']}")
+    if pin is KERNEL:
+        if commit.get("sha") != pin["head"] or parents != ["3a6b5d565dd017fc535492407cb51fecb4091673"]:
+            raise ValueError("unexpected kernel revision")
+    elif pin is not COMPILER or commit.get("sha") != pin["head"] or parents != ["9148f0019f6b4f011724798ff86b13b9acd4f0c5"]:
+        raise ValueError("unexpected compiler revision")
 
     pages = json.loads(drain.api(f"runs/{pin['run']}/artifacts?per_page=100",
                                  drain.MAX_METADATA, paginate=True))
@@ -111,12 +86,6 @@ def open_pinned(pin):
     if len(matches) != 1:
         raise ValueError(f"missing or ambiguous artifact for {pin['repo']}")
     a = matches[0]
-    if pin is RELOC_EXPORTER or pin is REFERENCE:
-        if not re.fullmatch(r"sha256:[0-9a-f]{64}", a.get("digest", "")):
-            raise ValueError("missing artifact digest for the exporter")
-        pin = {**pin, "artifact": a["id"], "archive_bytes": a["size_in_bytes"],
-               "archive_sha": a["digest"][7:]}
-        print("H3_CANDIDATE", json.dumps(pin, sort_keys=True))
     src = a.get("workflow_run") or {}
     if not (a.get("id") == pin["artifact"] and a.get("expired") is False
             and a.get("size_in_bytes") == pin["archive_bytes"] <= drain.MAX_ARCHIVE
@@ -182,23 +151,12 @@ def import_h3():
     if sha(compiler) != COMPILER["wasm_sha"]:
         raise ValueError("paired compiler SHA-256 mismatch")
 
-    with open_pinned(RELOC_EXPORTER) as bundle:
-        fixed = wasm(bundle, "cir-compiler.wasm")
-    if sha(fixed) == sha(compiler):
-        raise ValueError("unexpected alternate compiler SHA-256")
-    print("H3_EXPORTER_ONLY", RELOC_EXPORTER["head"], sha(fixed))
     out.mkdir(parents=True, exist_ok=True)
     kernel_out.write_bytes(kernel)
-    with open_pinned(REFERENCE) as bundle:
-        previous = wasm(bundle, "cir-compiler.wasm")
-    if sha(previous) in (sha(fixed), sha(compiler)):
-        raise ValueError("expected distinct reference compiler")
-    print("H3_REFERENCE", REFERENCE["head"], sha(previous))
-    (out / "h3-reference.wasm").write_bytes(previous)
-    compiler_out.write_bytes(fixed)
+    compiler_out.write_bytes(compiler)
     print(json.dumps({"kernel_run": KERNEL["run"], "kernel_build": KERNEL["build"],
                       "compiler_run": COMPILER["run"], "compiler_build": COMPILER["build"],
-                      "kernel_sha256": sha(kernel), "original_compiler_sha256": sha(compiler), "compiler_sha256": sha(fixed),
+                      "kernel_sha256": sha(kernel), "original_compiler_sha256": sha(compiler), "compiler_sha256": sha(compiler),
                       "kernel": str(kernel_out), "compiler": str(compiler_out)}, sort_keys=True))
 
 
