@@ -1,6 +1,10 @@
 # SPDX-License-Identifier: MIT
 name: C3 Ruby startup failing interval block analysis
 on:
+  push:
+    branches: [codex/ruby-startup-trace]
+    paths:
+      - .github/workflows/ruby-startup-block-analysis.yml
   workflow_dispatch:
 permissions:
   actions: read
