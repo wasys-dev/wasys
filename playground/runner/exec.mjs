@@ -16,7 +16,8 @@ const images = {
 };
 assert.ok(Object.hasOwn(images, app));
 const hosted = process.env.PLAYGROUND_URL;
-const paired = process.env.OCI_RUNTIME_PAIRS === '1';
+const z4Pressure = process.env.Z4_PRESSURE === '1';
+const paired = process.env.OCI_RUNTIME_PAIRS === '1' || z4Pressure;
 if (paired) assert.ok(!hosted && app === 'python');
 const compareSingleStep = !hosted && !paired && process.env.COMPARE_SINGLE_STEP === '1';
 const zProfiles = ['z0', 'z1', 'z2', 'z4'];
@@ -48,6 +49,56 @@ function measureZ(mode, samples, times) {
   assert.ok(times.length === 3 && times.every(t => Number.isFinite(t) && t >= 0));
   return {mode, ...delta, medianMs:[...times].sort((a,b) => a-b)[1]};
 }
+// Slot counters are read from the guest's slot manager before shutdown.
+// Full rejects detect failed allocations between samples. A transient full
+// pool with no allocation attempt is visible only if sampled at that point.
+function measurePressure(row, times, freshOutputs) {
+  const stages = ['shell', ...Array.from({ length: 6 }, (_, i) => 'python' + i), 'exit'];
+  assert.deepEqual(row.samples.map(s => s.stage), stages, 'pressure stages');
+  assert.equal(times.length, 6);
+  assert.ok(times.every(t => Number.isFinite(t) && t >= 0));
+  assert.deepEqual(freshOutputs, [1, 1, 1, 1, 1, 1], 'fresh Python results');
+  const counts = row.samples.slice(0, 7).map(s => {
+    const slots = s.slots;
+    assert.ok(slots, s.stage + ': missing slot counters');
+    for (const key of ['capacity', 'active', 'installed', 'released', 'installFailures',
+      'staleRejects', 'fullRejects', 'badArgs']) counter(slots[key], s.stage + '.' + key);
+    assert.ok(slots.capacity > 0 && slots.active <= slots.capacity, s.stage + ': invalid capacity');
+    assert.equal(slots.installed, slots.active + slots.released, s.stage + ': slot accounting');
+    assert.equal(slots.badArgs, 0, s.stage + ': invalid slot arguments');
+    return { stage: s.stage, ...slots, jitCalls: counter(s.jitCalls, s.stage + '.jitCalls'),
+      cacheHits: counter(s.backend?.hits, s.stage + '.cacheHits'),
+      cacheMisses: counter(s.backend?.misses, s.stage + '.cacheMisses'),
+      linkedHits: counter(s.linkedHits, s.stage + '.linkedHits') };
+  });
+  const stagesOut = counts.map((s, i) => {
+    const prev = counts[i - 1];
+    if (prev) {
+      assert.equal(s.capacity, prev.capacity, 'slot capacity changed');
+      for (const key of ['installed', 'released', 'installFailures', 'staleRejects', 'fullRejects',
+        'jitCalls', 'cacheHits', 'cacheMisses', 'linkedHits'])
+        assert.ok(s[key] >= prev[key], s.stage + ': counter decreased: ' + key);
+    }
+    const delta = prev ? Object.fromEntries(['installed', 'released', 'fullRejects', 'jitCalls',
+      'cacheHits', 'cacheMisses', 'linkedHits'].map(key => [key, s[key] - prev[key]])) : null;
+    const atCapacity = s.active === s.capacity;
+    return { ...s, atCapacity, saturated: atCapacity || s.fullRejects > 0,
+      freshOutputs: i ? freshOutputs[i - 1] : null, delta };
+  });
+  const last = counts.at(-1);
+  const exit = { active: row.active, installed: row.installed, released: row.released,
+    compilerClosed: row.compilerClosed, code: row.code };
+  assert.equal(exit.active, 0, 'pressure shutdown active slots');
+  assert.equal(exit.installed, exit.released, 'pressure shutdown slot leak');
+  assert.ok(exit.installed >= last.installed && exit.released >= last.released,
+    'pressure shutdown counters decreased');
+  assert.equal(exit.compilerClosed, true);
+  assert.equal(exit.code, 0);
+  return { stages: stagesOut, peakSampledActive: Math.max(...counts.map(s => s.active)),
+    capacity: last.capacity, saturated: stagesOut.some(s => s.saturated),
+    freshOutputs, times, shutdown: exit };
+}
+
 // Serve the actual registry worker, with an empty edge cache for local CI.
 const server = hosted
   ? null
@@ -99,6 +150,7 @@ const ctx = await chrome.newContext();
 console.log(chrome.version(), app);
 let digest;
 async function run(mode) {
+  const pressureRun = z4Pressure && mode === 'z4';
   const page = await ctx.newPage();
   page.on('console', (m) => {
     if (m.type() === 'error') console.error('Browser', m.text().slice(0, 210));
@@ -172,7 +224,7 @@ async function run(mode) {
     async function sample(stage) {
       await page.evaluate((value) => window.runtimeWorker.postMessage({ type: 'sample', value }), stage);
     }
-    if (paired) await sample('shell');
+    if (paired) await sample(pressureRun ? 'shell-pressure' : 'shell');
     async function send(cmd) {
       await page.locator('.xterm-helper-textarea').focus();
       await page.keyboard.insertText(cmd);
@@ -181,15 +233,23 @@ async function run(mode) {
       return t;
     }
     const times = [];
-    for (let i = 0; i < (app === 'postgres' ? 1 : 3); i++) {
+    const freshOutputs = [];
+    for (let i = 0; i < (pressureRun ? 6 : app === 'postgres' ? 1 : 3); i++) {
       const task =
         app === 'postgres'
           ? 'postgres --version'
           : app === 'python'
             ? "python3 -c 'print(sum(i*i for i in range(100000)))'"
             : 'for j in 1 2 3 4 5 6 7 8 9 10; do /bin/true || { j=0; break; }; done; test "$j" = 10';
+      const offset = pressureRun ? await page.evaluate(() => window.serial.length) : 0;
       const t = await send(task + " && echo GOOD''" + i + " || echo FAIL''" + i);
-      times.push(Math.round((await marker('GOOD' + i)) - t));
+      times.push(Math.round((await marker('GOOD' + i, pressureRun ? 300000 : 150000)) - t));
+      if (pressureRun) {
+        const output = await page.evaluate(n => window.serial.slice(n), offset);
+        const n = output.split('\n').filter(line => line.trim() === '333328333350000').length;
+        freshOutputs.push(n);
+        assert.equal(n, 1, 'Python round ' + i + ': missing or repeated fresh output');
+      }
       if (paired) await sample('python' + i);
     }
     await send('uname -m; exit');
@@ -198,7 +258,7 @@ async function run(mode) {
     assert.match(serial, /\nx86_64\n/);
     assert.match(serial, /reboot: Power down/);
     if (app === 'postgres') assert.match(serial, /PostgreSQL\) 17\.\d+/);
-    if (app === 'python') assert.equal(serial.match(/333328333350000/g)?.length, 3);
+    if (app === 'python') assert.equal(serial.match(/333328333350000/g)?.length, pressureRun ? 6 : 3);
     assert.equal(await page.locator('#stage').innerText(), 'Exited 0');
     const result = await page.evaluate(() => window.shutdowns);
     assert.equal(result.length, 1, 'missing or repeated shutdown');
@@ -212,7 +272,9 @@ async function run(mode) {
     if (paired) {
       assert.equal(r.profile, mode);
       assert.equal(r.stock, mode === 'upstream');
-      assert.deepEqual(r.samples.map((s) => s.stage), ['shell','python0','python1','python2','exit']);
+      assert.deepEqual(r.samples.map((s) => s.stage), pressureRun
+        ? ['shell','python0','python1','python2','python3','python4','python5','exit']
+        : ['shell','python0','python1','python2','exit']);
       if (mode === 'upstream') {
         for (const s of r.samples) {
           assert.equal(s.enabled, true, 'upstream JIT disabled');
@@ -238,8 +300,18 @@ async function run(mode) {
       assert.equal(r.id, digest);
       assert.equal(r.received, 0);
     } else digest = r.id;
-    const summary = paired && zProfiles.includes(mode) ? measureZ(mode, r.samples, times) : null;
-    if (paired) await appendFile('python.jsonl', JSON.stringify({ mode, shellMs, times, ...r }) + '\n');
+    if (pressureRun) {
+      assert.ok(typeof r.id === 'string' && r.id.length > 0, 'missing pressure image identity');
+      // A single cold VM may download its image; later arms normally reuse it.
+    }
+    const pressureSummary = pressureRun ? measurePressure(r, times, freshOutputs) : null;
+    const summary = paired && !pressureRun && zProfiles.includes(mode) ? measureZ(mode, r.samples, times) : null;
+    if (paired) await appendFile('python.jsonl', JSON.stringify({ mode, shellMs, times, ...r,
+      ...(pressureRun ? { pressure: pressureSummary } : {}) }) + '\n');
+    if (pressureSummary) {
+      console.log('Z4_PRESSURE_RESULT', JSON.stringify(pressureSummary));
+      assert.equal(pressureSummary.saturated, false, 'Z4 slot pool reached capacity');
+    }
     if (summary) {
       zResults.set(mode, summary);
       console.log('Z_PROFILE_RESULT', JSON.stringify(summary));
@@ -247,7 +319,7 @@ async function run(mode) {
     }
     // Keep the complete diagnostic in python.jsonl without flooding CI logs.
     const printable = JSON.stringify({ app, mode, shellMs, times, ...r }, (key, value) =>
-      paired && (key === 'z2Delta' || key === 'z2') ? '[see python.jsonl]' : value);
+      paired && (key === 'z2Delta' || key === 'z4PressureDelta' || key === 'z2') ? '[see python.jsonl]' : value);
     console.log('EXEC_RESULT', printable, serial.slice(-185));
     return r;
   } finally {
@@ -260,7 +332,9 @@ async function run(mode) {
   }
 }
 try {
-  if (paired) {
+  if (paired && z4Pressure) {
+    await run('z4');
+  } else if (paired) {
     const failures = [];
     const modes = ['upstream', ...zProfiles];
     if (process.env.CPU_PROFILE === 'reverse') modes.reverse();

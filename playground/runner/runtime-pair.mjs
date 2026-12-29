@@ -29,7 +29,8 @@ export async function runtimePair(profile) {
     ...(stock ? { kernel } : { wafexRuntime: { kernel, compiler, mode } }),
   };
   const samples = [];
-  let readStats, readZ2Stats, enableDiagnostic;
+  let readStats, readZ2Stats, enableDiagnostic, readPressureSlots;
+  let pressure = false;
   function bind(kernel, memory) {
     // extraImports runs before instantiation. Enable only when the shell
     // sample arrives, before the first command enters this Worker.
@@ -44,6 +45,17 @@ export async function runtimePair(profile) {
         throw Error('Unable to enable Z2 profile: ' + profile);
       readZ2Stats = () => readZ2(kernel, memory);
     };
+    // Live slot-manager counters, not the code-cache entry count.
+    if (profile === 'z4') readPressureSlots = () => {
+      const e = kernel.exports;
+      if (typeof e.kwfex_slot_stats !== 'function' || typeof e.kwfex_slot_capacity !== 'function')
+        throw Error('Missing Z4 slot diagnostics');
+      const capacity = Number(e.kwfex_slot_capacity());
+      const ptr = Number(e.kwfex_slot_stats());
+      const [active, installed, released, installFailures, staleRejects, fullRejects, badArgs] =
+        Array.from(new BigUint64Array(memory.buffer, ptr, 7), Number);
+      return { capacity, active, installed, released, installFailures, staleRejects, fullRejects, badArgs };
+    };
     readStats = () => {
       const e = kernel.exports;
       const read = (fn) => fn ? Array.from(new BigUint64Array(memory.buffer, Number(fn()), 32), Number) : [];
@@ -57,6 +69,13 @@ export async function runtimePair(profile) {
     };
   }
   function sample(vm, stage) {
+    // The CI worker receives only the stage name, so the first sample also
+    // selects pressure mode. Normal profiles never read the slot diagnostics.
+    if (stage === 'shell-pressure') {
+      if (profile !== 'z4' || pressure || samples.length) throw Error('Invalid Z4 pressure start');
+      pressure = true;
+      stage = 'shell';
+    }
     if (stock) {
       const { compiled, failed, enabled } = vm.stats().jit;
       samples.push({ stage, compiled, failed, enabled });
@@ -66,6 +85,7 @@ export async function runtimePair(profile) {
       samples.push({
         backend: stage === 'exit' ? undefined : readStats(),
         ...(z2Run && stage !== 'exit' ? { z2: readZ2Stats() } : {}),
+        ...(pressure && stage !== 'exit' ? { slots: readPressureSlots() } : {}),
         evictions: stats.evictions, staged: stats.draftStaged, authRejects: stats.authRejects,
         stage, jitCalls: calls, decodes: preRA.totalFrontendDecodes, ra: preRA.totalRARuns,
         irCalls: cold?.compileCalls ?? 0, insns: stats.insnsExecuted, promotions: stats.promotedEntries,
@@ -75,7 +95,7 @@ export async function runtimePair(profile) {
   }
   async function finish(vm) {
     sample(vm, 'exit');
-    let z2Delta;
+    let z2Delta, z4PressureDelta;
     if (stock) {
       const last = samples.at(-1);
       if ((await vm.stop()).code || !last.enabled || !(last.compiled > 0) || last.failed !== 0)
@@ -90,10 +110,13 @@ export async function runtimePair(profile) {
             : s.insnsExecuted !== 0))
         throw Error('Invalid execution evidence: ' + JSON.stringify(samples));
       if (z2Run) {
-        if (samples.length !== 5 || samples.slice(0, 4).map(s => s.stage).join(',') !==
-            'shell,python0,python1,python2')
+        const expected = pressure
+          ? 'shell,python0,python1,python2,python3,python4,python5,exit'
+          : 'shell,python0,python1,python2,exit';
+        if (samples.map(s => s.stage).join(',') !== expected)
           throw Error('Incomplete Z2 samples: ' + JSON.stringify(samples.map(s => s.stage)));
         z2Delta = diffZ2(samples[0].z2, samples[3].z2);
+        if (pressure) z4PressureDelta = diffZ2(samples[0].z2, samples[6].z2);
       }
     }
     const branch = globalThis.branchPolicy?.snapshot();
@@ -101,7 +124,8 @@ export async function runtimePair(profile) {
     if (globalThis.makePolicy && !drafts?.bypass) throw Error('Inactive restaging policy');
     if (globalThis.branchPolicy && !branch.first) throw Error('Inactive branch policy');
     if (globalThis.restaging) globalThis.restaging.clear();
-    return { profile, samples, stock, branch, drafts, ...(z2Run ? { z2Mask, z2Delta } : {}) };
+    return { profile, samples, stock, branch, drafts, ...(z2Run ? { z2Mask, z2Delta } : {}),
+      ...(pressure ? { z4PressureDelta } : {}) };
   }
   return { createKernel, options, sample, finish, bind };
 }

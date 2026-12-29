@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
-name: Attribute remaining Python retirements after bounded drain on x86 Linux
+name: Measure Z4 slot pressure over six Python processes on Chrome Linux
 on:
   push:
-    branches: [codex/oci-z2-drain]
+    branches: [codex/oci-z4-pressure]
 permissions:
   contents: read
   actions: read
@@ -11,9 +11,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        order: [forward, reverse]
+        order: [forward]
     env:
       CPU_PROFILE: ${{ matrix.order }}
+      Z4_PRESSURE: '1'
     runs-on: ubuntu-24.04
     timeout-minutes: 26
     steps:
@@ -81,7 +82,7 @@ jobs:
         with:
           path: playground/.oci-python
           key: oci-python-amd64-126f2210ebec7ff8255c04c07ffe01d28b3bbce1bad53db9eb07291d26515b42
-      - name: Launch the same Python ELF three times per VM and close Linux
+      - name: Launch the same Python ELF six times per VM and close Linux
         working-directory: playground
         run: |
           OCI_RUNTIME_PAIRS=1 node runner/exec.mjs python
