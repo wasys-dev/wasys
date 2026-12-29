@@ -533,6 +533,7 @@ const assetChecks = [];
 const startedAt = new Date().toISOString();
 let shutdown = null;
 let guestCleanExit = false;
+let stdlibSmoke = null;
 let cleanupComplete = false;
 let report = null;
 let failureSnapshot = null;
@@ -864,6 +865,26 @@ try {
     ].includes(offsetSearch.phase)) break;
   }
 
+  if (diagnosticArm === 'default64') {
+    await send("printf 'C3STDLIB_BEG%s\\n' 'IN'");
+    await marker('C3STDLIB_BEGIN');
+    const offset = await page.evaluate(() => window.serial.length);
+    const smokeProgram = 'require "json"; require "zlib"; require "digest"; value = {"kind" => "startup", "items" => [1, 2, 3]}; raise unless JSON.parse(JSON.generate(value)) == value; raise unless Zlib.gunzip(Zlib.gzip("ruby")) == "ruby"; raise unless Digest::SHA256.hexdigest("ruby").size == 64; puts "C3_STDLIB_OK"';
+    await send("ruby -v; version_rc=$?; ruby -e '" + smokeProgram + "'; smoke_rc=$?; printf 'C3STDLIB_RC=%s:%s\\n' \"$version_rc\" \"$smoke_rc\"; printf 'C3STDLIB_RES%s\\n' 'ULT'");
+    await marker('C3STDLIB_RESULT');
+    const text = await page.evaluate((start) => window.serial.slice(start), offset);
+    const rc = text.match(/C3STDLIB_RC=(\d+):(\d+)/);
+    assert.equal(rc?.[1], '0', 'ruby -v exits cleanly');
+    assert.equal(rc?.[2], '0', 'JSON, zlib, and digest smoke exits cleanly');
+    assert.match(text, /C3_STDLIB_OK/);
+    stdlibSmoke = {
+      rubyVersion: text.match(/ruby [^\r\n]+/)?.[0] ?? null,
+      output: text.match(/C3_STDLIB_OK/)?.[0] ?? null,
+      versionExit: Number(rc[1]),
+      smokeExit: Number(rc[2]),
+    };
+  }
+
   const compareInputs = (failed, good) => {
     const left = failed.trace.records
       .map((record, allIndex) => ({record, allIndex}))
@@ -989,6 +1010,7 @@ try {
     offsetSearch,
     pairVerification,
     shutdown,
+    stdlibSmoke,
     diagnostics: diagnosticsForReport(),
     guestCleanExit,
   };
@@ -1006,6 +1028,7 @@ try {
     firstDifferences,
     stateTraceComparison,
     shutdown,
+    stdlibSmoke,
     guestCleanExit,
     seedPreflight,
   }));
@@ -1067,6 +1090,7 @@ try {
       pairVerification,
       diagnostics: [...diagnosticsForReport(), ...partialsForReport(failureSnapshot?.partialDiagnostics ?? [])],
       shutdown,
+      stdlibSmoke,
       guestCleanExit,
       seedPreflight,
       guestSerialTail: failureSnapshot?.guestSerialTail ?? null,
