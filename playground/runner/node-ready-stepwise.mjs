@@ -154,7 +154,8 @@ async function run({jitless = false, singleStepExactBytes = false,
     await page.click('#run');
     const shell = await marker('# ', 0, 150000);
     console.log('NODE_STEP_SHELL', mode, Math.round(shell.ms));
-    await send('uname -m; exit');
+    const start = await send('i=0; while [ "$i" -lt 12 ]; do i=$(/bin/busybox expr "$i" + 1) || exit 97; done; echo CHILD_RESULT=$i; uname -m; exit');
+    await marker('^CHILD_RESULT=12$', start.offset, 90000);
     await page.waitForSelector('#stage[data-mode=off],#stage[data-mode=error]', { timeout: 90000 });
     const serial = stripVTControlCharacters(await page.evaluate(() => window.serial));
     assert.ok(serial.includes('x86_64'));
@@ -178,6 +179,10 @@ async function run({jitless = false, singleStepExactBytes = false,
       assert.ok(shutdown.boundedModuleReuse.peakEntries <= shutdown.boundedModuleReuse.maxEntries);
     }
     console.log('NODE_STEP_SHUTDOWN', mode, JSON.stringify(row.shutdown));
+    assert.equal(shutdown.instanceReuse.micFailures, 0);
+    assert.equal(shutdown.instanceReuse.entries, 0);
+    assert.ok(shutdown.instanceReuse.micResetHits > 0);
+    console.log('BUSYBOX_MIC_CHILD_PASS', mode, shutdown.instanceReuse.micResetHits);
     row.correct = true;
   } catch (err) {
     row.error = err.message.slice(0, 300);

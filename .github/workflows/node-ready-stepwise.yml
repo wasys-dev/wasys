@@ -65,23 +65,22 @@ jobs:
         if: github.ref_name == 'codex/mic-admission-shape'
         with:
           repository: wasys-dev/unkernel
-          ref: 9270a7441191176ef7894967aa7053cb23187746
-          fetch-depth: 3
+          ref: a0b2c76338418a3e38bb8965842409528f42379e
+          fetch-depth: 5
           path: _ci/candidate
           persist-credentials: false
-      - name: Inspect the first linked module and shut down a real Linux shell
+      - name: Exercise repeated BusyBox child exec with fresh shell and MIC reset
         if: github.ref_name == 'codex/mic-admission-shape'
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE/_ci/candidate"
           node --test test/{bounded-module-reuse,linked-memo,mic-instance-reuse,module-ghost}.test.mjs
           cd "$GITHUB_WORKSPACE/playground"
-          test "$(git -C ../_ci/candidate rev-parse HEAD^^)" = 4a75261056011a8b89dc95dd60d8075f8fb56d0e
+          test "$(git -C ../_ci/candidate rev-parse HEAD~4)" = 4a75261056011a8b89dc95dd60d8075f8fb56d0e
           target=dist/modules/@wasys-dev/unkernel/dist/trackb
           cp ../_ci/candidate/js/trackb/instance-reuse.mjs "$target/"
           cp ../_ci/candidate/js/trackb/slot_host.mjs "$target/mic-host.mjs"
           export PAIRED_OCI="$RUNNER_TEMP/paired-node-image"
-          node runner/mic-inspect.mjs "$target/instance-reuse.mjs"
           for variant in candidate; do
             reset=false
             if [[ "$variant" == candidate ]]; then reset=true; fi
