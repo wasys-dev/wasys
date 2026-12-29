@@ -26,30 +26,30 @@ KERNEL = {
     "repo": "wasys-dev/kwfex",
     "repo_id": 1513618541,
     "workflow": ".github/workflows/hybrid.yml",
-    "branch": "codex/h3-cir-first",
+    "branch": "codex/h3-scope-promotion",
     "event": "workflow_dispatch",
-    "run": 52596822197,
-    "head": "4542ae551ba965f9d0724822e913a105ed1ba336",
-    "build": "4542ae551ba965f9d0724822e913a105ed1ba336",
-    "artifact": 18177676989,
+    "run": 52604047923,
+    "head": "a862ee6cece4c237b600489509f46406ef06de72",
+    "build": "a862ee6cece4c237b600489509f46406ef06de72",
+    "artifact": 18180674341,
     "prefix": "experimental-linux-cir",
-    "archive_bytes": 13524872,
-    "wasm_sha": "a062895c14673526708feecb03f4f0441242154f87a31910627773cf62783542",
-    "archive_sha": "10fa81ea367ecd07b64c2f94a5fa16499adf7160fe41f90bc0f82a0e261ca875"
+    "archive_bytes": 13170179,
+    "wasm_sha": "cfdebfc7e528c33b62e22d745233bad4d17538f93b284fa84d568336266c83d1",
+    "archive_sha": "bc82cf29ad304838a7b14e693f8225160a70da5777c57837b8d51b96107b176f"
 }
 COMPILER = {
     "repo": "wasys-dev/wafex",
     "repo_id": 1457269669,
     "workflow": ".github/workflows/ci.yml",
-    "branch": "codex/h3-cir-first",
-    "run": 52593179310,
-    "head": "22e33ecc625385633d0726aaafefb9463c207159",
-    "build": "22e33ecc625385633d0726aaafefb9463c207159",
-    "artifact": 18177815066,
+    "branch": "codex/h3-scope-promotion",
+    "run": 52600622511,
+    "head": "c90e2c2e0c89d593677d32617c40ed8172d45add",
+    "build": "c90e2c2e0c89d593677d32617c40ed8172d45add",
+    "artifact": 18179786525,
     "prefix": "experimental-cir",
-    "archive_bytes": 1934704,
-    "archive_sha": "204511ef8718608020eb100e4be9eb1f414abecd92e76a4e3df37d0dbf125b0c",
-    "wasm_sha": "a5a5b959fa3664bf8914e9a2a3e903c489ccf50222bba5b2a05e6aca8f3fe2e5",
+    "archive_bytes": 1935661,
+    "archive_sha": "2be65cafdabe2ede612e8ed7eade3b02fcd9819e3bc3ce8a691a691ce19e74d3",
+    "wasm_sha": "91d5271d51f06cf85ad8b93484e363d4629395849b62ed5881e5cf3eb1bc37fa",
     "event": "workflow_dispatch"
 }
 
@@ -89,9 +89,9 @@ def open_pinned(pin):
         if commit.get("sha") != pin["head"] or parents != ["7f617786430e12a7660d5ff07983084488366697"]:
             raise ValueError("unexpected isolated compiler revision")
     elif pin is KERNEL:
-        if commit.get("sha") != pin["head"] or parents != ["2335dcd1d3708b49d1bf96032f2e1645a2e3811f"]:
+        if commit.get("sha") != pin["head"] or parents != ["747f807bc9aa2a15a12388cadebf5278fcc7fc5a"]:
             raise ValueError("unexpected kernel revision")
-    elif pin is not COMPILER or commit.get("sha") != pin["head"] or parents != ["5166513f9faba5f6e42cfc669119683e9c05cab9"]:
+    elif pin is not COMPILER or commit.get("sha") != pin["head"] or parents != ["c5d597786657a3972894bcfe6bbc6d879bbd95ca"]:
         raise ValueError("unexpected compiler revision")
 
     pages = json.loads(drain.api(f"runs/{pin['run']}/artifacts?per_page=100",

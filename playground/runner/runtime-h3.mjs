@@ -81,6 +81,7 @@ export async function runtimePair(profile) {
         throw Error('Invalid early CIR probe counters');
       const f = e.kwfex_abi10_flush_diag ? read(e.kwfex_abi10_flush_diag) : [];
       return {
+        recovered:Array.from(new BigUint64Array(memory.buffer, Number(e.kwfex_abi10_cir_scope_stats()), 2), Number),
         rejectReasons:Array.from(new BigUint64Array(memory.buffer,
           Number(e.kwfex_abi10_cir_preexec_auth_reject_stats()),11), Number),
         probes, earlyHits, chainHits, chainHintHits, crossPageHits,

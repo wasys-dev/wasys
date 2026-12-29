@@ -254,6 +254,7 @@ async function run(mode) {
             modules:diff(end.pc,prev.pc,['hits','moved','misses','plain','evictions','admissionRejects','instances','compiles'])} : {}),
           ...diff(end.preRA,prev.preRA,['totalFrontendDecodes','totalRARuns','exportHits','lowerCalls']),
           ...(end.warm ? {early:end.early-prev.early,warm:diff(end.warm,prev.warm,['hits','verified','replayed','different'])} : {}),
+          recovered:end.backend.recovered.map((n,k)=>n-prev.backend.recovered[k]),
           rejects:end.backend.rejectReasons.map((n,k)=>n-prev.backend.rejectReasons[k]),
           nr:end.backend.nr,
           cirEvictions:end.portable ? end.portable.evictions-prev.portable.evictions : 0,
