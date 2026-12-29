@@ -2,7 +2,7 @@
 // Browser-only experiment. Compare revalidation policies in the same Linux CPU image.
 export async function runtimePair(profile) {
   const requestedProfile = profile;
-  const helpers=/^(inline|internal)-/.exec(profile);
+  const helpers=/^(inline|single|short)-/.exec(profile);
   globalThis.h3HelperMode=helpers?.[1] ?? 'standard';
   if (helpers) profile=profile.slice(helpers[0].length);
   globalThis.h3FramePfn=profile.startsWith('pfn-');
@@ -139,7 +139,7 @@ export async function runtimePair(profile) {
     if (backend && (backend.activeSlots + backend.released !== backend.installed ||
         !backend.multiblock || backend.directMode !== 3 || backend.pollOverflows !== 0))
       throw Error('Unexpected runtime configuration or slots ' + JSON.stringify(backend));
-    samples.push({ stage, backend, calls, preRA, stats, cold, coldMemo, bridge:h3, portable,
+    samples.push({ stage, region:globalThis.readH3Stats().region, backend, calls, preRA, stats, cold, coldMemo, bridge:h3, portable,
       pc:globalThis.readPcModules?.(), jitProof:globalThis.readH3Stats().jitProof });
     if (globalThis.h3ColdGlobal) {
       const snap = globalThis.readH3Stats();
