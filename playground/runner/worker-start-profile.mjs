@@ -121,160 +121,16 @@ export async function profileStartWorker(browser,round,mode) {
     async start() {
       assert.ok(!running && !stopped);
 
-      if (mode!=='upstream') assert.equal(await evaluate('globalThis.beginH3HotAttribution()'),true);
-      await call('Profiler.start'); running=true;
+      if(mode!=='upstream') await evaluate('globalThis.hotEdges(true)');
+      running=true;
     },
-    async stop(commandMs) {
+    async stop() {
       assert.ok(running && !stopped);
-      const {profile}=await call('Profiler.stop'); stopped=true; running=false;
-      // Enable the debugger only after the measured command has completed.
-      await call('Debugger.enable'); debuggerEnabled=true;
-      const registry=mode==='upstream' ? {modules:[]} : await evaluate('globalThis.finishH3HotAttribution()');
-      if (mode!=='upstream') assert.ok(registry.modules.length);
-      const generated=new Map(registry.modules.map(m=>[m.sha256,m]));
-      const fixed=new Map();
-      for (const [file,category] of [['dist/upstream32.wasm','kernel-wasm'], ['dist/h3-kernel.wasm','kernel-wasm'],
-          ['dist/h3-compiler.wasm','compiler-wasm']]) fixed.set(sha(await readFile(file)),category);
-
-      assert.ok(Array.isArray(profile.samples) && profile.samples.length &&
-        profile.timeDeltas?.length===profile.samples.length,'Missing Worker samples');
-      const frames=new Map(profile.nodes.map(n=>[n.id,n.callFrame]));
-      const raw=new Map(), wasm=new Map();
-      let sampledUs=0;
-      for (let i=0;i<profile.samples.length;++i) {
-        const f=frames.get(profile.samples[i]), us=profile.timeDeltas[i];
-        assert.ok(Number.isSafeInteger(us) && us>=0,'Invalid CDP sample interval');
-        sampledUs+=us;
-        const id=f?.scriptId??'', url=f?.url??'', name=f?.functionName??'';
-        const key=JSON.stringify([id,url,name,f?.lineNumber,f?.columnNumber]);
-        let row=raw.get(key);
-        if (!row) {
-          const isWasm=scripts.has(id) || url.startsWith('wasm:') || /^wasm-function\[\d+\]$/.test(name);
-          row={id,url,name,line:f?.lineNumber??null,column:f?.columnNumber??null,isWasm,samples:0,us:0};
-          raw.set(key,row);
-        }
-        ++row.samples; row.us+=us;
-        if (row.isWasm) {
-          let g=wasm.get(id);
-          if (!g) {g={id,us:0,samples:0};wasm.set(id,g);}
-          ++g.samples; g.us+=us;
-        }
-      }
-      // Limit CDP bytecode transfers. Unresolved scripts stay unknown.
-      const ranked=[...wasm.values()].sort((a,b)=>b.us-a.us || b.samples-a.samples);
-      const resolved=new Map();
-      let fetched=0, attempts=0;
-      for (const g of ranked.slice(0,MAX_SCRIPTS)) {
-        const known=scripts.get(g.id);
-        if ((known?.length??0)>MAX_SCRIPT_BYTES || fetched>=MAX_FETCH_BYTES) {
-          resolved.set(g.id,{category:'wasm-unknown',reason:'size-limit'}); continue;
-        }
-        ++attempts;
-        let bytes;
-        try {
-          let source=await call('Debugger.getScriptSource',{scriptId:g.id});
-          if (!source.bytecode) source=await call('Debugger.getWasmBytecode',{scriptId:g.id});
-          if (source.bytecode) bytes=Buffer.from(source.bytecode,'base64');
-        } catch { /* A collected script may no longer have bytecode. */ }
-        if (!bytes || bytes.length<8 || bytes[0]!==0 || bytes[1]!==97 ||
-            bytes[2]!==115 || bytes[3]!==109 || bytes.length>MAX_SCRIPT_BYTES ||
-            fetched+bytes.length>MAX_FETCH_BYTES) {
-          resolved.set(g.id,{category:'wasm-unknown',reason:'bytecode-unavailable-or-limit'}); continue;
-        }
-        fetched+=bytes.length;
-        const hash=sha(bytes);
-        let category=fixed.get(hash) ?? (generated.has(hash) ? 'wf-block-hash' : 'wasm-unknown');
-        if (category==='wasm-unknown') {
-          // No instantiation, only module metadata. These are shape matches,
-          // never proof of producer identity. Unsupported features stay unknown.
-          try {
-            const mod=new WebAssembly.Module(bytes);
-            const imp=WebAssembly.Module.imports(mod), exp=WebAssembly.Module.exports(mod);
-            const memory=imp.some(i=>i.module==='env' && i.kind==='memory' && i.name==='memory');
-            if (mode==='upstream' && memory &&
-                imp.every(i=>i.module==='env' && (i.kind==='memory'||i.kind==='table')) &&
-                exp.length===1 && exp[0].name==='f' && exp[0].kind==='function')
-              category='kw-block-shape';
-            if (mode!=='upstream' && ['wafex.fp','wafex.pc'].some(name=>
-                WebAssembly.Module.customSections(mod,name).some(x=>x.byteLength===8)))
-              category='wf-block-shape';
-          } catch { /* unrecognized */ }
-        }
-        let shape;
-        if (category==='wf-block-hash' || category==='kw-block-shape') {
-          try { shape=sampledShape(bytes); } catch { /* leave shape unknown */ }
-        }
-        resolved.set(g.id,{category,hash,shape,reason:category==='wasm-unknown' ? 'hash-unmatched' : null});
-      }
-      const categories=new Map(), totals={code:{samples:0,us:0},runtime:{samples:0,us:0},unknown:{samples:0,us:0}};
-      const functions=new Map();
-      for (const row of raw.values()) {
-        let category, attribution, identity, index=null, reason=null;
-        if (row.name==='(garbage collector)') {category='gc';attribution='runtime';}
-        else if (row.name==='(idle)') {category='idle';attribution='runtime';}
-        else if (row.isWasm) {
-          const info=resolved.get(row.id);
-          category=info?.category??'wasm-unknown';
-          attribution=category==='wasm-unknown' ? 'unknown' : 'code';
-          reason=info?.reason??(!info ? 'script-limit-or-unavailable' : null);
-          identity=info?.hash??null;
-          const m=/^wasm-function\[(\d+)\]$/.exec(row.name);
-          if (m && Number.isSafeInteger(Number(m[1]))) index=Number(m[1]);
-        } else if (/^https?:\/\//.test(row.url) && row.id!=='0') {
-          category=jsCategory(row.url); attribution='code'; identity=displayUrl(row.url);
-        } else {
-          category='other-unknown'; attribution='unknown'; reason='no-script-location';
-        }
-        let c=categories.get(category);
-        if (!c) {c={category,attribution,samples:0,us:0};categories.set(category,c);}
-        c.samples+=row.samples; c.us+=row.us;
-        totals[attribution].samples+=row.samples; totals[attribution].us+=row.us;
-        const key=JSON.stringify([category,identity??row.id,row.name,index,row.line,row.column,reason]);
-        let f=functions.get(key);
-        if (!f) {
-          f={category,identity:identity??null,name:short(row.name)||'<anonymous>',index,
-            line:category.endsWith('-js') ? row.line : null,
-            column:category.endsWith('-js') ? row.column : null,reason,samples:0,us:0};
-          if (identity && generated.has(identity)) {
-            const m=generated.get(identity);
-            f.bytes=m.bytes; f.trailer=m.trailer; f.lanes=m.kinds;
-          }
-          const shape=resolved.get(row.id)?.shape;
-          if (shape && index!==null && index>=shape.imports && index-shape.imports<shape.bodies.length) {
-            f.body=shape.bodies[index-shape.imports];
-            f.exported=shape.entries.includes(index);
-            f.bytes=shape.size;
-            f.imports=shape.imports;
-            f.bodies=shape.bodies.slice(0,12);
-          }
-          functions.set(key,f);
-        }
-        f.samples+=row.samples; f.us+=row.us;
-      }
-      const sort=(a,b)=>b.us-a.us || b.samples-a.samples;
-      const all=[...functions.values()].sort(sort);
-      const select=(predicate,n)=>all.filter(predicate).slice(0,n);
-      const shaped=all.filter(f=>f.body>0);
-      assert.ok(shaped.length,'No sampled Wasm body resolved');
-      const histogram={};
-      for (const f of shaped) {
-        const group=(f.exported?'exported':'internal')+'-'+(f.body<256?'small':f.body<1024?'medium':'large');
-        histogram[group]=(histogram[group]??0)+f.us;
-      }
-      console.log('H3_BODY_SAMPLES',JSON.stringify({mode,histogram,top:shaped.slice(0,16).map(
-        f=>[f.index,f.exported,f.body,f.bytes,f.us,f.imports,f.bodies])}));
-      const wallUs=profile.endTime-profile.startTime;
-      assert.ok(Number.isFinite(wallUs) && wallUs>0,'Invalid CDP profile duration');
-      console.log('H3_START_PROFILE',JSON.stringify({mode,round,commandMs,intervalUs:1000,
-        wallUs,sampledUs,tailUs:Math.max(0,wallUs-sampledUs),overrunUs:Math.max(0,sampledUs-wallUs),
-        attribution:totals,categories:[...categories.values()].sort(sort),
-        topJs:select(f=>f.category.endsWith('-js'),48),
-        topKernel:select(f=>f.category==='kernel-wasm',32),
-        topCompiler:select(f=>f.category==='compiler-wasm'||f.category==='compiler-js',24),
-        topGenerated:select(f=>f.category.endsWith('-block-shape') || f.category==='wf-block-hash',24),
-        topUnknown:select(f=>f.category.endsWith('-unknown'),16),
-        wasmScripts:wasm.size,bytecodeAttempts:attempts,bytecodeBytes:fetched,scriptOverflow,
-        registered:generated.size}));
+      running=false;stopped=true;
+      if(mode==='upstream')return;
+      const data=await evaluate('globalThis.hotEdges()');
+      console.log('H3_HELPER_EDGES',JSON.stringify(data));
+      assert.ok(data.entries>0 && data.loads>0 && data.fallbacks<=data.loads);
     },
     close,
   };

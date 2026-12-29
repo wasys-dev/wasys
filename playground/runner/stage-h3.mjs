@@ -109,8 +109,7 @@ await writeFile(dir+'snapshot-compiler.mjs',snapshot);
 await writeFile(dir+'execution.mjs',execution);
 await copyFile(new URL('./h3-jit-memo.mjs',import.meta.url),dir+'h3-jit-memo.mjs');
 await copyFile(new URL('./h3-fixed-pc.mjs',import.meta.url),dir+'h3-fixed-pc.mjs');
-// Use the production host files unmodified. Only the experimental Worker
-// shim configures the opt-in and reads diagnostics for this CI workload.
+// Add counters only in disposable CI host copies after SDK staging.
 await copyFile('../wf-host/runtime/snapshot-block.mjs',dir+'snapshot-block.mjs');
 await copyFile('../wf-host/runtime/fastmem-helpers-wasm.mjs',dir+'fastmem-helpers-wasm.mjs');
 await copyFile('../kw-host/backends/wafex/wasm/slot_host.mjs',dir+'kw-host.mjs');
@@ -126,3 +125,11 @@ export async function createWafexHostRuntime(kernel, options) {
   return vm;
 }
 `);
+
+await copyFile('runner/h3-hot-edges.mjs',dir+'h3-hot-edges.mjs');
+for(const [file,original,hook] of [['kw-host.mjs','Module','observeModule'],['snapshot-block.mjs','Instance','observeInstance']]) {
+  const src=await readFile(dir+file,'utf8');
+  const call='new WebAssembly.'+original+'(';
+  assert.ok(src.includes(call));
+  await writeFile(dir+file,"import {"+hook+"} from './h3-hot-edges.mjs';\n"+src.replaceAll(call,hook+'('));
+}
