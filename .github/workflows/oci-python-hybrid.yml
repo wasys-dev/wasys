@@ -13,6 +13,7 @@ jobs:
       matrix:
         order: [forward, reverse]
     env:
+      H3_REQUIRE_MIXED: '1'
       CPU_PROFILE: ${{ matrix.order }}
     runs-on: ubuntu-24.04
     timeout-minutes: 26

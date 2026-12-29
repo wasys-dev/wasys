@@ -27,6 +27,43 @@ if (cliWorkload) assert.ok(paired && !hosted && app === 'python' && process.env.
 const cliTask=String.raw`printf '%s\n' '{"z":3,"a":[true,null,{"b":2,"a":"x"}]}' | NO_COLOR=1 python3 -m json.tool --compact --sort-keys`;
 const cliExpected='{"a":[true,null,{"a":"x","b":2}],"z":3}';
 const compareSingleStep = !hosted && process.env.COMPARE_SINGLE_STEP === '1';
+const requireMixed = process.env.H3_REQUIRE_MIXED === '1';
+if (requireMixed) assert.ok(paired && !hosted && app === 'python' && process.env.OCI_H3 === '1',
+  'H3_REQUIRE_MIXED requires paired H3 Python runs');
+const mixedTrials = new Set();
+function checkMixedGate(r, mode, times) {
+  const baseline=mode.startsWith('edge-');
+  assert.ok(baseline || /^(?:heat-)?pfn-batch-edge-/.test(mode));
+  assert.ok(!mixedTrials.has(mode), 'Duplicate trial: ' + mode);
+  assert.equal(times.length,3);
+  assert.ok(times.every(t=>Number.isSafeInteger(t) && t>0));
+  const keys = ['flushAll','detached','rechecked','rebound'];
+  const launches = [];
+  for (let i = 1; i <= 3; ++i) {
+    const before = r.samples[i - 1].backend, after = r.samples[i].backend;
+    assert.ok(before && after, mode + ': missing backend window ' + i);
+    for (const key of keys) {
+      assert.ok(Number.isSafeInteger(before[key]) && before[key] >= 0 &&
+        Number.isSafeInteger(after[key]) && after[key] >= before[key],
+        mode + ': invalid cumulative ' + key + ' in launch ' + i);
+    }
+    assert.equal(after.recheckEnabled, baseline ? 0 : 1, mode + ': recheck not enabled in launch ' + i);
+    launches.push(Object.fromEntries(keys.map(key => [key, after[key] - before[key]])));
+  }
+  const totals = Object.fromEntries(keys.map(key =>
+    [key, launches.reduce((sum, launch) => sum + launch[key], 0)]));
+  if (baseline) {
+    // Shell activity may shift eviction accounting across adjacent prompts.
+    assert.ok(totals.flushAll > 0,
+      mode + ': baseline did not retire blocks ' + JSON.stringify(launches));
+  } else {
+    assert.equal(totals.flushAll, 0, mode + ': bulk retirement ' + JSON.stringify(launches));
+    assert.ok(totals.rechecked > 0, mode + ': no actual rechecks ' + JSON.stringify(launches));
+    assert.ok(totals.detached > 0 && totals.rebound > 0, mode + ': no successful frame rebind ' + JSON.stringify(launches));
+  }
+  mixedTrials.add(mode);
+  console.log('H3_RETIREMENT_GATE', JSON.stringify({mode, launches, totals}));
+}
 // Record-only evidence. The first Python launch records, the next two reuse
 // frozen entries, and shutdown must retain the same recording and free slots.
 function checkRecordGate(r) {
@@ -254,6 +291,7 @@ async function run(mode) {
     if (process.env.OCI_H3 === '1') {
       assert.equal(r.h3, true);
       assert.equal(r.code, 0, 'Linux guest exit');
+      if (requireMixed && mode !== 'upstream') checkMixedGate(r, mode, times);
       r.hotMs = hotMs;
       const delta = r.samples.slice(1,4).map((end,i) => {
         const prev = r.samples[i];
@@ -368,6 +406,8 @@ try {
       }
     }
     if (failures.length) throw new AggregateError(failures, 'Incomplete comparison');
+    if (requireMixed)
+      assert.equal(mixedTrials.size,4,'Incomplete retirement comparison');
     if (process.env.OCI_LINKED === '1')
       console.log('LINKED_BLOCK_COMPARISON', JSON.stringify(summarizeLinkedRuns(linkedRuns)));
   } else if (hosted) {

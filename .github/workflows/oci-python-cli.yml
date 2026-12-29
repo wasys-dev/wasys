@@ -14,6 +14,7 @@ jobs:
       matrix:
         order: [forward, reverse]
     env:
+      H3_REQUIRE_MIXED: '1'
       CPU_PROFILE: ${{ matrix.order }}
       H3_CLI_WORKLOAD: '1'
     runs-on: ubuntu-24.04
