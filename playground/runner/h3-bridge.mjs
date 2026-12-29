@@ -26,6 +26,13 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       typeof compiler.getPreRAColdStats!=='function') throw Error('Missing H3 compiler controls');
 
   const base=createImports(compiler, memory);
+  const diagnostic = globalThis.h3Diagnostic;
+  const recent = new Map();
+  if (diagnostic) globalThis.reportIR = ip => {
+    const rip = BigInt('0x'+ip);
+    for (const [pc,row] of recent) if (rip >= pc - 80n && rip < pc + 512n)
+      console.error('H3_NEAR '+JSON.stringify(row));
+  };
   let configured=false, checked=false, controlsReady=false, requestedPage=0n, final=null;
   const m={
     requests:0, coldCalls:0, jitCalls:0, attempts:0, staged:0, declined:0,
@@ -67,12 +74,14 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     const limit=Math.min(64,Number(maxInstructions)), pages=mem.buffer.byteLength/65536;
     if (!Number.isSafeInteger(limit) || limit<1) throw Error('Invalid H3 instruction limit');
     ++m.requests;
+    const event=diagnostic && {pc:pc.toString(16),n:m.requests,bytes:Array.from(bytes.subarray(0,80),n=>n.toString(16).padStart(2,'0')).join('')};
+    if (event && recent.size<8192) recent.set(pc,event);
     const e=kernel();
     if (enabled) {
       if (!configured) {
         if (Number(e.kwfex_abi10_cir_set_enabled(1,config.threshold))!==1)
           throw Error('H3 cold IR configuration failed');
-        if (compiler.preRAColdControl(1,1n)!==1n) throw Error('H3 Pre-RA enable failed');
+        if (diagnostic !== 'diag-post' && compiler.preRAColdControl(1,1n)!==1n) throw Error('H3 Pre-RA enable failed');
         configured=true;
       }
       if (Number(e.kwfex_abi10_cir_can_attempt(pc))!==0) {
@@ -98,6 +107,10 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
             new Uint8Array(mem.buffer,u32(output),cold.coldIR.byteLength).set(cold.coldIR);
             if (Number(e.kwfex_abi10_cir_stage_draft(
                 pc,guestLen,output,cold.coldIR.byteLength))===1) {
+              if(event) {
+                event.guestLen=guestLen;
+                event.cir=Array.from(cold.coldIR.subarray(0,1024),n=>n.toString(16).padStart(2,'0')).join('');
+              }
               ++m.staged;
               m.stagedBytes+=cold.coldIR.byteLength;
               return -5;
@@ -155,7 +168,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         const e=kernel();
         if (enabled && !checked) throw Error('H3 kernel not checked');
         if (enabled && !controlsReady) {
-          if (Number(e.kwfex_abi10_cir_rebind_set_enabled(1))!==1)
+          if (diagnostic !== 'diag-fresh' && Number(e.kwfex_abi10_cir_rebind_set_enabled(1))!==1)
             throw Error('H3 execution-page revalidation unavailable');
           if (config.ac && Number(e.kwfex_abi10_cir_anti_churn_set_enabled(1))!==1)
             throw Error('H3 anti-churn configuration failed');

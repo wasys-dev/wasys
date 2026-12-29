@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 // Browser-only experiment. Use the identical compiler and CPU for both arms.
 export async function runtimePair(profile) {
+  const trace = profile.startsWith('diag-');
+  globalThis.h3Diagnostic = trace ? profile : null;
   const stock = profile === 'upstream';
-  const experiment = /^h3-sb([23])-t(16|32|64)$/.exec(profile);
+  const experiment = /^h3-sb([23])-t(16|32|64)$/.exec(trace ? 'h3-sb2-t64' : profile);
   if (!stock && profile !== 'h3-base' && !experiment) throw Error('Unknown execution profile');
   const mode = experiment ? 'hybrid' : 'jit';
   globalThis.h3Config = experiment ?
@@ -57,6 +59,7 @@ export async function runtimePair(profile) {
     samples.push({ stage, backend, calls, preRA, stats, cold, bridge:h3 });
   }
   async function finish(vm) {
+    if (trace) console.error('H3_DIAG '+JSON.stringify(vm.executionStats));
     sample(vm, 'exit');
     if (stock) {
       const last = samples.at(-1);
@@ -66,7 +69,7 @@ export async function runtimePair(profile) {
       await vm.close();
       const exec = vm.executionStats;
       const s = exec.stats;
-      if (exec.mode !== mode || exec.preRA?.mode !== (experiment ? 1 : 0) || !exec.preRA.lowerCalls || !(exec.calls > 0) || s.rollbackFailed !== 0 ||
+      if (exec.mode !== mode || exec.preRA?.mode !== (experiment && profile !== 'diag-post' ? 1 : 0) || !exec.preRA.lowerCalls || !(exec.calls > 0) || s.rollbackFailed !== 0 ||
           s.registerWhileBusyViolations !== 0 || s.fixtureCirExports !== 0 ||
           (experiment ? !(s.insnsExecuted > 0 && s.realFexCirExports > 0 && s.promotedEntries > 0)
             : s.insnsExecuted !== 0))

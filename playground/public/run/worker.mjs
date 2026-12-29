@@ -78,6 +78,10 @@ async function boot({ name, command, cols, rows }) {
     const { code, reason } = await vm.exited;
     if (pair && (code || !serial.includes('reboot: Power down')))
       console.error('Early Linux stop', code, reason, serial.slice(-500));
+    if (globalThis.reportIR) {
+      const trap=serial.match(/segfault at [0-9a-f]+ ip ([0-9a-f]+)/);
+      if (trap) globalThis.reportIR(trap[1]);
+    }
     const measured = pair ? await pair.finish(vm, readMemo()) : null;
     if (!pair) await vm.close();
     const reuse = memo ? {
