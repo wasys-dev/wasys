@@ -21,7 +21,7 @@ jobs:
     timeout-minutes: 120
     env:
       C3_DIAG_ARM: ${{ matrix.arm }}
-      C3_LAUNCHES: '6'
+      C3_LAUNCHES: '8'
     defaults:
       run:
         working-directory: playground
@@ -170,7 +170,7 @@ jobs:
           fi
           cat ruby-startup-trace-results/candidate/summary.txt
           cat ruby-startup-trace-results/candidate/wasm-byte-diff.txt
-      - name: Capture the two candidate PCs and compare individual versus joint caps
+      - name: Capture the failing offset interval and compare four partitions
         if: always() && matrix.arm == 'seedpairverify'
         env:
           RUBY_IMAGE: 'ruby@sha256:116b27bdc5453ebb6f185d635b64cda3ab95415035b9467f8f21622762fbfe2f'
@@ -184,6 +184,16 @@ jobs:
           trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
           library=$(docker run --rm --entrypoint sh "$RUBY_IMAGE" -lc "find /usr -type f -name 'libruby*.so*' -print -quit")
           docker cp "$container:$library" "$RUNNER_TEMP/libruby.so"
+          {
+            echo '=== failing offset interval libruby+0x130246..+0x130669 ==='
+            for pc in 130246 1303d4 130588 1305f9 130669; do
+              echo "=== libruby+0x$pc ==="
+              addr2line -f -C -e "$RUNNER_TEMP/libruby.so" "0x$pc" || true
+            done
+            objdump -d -C --start-address=0x130226 --stop-address=0x130689 "$RUNNER_TEMP/libruby.so" || true
+          } > ruby-startup-trace-results/pair/libruby-failing-interval.txt 2>&1
+          jq '[.diagnostics[] | select(.invocation==2) | .records[]? | select(.[26]!=null and .[13]!=null and .[14]!=null)]' \
+            "$result" > ruby-startup-trace-results/pair/failing-interval-records.json
           for pc in 130664 130667; do
             {
               echo "=== libruby+0x$pc ==="
@@ -192,31 +202,22 @@ jobs:
               stop=$(printf '0x%x' "$((16#$pc + 0x80))")
               objdump -d -C --start-address="$start" --stop-address="$stop" "$RUNNER_TEMP/libruby.so" || true
             } > "ruby-startup-trace-results/pair/libruby-$pc-symbol.txt" 2>&1
-            for mode in exact2 exact4 pair4; do
-              limit=4
-              if [ "$mode" = exact2 ]; then limit=2; fi
-              record=$(jq -cer --arg mode "$mode" --arg pc "$pc" '[.diagnostics[] | select(.offsetMode==$mode) | .records[]? | select(.[26]==$pc)] | first' "$result")
-              input=$(jq -er '.[13] // empty' <<< "$record")
-              wasm=$(jq -er '.[14] // empty' <<< "$record")
-              test -n "$input" && test -n "$wasm"
-              prefix="ruby-startup-trace-results/pair/$pc-$mode"
-              printf '%s' "$input" | xxd -r -p > "$prefix-input.bin"
-              printf '%s' "$wasm" | xxd -r -p > "$prefix.wasm"
-              objdump -D -b binary -m i386:x86-64 "$prefix-input.bin" > "$prefix-x86.txt"
-              printf '%s\n' "$record" > "$prefix-record.json"
-            done
-            if cmp -s "ruby-startup-trace-results/pair/$pc-exact2.wasm" "ruby-startup-trace-results/pair/$pc-exact4.wasm"; then
-              echo 'individual cap2/cap4 Wasm outputs are identical' > "ruby-startup-trace-results/pair/$pc-wasm-diff.txt"
-            else
-              cmp -l "ruby-startup-trace-results/pair/$pc-exact2.wasm" "ruby-startup-trace-results/pair/$pc-exact4.wasm" | head -n 200 > "ruby-startup-trace-results/pair/$pc-wasm-diff.txt" || true
-            fi
+            record=$(jq -cer --arg pc "$pc" '[.diagnostics[] | select(.offsetMode=="pair4") | .records[]? | select(.[26]==$pc)] | first' "$result")
+            input=$(jq -er '.[13] // empty' <<< "$record")
+            wasm=$(jq -er '.[14] // empty' <<< "$record")
+            test -n "$input" && test -n "$wasm"
+            prefix="ruby-startup-trace-results/pair/$pc-pair4"
+            printf '%s' "$input" | xxd -r -p > "$prefix-input.bin"
+            printf '%s' "$wasm" | xxd -r -p > "$prefix.wasm"
+            objdump -D -b binary -m i386:x86-64 "$prefix-input.bin" > "$prefix-x86.txt"
+            printf '%s\n' "$record" > "$prefix-record.json"
           done
           sha256sum ruby-startup-trace-results/pair/* > ruby-startup-trace-results/pair/SHA256SUMS
           cat ruby-startup-trace-results/pair/verification.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ruby-startup-trace-${{ matrix.arm }}-pair-verification
+          name: ruby-startup-trace-${{ matrix.arm }}-range-partition
           path: playground/ruby-startup-trace-results/
           if-no-files-found: warn
           retention-days: 14
