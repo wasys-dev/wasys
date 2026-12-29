@@ -170,7 +170,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         ++jitProof.exact;
         if (hit.moved) ++jitProof.moved;
       }
-      if (eligible && phase==='record') jitMemo.remember(pc,bytes,limit,pages,result,consumed);
+      if (eligible && phase==='record') jitMemo.remember(pc,bytes,limit,pages,{block:result.block,telemetry:{decoded:result.telemetry.decoded}},consumed);
     }
     return copyResult(mem,output,capacity,countPtr,result);
   }

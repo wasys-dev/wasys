@@ -246,6 +246,8 @@ async function run(mode) {
           ...(end.coldMemo ? diff(end.coldMemo,prev.coldMemo,['lookups','hits','staged','stored']) : {}),
           ...(end.portable ? diff(end.portable,prev.portable,['lookups','hits','maskEligible',
             'recorded','bodyEligible','bodyDifferent','rejected','verified','mismatched','different','replayed','replayRejected']) : {}),
+          ...(end.pc ? {jit:diff(end.jitProof,prev.jitProof,['hits','eligible','exact','replayed','moved']),
+            modules:diff(end.pc,prev.pc,['hits','moved','misses','plain','evictions'])} : {}),
           ...diff(end.preRA,prev.preRA,['totalFrontendDecodes','totalRARuns','exportHits','lowerCalls']),
           ...diff(end.backend,prev.backend,['installed','evictions','invalidations','dispatches','tailHits','flushAll','rebind']),
           ...diff(end.stats,prev.stats,['promotedEntries','insnsExecuted','authRejects']),
@@ -317,7 +319,7 @@ try {
   if (paired) {
     const failures = [];
     const linkedRuns = [];
-    const modes = process.env.H3_DIAGNOSTIC ? ['diag-pre','diag-post'] : process.env.OCI_H3 === '1' ? ['h3-body-proof']
+    const modes = process.env.H3_DIAGNOSTIC ? ['diag-pre','diag-post'] : process.env.OCI_H3 === '1' ? ['h3-global-proof']
       : process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'
       ? ['upstream','linked-base','linked'] : ['upstream', 'drain', 'record'];
     if (process.env.CPU_PROFILE === 'reverse') modes.reverse();

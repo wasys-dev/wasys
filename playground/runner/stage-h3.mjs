@@ -84,3 +84,34 @@ await copyFile(new URL('./h3-bridge.mjs',import.meta.url),dir+'h3-bridge.mjs');
 await copyFile(new URL('./h3-portable.mjs',import.meta.url),dir+'h3-portable.mjs');
 await writeFile(dir+'snapshot-compiler.mjs',snapshot);
 await writeFile(dir+'execution.mjs',execution);
+await copyFile(new URL('./h3-jit-memo.mjs',import.meta.url),dir+'h3-jit-memo.mjs');
+{
+  async function install(file, before, after) {
+    const src=await readFile(dir+file,'utf8');
+    await writeFile(dir+file,replace(src,before,after));
+  }
+  await copyFile('runner/pc-modules.mjs',dir+'pc-modules.mjs');
+  await install('slot_host.mjs','export function createSlotHost(',
+    "import {pcModules} from './pc-modules.mjs';\nexport function createSlotHost(");
+  await install('slot_host.mjs','  const instantiateBlock =',`
+  const pcCache=globalThis.h3PcMode?pcModules():null;
+  if (pcCache) {
+    if (!fastInstantiate || typeof createMemoryBlockInstantiator!=='function')
+      throw Error('Missing entry-binding instantiator');
+    globalThis.readPcModules=pcCache.stats;
+  }
+  const instantiateBlock =`);
+  await install('slot_host.mjs','const compiled = new WebAssembly.Module(bytes);',
+    'const {compiled,base}=pcCache?pcCache.compile(bytes):{compiled:new WebAssembly.Module(bytes)};');
+  await install('slot_host.mjs','const instance = instantiateBlock(compiled);',
+    'const instance = instantiateBlock(compiled,base);');
+  await install('slot_host.mjs','assertShutdown: () => {',
+    'assertShutdown: () => { pcCache?.close();');
+  await install('snapshot-block.mjs','return (compiled) => new WebAssembly.Instance(compiled, importObject);',`
+  return (compiled,base) => {
+    if (base===undefined) return new WebAssembly.Instance(compiled,importObject);
+    env.wafex_entry_pc=base;
+    try { return new WebAssembly.Instance(compiled,importObject); }
+    finally { env.wafex_entry_pc=undefined; }
+  };`);
+}

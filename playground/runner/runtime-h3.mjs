@@ -5,8 +5,9 @@ export async function runtimePair(profile) {
   globalThis.h3Diagnostic = trace ? profile : null;
   const stock = profile === 'upstream';
   globalThis.h3CirMemo = profile === 'h3-exact';
-  globalThis.h3Replay = profile === 'h3-replay';
-  globalThis.h3BodyProof = profile === 'h3-body-proof';
+  globalThis.h3PcMode = profile==='h3-global-proof' ? 'verify' : profile==='h3-global-replay' ? 'replay' : null;
+  globalThis.h3Replay = profile === 'h3-replay' || profile==='h3-body-replay' || globalThis.h3PcMode==='replay';
+  globalThis.h3BodyProof = profile === 'h3-body-proof' || profile==='h3-body-replay' || !!globalThis.h3PcMode;
   globalThis.h3Portable = profile === 'h3-proof' || globalThis.h3Replay || globalThis.h3BodyProof;
   const experiment = /^h3-sb([23])-t(16|32|64)$/.exec(trace ? 'h3-sb2-t64' :
     globalThis.h3CirMemo || globalThis.h3Portable ? 'h3-sb3-t64' : profile);
@@ -61,7 +62,8 @@ export async function runtimePair(profile) {
     if (backend && (backend.activeSlots + backend.released !== backend.installed ||
         !backend.multiblock || backend.directMode !== 3))
       throw Error('Unexpected runtime configuration or slots ' + JSON.stringify(backend));
-    samples.push({ stage, backend, calls, preRA, stats, cold, coldMemo, bridge:h3, portable });
+    samples.push({ stage, backend, calls, preRA, stats, cold, coldMemo, bridge:h3, portable,
+      pc:globalThis.readPcModules?.(), jitProof:globalThis.readH3Stats().jitProof });
     if (globalThis.h3Portable) {
       if (stage === 'shell') globalThis.setPortablePhase('record');
       if (stage === 'python0') globalThis.setPortablePhase('verify');
@@ -77,6 +79,18 @@ export async function runtimePair(profile) {
     } else {
       await vm.close();
       const exec = vm.executionStats;
+      if (globalThis.h3PcMode) {
+        const last=globalThis.readPcModules(), memo=globalThis.readH3Stats().jitProof;
+        if (!last.closed || last.held || last.entries || !memo.released || memo.bytes || memo.entries ||
+            !memo.moved || memo.hits!==memo.exact+memo.replayed ||
+            (globalThis.h3PcMode==='verify' ? memo.replayed!==0 : memo.exact!==0))
+          throw Error('Incomplete PC binding trial '+JSON.stringify({last,memo}));
+        for (const i of [2,3]) {
+          if (samples[i].pc.moved<=samples[i-1].pc.moved ||
+              samples[i].jitProof.moved<=samples[i-1].jitProof.moved)
+            throw Error('No moved code in '+samples[i].stage+' '+JSON.stringify(samples[i].jitProof));
+        }
+      }
       if (globalThis.h3Portable) {
         const after=globalThis.readH3Stats().portable;
         if (!after.released || after.entries || after.bytes || after.mismatched ||
