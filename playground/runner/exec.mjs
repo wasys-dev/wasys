@@ -22,11 +22,18 @@ const compareSingleStep = !hosted && process.env.COMPARE_SINGLE_STEP === '1';
 const server = hosted
   ? null
   : (await import('../server.mjs')).serve(0, async (req, res) => {
-      const response = await registry.fetch(
+      const pull = () => registry.fetch(
         new Request('http://127.0.0.1:' + server.address().port + req.url, { headers: req.headers }),
         {},
         { waitUntil() {} },
       );
+      let response = await pull();
+      for (const delay of [1000, 3000]) {
+        if (response.status !== 502 || res.destroyed) break;
+        await response.body?.cancel();
+        await new Promise((done) => setTimeout(done, delay));
+        response = await pull();
+      }
       res.writeHead(response.status, Object.fromEntries(response.headers));
       Readable.fromWeb(response.body)
         .on('error', (err) => res.destroy(err))

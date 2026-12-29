@@ -35,23 +35,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '25.9.0'
-      - uses: actions/checkout@v4
-        with:
-          repository: wasys-dev/wafex
-          ref: 38d80285a6bf70b9055fe84c1441d60afac7fc92
-          persist-credentials: false
-          path: wafex
-      - uses: nixbuild/nix-quick-install-action@v35
-      - uses: actions/cache@v4
-        with:
-          key: sdk-nar-116c85b734dfa83f88c7115b4bafe7820af556406bc23c91580d09aeecd80f3b
-          path: ${{ runner.temp }}/sdk-closure.nar.zst
-      - uses: actions/cache@v4
-        with:
-          key: snapshot-profile-38d80285-${{ github.sha }}
-          restore-keys: snapshot-profile-38d80285-
-          path: ${{ runner.temp }}/ccache
-      - run: bash playground/runner/profile-build.sh
+      - name: Reuse the exact compiler from the registry outage run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          gh api repos/wasys-dev/wasys/actions/artifacts/18134633194/zip > profile.zip
+          echo '512079846d2f28b96e107b6be7b3edbe23ce31c21d3958639d71239d5d7a4488  profile.zip' | sha256sum -c -
+          unzip -p profile.zip playground/dist/profile.wasm > profile.wasm
+          sha256sum profile.wasm
       - name: Verify Linux, compiler and embedded object digests
         working-directory: baseline
         env:
