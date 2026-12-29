@@ -439,7 +439,7 @@ try {
     noAslrAvailable = aslrPreflight === 'enabled';
   }
 
-  if (['seedcapture', 'seedreplay'].includes(diagnosticArm)) {
+  if (['seedcapture', 'seedreplay', 'seedlimitmatrix'].includes(diagnosticArm)) {
     const shim = process.env.C3_SEED_SHIM_BASE64 ?? '';
     assert.match(shim, /^[A-Za-z0-9+/=]+$/, 'captured musl getrandom shim is present');
     await send(": > /tmp/c3-getrandom.b64; printf 'C3SHIM_START%s\\n' 'READY'");
@@ -455,7 +455,7 @@ try {
     await marker('C3SEEDPROBE_READYOK');
     seedPreflight = await page.evaluate((start) => window.serial.slice(start), probeOffset);
     assert.match(seedPreflight, /C3_PROBE_RC=0 C3_PROBE_LOG=[\s\S]*hex=[0-9a-f]+/, 'preflight must observe Ruby getrandom bytes before the seed diagnostic');
-    if (diagnosticArm === 'seedreplay') {
+    if (['seedreplay', 'seedlimitmatrix'].includes(diagnosticArm)) {
       assert.match(process.env.C3_REPLAY_HEX ?? '', /^[0-9a-f]{48}$/, 'one captured 24-byte failing getrandom result is available');
       assert.equal(process.env.C3_REPLAY_FLAGS, '1', 'replay flags match the captured blocking getrandom call');
     }
