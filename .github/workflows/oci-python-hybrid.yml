@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
-name: Chrome Python demand compilation and IR re-entry
+name: Chrome Python comparison without per-translation timers
 on:
   push:
-    branches: [codex/oci-python-demand]
+    branches: [codex/oci-python-fast]
 permissions:
   contents: read
   actions: read
@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        order: [forward, reverse, cold, cold-reverse, spans]
+        order: [forward, reverse]
     env:
       CPU_PROFILE: ${{ matrix.order }}
     runs-on: ubuntu-24.04
@@ -35,6 +35,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '25.9.0'
+      - uses: actions/checkout@v4
+        with:
+          repository: wasys-dev/wafex
+          ref: 1c24b24494c6fbaf4155cc9b0350a8808f2e20de
+          persist-credentials: false
+          sparse-checkout: runtime
+          path: policy
       - name: Verify Linux, compiler and embedded object digests
         working-directory: baseline
         env:
@@ -61,8 +68,8 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           OCI_RUNTIME_PAIRS=1 npm run build
           cp ../baseline/development/{upstream32,kernel32,trial}.wasm dist/
-          node runner/profile-stage.mjs
-          cp runner/{translation-coverage,demand-branch}.mjs dist/run/
+          node runner/stage-demand.mjs
+          cp ../policy/runtime/demand-translation.mjs dist/run/
       - name: Launch the same Python ELF three times per VM and close Linux
         working-directory: playground
         run: OCI_RUNTIME_PAIRS=1 node runner/exec.mjs python
