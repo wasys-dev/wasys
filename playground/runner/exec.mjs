@@ -190,6 +190,7 @@ async function run(mode) {
       await page.keyboard.press('Enter');
       return t;
     }
+    const profiler=await (await import('./worker-profile.mjs')).profileWorker(chrome,mode);
     const times = [];
     for (let i = 0; i < (app === 'postgres' ? 1 : 3); i++) {
       const task =
@@ -198,18 +199,25 @@ async function run(mode) {
           : app === 'python'
             ? "python3 -c 'print(sum(i*i for i in range(100000)))'"
             : 'for j in 1 2 3 4 5 6 7 8 9 10; do /bin/true || { j=0; break; }; done; test "$j" = 10';
+      if (i===2) await profiler.start();
       const t = await send(task + " && echo GOOD''" + i + " || echo FAIL''" + i);
       times.push(Math.round((await marker('GOOD' + i)) - t));
+      if (i===2) await profiler.stop('repeat');
       if (paired) await sample('python' + i);
     }
     let hotMs;
     if (process.env.OCI_H3 === '1') {
       // One more process, with a warm-up outside the interval. Serial timestamps
       // come from the browser. Split markers so terminal echo cannot match.
-      const hot = "f=lambda:sum(i*i for i in range(100000)); f(); print(\"HOT\"+\"BEGIN\",flush=True); print(\"HOT\"+\"END\",sum(f() for _ in range(12)),flush=True)";
+      const hot = "f=lambda:sum(i*i for i in range(100000)); f(); print(\"WAIT\"+\"PROFILE\",flush=True); input(); print(\"HOT\"+\"BEGIN\",flush=True); print(\"HOT\"+\"END\",sum(f() for _ in range(12)),flush=True)";
       await send("python3 -c '" + hot + "' && echo HOT''PASS");
+      await marker('WAITPROFILE');
+      await profiler.start();
+      await page.keyboard.press('Enter');
       const startHot = await marker('HOTBEGIN');
       hotMs = Math.round((await marker('HOTEND 3999940000200000')) - startHot);
+      await profiler.stop('loop');
+      await profiler.close();
       await marker('HOTPASS');
       assert.ok(hotMs > 0);
     }
@@ -328,7 +336,7 @@ try {
     const failures = [];
     const linkedRuns = [];
     const modes = process.env.OCI_H3 === '1' ?
-      ['upstream','decline-64','record-64','prefix-64','prefix-32','prefix-256']
+      ['upstream','prefix-64']
       : process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'
       ? ['upstream','linked-base','linked'] : ['upstream', 'drain', 'record'];
     if (process.env.CPU_PROFILE === 'reverse') modes.reverse();
