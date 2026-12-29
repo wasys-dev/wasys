@@ -4,7 +4,8 @@ import { createDemandBranchPolicy, limitColdRestaging } from './demand-translati
 export async function runtimePair(profile) {
   const stock = profile === 'upstream';
   globalThis.frontendJitOnly = !stock;
-  globalThis.useFrontendReuse = profile === 'reuse' || profile === 'verify';
+  globalThis.frontendPublicPythonImage = true;
+  globalThis.useFrontendReuse = ['reuse','verify','seed'].includes(profile);
   globalThis.verifyFrontendReuse = profile === 'verify';
   const pre = profile === 'pre' || profile === 'combined';
   if (profile === 'combined' || profile === 'demand') globalThis.branchPolicy = createDemandBranchPolicy();
@@ -56,6 +57,9 @@ export async function runtimePair(profile) {
         irCalls: cold?.compileCalls ?? 0, insns: stats.insnsExecuted, promotions: stats.promotedEntries,
         linkedHits: linked?.hits ?? 0, preRA: preRA?.mode, reuse: preRA?.reuseHits,
       });
+      // Sample messages and subsequent shell input use the same Worker port.
+      // All replay hits after this point must originate before Python #2.
+      if (profile === 'seed' && stage === 'python0') globalThis.freezeFrontendWrites();
     }
   }
   async function finish(vm) {
@@ -78,9 +82,15 @@ export async function runtimePair(profile) {
       const f = samples[3].frontend;
       if (globalThis.useFrontendReuse ?
           (!f.configured || !f.lookups || !f.hits || !f.inv_ok || f.verify_mismatch ||
+           f.diffPC + f.samePC !== f.hits ||
            (globalThis.verifyFrontendReuse && !f.verify_exact)) :
           (f.configured || f.hits || f.lookups))
         throw Error('Invalid frontend evidence: ' + JSON.stringify(f));
+      if (profile === 'seed') {
+        const first = samples[1].frontend;
+        if (!first.recorded || first.recorded !== f.recorded || f.diffPC <= first.diffPC)
+          throw Error('No different-PC reuse from the frozen seed: ' + JSON.stringify([first,f]));
+      }
     }
     const branch = globalThis.branchPolicy?.snapshot();
     const drafts = globalThis.restaging && globalThis.restaging.snapshot();

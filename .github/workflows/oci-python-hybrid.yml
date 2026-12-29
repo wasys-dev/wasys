@@ -7,7 +7,26 @@ permissions:
   contents: read
   actions: read
 jobs:
+  producer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    steps:
+      - name: Require the pinned compiler job to finish successfully
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for attempt in {1..45}; do
+            state=$(gh api repos/wasys-dev/wafex/actions/runs/52510534273 --jq '.conclusion // .status')
+            case "$state" in
+              success) exit 0 ;;
+              queued|pending|in_progress|waiting|requested) sleep 30 ;;
+              *) echo "Compiler result $state"; exit 1 ;;
+            esac
+          done
+          exit 1
   python:
+    needs: producer
     strategy:
       fail-fast: false
       matrix:
@@ -80,13 +99,27 @@ jobs:
       - name: Fetch the paired frontend compiler
         env:
           GH_TOKEN: ${{ github.token }}
-          FRONTEND_RUN: '52507764126'
-          FRONTEND_SHA: 'e88feb4fc162d155db7dfbba570341f2d2b3ca4f'
+          FRONTEND_RUN: '52510534273'
+          FRONTEND_SHA: '4b8add661e9852f5f073a83846011fbe6063a4e7'
         run: python3 playground/runner/import-frontend.py
+      - uses: actions/checkout@v4
+        if: matrix.order == 'forward'
+        with:
+          repository: wasys-dev/wafex
+          ref: 6b6e497a78568d140ed51267149a645435c73109
+          path: marker-check
+          persist-credentials: false
+          sparse-checkout: test/z3-snapshot-dyn-python-reuse.mjs
+          sparse-checkout-cone-mode: false
       - name: Launch the same Python ELF three times per VM and close Linux
         working-directory: playground
         run: |
           OCI_RUNTIME_PAIRS=1 node runner/exec.mjs python
+      - name: Compare compact markers for verified, plain and cached dynamic ELF blocks
+        if: always() && matrix.order == 'forward'
+        run: |
+          node marker-check/test/z3-snapshot-dyn-python-reuse.mjs \
+            playground/dist/frontend-baseline-compiler.wasm playground/dist/reuse-compiler.wasm
       - uses: actions/upload-artifact@v4
         if: always()
         with:

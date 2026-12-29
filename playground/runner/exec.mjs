@@ -176,7 +176,7 @@ try {
   if (paired) {
     const failures = [];
     const modes = ['upstream', 'drain', 'reuse'];
-    if (process.env.CPU_PROFILE === 'reverse') modes.reverse();
+    if (process.env.CPU_PROFILE === 'reverse') { modes.reverse(); modes.push('seed'); }
     else modes.push('verify');
     for (const mode of modes) {
       try {

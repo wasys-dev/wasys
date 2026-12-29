@@ -11,6 +11,9 @@ for (const arm of ['off', 'session']) {
     src = src.replace(before, after);
   }
 
+  // One diagnostic per loaded SDK module, even if a compiler is recreated.
+  src='let frontendFailureReported=false;\n'+src;
+
   // The frontend-only Z3 compiler does not include the separate Pre-RA CI
   // exports. Keep the normal checks for hybrid, standard, and partial exports.
   replace('  const readPreRAColdStats = configurePreRACi(e);', `
@@ -23,13 +26,25 @@ for (const arm of ['off', 'session']) {
   // Report the failing JIT request before the compiler is discarded. Logging
   // must never replace the original exception, even if the console fails.
   replace('      } catch (err) {\n        if (inWasm || err instanceof WebAssembly.RuntimeError) {', `      } catch (err) {
-        if (globalThis.frontendJitOnly===true) {
+        if (globalThis.frontendJitOnly===true && !frontendFailureReported) {
+          frontendFailureReported=true;
+          let stats=frontendLastStats, statsFresh=false;
+          try { stats=readFrontendReuse(); statsFresh=true; } catch { /* Use the last readable sample. */ }
           try {
+            const telemetry=result?.telemetry;
             console.error('[frontend compile failure] ' + JSON.stringify({
               pc:'0x'+address.toString(16), size:snapshot.byteLength, limit,
+              flags:{request:frontendRequestMode, reuse:wantFrontendReuse, dispatch, hasMemory,
+                tail:wantTailChain, mem32:wantMem32, hoist:wantHoistFastMem, elide:wantElideBudget,
+                multiblock:wantMultiblock, inlineTlb:wantInlineTlb, compat32:wantCompat32, branchPage:wantBranchPage},
               markers:{capture:captureMarkers, count:markerCountTotal, callbacks:markerCallbacks,
                 batchExpected:markerBatchExpected, batchReceived:markerBatchReceived, first:markers?.[0] ?? null},
-              stack:String(err?.stack ?? err).slice(0,4096),
+              memoryBytes:memory.buffer.byteLength, stats, statsFresh,
+              result:result ? {bytes:result.block?.byteLength ?? 0, decoded:telemetry?.decoded,
+                blocks:telemetry?.blocks, ops:telemetry?.ops, reads:telemetry?.reads} : null,
+              guestHex:globalThis.frontendPublicPythonImage===true
+                ? Array.from(snapshot.subarray(0,32), b=>b.toString(16).padStart(2,'0')).join('') : undefined,
+              stack:String(err?.stack ?? err).slice(0,1200),
             }));
           } catch { /* Preserve the original compiler error. */ }
         }
@@ -39,7 +54,7 @@ for (const arm of ['off', 'session']) {
   // WafexFrontendReuseControl are available only in the reuse compiler.
   replace("  const markerBatchProtocol=typeof e.WafexCompileSnapshot==='function' &&", `
   const WAFEX_SNAPSHOT_FLAG_FRONTEND_REUSE=0x04000000;
-  let wantFrontendReuse=false, frontendConfigured=false, frontendFinal;
+  let wantFrontendReuse=false, frontendConfigured=false, frontendFinal, frontendLastStats=null, frontendRequestMode=null;
   function frontendControl(op, arg0=0n, arg1=0) {
     assert(typeof e.WafexFrontendReuseControl==='function',
       'frontend reuse unavailable: use the pinned reuse compiler');
@@ -57,7 +72,8 @@ for (const arm of ['off', 'session']) {
     if (frontendFinal) return frontendFinal;
     const names=['lookups','hits','misses','skipped','decodes','recorded','record_rejects',
       'size','evictions','verify_exact','verify_mismatch','imported','import_failed',
-      'wire_bytes','inv_ok','p2_skips','verify_p2_aborts','status5_aborts','p1_hits','p2_hits','p2_recorded','p2_peek_hits'];
+      'wire_bytes','inv_ok','p2_skips','verify_p2_aborts','status5_aborts','p1_hits','p2_hits','p2_recorded','p2_peek_hits',
+      'diffPC','samePC'];
     const stats={configured:frontendConfigured};
     names.forEach((name, i) => { stats[name]=Number(frontendControl(1, 0n, i)); });
     const rej={};
@@ -66,15 +82,22 @@ for (const arm of ['off', 'session']) {
       if (n) rej['r'+i]=n;
     }
     stats.rej=rej;
+    frontendLastStats=stats;
     return stats;
   };
   globalThis.readFrontendReuse=readFrontendReuse;
+  globalThis.freezeFrontendWrites=()=> {
+    assert(frontendConfigured && !busy && !closed);
+    assert.equal(frontendControl(2,0n,2),1n,'freeze frontend writes');
+  };
   const markerBatchProtocol=typeof e.WafexCompileSnapshot==='function' &&`);
 
   // The request callback serves both the initial compile and a staged page 2.
   replace('          (!trackOperations?0x8000:0) | (wantBranchPage?0x01000000:0);',
     '          (!trackOperations?0x8000:0) | (wantBranchPage?0x01000000:0) |\n' +
     '          (wantFrontendReuse?WAFEX_SNAPSHOT_FLAG_FRONTEND_REUSE:0);');
+  replace('        [count,pages,input.length,mode].forEach',
+    '        frontendRequestMode=mode;\n        [count,pages,input.length,mode].forEach');
   replace('      pc=address; input=snapshot; count=limit; pages=memoryPages;', `
       wantFrontendReuse=globalThis.useFrontendReuse===true && dispatch && hasMemory && !coldTrial;
       if (wantFrontendReuse) configureFrontendReuse();
@@ -84,6 +107,7 @@ for (const arm of ['off', 'session']) {
   // synchronous request, never a previous hit or merely the feature flag.
   replace('      let inWasm = true;', `
       const hitsBefore=wantFrontendReuse ? frontendControl(1,0n,1) : null;
+      frontendRequestMode=null;
       let inWasm = true;`);
   replace('        assert(result && result.telemetry.reads>0);', `
         assert(result && (result.telemetry.reads>0 ||
