@@ -121,6 +121,20 @@ export async function createWafexHostRuntime(kernel, options) {
   const vm=await start(kernel, {...options,entryPcModules:enabled,
     framePc:!!globalThis.h3FrameBinding,reuseInstances:!!globalThis.h3Share,plainExactModules:!!globalThis.h3Plain});
   if (enabled) globalThis.readPcModules=()=>vm.getHost().entryPcStats();
+  // Time the actual host installation callback, including module compilation,
+  // instantiation and table publication. Do not patch WebAssembly globals.
+  if (globalThis.h3WorkerSlices) {
+    const host=vm.imports, install=host?.kw_host_jit_compile;
+    let outsideClock=0;
+    globalThis.h3InstallSliceAvailable=typeof install==='function';
+    globalThis.h3InstallSliceBeforeClock=()=>outsideClock;
+    if (typeof install==='function') host.kw_host_jit_compile=(...args)=>{
+      const clock=globalThis.h3WorkerSliceClock;
+      if (clock) return clock.run('moduleInstall',host,install,...args);
+      ++outsideClock;
+      return install.apply(host,args);
+    };
+  }
   return vm;
 }
 `);

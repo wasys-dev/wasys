@@ -147,7 +147,7 @@ function readProof(pc, cir, mask, consumed, allowRel32) {
 }
 
 export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096,
-    allowRel32 = false, pageWindows = false, contentSets = false} = {}) {
+    allowRel32 = false, pageWindows = false, contentSets = false, timing = null} = {}) {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 0 ||
       !Number.isSafeInteger(maxEntries) || maxEntries < 0 || typeof pageWindows !== 'boolean')
     throw new RangeError('Invalid portable CIR budget or pageWindows option');
@@ -382,6 +382,45 @@ export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096
     ++counts.recorded;
     return true;
   }
+  function materialize(entry,pc,bucket,record) {
+    const moved = pc !== entry.pc;
+    const delta = moved ? pc - entry.pc : 0n;
+    const fall = moved && entry.mask === 7 ? entry.fall + delta : entry.fall;
+    const taken = moved && (entry.mask & 4) ? entry.taken + delta : entry.taken;
+    if (moved && ((entry.mask === 7 && !branchAddress(pc, fall, allowRel32)) ||
+        ((entry.mask & 4) && !branchAddress(pc, taken, allowRel32)))) return null;
+    // Return fresh CIR and descriptors even when frozen. Same-PC hits
+    // need no BigInt arithmetic or writes to the CIR header/body.
+    const cirAt = entry.page ? 0 : entry.codeLen;
+    const cir = entry.storage.slice(cirAt, cirAt + entry.cirLen);
+    const d = moved ? view(cir) : null;
+    if (moved) {
+      d.setBigUint64(8, pc, true);
+      if (entry.mask & 2) d.setBigUint64(16, fall, true);
+      if (entry.mask & 4) d.setBigUint64(24, taken, true);
+    }
+    const fixups = new Array(entry.fixupCount);
+    let valid = true;
+    for (let j = 0; j < entry.fixupCount; ++j) {
+      const at = cirAt + entry.cirLen + 2*j;
+      const offset = entry.storage[at] | (entry.storage[at + 1] << 8);
+      if (moved) {
+        const value = d.getBigUint64(offset, true) + delta;
+        if (!userPC(value)) { valid = false; break; }
+        d.setBigUint64(offset, value, true);
+      }
+      fixups[j] = {offset, width:8};
+    }
+    if (!valid) return null;
+    touch(entry, bucket);
+    if (!record) {
+      if (allowRel32 && ((entry.mask & 4 && !inPage(pc, taken)) ||
+          (entry.mask & 2 && !inPage(pc, fall)))) ++counts.farHits;
+      ++counts.hits;
+      if (moved) ++counts.diffPC; else ++counts.samePC;
+    }
+    return {cir, consumed:entry.consumed, sourcePC:entry.pc, mask:entry.mask, fixups};
+  }
   function lookupImpl(pc, bytes, limit, pages, record) {
     // Record lookups are accounted separately by the bridge. They may touch
     // the live LRU, but must not change the verify-phase proof counters.
@@ -399,43 +438,9 @@ export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096
             const entry = bucket[i];
             if (record && (pass === 0 ? entry.pc !== pc : entry.pc === pc)) continue;
             if (!sameRequest(entry, off, bytes, limit, pages)) continue;
-            const moved = pc !== entry.pc;
-            const delta = moved ? pc - entry.pc : 0n;
-            const fall = moved && entry.mask === 7 ? entry.fall + delta : entry.fall;
-            const taken = moved && (entry.mask & 4) ? entry.taken + delta : entry.taken;
-            if (moved && ((entry.mask === 7 && !branchAddress(pc, fall, allowRel32)) ||
-                ((entry.mask & 4) && !branchAddress(pc, taken, allowRel32)))) continue;
-            // Return fresh CIR and descriptors even when frozen. Same-PC hits
-            // need no BigInt arithmetic or writes to the CIR header/body.
-            const cirAt = entry.page ? 0 : entry.codeLen;
-            const cir = entry.storage.slice(cirAt, cirAt + entry.cirLen);
-            const d = moved ? view(cir) : null;
-            if (moved) {
-              d.setBigUint64(8, pc, true);
-              if (entry.mask & 2) d.setBigUint64(16, fall, true);
-              if (entry.mask & 4) d.setBigUint64(24, taken, true);
-            }
-            const fixups = new Array(entry.fixupCount);
-            let valid = true;
-            for (let j = 0; j < entry.fixupCount; ++j) {
-              const at = cirAt + entry.cirLen + 2*j;
-              const offset = entry.storage[at] | (entry.storage[at + 1] << 8);
-              if (moved) {
-                const value = d.getBigUint64(offset, true) + delta;
-                if (!userPC(value)) { valid = false; break; }
-                d.setBigUint64(offset, value, true);
-              }
-              fixups[j] = {offset, width:8};
-            }
-            if (!valid) continue;
-            touch(entry, bucket);
-            if (!record) {
-              if (allowRel32 && ((entry.mask & 4 && !inPage(pc, taken)) ||
-                  (entry.mask & 2 && !inPage(pc, fall)))) ++counts.farHits;
-              ++counts.hits;
-              if (moved) ++counts.diffPC; else ++counts.samePC;
-            }
-            return {cir, consumed:entry.consumed, sourcePC:entry.pc, mask:entry.mask, fixups};
+            const result=timing ? timing.run('coldRelocate',null,materialize,entry,pc,bucket,record) :
+              materialize(entry,pc,bucket,record);
+            if (result) return result;
           }
           }
       }

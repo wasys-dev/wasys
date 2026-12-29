@@ -20,6 +20,8 @@ const hosted = process.env.PLAYGROUND_URL;
 const paired = process.env.OCI_RUNTIME_PAIRS === '1';
 if (paired) assert.ok(!hosted && app === 'python');
 const compareSingleStep = !hosted && process.env.COMPARE_SINGLE_STEP === '1';
+const workerSlices = process.env.H3_WORKER_SLICES === '1';
+if (workerSlices) assert.ok(!hosted && paired && app === 'python' && process.env.OCI_H3 === '1');
 // Record-only evidence. The first Python launch records, the next two reuse
 // frozen entries, and shutdown must retain the same recording and free slots.
 function checkRecordGate(r) {
@@ -130,12 +132,23 @@ async function run(mode) {
       ? worker.replace('singleStepExactBytes: true', 'singleStepExactBytes: false')
       : worker.replace('imports.wafex = memo.imports;', 'imports.wafex = raw;');
     assert.notEqual(control, worker);
+    let source=paired ? worker.replace("const profile = 'release';", "const profile = '" + mode + "';")
+      : mode === 'base' ? control : worker;
+    if (workerSlices && mode!=='upstream') {
+      const replace=(a,b)=>{
+        assert.equal(source.split(a).length,2,'Unexpected Worker source: '+a);
+        source=source.replace(a,b);
+      };
+      replace("const profile = '" + mode + "';", "globalThis.h3WorkerSlices=true;\nconst profile = '" + mode + "';");
+      replace("        const part = typeof data === 'string' ? data : decoder.decode(data, { stream: true });",
+        "        const part = typeof data === 'string' ? data : decoder.decode(data, { stream: true });\n"+
+        "        globalThis.h3WorkerSliceClock?.output(part);");
+      replace("  if (type === 'input') vm?.write(value);",
+        "  if (type === 'h3-slice-arm') globalThis.h3WorkerSliceClock.armRound(value);\n"+
+        "  if (type === 'input') { globalThis.h3WorkerSliceClock?.input(value); vm?.write(value); }");
+    }
     await page.route('**/run/worker.mjs', async (route) =>
-      route.fulfill({
-        response: await route.fetch(),
-        body: paired ? worker.replace("const profile = 'release';", "const profile = '" + mode + "';")
-          : mode === 'base' ? control : worker,
-      }),
+      route.fulfill({ response: await route.fetch(), body: source }),
     );
   }
   await page.addInitScript(() => {
@@ -183,9 +196,11 @@ async function run(mode) {
       await page.evaluate((value) => window.runtimeWorker.postMessage({ type: 'sample', value }), stage);
     }
     if (paired) await sample('shell');
-    async function send(cmd) {
+    async function send(cmd, sliceRound=null) {
       await page.locator('.xterm-helper-textarea').focus();
       await page.keyboard.insertText(cmd);
+      if (workerSlices && mode!=='upstream' && sliceRound!==null)
+        await page.evaluate(value=>window.runtimeWorker.postMessage({type:'h3-slice-arm',value}),sliceRound);
       const t = await page.evaluate(() => performance.now());
       await page.keyboard.press('Enter');
       return t;
@@ -198,7 +213,7 @@ async function run(mode) {
           : app === 'python'
             ? "python3 -c 'print(sum(i*i for i in range(100000)))'"
             : 'for j in 1 2 3 4 5 6 7 8 9 10; do /bin/true || { j=0; break; }; done; test "$j" = 10';
-      const t = await send(task + " && echo GOOD''" + i + " || echo FAIL''" + i);
+      const t = await send(task + " && echo GOOD''" + i + " || echo FAIL''" + i, i);
       times.push(Math.round((await marker('GOOD' + i)) - t));
       if (paired) await sample('python' + i);
     }
@@ -262,6 +277,30 @@ async function run(mode) {
           ...diff(end.stats,prev.stats,['promotedEntries','insnsExecuted','authRejects']),
         };
       });
+      if (workerSlices && mode!=='upstream') {
+        for (let i=1;i<=3;++i) {
+          const before=r.samples[i-1].bridge.slices, after=r.samples[i].bridge.slices;
+          assert.ok(before && after && before.completed===i-1 && after.completed===i,
+            'Missing H3 Worker timing boundary');
+          const diff=(a,b)=>Object.fromEntries(Object.keys(a).map(k=>{
+            const d=a[k]-b[k];
+            assert.ok(Number.isFinite(d) && d>=0,'Invalid H3 Worker slice '+k);
+            return [k,d];
+          }));
+          const phases=diff(after.ms,before.ms), calls=diff(after.calls,before.calls);
+          const workerWallMs=after.workerWallMs-before.workerWallMs;
+          const coveredMs=Object.values(phases).reduce((a,b)=>a+b,0);
+          const unexplainedMs=workerWallMs-coveredMs;
+          assert.ok(workerWallMs>0 && unexplainedMs>=-0.1,'Invalid H3 Worker accounting');
+          assert.equal(after.moduleInstallAvailable,before.moduleInstallAvailable);
+          if (!after.moduleInstallAvailable) { phases.moduleInstall=null; calls.moduleInstall=null; }
+          console.log('H3_WORKER_SLICES',JSON.stringify({mode,round:i-1,workerWallMs,coveredMs,
+            unexplainedMs,phases,calls,clockInfo:after.clockInfo,
+            timerReads:after.timerReads-before.timerReads,
+            moduleInstallAvailable:after.moduleInstallAvailable,
+            outsideClockInstalls:after.beforeClockInstalls}));
+        }
+      }
       console.log('H3_ROUND', JSON.stringify({mode,shellMs,times,hotMs,delta,installed:r.installed,released:r.released}));
     }
     if (paired && !r.stock && !r.h3) {
@@ -329,7 +368,7 @@ try {
     const failures = [];
     const linkedRuns = [];
     const modes = process.env.OCI_H3 === '1' ?
-      ['hot-exact-shared-sets-rolling-prefix-proof','upstream','sets-rolling-prefix-64','hot-sets-rolling-prefix-64','exact-shared-sets-rolling-prefix-64','hot-exact-shared-sets-rolling-prefix-64','hot-exact-shared-sets-rolling-prefix-256']
+      ['upstream','hot-exact-shared-sets-rolling-prefix-64','sets-rolling-prefix-64']
       : process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'
       ? ['upstream','linked-base','linked'] : ['upstream', 'drain', 'record'];
     if (process.env.CPU_PROFILE === 'reverse') modes.reverse();

@@ -16,6 +16,76 @@ const kernelNames = [
   'can_attempt', 'stage_draft', 'exec_stats', 'chain_set_enabled', 'chain_stats',
 ];
 
+// Diagnostic wall clock for three command windows. Nested spans are charged
+// exclusively; time outside these JS boundaries remains unattributed.
+function createWorkerSliceClock() {
+  const names=['jitLookup','jitRelocate','coldLookup','coldRelocate',
+    'freshJit','freshCold','cirStage','moduleInstall'];
+  const ms=Object.fromEntries(names.map(n=>[n,0]));
+  const calls=Object.fromEntries(names.map(n=>[n,0]));
+  const calibrationStart=performance.now();
+  let last=calibrationStart, minStep=Infinity;
+  for (let i=0;i<8192;++i) {
+    const now=performance.now(), delta=now-last;
+    if (delta>0 && delta<minStep) minStep=delta;
+    last=now;
+  }
+  const clockInfo={minStepMs:Number.isFinite(minStep)?minStep:null,
+    readLoopMs:(performance.now()-calibrationStart)/8192};
+  let active=null, lastTick=0, round=null, pending=null, roundStart=0, tail='';
+  let completed=0, workerWallMs=0, timerReads=0;
+  function start(name) {
+    if (round===null) return null;
+    const now=performance.now(); ++timerReads;
+    if (active!==null) ms[active]+=now-lastTick;
+    const previous=active;
+    active=name; lastTick=now; ++calls[name];
+    return previous;
+  }
+  function stop(previous) {
+    // null is also the previous state for a top-level span. Outside a
+    // command no span is opened, so use run's round check for that case.
+    const now=performance.now(); ++timerReads;
+    ms[active]+=now-lastTick;
+    active=previous; lastTick=now;
+  }
+  function run(name,receiver,fn,...args) {
+    if (round===null) return fn.apply(receiver,args);
+    const previous=start(name);
+    try { return fn.apply(receiver,args); }
+    finally { stop(previous); }
+  }
+  function armRound(index) {
+    if (!Number.isSafeInteger(index) || index!==completed || index>2 ||
+        round!==null || pending!==null || active!==null) throw Error('Invalid H3 worker timing boundary');
+    pending=index;
+  }
+  function input(value) {
+    // The terminal sends Enter separately from the command text. Start at
+    // the actual Worker input, excluding the Playwright round trip.
+    if (pending!==null && (value==='\r' || value==='\n')) {
+      round=pending; pending=null; tail=''; roundStart=performance.now(); ++timerReads;
+    }
+  }
+  function output(part) {
+    if (round===null) return;
+    const text=tail+part;
+    if (!text.includes('GOOD'+round)) { tail=text.slice(-16); return; }
+    if (active!==null) throw Error('H3 worker timing ended inside a span');
+    workerWallMs+=performance.now()-roundStart; ++timerReads;
+    ++completed; round=null; tail='';
+  }
+  function snapshot() {
+    if (active!==null || round!==null || pending!==null) throw Error('H3 worker timing sampled inside a round');
+    const coveredMs=Object.values(ms).reduce((a,b)=>a+b,0);
+    return {completed,workerWallMs,coveredMs,unexplainedMs:workerWallMs-coveredMs,
+      ms:{...ms},calls:{...calls},timerReads,clockInfo,
+      moduleInstallAvailable:globalThis.h3InstallSliceAvailable===true,
+      beforeClockInstalls:globalThis.h3InstallSliceBeforeClock?.()??0};
+  }
+  return {run,armRound,input,output,snapshot};
+}
+
 export function createH3Execution(mode, compiler, createImports, memory, kernelExports, requested) {
   const enabled=requested!==null;
   if (enabled ? mode!=='hybrid' : mode!=='jit') throw Error('Invalid H3 execution mode');
@@ -30,6 +100,13 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   if (typeof compiler.preRAColdControl!=='function' ||
       typeof compiler.getPreRAColdStats!=='function') throw Error('Missing H3 compiler controls');
 
+  const timingFlag=globalThis.h3WorkerSlices??false;
+  if (typeof timingFlag!=='boolean') throw Error('Invalid H3 worker slices flag');
+  const timing=timingFlag ? createWorkerSliceClock() : null;
+  if (timing) {
+    if (globalThis.h3WorkerSliceClock) throw Error('Duplicate H3 worker slice clock');
+    globalThis.h3WorkerSliceClock=timing;
+  }
   const base=createImports(compiler, memory);
   if (globalThis.h3CirMemo!==undefined && typeof globalThis.h3CirMemo!=='boolean')
     throw Error('Invalid H3 CIR memo flag');
@@ -39,7 +116,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   const memo=enabled && globalThis.h3CirMemo===true
     ? createCirMemo({expanded:true,segmented:true}) : null;
   const portable=globalThis.h3Portable ?
-    createPortableCir({contentSets:globalThis.h3ContentSets,maxBytes:globalThis.h3MaxMiB*1024*1024,maxEntries:globalThis.pageWindows ? 65536 : globalThis.h3MaxMiB*1024,pageWindows:globalThis.pageWindows,allowRel32:globalThis.h3Rel32}) : null;
+    createPortableCir({timing,contentSets:globalThis.h3ContentSets,maxBytes:globalThis.h3MaxMiB*1024*1024,maxEntries:globalThis.pageWindows ? 65536 : globalThis.h3MaxMiB*1024,pageWindows:globalThis.pageWindows,allowRel32:globalThis.h3Rel32}) : null;
   const warmMode=globalThis.h3WarmRecord??null;
   if (warmMode!==null && (!['verify','replay'].includes(warmMode) || !portable))
     throw Error('Invalid H3 warm record mode');
@@ -61,7 +138,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     throw Error('Invalid H3 frame binding configuration');
   // This instance contains only SB3 cold-decline blocks. The normal JIT memo
   // below is deliberately separate, even when both use the same compiler.
-  const coldGlobalMemo=coldGlobalMode ? createJitMemo({frame:frameBinding}) : null;
+  const coldGlobalMemo=coldGlobalMode ? createJitMemo({frame:frameBinding,timing,sliceKind:'cold'}) : null;
   const coldGlobalProof=coldGlobalMemo ? {eligible:0,exact:0,moved:0,replayed:0,
     capacityFallbacks:0,released:false} : null;
   let coldGlobalPhase='idle';
@@ -79,7 +156,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     } else if (coldGlobalPhase==='record' && next==='verify') coldGlobalPhase=next;
     else throw Error('Unexpected cold global phase '+coldGlobalPhase+' -> '+next);
   };
-  const jitMemo=globalThis.h3PcMode ? createJitMemo({frame:frameBinding}) : null;
+  const jitMemo=globalThis.h3PcMode ? createJitMemo({frame:frameBinding,timing}) : null;
   const rollingFlag=globalThis.h3Rolling??false;
   if (typeof rollingFlag!=='boolean' || (rollingFlag && (!enabled || globalThis.h3Diagnostic ||
       (!portable && !coldGlobalMemo && !jitMemo) || (jitMemo && !portable))))
@@ -191,12 +268,18 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     new DataView(mem.buffer).setUint32(u32(countPtr),result.telemetry.decoded,true);
     return result.block.byteLength;
   }
+  function stageDraftRaw(e,pc,consumed,mem,output,cir) {
+    new Uint8Array(mem.buffer,u32(output),cir.length).set(cir);
+    return Number(e.kwfex_abi10_cir_stage_draft(pc,consumed,output,cir.length));
+  }
+  function stageDraft(e,pc,consumed,mem,output,cir) {
+    return timing ? timing.run('cirStage',null,stageDraftRaw,e,pc,consumed,mem,output,cir) :
+      stageDraftRaw(e,pc,consumed,mem,output,cir);
+  }
   function stagePortable(e,candidate,pc,mem,output,capacity) {
     if (candidate.cir.length>u32(capacity) || candidate.consumed<1 || candidate.consumed>256)
       return false;
-    new Uint8Array(mem.buffer,u32(output),candidate.cir.length).set(candidate.cir);
-    return Number(e.kwfex_abi10_cir_stage_draft(
-      pc,candidate.consumed,output,candidate.cir.length))===1;
+    return stageDraft(e,pc,candidate.consumed,mem,output,candidate.cir)===1;
   }
   function jit(mem, pc, bytes, limit, countPtr, output, capacity, branchPage, prior) {
     ++m.jitCalls;
@@ -205,14 +288,16 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     // Only the single-page, fixed JIT policy is eligible. Explicitly staged
     // branch-page requests always go through the full two-page interface.
     const cacheable=jitMemo && branchPage===undefined && phase!=='idle';
-    const hit=prior ?? (cacheable && phase==='verify' && jitMemo.lookup(pc,bytes,limit,pages));
+    const hit=prior ?? (cacheable && phase==='verify' && (timing
+      ? timing.run('jitLookup',null,jitMemo.lookup,pc,bytes,limit,pages) : jitMemo.lookup(pc,bytes,limit,pages)));
     if (hit && globalThis.h3PcMode==='replay' && hit.result.block.length<=u32(capacity)) {
       replayLength=hit.consumed;
       ++jitProof.replayed;
       if (hit.moved) ++jitProof.moved;
       return copyResult(mem,output,capacity,countPtr,hit.result);
     }
-    const result=compiler.compile(pc,bytes,limit,pages,options);
+    const result=timing ? timing.run('freshJit',compiler,compiler.compile,pc,bytes,limit,pages,options) :
+      compiler.compile(pc,bytes,limit,pages,options);
     if (cacheable) {
       const eligible=!!result.block && result.block.length<=u32(capacity) &&
         compiler.preRAColdControl(5)===1n && compiler.getUsedBranchPage()===0n;
@@ -283,7 +368,8 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         // promotion. Inputs include the exact bytes, limit and page geometry.
         // The kernel still installs and authorizes the returned block afresh.
         if (globalThis.h3InheritHot && jitMemo && phase==='verify') {
-          const prior=jitMemo.lookup(pc,bytes,limit,pages);
+          const prior=timing ? timing.run('jitLookup',null,jitMemo.lookup,pc,bytes,limit,pages) :
+            jitMemo.lookup(pc,bytes,limit,pages);
           if (prior) {
             ++jitProof.inherited;
             if (prior.moved) ++jitProof.inheritedMoved;
@@ -294,14 +380,13 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         const coldLimit=Math.min(32,limit);
         let fromMemo=false;
         if (memo) {
-          const hit=memo.lookup(pc,bytes,coldLimit,pages);
+          const hit=timing ? timing.run('coldLookup',null,memo.lookup,pc,bytes,coldLimit,pages) :
+            memo.lookup(pc,bytes,coldLimit,pages);
           if (hit) {
             if (validMemo(hit,pc,bytes,coldLimit,capacity)) {
-              new Uint8Array(mem.buffer,u32(output),hit.cir.byteLength).set(hit.cir);
               // The same kernel stage and subsequent execution authorization
               // are required on every hit. No cached permission is retained.
-              if (Number(e.kwfex_abi10_cir_stage_draft(
-                  pc,hit.consumedBytes,output,hit.cir.byteLength))===1) {
+              if (stageDraft(e,pc,hit.consumedBytes,mem,output,hit.cir)===1) {
                 ++m.staged;
                 m.stagedBytes+=hit.cir.byteLength;
                 ++memoEvents.staged;
@@ -318,7 +403,9 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         }
         // Only candidates produced by the previous child. Both arms still
         // require a live authorization and the same per-dispatch draft checks.
-        const candidate=phase==='verify' && portable.lookup(pc,bytes,coldLimit,pages);
+        const candidate=phase==='verify' && (timing
+          ? timing.run('coldLookup',null,portable.lookup,pc,bytes,coldLimit,pages)
+          : portable.lookup(pc,bytes,coldLimit,pages));
         if (candidate && globalThis.h3Replay) {
           if (stagePortable(e,candidate,pc,mem,output,capacity)) {
             ++m.staged;
@@ -336,7 +423,8 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         // this memo. Live can_attempt and both CIR paths have already run.
         // A rejected CIR draft still takes the original fresh compile path.
         const coldGlobalHit=coldGlobalMemo && coldGlobalPhase==='verify' && !candidate && !fromMemo
-          ? coldGlobalMemo.lookup(pc,bytes,limit,pages) : null;
+          ? (timing ? timing.run('coldLookup',null,coldGlobalMemo.lookup,pc,bytes,limit,pages)
+            : coldGlobalMemo.lookup(pc,bytes,limit,pages)) : null;
         if (coldGlobalHit && coldGlobalHit.result.coldDeclined!==true)
           throw Error('Non-decline block in cold global memo');
         if (coldGlobalHit && coldGlobalMode==='replay') {
@@ -354,7 +442,8 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         let warmCandidate=null;
         if (warm && phase==='record') {
           ++warm.lookups;
-          warmCandidate=portable.lookupRecord(pc,bytes,coldLimit,pages);
+          warmCandidate=timing ? timing.run('coldLookup',null,portable.lookupRecord,pc,bytes,coldLimit,pages) :
+            portable.lookupRecord(pc,bytes,coldLimit,pages);
           if (warmCandidate) {
             ++warm.hits;
             if (warmMode==='replay') {
@@ -374,11 +463,13 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         ++m.coldCalls;
         // SB3 retains the normal tail/hoist options in its single-block
         // trial. SB2 emits a provisional unchained block and retries on decline.
-        const cold=compiler.compile(pc,bytes,Math.min(32,limit),pages,{
+        const coldOptions={
           coldTrial:true, coldProbe:false, coldReadOnly:false,
           multiblock:false, tailChaining:config.coldSB===3, hoistFastMem:config.coldSB===3,
           inlineTlb:false, mem32Table32:true,
-        });
+        };
+        const cold=timing ? timing.run('freshCold',compiler,compiler.compile,pc,bytes,coldLimit,pages,coldOptions) :
+          compiler.compile(pc,bytes,coldLimit,pages,coldOptions);
         if (coldGlobalMemo) {
           if (coldGlobalMode==='verify' && coldGlobalPhase!=='idle') {
             const cause=cold.coldIR ? compiler.postRaReason() :
@@ -432,9 +523,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
           const guestLen=Number(compiler.getLastDecodedBytes());
           if (cold.coldIR.byteLength<=u32(capacity) && guestLen>0 &&
               guestLen<=bytes.byteLength && guestLen<=256) {
-            new Uint8Array(mem.buffer,u32(output),cold.coldIR.byteLength).set(cold.coldIR);
-            if (Number(e.kwfex_abi10_cir_stage_draft(
-                pc,guestLen,output,cold.coldIR.byteLength))===1) {
+            if (stageDraft(e,pc,guestLen,mem,output,cold.coldIR)===1) {
               if(event) {
                 event.guestLen=guestLen;
                 event.cir=Array.from(cold.coldIR.subarray(0,1024),n=>n.toString(16).padStart(2,'0')).join('');
@@ -518,7 +607,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         fallbacks:m.fallbacks, declined:m.declined, gateRejected:m.gateRejected,
         stageRejected:m.stageRejected, tooLarge:m.tooLarge, directBlocks:m.directBlocks, needPage:m.needPage,
         needBranchPage:m.needBranchPage, stagedBytes:m.stagedBytes} : null,
-      h3:{...m}};
+      h3:{...m,slices:timing ? timing.snapshot() : null}};
   }
   globalThis.readH3Stats=snapshot;
   return {
@@ -584,6 +673,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
           rolling.released=true;
         }
         final=snapshot();
+        if (timing) delete globalThis.h3WorkerSliceClock;
         globalThis.readH3Stats=() => final;
       }
     },

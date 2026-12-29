@@ -2,7 +2,7 @@
 name: Compare Pre-RA single-block interpretation in Chrome on x86-64 Linux
 on:
   push:
-    branches: [codex/h3-inherit-hot]
+    branches: [codex/h3-slices]
 permissions:
   contents: read
   actions: read
@@ -11,9 +11,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        order: [forward, reverse]
+        order: [forward]
     env:
       CPU_PROFILE: ${{ matrix.order }}
+      H3_WORKER_SLICES: '1'
     runs-on: ubuntu-24.04
     timeout-minutes: 26
     steps:

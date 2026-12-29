@@ -124,7 +124,7 @@ export function matchesJitBlock(fresh,cached,pc,sourcePC,frame) {
     sameBytes(fresh,cached);
 }
 // Each memo accepts exactly one ABI. Frame blocks read the live entry RIP.
-export function createJitMemo({frame=false}={}) {
+export function createJitMemo({frame=false,timing=null,sliceKind='jit'}={}) {
   const buckets=new Map(), lru=new Map();
   let held=0, blocked=0;
   const counts={lookups:0,hits:0,samePC:0,moved:0,misses:0,blockedMisses:0,
@@ -193,22 +193,25 @@ export function createJitMemo({frame=false}={}) {
     bucket.push(entry); lru.set(entry,true); held+=size; ++counts.stored;
     return true;
   }
+  function materialize(entry,bits) {
+    const block=new Uint8Array(entry.block);
+    // Tag the requested PC for installation statistics in both cases.
+    // This updates only the validated trailer; frame code reads live RIP.
+    new DataView(block.buffer).setBigUint64(entry.field,bits,true);
+    const meta=JSON.parse(decoder.decode(entry.meta));
+    touch(entry); ++counts.hits;
+    const moved=bits!==entry.pc;
+    if (moved) ++counts.moved; else ++counts.samePC;
+    return {result:{block,...meta},consumed:entry.consumed,moved,
+      ...(frame ? {sourcePC:bits} : {})};
+  }
   function lookup(pc,bytes,limit,pages) {
     ++counts.lookups;
     if (request(pc,bytes,limit,pages) && (!frame || (pc>0n && pc<(1n<<47n)))) {
       const bits=pcBits(pc), entry=find(buckets.get(bucketKey(bits,bytes,limit,pages)),bytes);
       if (entry?.blocked) ++counts.blockedMisses;
       else if (entry) {
-        const block=new Uint8Array(entry.block);
-        // Tag the requested PC for installation statistics in both cases.
-        // This updates only the validated trailer; frame code reads live RIP.
-        new DataView(block.buffer).setBigUint64(entry.field,bits,true);
-        const meta=JSON.parse(decoder.decode(entry.meta));
-        touch(entry); ++counts.hits;
-        const moved=bits!==entry.pc;
-        if (moved) ++counts.moved; else ++counts.samePC;
-        return {result:{block,...meta},consumed:entry.consumed,moved,
-          ...(frame ? {sourcePC:bits} : {})};
+        return timing ? timing.run(sliceKind==='cold'?'coldRelocate':'jitRelocate',null,materialize,entry,bits) : materialize(entry,bits);
       }
     }
     ++counts.misses;
