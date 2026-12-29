@@ -16,12 +16,12 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        arm: [seedlimitmatrix]
+        arm: [seedoffsetsearch]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
       C3_DIAG_ARM: ${{ matrix.arm }}
-      C3_LAUNCHES: '6'
+      C3_LAUNCHES: '24'
     defaults:
       run:
         working-directory: playground
@@ -54,7 +54,7 @@ jobs:
       - name: Install the compiler into the local preview only
         run: node runner/preview.mjs "$RUNNER_TEMP/compiler.wasm"
       - name: Build the transient musl getrandom capture shim
-        if: matrix.arm == 'seedcapture' || matrix.arm == 'seedreplay' || matrix.arm == 'seedlimitmatrix'
+        if: matrix.arm == 'seedcapture' || matrix.arm == 'seedreplay' || matrix.arm == 'seedlimitmatrix' || matrix.arm == 'seedoffsetsearch'
         env:
           RUBY_IMAGE: 'ruby@sha256:116b27bdc5453ebb6f185d635b64cda3ab95415035b9467f8f21622762fbfe2f'
         run: |
@@ -65,7 +65,7 @@ jobs:
             "$RUBY_IMAGE" sh -lc 'apk add --no-cache gcc musl-dev >/dev/null && gcc -shared -fPIC -O2 -o /out/c3-getrandom.so /src/getrandom-capture.c'
           echo "C3_SEED_SHIM_BASE64=$(base64 -w0 "$RUNNER_TEMP/c3-getrandom.so")" >> "$GITHUB_ENV"
       - name: Stage the captured failing Ruby getrandom result for diagnostic replay
-        if: matrix.arm == 'seedreplay' || matrix.arm == 'seedlimitmatrix'
+        if: matrix.arm == 'seedreplay' || matrix.arm == 'seedlimitmatrix' || matrix.arm == 'seedoffsetsearch'
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_RUN: '52427382049'
@@ -117,10 +117,63 @@ jobs:
           cat ruby-startup-trace-results/libruby-symbols.txt
       - name: Run Ruby with deterministic startup entropy and block limits
         run: node runner/ruby-startup-trace.mjs
+      - name: Extract and disassemble the isolated x86 block and emitted Wasm
+        if: always() && matrix.arm == 'seedoffsetsearch'
+        env:
+          RUBY_IMAGE: 'ruby@sha256:116b27bdc5453ebb6f185d635b64cda3ab95415035b9467f8f21622762fbfe2f'
+        run: |
+          set -euo pipefail
+          result=ruby-startup-trace-results/results.json
+          test -s "$result"
+          mkdir -p ruby-startup-trace-results/candidate
+          candidate=$(jq -r '.offsetSearch.candidate // empty' "$result")
+          phase=$(jq -r '.offsetSearch.phase // "missing"' "$result")
+          if [ -z "$candidate" ] || [ "$phase" != 'confirmed-single-offset' ]; then
+            printf 'No single libruby offset confirmed; phase=%s candidate=%s\n' "$phase" "$candidate" > ruby-startup-trace-results/candidate/summary.txt
+            exit 0
+          fi
+          printf 'candidate libruby+0x%s\n' "$candidate" > ruby-startup-trace-results/candidate/summary.txt
+          container=$(docker create "$RUBY_IMAGE")
+          trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
+          library=$(docker run --rm --entrypoint sh "$RUBY_IMAGE" -lc "find /usr -type f -name 'libruby*.so*' -print -quit")
+          docker cp "$container:$library" "$RUNNER_TEMP/libruby.so"
+          {
+            addr2line -f -C -e "$RUNNER_TEMP/libruby.so" "0x$candidate" || true
+            start=$(printf '0x%x' "$((16#$candidate - 0x20))")
+            stop=$(printf '0x%x' "$((16#$candidate + 0x80))")
+            objdump -d -C --start-address="$start" --stop-address="$stop" "$RUNNER_TEMP/libruby.so" || true
+          } >> ruby-startup-trace-results/candidate/summary.txt 2>&1
+          exact4_record=$(jq -cer --arg pc "$candidate" '[.diagnostics[] | select(.offsetMode=="exact4") | .records[]? | select(.[26]==$pc and .[18]==4)] | first' "$result")
+          input_hash=$(jq -er '.[3]' <<< "$exact4_record")
+          exact2_record=$(jq -cer --arg pc "$candidate" --arg hash "$input_hash" '[.diagnostics[] | select(.offsetMode=="exact2") | .records[]? | select(.[26]==$pc and .[3]==$hash and .[18]==2)] | first' "$result")
+          for mode in exact2 exact4; do
+            record_var="${mode}_record"
+            record=${!record_var}
+            input=$(jq -er '.[13] // empty' <<< "$record")
+            wasm=$(jq -er '.[14] // empty' <<< "$record")
+            test -n "$input" && test -n "$wasm"
+            printf '%s' "$input" | xxd -r -p > "ruby-startup-trace-results/candidate/$mode-input.bin"
+            printf '%s' "$wasm" | xxd -r -p > "ruby-startup-trace-results/candidate/$mode.wasm"
+            objdump -D -b binary -m i386:x86-64 "ruby-startup-trace-results/candidate/$mode-input.bin" > "ruby-startup-trace-results/candidate/$mode-x86.txt"
+            page2=$(jq -r '.[25] // empty' <<< "$record")
+            if [ -n "$page2" ]; then
+              printf '%s' "$page2" | xxd -r -p > "ruby-startup-trace-results/candidate/$mode-input-page2.bin"
+              objdump -D -b binary -m i386:x86-64 "ruby-startup-trace-results/candidate/$mode-input-page2.bin" > "ruby-startup-trace-results/candidate/$mode-x86-page2.txt"
+            fi
+            printf '%s\n' "$record" > "ruby-startup-trace-results/candidate/$mode-record.json"
+          done
+          sha256sum ruby-startup-trace-results/candidate/* > ruby-startup-trace-results/candidate/SHA256SUMS
+          if cmp -s ruby-startup-trace-results/candidate/exact2.wasm ruby-startup-trace-results/candidate/exact4.wasm; then
+            echo 'limit-2 and limit-4 Wasm outputs are byte-identical' > ruby-startup-trace-results/candidate/wasm-byte-diff.txt
+          else
+            cmp -l ruby-startup-trace-results/candidate/exact2.wasm ruby-startup-trace-results/candidate/exact4.wasm | head -n 200 > ruby-startup-trace-results/candidate/wasm-byte-diff.txt || true
+          fi
+          cat ruby-startup-trace-results/candidate/summary.txt
+          cat ruby-startup-trace-results/candidate/wasm-byte-diff.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ruby-startup-trace-${{ matrix.arm }}-limit-matrix
+          name: ruby-startup-trace-${{ matrix.arm }}-offset-search
           path: playground/ruby-startup-trace-results/
           if-no-files-found: warn
           retention-days: 14

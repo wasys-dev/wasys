@@ -11,7 +11,7 @@ import registry from '../registry.mjs';
 const compiler = process.env.PREVIEW_DIGEST;
 assert.match(compiler ?? '', /^[0-9a-f]{64}$/, 'pinned preview compiler digest');
 const image = 'ruby@sha256:116b27bdc5453ebb6f185d635b64cda3ab95415035b9467f8f21622762fbfe2f';
-const expected = process.env.C3_DIAG_ARM === 'seedlimitmatrix' ? 'C3_RUBY_OK' : '333328333350000';
+const expected = ['seedlimitmatrix', 'seedoffsetsearch'].includes(process.env.C3_DIAG_ARM) ? 'C3_RUBY_OK' : '333328333350000';
 const resultDir = 'ruby-startup-trace-results';
 await mkdir(resultDir, { recursive: true });
 
@@ -30,7 +30,7 @@ await once(server, 'listening');
 
 const diagnosticArm = process.env.C3_DIAG_ARM ?? 'default64';
 const launchCount = Number(process.env.C3_LAUNCHES ?? 30);
-assert.ok(['default64', 'all1', 'all2_notail', 'notail64', 'seedcapture', 'seedreplay', 'seedlimitmatrix', 'nocache', 'noaslr', 'fixedseed', 'nostage16a4d6', 'pc1_16a4d6', 'pc1_pair', 'pc1_three', 'pc1_four'].includes(diagnosticArm), 'known diagnostic arm');
+assert.ok(['default64', 'all1', 'all2_notail', 'notail64', 'seedcapture', 'seedreplay', 'seedlimitmatrix', 'seedoffsetsearch', 'nocache', 'noaslr', 'fixedseed', 'nostage16a4d6', 'pc1_16a4d6', 'pc1_pair', 'pc1_three', 'pc1_four'].includes(diagnosticArm), 'known diagnostic arm');
 assert.ok(Number.isInteger(launchCount) && launchCount >= 1 && launchCount <= 30, 'launch count is between 1 and 30');
 const detailedTrace = launchCount === 1 || diagnosticArm === 'seedreplay' || ['pc1_16a4d6', 'pc1_pair', 'pc1_three', 'pc1_four'].includes(diagnosticArm);
 
@@ -46,6 +46,10 @@ let c3RubyBase = null;
 let c3RubyAnchorPc = null;
 let c3PostAnchorCalls = 0;
 let c3RawCalls = 0;
+let c3OffsetMode = 'all2';
+let c3OffsetLow = 0n;
+let c3OffsetHigh = 0n;
+let c3RubyPcInventory = new Set();
 const c3DiagArm = ${JSON.stringify(arm)};
 const c3FullTrace = ${launchCount === 1};
 const c3DetailedTrace = ${detailedTrace};
@@ -131,13 +135,22 @@ const send = (type, value) => postMessage({ type, value });`;
                 args[10] = typeof args[10] === 'bigint' ? 0n : 0;
                 c3BranchStageOverrideCount++;
               }
+              const relativePc = c3RubyBase === null ? null : pcValue - c3RubyBase;
+              if (c3DiagArm === 'seedoffsetsearch' && moduleClass === 'libruby' && relativePc !== null)
+                c3RubyPcInventory.add(relativePc.toString(16));
               if (c3RubyBase !== null) {
                 captureFullBlock = c3DetailedTrace && (c3PostAnchorCalls < 512 ||
                   (c3PostAnchorCalls >= 14000 && c3PostAnchorCalls < 16000));
+                if (c3DiagArm === 'seedoffsetsearch' && c3OffsetMode === 'exact4' && relativePc === c3OffsetLow)
+                  captureFullBlock = true;
+                if (c3DiagArm === 'seedoffsetsearch' && c3OffsetMode === 'exact2' && relativePc === c3OffsetLow)
+                  captureFullBlock = true;
                 c3PostAnchorCalls++;
                 if (captureFullBlock && inputHex === null) {
                   try {
                     const input = new Uint8Array(imports.env.memory.buffer, inputPtr, inputLength);
+                    inputHash = c3Hash(input);
+                    inputHead = Array.from(input.subarray(0, 32), b => b.toString(16).padStart(2, '0')).join('');
                     inputHex = Array.from(input, b => b.toString(16).padStart(2, '0')).join('');
                   } catch {}
                 }
@@ -150,15 +163,25 @@ const send = (type, value) => postMessage({ type, value });`;
                   } catch {}
                 }
               }
-              const relativePc = c3RubyBase === null ? null : pcValue - c3RubyBase;
               const targetedPc = c3DiagArm === 'pc1_16a4d6' && relativePc === 0x16a4d6n ||
                 c3DiagArm === 'pc1_pair' && (relativePc === 0x16a4d6n || relativePc === 0x394009n) ||
                 c3DiagArm === 'pc1_three' && (relativePc === 0x16a4d6n || relativePc === 0x394009n || relativePc === 0x394072n) ||
                 c3DiagArm === 'pc1_four' && (relativePc === 0x16a4d6n || relativePc === 0x394009n || relativePc === 0x394072n || relativePc === 0x18d099n);
+              let offsetTargetLimit = null;
+              if (c3DiagArm === 'seedoffsetsearch') {
+                if (c3OffsetMode === 'all2') offsetTargetLimit = 2;
+                else if (c3OffsetMode === 'library4') offsetTargetLimit = moduleClass === 'libruby' ? 4 : 2;
+                else if (c3OffsetMode === 'nonlibrary4') offsetTargetLimit = moduleClass === 'non-libruby' ? 4 : 2;
+                else if (c3OffsetMode === 'preanchor4') offsetTargetLimit = moduleClass === 'pre-anchor' ? 4 : 2;
+                else if (c3OffsetMode === 'range4') offsetTargetLimit = moduleClass === 'libruby' && relativePc >= c3OffsetLow && relativePc < c3OffsetHigh ? 4 : 2;
+                else if (c3OffsetMode === 'exact4') offsetTargetLimit = moduleClass === 'libruby' && relativePc === c3OffsetLow ? 4 : 2;
+                else if (c3OffsetMode === 'exact2') offsetTargetLimit = 2;
+                else throw new Error('unknown C3 offset mode ' + c3OffsetMode);
+              }
               const matrixLimit = c3DiagArm === 'seedlimitmatrix'
                 ? [2, 3, 4, 5, 6, 64][c3TraceInvocation]
                 : null;
-              const forcedLimit = matrixLimit ?? (c3DiagArm === 'all1' ? 1 : c3DiagArm === 'all2_notail' ? 2 : null);
+              const forcedLimit = matrixLimit ?? offsetTargetLimit ?? (c3DiagArm === 'all1' ? 1 : c3DiagArm === 'all2_notail' ? 2 : null);
               const cap = forcedLimit !== null || (moduleClass === 'libruby' && targetedPc);
               // Keep an existing one-instruction request at one; never inflate it.
               const targetLimit = forcedLimit ?? 1;
@@ -200,8 +223,8 @@ const send = (type, value) => postMessage({ type, value });`;
             const result = compile(...args);
             if (tracing) {
               const status = c3Number(result);
-              const keepRecord = c3DetailedTrace && (c3FullTrace || c3TraceTotal < 512 || captureFullBlock ||
-                (c3RubyBase !== null && c3PostAnchorCalls <= 16000));
+              const keepRecord = (c3DetailedTrace && (c3FullTrace || c3TraceTotal < 512 || captureFullBlock ||
+                (c3RubyBase !== null && c3PostAnchorCalls <= 16000))) || captureFullBlock;
               let decoded = null, moduleHash = null, moduleHead = null, moduleHex = null, moduleLength = 0;
               try {
                 const memory = imports.env.memory.buffer;
@@ -217,7 +240,7 @@ const send = (type, value) => postMessage({ type, value });`;
                 }
               } catch {}
               c3TraceTotal++;
-              const scalarArgs = c3ExactHashes.has(inputHash)
+              const scalarArgs = c3ExactHashes.has(inputHash) || captureFullBlock
                 ? args.map((value) => typeof value === 'bigint'
                   ? '0x' + value.toString(16)
                   : typeof value === 'number' ? '0x' + Math.trunc(value).toString(16) : String(value))
@@ -290,6 +313,13 @@ const send = (type, value) => postMessage({ type, value });`;
         c3RubyBase = null;
         c3RubyAnchorPc = null;
         c3PostAnchorCalls = 0;
+        c3RubyPcInventory = new Set();
+      }
+      const offsetConfig = part.match(/C3OFFSET_CFG_(all2|library4|nonlibrary4|preanchor4|range4|exact4|exact2)_([0-9a-f]*)_([0-9a-f]*)/);
+      if (offsetConfig && c3DiagArm === 'seedoffsetsearch') {
+        c3OffsetMode = offsetConfig[1];
+        c3OffsetLow = offsetConfig[2] ? BigInt('0x' + offsetConfig[2]) : 0n;
+        c3OffsetHigh = offsetConfig[3] ? BigInt('0x' + offsetConfig[3]) : 0n;
       }
       const end = part.match(/C3TRACE_END_(\\d+)/);
       if (end && c3TraceInvocation === Number(end[1])) {
@@ -298,7 +328,11 @@ const send = (type, value) => postMessage({ type, value });`;
           recordsCollected: c3DetailedTrace,
           arm: c3DiagArm, rubyAnchorPc: c3RubyAnchorPc,
           rubyBase: c3RubyBase === null ? null : c3RubyBase.toString(16), limitCounts: c3TraceLimitCounts,
-          branchStageOverrideCount: c3BranchStageOverrideCount});
+          branchStageOverrideCount: c3BranchStageOverrideCount,
+          offsetMode: c3DiagArm === 'seedoffsetsearch' ? c3OffsetMode : null,
+          offsetInventory: c3DiagArm === 'seedoffsetsearch' && c3TraceInvocation === 0
+            ? [...c3RubyPcInventory].sort((left, right) => BigInt('0x' + left) < BigInt('0x' + right) ? -1 : BigInt('0x' + left) > BigInt('0x' + right) ? 1 : 0)
+            : []});
         c3TraceInvocation = null;
         c3TraceRecords = [];
       }
@@ -311,7 +345,12 @@ const ctx = await chrome.newContext();
 const page = await ctx.newPage();
 const results = [];
 const diagnostics = [];
-const diagnosticsForReport = () => launchCount === 1
+const diagnosticsForReport = () => diagnosticArm === 'seedoffsetsearch'
+  ? diagnostics.map(({ invocation, total, arm, rubyAnchorPc, rubyBase, limitCounts, branchStageOverrideCount, records, recordsComplete, recordsCollected, offsetMode, offsetInventory }) => ({
+      invocation, total, arm, rubyAnchorPc, rubyBase, limitCounts, branchStageOverrideCount,
+      records, recordsComplete, recordsCollected, offsetMode, offsetInventory,
+    }))
+  : launchCount === 1
   ? diagnostics
   : diagnostics.map(({ invocation, total, arm, rubyAnchorPc, rubyBase, limitCounts, branchStageOverrideCount, records, recordsComplete, recordsCollected }) => ({
       invocation, total, arm, rubyAnchorPc, rubyBase, limitCounts, branchStageOverrideCount, recordCount: records.length, recordsComplete, recordsCollected,
@@ -335,6 +374,26 @@ let firstDifferences = [];
 let noAslrAvailable = false;
 let aslrPreflight = 'not-run';
 let seedPreflight = null;
+let offsetConfig = diagnosticArm === 'seedoffsetsearch' ? { mode: 'all2', low: '', high: '' } : null;
+let offsetSearch = diagnosticArm === 'seedoffsetsearch'
+  ? { phase: 'inventory', replaySeed: process.env.C3_REPLAY_HEX ?? null, pinnedWafex: process.env.PREVIEW_SOURCE ?? null, pcs: [], low: 0, high: 0, mid: null, candidate: null, steps: [], moduleChecks: [] }
+  : null;
+
+function nextOffsetRange() {
+  if (offsetSearch.high - offsetSearch.low <= 1) {
+    offsetSearch.candidate = offsetSearch.pcs[offsetSearch.low] ?? null;
+    offsetConfig = { mode: 'exact4', low: offsetSearch.candidate ?? '', high: '' };
+    offsetSearch.phase = 'exact4';
+    return;
+  }
+  offsetSearch.mid = Math.floor((offsetSearch.low + offsetSearch.high) / 2);
+  offsetConfig = {
+    mode: 'range4',
+    low: offsetSearch.pcs[offsetSearch.low],
+    high: offsetSearch.pcs[offsetSearch.mid],
+  };
+  offsetSearch.phase = 'range4';
+}
 
 ctx.on('response', (response) => {
   if (new URL(response.url()).pathname !== '/preview/' + compiler + '.wasm') return;
@@ -439,7 +498,7 @@ try {
     noAslrAvailable = aslrPreflight === 'enabled';
   }
 
-  if (['seedcapture', 'seedreplay', 'seedlimitmatrix'].includes(diagnosticArm)) {
+  if (['seedcapture', 'seedreplay', 'seedlimitmatrix', 'seedoffsetsearch'].includes(diagnosticArm)) {
     const shim = process.env.C3_SEED_SHIM_BASE64 ?? '';
     assert.match(shim, /^[A-Za-z0-9+/=]+$/, 'captured musl getrandom shim is present');
     await send(": > /tmp/c3-getrandom.b64; printf 'C3SHIM_START%s\\n' 'READY'");
@@ -455,25 +514,34 @@ try {
     await marker('C3SEEDPROBE_READYOK');
     seedPreflight = await page.evaluate((start) => window.serial.slice(start), probeOffset);
     assert.match(seedPreflight, /C3_PROBE_RC=0 C3_PROBE_LOG=[\s\S]*hex=[0-9a-f]+/, 'preflight must observe Ruby getrandom bytes before the seed diagnostic');
-    if (['seedreplay', 'seedlimitmatrix'].includes(diagnosticArm)) {
+    if (['seedreplay', 'seedlimitmatrix', 'seedoffsetsearch'].includes(diagnosticArm)) {
       assert.match(process.env.C3_REPLAY_HEX ?? '', /^[0-9a-f]{48}$/, 'one captured 24-byte failing getrandom result is available');
       assert.equal(process.env.C3_REPLAY_FLAGS, '1', 'replay flags match the captured blocking getrandom call');
     }
   }
 
   for (let i = 0; i < launchCount; i++) {
+    if (diagnosticArm === 'seedoffsetsearch') {
+      const low = offsetConfig.low || '';
+      const high = offsetConfig.high || '';
+      const configMarker = `C3OFFSET_CFG_${offsetConfig.mode}_${low}_${high}`;
+      await send(`printf 'C3OFFSET_CFG_%s_%s_%s\\n' '${offsetConfig.mode}' '${low}' '${high}'`);
+      await marker(configMarker);
+    }
     const begin = 'C3TRACE_BEGIN_' + i;
     // Split each marker in the shell command so terminal echo cannot satisfy
     // marker() before printf has actually run.
     await send("printf 'C3TRACE_BEG%s_%s\\n' 'IN' " + i);
     await marker(begin);
     const offset = await page.evaluate(() => window.serial.length);
-    const hashWitness = ['fixedseed', 'seedcapture', 'seedreplay', 'seedlimitmatrix'].includes(diagnosticArm) ? 'puts "C3_HASH_WITNESS=" + "wasys".hash.to_s; ' : '';
+    const hashWitness = ['fixedseed', 'seedcapture', 'seedreplay', 'seedlimitmatrix', 'seedoffsetsearch'].includes(diagnosticArm) ? 'puts "C3_HASH_WITNESS=" + "wasys".hash.to_s; ' : '';
     const program = diagnosticArm === 'seedlimitmatrix'
       ? hashWitness + 'puts "C3_RUBY_OK"; puts "C3MAP_BEGIN"; print File.read("/proc/self/maps"); puts "C3MAP_END"'
+      : diagnosticArm === 'seedoffsetsearch'
+        ? 'puts "C3_RUBY_OK"; ' + hashWitness + 'puts "C3MAP_BEGIN"; print File.read("/proc/self/maps"); puts "C3MAP_END"'
       : 'p (0...100000).sum{|i|i*i}; ' + hashWitness + 'puts "C3MAP_BEGIN"; print File.read("/proc/self/maps"); puts "C3MAP_END"';
     const rubyCommand = "ruby -e '" + program + "'";
-    const replaySeed = ['seedreplay', 'seedlimitmatrix'].includes(diagnosticArm) && (process.env.C3_REPLAY_FIRST_ONLY !== '1' || i === 0);
+    const replaySeed = ['seedreplay', 'seedlimitmatrix', 'seedoffsetsearch'].includes(diagnosticArm) && (process.env.C3_REPLAY_FIRST_ONLY !== '1' || i === 0);
     const command = diagnosticArm === 'noaslr' && noAslrAvailable
       ? "setarch x86_64 -R " + rubyCommand
       : diagnosticArm === 'fixedseed'
@@ -481,10 +549,10 @@ try {
       : replaySeed
         ? `C3_GETRANDOM_REPLAY_HEX=${process.env.C3_REPLAY_HEX} C3_GETRANDOM_REPLAY_FLAGS=${process.env.C3_REPLAY_FLAGS} C3_GETRANDOM_REPLAY_STATUS=/tmp/c3-replay-${i}.status ${rubyCommand}`
         : rubyCommand;
-    const resultSuffix = ['seedcapture', 'seedreplay', 'seedlimitmatrix'].includes(diagnosticArm)
+    const resultSuffix = ['seedcapture', 'seedreplay', 'seedlimitmatrix', 'seedoffsetsearch'].includes(diagnosticArm)
       ? `; rc=$?; printf '\\nC3SEED_${i}='; if [ -r /tmp/c3-getrandom-${i}.log ]; then sed -n 's/^.* hex=//p' /tmp/c3-getrandom-${i}.log | tr -d '\\n'; fi; printf '\\n'; if [ -r /tmp/c3-replay-${i}.status ]; then printf 'C3REPLAYSTATUS_${i}='; cat /tmp/c3-replay-${i}.status; fi; printf 'RC=%s C3RES%s_%s\\n' "$rc" 'ULT' ${i}`
       : `; rc=$?; printf 'RC=%s C3RES%s_%s\\n' "$rc" 'ULT' ${i}`;
-    const launchCommand = ['seedcapture', 'seedreplay', 'seedlimitmatrix'].includes(diagnosticArm)
+    const launchCommand = ['seedcapture', 'seedreplay', 'seedlimitmatrix', 'seedoffsetsearch'].includes(diagnosticArm)
       ? `rm -f /tmp/c3-getrandom-${i}.log /tmp/c3-replay-${i}.status; LD_PRELOAD=/tmp/c3-getrandom.so C3_GETRANDOM_LOG=/tmp/c3-getrandom-${i}.log ${command}${resultSuffix}`
       : command + resultSuffix;
     await send(launchCommand);
@@ -510,6 +578,65 @@ try {
     const row = { invocation: i, pass, rc: rc ? Number(rc[1]) : null, bug, hashWitness: hashWitnessValue, randomBytes, replayStatus, text, processMap, trace };
     results.push(row);
     diagnostics.push(trace);
+    if (diagnosticArm === 'seedoffsetsearch') {
+      assert.equal(trace.offsetMode, offsetConfig.mode, 'offset mode reached the compiler worker');
+      if (offsetSearch.phase === 'inventory') {
+        assert.ok(row.pass, 'all2 deterministic seed baseline passes');
+        offsetSearch.pcs = trace.offsetInventory;
+        assert.ok(offsetSearch.pcs.length > 0, 'all2 baseline collected libruby offsets');
+        offsetSearch.low = 0;
+        offsetSearch.high = offsetSearch.pcs.length;
+        offsetConfig = { mode: 'library4', low: '', high: '' };
+        offsetSearch.phase = 'library4';
+      } else if (offsetSearch.phase === 'library4') {
+        offsetSearch.moduleChecks.push({ mode: 'library4', pass: row.pass, rc: row.rc, bug: row.bug, invocation: i });
+        if (row.pass) {
+          offsetConfig = { mode: 'nonlibrary4', low: '', high: '' };
+          offsetSearch.phase = 'nonlibrary4';
+        } else {
+          nextOffsetRange();
+        }
+      } else if (offsetSearch.phase === 'nonlibrary4') {
+        offsetSearch.moduleChecks.push({ mode: 'nonlibrary4', pass: row.pass, rc: row.rc, bug: row.bug, invocation: i });
+        if (row.pass) {
+          offsetConfig = { mode: 'preanchor4', low: '', high: '' };
+          offsetSearch.phase = 'preanchor4';
+        } else {
+          offsetSearch.moduleFailure = 'non-libruby after anchor; module-relative bisection needs a per-module runtime base anchor';
+          offsetSearch.phase = 'nonlibrary-failure';
+        }
+      } else if (offsetSearch.phase === 'preanchor4') {
+        offsetSearch.moduleChecks.push({ mode: 'preanchor4', pass: row.pass, rc: row.rc, bug: row.bug, invocation: i });
+        if (!row.pass) offsetSearch.moduleFailure = 'pre-anchor compiler calls; module not yet normalized by the libruby anchor';
+        offsetSearch.phase = row.pass ? 'no-single-module-confirmed' : 'preanchor-failure';
+      } else if (offsetSearch.phase === 'range4') {
+        offsetSearch.steps.push({
+          lowIndex: offsetSearch.low,
+          highIndex: offsetSearch.high,
+          midIndex: offsetSearch.mid,
+          testedLow: offsetConfig.low,
+          testedHighExclusive: offsetConfig.high,
+          pass: row.pass,
+          rc: row.rc,
+          bug: row.bug,
+          invocation: i,
+        });
+        if (row.pass) offsetSearch.low = offsetSearch.mid;
+        else offsetSearch.high = offsetSearch.mid;
+        nextOffsetRange();
+      } else if (offsetSearch.phase === 'exact4') {
+        offsetSearch.exact4 = { pass: row.pass, rc: row.rc, bug: row.bug, invocation: i, offset: offsetSearch.candidate };
+        if (row.pass) {
+          offsetSearch.phase = 'candidate-not-confirmed';
+        } else {
+          offsetConfig = { mode: 'exact2', low: offsetSearch.candidate, high: '' };
+          offsetSearch.phase = 'exact2';
+        }
+      } else if (offsetSearch.phase === 'exact2') {
+        offsetSearch.exact2 = { pass: row.pass, rc: row.rc, bug: row.bug, invocation: i, offset: offsetSearch.candidate };
+        offsetSearch.phase = row.pass ? 'confirmed-single-offset' : 'candidate-replay-inconsistent';
+      }
+    }
     await writeFile(resultDir + '/partial.json', JSON.stringify({
       startedAt,
       diagnosticArm,
@@ -534,9 +661,14 @@ try {
         branchStageOverrideCount: entry.trace.branchStageOverrideCount ?? 0,
         limitCounts: entry.trace.limitCounts,
       })),
+      offsetSearch: diagnosticArm === 'seedoffsetsearch' ? offsetSearch : undefined,
     }, null, 2) + '\n');
     console.log('RUBY_TRACE_CASE', i, pass, 'rc=' + row.rc, 'bug=' + (bug ?? '-'), 'compileCalls=' + trace.total, 'arm=' + trace.arm, 'rubyBase=0x' + trace.rubyBase);
-    if (diagnosticArm === 'seedlimitmatrix') assert.equal(replayStatus, 'matched', 'each limit arm must replay the captured seed');
+    if (['seedlimitmatrix', 'seedoffsetsearch'].includes(diagnosticArm)) assert.equal(replayStatus, 'matched', 'each limit arm must replay the captured seed');
+    if (diagnosticArm === 'seedoffsetsearch' && [
+      'confirmed-single-offset', 'candidate-not-confirmed', 'candidate-replay-inconsistent',
+      'nonlibrary-failure', 'preanchor-failure', 'no-single-module-confirmed',
+    ].includes(offsetSearch.phase)) break;
   }
 
   const compareInputs = (failed, good) => {
@@ -586,6 +718,7 @@ try {
 
   report = {
     startedAt,
+    wasysCommit: process.env.GITHUB_SHA ?? null,
     diagnosticArm,
     launchCount,
     detailedTrace,
@@ -595,23 +728,24 @@ try {
     shellMs,
     seedPreflight,
     armConfig: {
-      instructionLimit: diagnosticArm === 'seedlimitmatrix' ? 'per launch [2,3,4,5,6,64]' : diagnosticArm === 'all1' ? 1 : diagnosticArm === 'all2_notail' ? 2 : diagnosticArm === 'pc1_16a4d6' ? '1 at libruby+0x16a4d6' : diagnosticArm === 'pc1_pair' ? '1 at libruby+0x16a4d6 and +0x394009' : diagnosticArm === 'pc1_three' ? '1 at libruby+0x16a4d6, +0x394009, and +0x394072' : diagnosticArm === 'pc1_four' ? '1 at libruby+0x16a4d6, +0x394009, +0x394072, and +0x18d099' : 64,
-      tailChaining: !['all1', 'all2_notail', 'notail64', 'seedlimitmatrix'].includes(diagnosticArm),
-      linkedMemo: ['nocache', 'seedlimitmatrix'].includes(diagnosticArm) ? 'bypassed' : diagnosticArm === 'all1' ? 'enabled but limit=1 bypasses entries' : 'enabled',
+      instructionLimit: diagnosticArm === 'seedlimitmatrix' ? 'per launch [2,3,4,5,6,64]' : diagnosticArm === 'seedoffsetsearch' ? 'all2 baseline; 4 on selected range or module' : diagnosticArm === 'all1' ? 1 : diagnosticArm === 'all2_notail' ? 2 : diagnosticArm === 'pc1_16a4d6' ? '1 at libruby+0x16a4d6' : diagnosticArm === 'pc1_pair' ? '1 at libruby+0x16a4d6 and +0x394009' : diagnosticArm === 'pc1_three' ? '1 at libruby+0x16a4d6, +0x394009, and +0x394072' : diagnosticArm === 'pc1_four' ? '1 at libruby+0x16a4d6, +0x394009, +0x394072, and +0x18d099' : 64,
+      tailChaining: !['all1', 'all2_notail', 'notail64', 'seedlimitmatrix', 'seedoffsetsearch'].includes(diagnosticArm),
+      linkedMemo: ['nocache', 'seedlimitmatrix', 'seedoffsetsearch'].includes(diagnosticArm) ? 'bypassed' : diagnosticArm === 'all1' ? 'enabled but limit=1 bypasses entries' : 'enabled',
       aslr: diagnosticArm === 'noaslr' ? aslrPreflight : 'unchanged',
-      rubyHashSeed: diagnosticArm === 'fixedseed' ? '1' : diagnosticArm === 'seedcapture' ? 'uncontrolled; getrandom bytes captured' : ['seedreplay', 'seedlimitmatrix'].includes(diagnosticArm) ? 'captured 24-byte getrandom result replayed diagnostically' : 'uncontrolled',
+      rubyHashSeed: diagnosticArm === 'fixedseed' ? '1' : diagnosticArm === 'seedcapture' ? 'uncontrolled; getrandom bytes captured' : ['seedreplay', 'seedlimitmatrix', 'seedoffsetsearch'].includes(diagnosticArm) ? 'captured 24-byte getrandom result replayed diagnostically' : 'uncontrolled',
       branchStage: diagnosticArm === 'nostage16a4d6' ? 'forced off at libruby+0x16a4d6' : 'unchanged',
     },
     addressEvidence: {
       distinctRubyBases: [...new Set(results.map((row) => row.trace.rubyBase).filter(Boolean))],
       failedRubyBases: results.filter((row) => !row.pass).map((row) => row.trace.rubyBase),
       successfulRubyBases: results.filter((row) => row.pass).map((row) => row.trace.rubyBase),
-      rubyHashSeedBytesObserved: ['seedcapture', 'seedreplay', 'seedlimitmatrix'].includes(diagnosticArm) && results.some((row) => row.randomBytes),
+      rubyHashSeedBytesObserved: ['seedcapture', 'seedreplay', 'seedlimitmatrix', 'seedoffsetsearch'].includes(diagnosticArm) && results.some((row) => row.randomBytes),
       hashWitnesses: results.map((row) => row.hashWitness).filter((value) => value !== null),
       fixedSeedHashWitnesses: diagnosticArm === 'fixedseed' ? results.map((row) => row.hashWitness).filter((value) => value !== null) : [],
     },
     outcomes: results.map(({ invocation, pass, rc, bug, hashWitness, randomBytes, replayStatus, text, processMap, trace }) => ({ invocation, instructionCap: diagnosticArm === 'seedlimitmatrix' ? [2, 3, 4, 5, 6, 64][invocation] : null, pass, rc, bug, hashWitness, randomBytes, replayStatus, outputTail: pass ? '' : text.slice(-6000), processMap, compilerCalls: trace.total })),
     firstDifferences,
+    offsetSearch,
     shutdown,
     diagnostics: diagnosticsForReport(),
     guestCleanExit,
@@ -633,7 +767,8 @@ try {
     guestCleanExit,
     seedPreflight,
   }));
-  assert.equal(results.length, launchCount, 'all startup launches were observed');
+  if (diagnosticArm === 'seedoffsetsearch') assert.ok(offsetSearch.phase !== 'inventory' && offsetSearch.phase !== 'range4', 'offset search reached a terminal decision');
+  else assert.equal(results.length, launchCount, 'all startup launches were observed');
 } catch (error) {
   exitError = error;
   try {
@@ -660,6 +795,7 @@ try {
   } catch {}
   report ??= {
       startedAt,
+      wasysCommit: process.env.GITHUB_SHA ?? null,
       diagnosticArm,
       launchCount,
       detailedTrace,
@@ -668,10 +804,10 @@ try {
       image,
       armConfig: {
         instructionLimit: diagnosticArm === 'seedlimitmatrix' ? 'per launch [2,3,4,5,6,64]' : diagnosticArm === 'all1' ? 1 : diagnosticArm === 'all2_notail' ? 2 : diagnosticArm === 'pc1_16a4d6' ? '1 at libruby+0x16a4d6' : diagnosticArm === 'pc1_pair' ? '1 at libruby+0x16a4d6 and +0x394009' : diagnosticArm === 'pc1_three' ? '1 at libruby+0x16a4d6, +0x394009, and +0x394072' : diagnosticArm === 'pc1_four' ? '1 at libruby+0x16a4d6, +0x394009, +0x394072, and +0x18d099' : 64,
-        tailChaining: !['all1', 'all2_notail', 'notail64', 'seedlimitmatrix'].includes(diagnosticArm),
-        linkedMemo: ['nocache', 'seedlimitmatrix'].includes(diagnosticArm) ? 'bypassed' : diagnosticArm === 'all1' ? 'enabled but limit=1 bypasses entries' : 'enabled',
+        tailChaining: !['all1', 'all2_notail', 'notail64', 'seedlimitmatrix', 'seedoffsetsearch'].includes(diagnosticArm),
+        linkedMemo: ['nocache', 'seedlimitmatrix', 'seedoffsetsearch'].includes(diagnosticArm) ? 'bypassed' : diagnosticArm === 'all1' ? 'enabled but limit=1 bypasses entries' : 'enabled',
         aslr: diagnosticArm === 'noaslr' ? aslrPreflight : 'unchanged',
-        rubyHashSeed: diagnosticArm === 'fixedseed' ? '1' : diagnosticArm === 'seedcapture' ? 'uncontrolled; getrandom bytes captured' : ['seedreplay', 'seedlimitmatrix'].includes(diagnosticArm) ? 'captured 24-byte getrandom result replayed diagnostically' : 'uncontrolled',
+        rubyHashSeed: diagnosticArm === 'fixedseed' ? '1' : diagnosticArm === 'seedcapture' ? 'uncontrolled; getrandom bytes captured' : ['seedreplay', 'seedlimitmatrix', 'seedoffsetsearch'].includes(diagnosticArm) ? 'captured 24-byte getrandom result replayed diagnostically' : 'uncontrolled',
         branchStage: diagnosticArm === 'nostage16a4d6' ? 'forced off at libruby+0x16a4d6' : 'unchanged',
       },
       addressEvidence: {
@@ -684,6 +820,7 @@ try {
       },
       outcomes: results.map(({ invocation, pass, rc, bug, randomBytes, replayStatus, text, processMap, trace }) => ({ invocation, instructionCap: diagnosticArm === 'seedlimitmatrix' ? [2, 3, 4, 5, 6, 64][invocation] : null, pass, rc, bug, randomBytes, replayStatus, outputTail: pass ? '' : text.slice(-6000), processMap, compilerCalls: trace?.total ?? 0 })),
       firstDifferences,
+      offsetSearch,
       diagnostics: [...diagnosticsForReport(), ...partialsForReport(failureSnapshot?.partialDiagnostics ?? [])],
       shutdown,
       guestCleanExit,
