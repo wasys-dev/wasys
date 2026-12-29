@@ -20,7 +20,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   const enabled=requested!==null;
   if (enabled ? mode!=='hybrid' : mode!=='jit') throw Error('Invalid H3 execution mode');
   if (enabled && (!requested || ![2,3].includes(requested.coldSB) ||
-      ![0,1].includes(requested.ac) || ![16,32,64,128,256].includes(requested.threshold) ||
+      ![0,1].includes(requested.ac) || ![16,32,64,128,256,512,1024].includes(requested.threshold) ||
       ![0,1,2].includes(requested.chainMode ?? 0)))
     throw Error('Invalid H3 cold policy');
   const config=enabled ? Object.freeze({
