@@ -72,3 +72,9 @@ await copyFile(new URL('./h3-bridge.mjs',import.meta.url),dir+'h3-bridge.mjs');
 await copyFile(new URL('./h3-portable.mjs',import.meta.url),dir+'h3-portable.mjs');
 await writeFile(dir+'snapshot-compiler.mjs',snapshot);
 await writeFile(dir+'execution.mjs',execution);
+
+// Instrument only this disposable SDK copy; fail if the pinned hook changes.
+let slotHost=await readFile(dir+'slot_host.mjs','utf8');
+slotHost=replace(slotHost,"      const compiled = new WebAssembly.Module(bytes);\n","      const h3Charge=globalThis.h3Charge;\n      let compiled;\n      if (h3Charge) {\n        const start=performance.now();\n        try { compiled=new WebAssembly.Module(bytes); }\n        finally { ++h3Charge.moduleCalls; h3Charge.moduleMs+=performance.now()-start; }\n      } else compiled=new WebAssembly.Module(bytes);\n");
+slotHost=replace(slotHost,"      const instance = instantiateBlock(compiled);\n","      let instance;\n      if (h3Charge) {\n        const start=performance.now();\n        try { instance=instantiateBlock(compiled); }\n        finally { ++h3Charge.instanceCalls; h3Charge.instanceMs+=performance.now()-start; }\n      } else instance=instantiateBlock(compiled);\n");
+await writeFile(dir+'slot_host.mjs',slotHost);

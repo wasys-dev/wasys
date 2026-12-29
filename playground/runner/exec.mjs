@@ -18,6 +18,11 @@ const images = {
 assert.ok(Object.hasOwn(images, app));
 const hosted = process.env.PLAYGROUND_URL;
 const paired = process.env.OCI_RUNTIME_PAIRS === '1';
+const h3Charge = process.env.H3_CHARGE === '1';
+if (h3Charge) assert.ok(!hosted && paired && app === 'python' && process.env.OCI_H3 === '1',
+  'H3_CHARGE requires the local paired H3 Python experiment');
+if (h3Charge) assert.ok(!process.env.H3_DIAGNOSTIC && !process.env.OCI_LINKED && !process.env.OCI_INSTALL,
+  'H3_CHARGE cannot be combined with other experiments');
 if (paired) assert.ok(!hosted && app === 'python');
 const compareSingleStep = !hosted && process.env.COMPARE_SINGLE_STEP === '1';
 // Record-only evidence. The first Python launch records, the next two reuse
@@ -133,7 +138,8 @@ async function run(mode) {
     await page.route('**/run/worker.mjs', async (route) =>
       route.fulfill({
         response: await route.fetch(),
-        body: paired ? worker.replace("const profile = 'release';", "const profile = '" + mode + "';")
+        body: paired ? worker.replace("const profile = 'release';", "const profile = '" + mode + "';" +
+          (h3Charge && mode !== 'upstream' ? "\nglobalThis.h3ChargeEnabled = true;" : ""))
           : mode === 'base' ? control : worker,
       }),
     );
@@ -252,6 +258,22 @@ async function run(mode) {
         };
       });
       console.log('H3_ROUND', JSON.stringify({mode,shellMs,times,hotMs,delta,installed:r.installed,released:r.released}));
+      if (h3Charge) {
+        const children = r.samples.slice(1,4).map((end,i) => {
+          const before = r.samples[i].charge, after = end.charge;
+          assert.ok(before && after, 'missing H3 charge sample');
+          const delta = Object.fromEntries(Object.entries(after).map(([key,value]) => {
+            const d = value - before[key];
+            assert.ok(Number.isFinite(d) && d >= 0, 'invalid H3 charge ' + key);
+            return [key, Math.round(d * 1000) / 1000];
+          }));
+          return {stage:end.stage, ms:times[i], ...delta};
+        });
+        const last = r.samples[3].charge;
+        assert.ok(last.moduleCalls > 0 && last.instanceCalls > 0 &&
+          last.moduleCalls >= last.instanceCalls, 'missing H3 install timing');
+        console.log('H3_CHARGE', JSON.stringify({mode,children}));
+      }
     }
     if (paired && !r.stock && !r.h3) {
       for (const key of ['emitted','calls','hits','hints','evicted']) {
@@ -317,7 +339,8 @@ try {
   if (paired) {
     const failures = [];
     const linkedRuns = [];
-    const modes = process.env.H3_DIAGNOSTIC ? ['diag-pre','diag-post'] : process.env.OCI_H3 === '1' ? ['h3-sb3-t64','h3-proof']
+    const modes = h3Charge ? ['h3-base','h3-sb3-t64']
+      : process.env.H3_DIAGNOSTIC ? ['diag-pre','diag-post'] : process.env.OCI_H3 === '1' ? ['h3-sb3-t64','h3-proof']
       : process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'
       ? ['upstream','linked-base','linked'] : ['upstream', 'drain', 'record'];
     if (process.env.CPU_PROFILE === 'reverse') modes.reverse();

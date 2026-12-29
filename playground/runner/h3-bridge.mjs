@@ -27,6 +27,24 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   if (typeof compiler.preRAColdControl!=='function' ||
       typeof compiler.getPreRAColdStats!=='function') throw Error('Missing H3 compiler controls');
 
+  if (globalThis.h3ChargeEnabled !== undefined && typeof globalThis.h3ChargeEnabled !== 'boolean')
+    throw Error('Invalid H3 charge flag');
+  const charge=globalThis.h3ChargeEnabled ? {
+    coldCalls:0, coldMs:0, jitCalls:0, jitMs:0, branchCalls:0, branchMs:0,
+    moduleCalls:0, moduleMs:0, instanceCalls:0, instanceMs:0,
+  } : null;
+  if (charge) {
+    if (globalThis.h3Charge) throw Error('H3 charge already active');
+    globalThis.h3Charge=charge;
+  }
+  function chargedCompile(kind, ...args) {
+    const start=performance.now();
+    try { return compiler.compile(...args); }
+    finally {
+      ++charge[kind+'Calls'];
+      charge[kind+'Ms']+=performance.now()-start;
+    }
+  }
   const base=createImports(compiler, memory);
   if (globalThis.h3CirMemo!==undefined && typeof globalThis.h3CirMemo!=='boolean')
     throw Error('Invalid H3 CIR memo flag');
@@ -125,10 +143,12 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     new DataView(mem.buffer).setUint32(u32(countPtr),result.telemetry.decoded,true);
     return result.block.byteLength;
   }
-  function jit(mem, pc, bytes, limit, countPtr, output, capacity, branchPage) {
+  function jit(mem, pc, bytes, limit, countPtr, output, capacity, branchPage, branch=false) {
     ++m.jitCalls;
     const options=branchPage===undefined ? normalOptions : {...normalOptions,branchPage};
-    const result=compiler.compile(pc,bytes,limit,mem.buffer.byteLength/65536,options);
+    const result=charge
+      ? chargedCompile(branch?'branch':'jit',pc,bytes,limit,mem.buffer.byteLength/65536,options)
+      : compiler.compile(pc,bytes,limit,mem.buffer.byteLength/65536,options);
     return copyResult(mem,output,capacity,countPtr,result);
   }
   function compileSnapshot(pcArg, ptr, length, countPtr, output, capacity, maxInstructions) {
@@ -191,11 +211,14 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         ++m.coldCalls;
         // SB3 retains the normal tail/hoist options in its single-block
         // trial. SB2 emits a provisional unchained block and retries on decline.
-        const cold=compiler.compile(pc,bytes,Math.min(32,limit),pages,{
+        const coldOptions={
           coldTrial:true, coldProbe:false, coldReadOnly:false,
           multiblock:false, tailChaining:config.coldSB===3, hoistFastMem:config.coldSB===3,
           inlineTlb:false, mem32Table32:true,
-        });
+        };
+        const cold=charge
+          ? chargedCompile('cold',pc,bytes,Math.min(32,limit),pages,coldOptions)
+          : compiler.compile(pc,bytes,Math.min(32,limit),pages,coldOptions);
         if (candidate) compareFresh(candidate,pc,cold);
         if (cold.needBranchPage!==undefined) {
           requestedPage=asPC(cold.needBranchPage);
@@ -260,7 +283,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         staged=true;
       } else compiler.clearBranchPage();
       // This is the native Node two-page bridge, including its staging cleanup.
-      return jit(mem,pc,bytes,limit,countPtr,output,capacity,want && staged);
+      return jit(mem,pc,bytes,limit,countPtr,output,capacity,want && staged,true);
     } finally {
       if (staged) compiler.clearBranchPage();
     }
@@ -278,7 +301,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         fallbacks:m.fallbacks, declined:m.declined, gateRejected:m.gateRejected,
         stageRejected:m.stageRejected, tooLarge:m.tooLarge, directBlocks:m.directBlocks, needPage:m.needPage,
         needBranchPage:m.needBranchPage, stagedBytes:m.stagedBytes} : null,
-      h3:{...m}};
+      h3:{...m}, ...(charge ? {charge:{...charge}} : {})};
   }
   globalThis.readH3Stats=snapshot;
   return {
@@ -318,6 +341,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         }
         final=snapshot();
         globalThis.readH3Stats=() => final;
+        if (charge && globalThis.h3Charge===charge) delete globalThis.h3Charge;
       }
     },
     snapshot,

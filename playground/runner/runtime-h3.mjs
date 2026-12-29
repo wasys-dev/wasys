@@ -54,12 +54,13 @@ export async function runtimePair(profile) {
       samples.push({ stage, compiled, failed, enabled });
       return;
     }
-    const { calls, preRA, stats, cold, coldMemo, h3, portable } = vm.executionStats;
+    const { calls, preRA, stats, cold, coldMemo, h3, portable, charge } = vm.executionStats;
     const backend = stage === 'exit' ? undefined : readBackend();
     if (backend && (backend.activeSlots + backend.released !== backend.installed ||
         !backend.multiblock || backend.directMode !== 3))
       throw Error('Unexpected runtime configuration or slots ' + JSON.stringify(backend));
-    samples.push({ stage, backend, calls, preRA, stats, cold, coldMemo, bridge:h3, portable });
+    samples.push({ stage, backend, calls, preRA, stats, cold, coldMemo, bridge:h3, portable,
+      ...(charge ? {charge} : {}) });
     if (globalThis.h3Portable) {
       if (stage === 'shell') globalThis.setPortablePhase('record');
       if (stage === 'python0') globalThis.setPortablePhase('verify');

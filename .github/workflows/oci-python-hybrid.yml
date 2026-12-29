@@ -2,7 +2,7 @@
 name: Compare Pre-RA single-block interpretation in Chrome on x86-64 Linux
 on:
   push:
-    branches: [codex/oci-record-only]
+    branches: [codex/h3-browser-costs]
 permissions:
   contents: read
   actions: read
@@ -77,7 +77,7 @@ jobs:
       - name: Launch the same Python ELF for cold starts and an in-process loop, then close Linux
         working-directory: playground
         run: |
-          OCI_RUNTIME_PAIRS=1 OCI_H3=1 node runner/exec.mjs python
+          OCI_RUNTIME_PAIRS=1 H3_CHARGE=1 OCI_H3=1 node runner/exec.mjs python
       - uses: actions/upload-artifact@v4
         if: always()
         with:
