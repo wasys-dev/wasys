@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
-name: Chrome Python comparison without per-translation timers
+name: Chrome Python retirement and syscall correlation
 on:
   push:
-    branches: [codex/oci-python-fast]
+    branches: [codex/oci-python-bulk]
 permissions:
   contents: read
   actions: read
@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        order: [forward, reverse]
+        order: [bulk]
     env:
       CPU_PROFILE: ${{ matrix.order }}
     runs-on: ubuntu-24.04
