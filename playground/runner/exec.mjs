@@ -254,6 +254,7 @@ async function run(mode) {
             modules:diff(end.pc,prev.pc,['hits','moved','misses','plain','evictions','admissionRejects','instances','compiles'])} : {}),
           ...diff(end.preRA,prev.preRA,['totalFrontendDecodes','totalRARuns','exportHits','lowerCalls']),
           ...(end.warm ? {early:end.early-prev.early,warm:diff(end.warm,prev.warm,['hits','verified','replayed','different'])} : {}),
+          cost: Object.fromEntries(Object.keys(end.cost).map(k=>[k,Math.round(end.cost[k]-prev.cost[k])])),
           nr:end.backend.nr,
           cirEvictions:end.portable ? end.portable.evictions-prev.portable.evictions : 0,
           ...diff(end.backend,prev.backend,['asSwitch','allEvents','kernelWrites','signalRedirect','pfnOverflow','writeOverflow','installed','evictions','invalidations','dispatches','tailHits','flushAll','rebind',
@@ -328,7 +329,7 @@ try {
     const failures = [];
     const linkedRuns = [];
     const modes = process.env.OCI_H3 === '1' ?
-      ['upstream','decline-64','record-64','prefix-64','prefix-32','prefix-256']
+      ['prefix-64','prefix-256']
       : process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'
       ? ['upstream','linked-base','linked'] : ['upstream', 'drain', 'record'];
     if (process.env.CPU_PROFILE === 'reverse') modes.reverse();

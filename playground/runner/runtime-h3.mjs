@@ -2,6 +2,12 @@
 // Browser-only experiment. Use the identical compiler and CPU for both arms.
 export async function runtimePair(profile) {
   const requestedProfile = profile;
+  globalThis.h3Cost = {front:0, cold:0, lower:0, install:0, module:0, instance:0, release:0};
+  globalThis.h3Timed = (key, fn, ...args) => {
+    const begin=performance.now();
+    try { return fn(...args); }
+    finally { globalThis.h3Cost[key]+=performance.now()-begin; }
+  };
   globalThis.h3Prefix = profile.startsWith('prefix-');
   const combined = /^(prefix|record)-(proof|16|32|64|128|256)$/.exec(profile);
   if (combined) profile='decline-'+combined[2];
@@ -93,7 +99,7 @@ export async function runtimePair(profile) {
     if (backend && (backend.activeSlots + backend.released !== backend.installed ||
         !backend.multiblock || backend.directMode !== 3 || backend.pollOverflows !== 0))
       throw Error('Unexpected runtime configuration or slots ' + JSON.stringify(backend));
-    samples.push({ stage, backend, calls, preRA, stats, cold, coldMemo, bridge:h3, portable,
+    samples.push({ stage, backend, cost:{...globalThis.h3Cost}, calls, preRA, stats, cold, coldMemo, bridge:h3, portable,
       pc:globalThis.readPcModules?.(), jitProof:globalThis.readH3Stats().jitProof });
     if (globalThis.h3ColdGlobal) {
       const snap = globalThis.readH3Stats();

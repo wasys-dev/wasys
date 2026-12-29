@@ -112,13 +112,28 @@ await copyFile(new URL('./h3-jit-memo.mjs',import.meta.url),dir+'h3-jit-memo.mjs
 // shim configures the opt-in and reads diagnostics for this CI workload.
 await copyFile('../wf-host/runtime/snapshot-block.mjs',dir+'snapshot-block.mjs');
 await copyFile('../wf-host/runtime/fastmem-helpers-wasm.mjs',dir+'fastmem-helpers-wasm.mjs');
-await copyFile('../kw-host/backends/wafex/wasm/slot_host.mjs',dir+'kw-host.mjs');
+// Disposable CI instrumentation only; no changes in the SDK or fork.
+let slot=await readFile('../kw-host/backends/wafex/wasm/slot_host.mjs','utf8');
+slot=slot.replaceAll('new WebAssembly.Module(', 'timedModule(');
+slot=replace(slot,'const instance = entryPc && entryPc.base !== undefined',
+  'const begin = performance.now(); const instance = entryPc && entryPc.base !== undefined');
+slot=replace(slot,'if (entryPc) ++entryPcInstances;', 'globalThis.h3Cost.instance+=performance.now()-begin; if (entryPc) ++entryPcInstances;');
+await writeFile(dir+'kw-host.mjs',slot+`
+function timedModule(bytes) {
+  const begin=performance.now();
+  try { return new WebAssembly.Module(bytes); }
+  finally { globalThis.h3Cost.module+=performance.now()-begin; }
+}
+`);
 await writeFile(dir+'slot_host.mjs',`
 export * from './kw-host.mjs';
 import {createWafexHostRuntime as start} from './kw-host.mjs';
 export async function createWafexHostRuntime(kernel, options) {
   const enabled=!!globalThis.h3PcMode;
   const vm=await start(kernel, {...options,entryPcModules:enabled});
+  const install=vm.imports.kw_host_jit_compile, release=vm.imports.kw_host_jit_free;
+  vm.imports.kw_host_jit_compile=(...args)=>globalThis.h3Timed('install',install,...args);
+  vm.imports.kw_host_jit_free=slot=>globalThis.h3Timed('release',release,slot);
   if (enabled) globalThis.readPcModules=()=>vm.getHost().entryPcStats();
   return vm;
 }

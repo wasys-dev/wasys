@@ -195,7 +195,9 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       if (hit.moved) ++jitProof.moved;
       return copyResult(mem,output,capacity,countPtr,hit.result);
     }
+    const begin=performance.now();
     const result=compiler.compile(pc,bytes,limit,pages,options);
+    globalThis.h3Cost.lower+=performance.now()-begin;
     if (cacheable) {
       const eligible=!!result.block && result.block.length<=u32(capacity) &&
         compiler.preRAColdControl(5)===1n && compiler.getUsedBranchPage()===0n;
@@ -328,11 +330,13 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         ++m.coldCalls;
         // SB3 retains the normal tail/hoist options in its single-block
         // trial. SB2 emits a provisional unchained block and retries on decline.
+        const begin=performance.now();
         const cold=compiler.compile(pc,bytes,Math.min(32,limit),pages,{
           coldTrial:true, coldProbe:false, coldReadOnly:false,
           multiblock:false, tailChaining:config.coldSB===3, hoistFastMem:config.coldSB===3,
           inlineTlb:false, mem32Table32:true,
         });
+        globalThis.h3Cost.cold+=performance.now()-begin;
         if (coldGlobalMemo) {
           if (coldGlobalMode==='verify' && coldGlobalPhase!=='idle') {
             const cause=cold.coldIR ? compiler.postRaReason() :
@@ -485,8 +489,8 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         return 1;
       },
       get_requested_branch_page() { const page=requestedPage; requestedPage=0n; return page; },
-      compile_snapshot:compileSnapshot,
-      compile_snapshot_2page:compileSnapshot2Page,
+      compile_snapshot:(...args)=>globalThis.h3Timed('front',compileSnapshot,...args),
+      compile_snapshot_2page:(...args)=>globalThis.h3Timed('front',compileSnapshot2Page,...args),
     },
     release() {
       if (!final) {
