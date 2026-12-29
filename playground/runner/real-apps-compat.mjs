@@ -11,13 +11,23 @@ import registry from '../registry.mjs';
 
 const compiler = process.env.PREVIEW_DIGEST;
 assert.match(compiler ?? '', /^[a-f0-9]{64}$/, 'pinned Wafex compiler digest');
-const image = 'c3-real-apps:latest';
-const ociDir = process.env.C3_OCI_DIR;
-assert.ok(ociDir, 'ephemeral Actions-built OCI image directory');
-assert.match(process.env.C3_OCI_ARCHIVE_SHA256 ?? '', /^[a-f0-9]{64}$/);
-assert.match(process.env.C3_IMAGE_MANIFEST_DIGEST ?? '', /^sha256:[a-f0-9]{64}$/);
+const imageMapPath = process.env.C3_IMAGE_MAP_PATH;
+assert.ok(imageMapPath, 'ephemeral Actions-built OCI image map');
+const imageMap = JSON.parse(await readFile(imageMapPath, 'utf8'));
+assert.deepEqual(Object.keys(imageMap).sort(), ['c3-b3-gcc', 'c3-b3-postgres', 'c3-b3-tools', 'c3-b3-web']);
+for (const imageInfo of Object.values(imageMap)) {
+  assert.match(imageInfo.manifestDigest, /^sha256:[a-f0-9]{64}$/);
+  assert.match(imageInfo.archiveSha256, /^[a-f0-9]{64}$/);
+  assert.ok(imageInfo.compressedLayerBytes > 0 && imageInfo.compressedLayerBytes < 104857600);
+}
 const outputDir = 'real-apps-compat-results';
 await mkdir(outputDir, { recursive: true });
+
+const webBody = 'C3 nginx loopback ok';
+const webBodySha256 = createHash('sha256').update(webBody).digest('hex');
+const deterministicPayload = Buffer.alloc(256 * 1024);
+for (let index = 0; index < deterministicPayload.length; index++) deterministicPayload[index] = index % 256;
+const deterministicPayloadSha256 = createHash('sha256').update(deterministicPayload).digest('hex');
 
 const scripts = {
   openssl: String.raw`set -eu
@@ -122,11 +132,54 @@ die "wrong result\n" unless $sum == 333328333350000 && $sha eq "ba7816bf8f01cfea
 printf "PERL_OK version=%s sum=%d sha256=verified\n", $^V, $sum;
 '`,
   redis: String.raw`set -eu
+rm -f /tmp/c3-redis.rdb /tmp/c3-redis.pid
+: >/tmp/c3-redis.log
+: >/tmp/c3-redis-ready.log
+: >/tmp/c3-redis-stop.log
+redis_started=0
+cleanup() {
+  status=$?
+  trap - EXIT
+  set +e
+  stop_status=0
+  if [ "$redis_started" -eq 1 ]; then
+    redis_pid=$(cat /tmp/c3-redis.pid 2>/dev/null)
+    redis-cli shutdown nosave >/tmp/c3-redis-stop.log 2>&1
+    stop_status=$?
+    stopped=0
+    for attempt in $(seq 1 100); do
+      if ! redis-cli ping >>/tmp/c3-redis-stop.log 2>&1 && [ -n "$redis_pid" ] && ! kill -0 "$redis_pid" 2>/dev/null; then
+        stopped=1
+        break
+      fi
+      echo "REDIS_STOP_PENDING attempt=$attempt" >>/tmp/c3-redis-stop.log
+    done
+    if [ "$stopped" -ne 1 ]; then stop_status=1; fi
+  fi
+  echo REDIS_DAEMON_LOG_BEGIN
+  cat /tmp/c3-redis-ready.log /tmp/c3-redis-stop.log /tmp/c3-redis.log 2>/dev/null
+  echo REDIS_DAEMON_LOG_END
+  if [ "$status" -eq 0 ] && [ "$stop_status" -eq 0 ]; then
+    version=$(redis-server --version | awk '{sub(/^v=/, "", $3); print $3}')
+    echo "REDIS_OK version=$version setget=verified mset=verified incr=2 save=verified stopped=clean"
+  else
+    status=1
+  fi
+  exit "$status"
+}
+trap cleanup EXIT
 redis-server --daemonize yes --port 6379 --bind 127.0.0.1 --dir /tmp --dbfilename c3-redis.rdb --save '' --appendonly no --pidfile /tmp/c3-redis.pid --logfile /tmp/c3-redis.log
-trap 'redis-cli shutdown nosave >/dev/null 2>&1 || true' EXIT
-sleep 1
-ping=$(redis-cli ping 2>/tmp/c3-redis-cli.err || true)
-if [ "$ping" != PONG ]; then cat /tmp/c3-redis.log /tmp/c3-redis-cli.err; exit 1; fi
+redis_started=1
+ready=0
+for attempt in $(seq 1 100); do
+  if redis-cli ping >>/tmp/c3-redis-ready.log 2>&1; then
+    echo "REDIS_READY attempt=$attempt PING=PONG" >>/tmp/c3-redis-ready.log
+    ready=1
+    break
+  fi
+  echo "REDIS_NOT_READY attempt=$attempt" >>/tmp/c3-redis-ready.log
+done
+test "$ready" = 1
 redis-cli set c3:key value >/dev/null
 test "$(redis-cli get c3:key)" = value
 redis-cli mset c3:a 10 c3:b 20 c3:c 30 >/dev/null
@@ -136,9 +189,256 @@ test "$(redis-cli incr c3:counter)" = 1
 test "$(redis-cli incr c3:counter)" = 2
 redis-cli save >/dev/null
 test -s /tmp/c3-redis.rdb
-version=$(redis-server --version | awk '{sub(/^v=/, "", $3); print $3}')
-redis-cli shutdown nosave >/dev/null
-echo "REDIS_OK version=$version setget=verified mset=verified incr=2 save=verified"`,
+echo REDIS_COMMANDS_OK`,
+  postgres: String.raw`set -eu
+mkdir -p /tmp/c3-pgdata
+chown postgres:postgres /tmp/c3-pgdata
+: >/tmp/c3-pg-init.log
+: >/tmp/c3-pg-start.log
+: >/tmp/c3-pg-ready.log
+: >/tmp/c3-pg-stop.log
+pg_started=0
+cleanup() {
+  status=$?
+  trap - EXIT
+  set +e
+  stop_status=0
+  if [ "$pg_started" -eq 1 ]; then
+    su postgres -s /bin/sh -c 'pg_ctl -D /tmp/c3-pgdata -m fast -w stop' >/tmp/c3-pg-stop.log 2>&1
+    stop_status=$?
+  fi
+  echo POSTGRES_DAEMON_LOG_BEGIN
+  cat /tmp/c3-pg-init.log /tmp/c3-pg-start.log /tmp/c3-pg-ready.log /tmp/c3-pg-stop.log /tmp/c3-pg-server.log /tmp/c3-pg-query.log 2>/dev/null
+  echo POSTGRES_DAEMON_LOG_END
+  if [ "$status" -eq 0 ] && [ "$stop_status" -eq 0 ]; then
+    version=$(pg_ctl --version | awk '{print $NF}')
+    echo "POSTGRES_OK version=$version rows=200 sum=140700 join=grouped rollback=ok stopped=clean"
+  else
+    status=1
+  fi
+  exit "$status"
+}
+trap cleanup EXIT
+su postgres -s /bin/sh -c 'initdb -D /tmp/c3-pgdata --auth=trust --no-locale' >/tmp/c3-pg-init.log 2>&1
+su postgres -s /bin/sh -c "pg_ctl -D /tmp/c3-pgdata -l /tmp/c3-pg-server.log -o '-h 127.0.0.1 -p 55432 -c shared_buffers=16MB' start" >/tmp/c3-pg-start.log 2>&1
+pg_started=1
+ready=0
+for attempt in $(seq 1 100); do
+  if su postgres -s /bin/sh -c 'pg_isready -h 127.0.0.1 -p 55432' >>/tmp/c3-pg-ready.log 2>&1; then
+    echo "PG_READY attempt=$attempt" >>/tmp/c3-pg-ready.log
+    ready=1
+    break
+  fi
+  echo "PG_NOT_READY attempt=$attempt" >>/tmp/c3-pg-ready.log
+done
+test "$ready" = 1
+su postgres -s /bin/sh -c "psql -h 127.0.0.1 -p 55432 -d postgres -v ON_ERROR_STOP=1 -qAt" >/tmp/c3-pg-query.log <<'SQL'
+CREATE TABLE departments(id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+INSERT INTO departments SELECT id, 'department-' || id FROM generate_series(1,5) AS g(id);
+CREATE TABLE accounts(id INTEGER PRIMARY KEY, department_id INTEGER NOT NULL REFERENCES departments(id), amount INTEGER NOT NULL);
+INSERT INTO accounts SELECT id, ((id - 1) % 5) + 1, id * 7 FROM generate_series(1,200) AS g(id);
+CREATE INDEX accounts_department_amount ON accounts(department_id, amount);
+SELECT d.id || ':' || count(*) || ':' || sum(a.amount) FROM accounts a JOIN departments d ON d.id = a.department_id GROUP BY d.id ORDER BY d.id;
+SELECT count(*) || '|' || sum(a.amount) FROM accounts a JOIN departments d ON d.id = a.department_id;
+BEGIN;
+INSERT INTO accounts VALUES (201, 1, 1407);
+ROLLBACK;
+SELECT count(*) || '|' || sum(amount) FROM accounts;
+SQL
+expected=$(printf '1:40:27580\n2:40:27860\n3:40:28140\n4:40:28420\n5:40:28700\n200|140700\n200|140700')
+test "$(cat /tmp/c3-pg-query.log)" = "$expected"
+echo POSTGRES_QUERY_OK`,
+  nginx: String.raw`set -eu
+cat >/tmp/c3-nginx.conf <<'NGINX'
+pid /tmp/c3-nginx.pid;
+error_log /tmp/c3-nginx-error.log notice;
+events { worker_connections 64; }
+http {
+  access_log /tmp/c3-nginx-access.log;
+  server {
+    listen 127.0.0.1:18080;
+    location = /health {
+      default_type text/plain;
+      return 200 'C3 nginx loopback ok';
+    }
+  }
+}
+NGINX
+: >/tmp/c3-nginx-error.log
+: >/tmp/c3-nginx-access.log
+: >/tmp/c3-nginx-ready.log
+: >/tmp/c3-nginx-stop.log
+nginx_started=0
+cleanup() {
+  status=$?
+  trap - EXIT
+  set +e
+  stop_status=0
+  if [ "$nginx_started" -eq 1 ]; then
+    nginx_pid=$(cat /tmp/c3-nginx.pid 2>/dev/null)
+    nginx -s quit -p /tmp -c /tmp/c3-nginx.conf >/tmp/c3-nginx-stop.log 2>&1
+    stop_status=$?
+    stopped=0
+    for attempt in $(seq 1 100); do
+      if ! curl --fail --silent --connect-timeout 1 --max-time 2 http://127.0.0.1:18080/health >/dev/null 2>>/tmp/c3-nginx-stop.log &&
+         [ -n "$nginx_pid" ] && ! kill -0 "$nginx_pid" 2>/dev/null; then
+        stopped=1
+        break
+      fi
+      echo "NGINX_STOP_PENDING attempt=$attempt" >>/tmp/c3-nginx-stop.log
+    done
+    if [ "$stopped" -ne 1 ]; then stop_status=1; fi
+  fi
+  echo NGINX_DAEMON_LOG_BEGIN
+  cat /tmp/c3-nginx-ready.log /tmp/c3-nginx-stop.log /tmp/c3-nginx-access.log /tmp/c3-nginx-error.log 2>/dev/null
+  echo NGINX_DAEMON_LOG_END
+  if [ "$status" -eq 0 ] && [ "$stop_status" -eq 0 ]; then
+    version=$(nginx -v 2>&1 | sed 's|.*/||')
+    echo "NGINX_OK version=$version body_sha256=$C3_EXPECTED_WEB_SHA256 body=verified stopped=clean"
+  else
+    status=1
+  fi
+  exit "$status"
+}
+trap cleanup EXIT
+nginx -p /tmp -c /tmp/c3-nginx.conf
+nginx_started=1
+ready=0
+for attempt in $(seq 1 100); do
+  if curl --fail --silent --show-error --connect-timeout 1 --max-time 2 http://127.0.0.1:18080/health >/tmp/c3-nginx-body 2>>/tmp/c3-nginx-curl.err; then
+    echo "HTTP_READY attempt=$attempt" >>/tmp/c3-nginx-ready.log
+    ready=1
+    break
+  fi
+  echo "HTTP_NOT_READY attempt=$attempt" >>/tmp/c3-nginx-ready.log
+done
+cat /tmp/c3-nginx-curl.err >>/tmp/c3-nginx-ready.log
+test "$ready" = 1
+body=$(cat /tmp/c3-nginx-body)
+test "$body" = 'C3 nginx loopback ok'
+body_sha=$(printf '%s' "$body" | sha256sum | awk '{print $1}')
+test "$body_sha" = "$C3_EXPECTED_WEB_SHA256"
+echo "NGINX_HTTP_OK body=$body sha256=$body_sha"`,
+  compression: String.raw`set -eu
+awk 'BEGIN { for (r=0; r<1024; r++) for (i=0; i<256; i++) printf "%c", i }' >/tmp/c3-payload.bin
+test "$(wc -c </tmp/c3-payload.bin | tr -d ' ')" = 262144
+payload_sha=$(sha256sum /tmp/c3-payload.bin | awk '{print $1}')
+test "$payload_sha" = "$C3_EXPECTED_PAYLOAD_SHA256"
+zstd -q -c /tmp/c3-payload.bin >/tmp/c3-payload.zst
+zstd -q -d -c /tmp/c3-payload.zst >/tmp/c3-payload.zstd.out
+xz -c /tmp/c3-payload.bin >/tmp/c3-payload.xz
+xz -dc /tmp/c3-payload.xz >/tmp/c3-payload.xz.out
+bzip2 -c /tmp/c3-payload.bin >/tmp/c3-payload.bz2
+bzip2 -dc /tmp/c3-payload.bz2 >/tmp/c3-payload.bz2.out
+cmp /tmp/c3-payload.bin /tmp/c3-payload.zstd.out
+cmp /tmp/c3-payload.bin /tmp/c3-payload.xz.out
+cmp /tmp/c3-payload.bin /tmp/c3-payload.bz2.out
+echo "COMPRESSION_OK bytes=262144 sha256=$payload_sha zstd=roundtrip xz=roundtrip bzip2=roundtrip"`,
+  'lua-jq': String.raw`set -eu
+lua5.4 - <<'LUA'
+local values = {7, 14, 21}
+local total = 0
+for _, value in ipairs(values) do total = total + value end
+local co = coroutine.create(function() coroutine.yield('ready'); return total end)
+local ok1, state = coroutine.resume(co)
+local ok2, result = coroutine.resume(co)
+assert(ok1 and ok2 and state == 'ready' and result == 42)
+assert(math.sqrt(144) == 12)
+print('LUA_OK version=' .. _VERSION .. ' table=' .. total .. ' coroutine=' .. state .. '/done')
+LUA
+jq_result=$(printf '%s\n' '{"rows":[{"amount":7},{"amount":14},{"amount":21}]}' | jq -er '[.rows[].amount] | "count=\(length) sum=\(add) first=\(.[0])"')
+test "$jq_result" = 'count=3 sum=42 first=7'
+echo "JQ_OK $jq_result"`,
+  gcc: String.raw`set -eu
+cat >/tmp/c3-stress.c <<'C'
+#define _GNU_SOURCE
+#include <pthread.h>
+#include <stdatomic.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+#define THREADS 4
+#define ITERATIONS 10000
+static _Atomic uint64_t fetched;
+static _Atomic uint64_t compare_exchanged;
+static volatile sig_atomic_t signals_seen;
+
+static void signal_handler(int signal_number) {
+  if (signal_number == SIGUSR1) signals_seen++;
+}
+
+static void *worker(void *unused) {
+  (void)unused;
+  for (unsigned i = 0; i < ITERATIONS; ++i) {
+    atomic_fetch_add_explicit(&fetched, 1, memory_order_relaxed);
+    uint64_t current = atomic_load_explicit(&compare_exchanged, memory_order_relaxed);
+    while (!atomic_compare_exchange_weak_explicit(&compare_exchanged, &current, current + 1,
+                                                   memory_order_relaxed, memory_order_relaxed)) {}
+  }
+  return NULL;
+}
+
+static int compare_ints(const void *left, const void *right) {
+  int a = *(const int *)left;
+  int b = *(const int *)right;
+  return (a > b) - (a < b);
+}
+
+int main(void) {
+  pthread_t threads[THREADS];
+  for (unsigned i = 0; i < THREADS; ++i) if (pthread_create(&threads[i], NULL, worker, NULL) != 0) return 2;
+  for (unsigned i = 0; i < THREADS; ++i) if (pthread_join(threads[i], NULL) != 0) return 3;
+  if (atomic_load(&fetched) != THREADS * ITERATIONS || atomic_load(&compare_exchanged) != THREADS * ITERATIONS) return 4;
+
+  struct sigaction action = {0};
+  action.sa_handler = signal_handler;
+  sigemptyset(&action.sa_mask);
+  if (sigaction(SIGUSR1, &action, NULL) != 0 || raise(SIGUSR1) != 0 || signals_seen != 1) return 5;
+
+  long page_size = sysconf(_SC_PAGESIZE);
+  unsigned char *page = mmap(NULL, (size_t)page_size, PROT_READ | PROT_WRITE,
+                             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (page == MAP_FAILED) return 6;
+  page[0] = 7;
+  if (mprotect(page, (size_t)page_size, PROT_READ) != 0 || page[0] != 7) return 7;
+  if (mprotect(page, (size_t)page_size, PROT_READ | PROT_WRITE) != 0) return 8;
+  page[0] = 11;
+  if (page[0] != 11 || munmap(page, (size_t)page_size) != 0) return 9;
+
+  int values[100];
+  for (int i = 0; i < 100; ++i) values[i] = 100 - i;
+  qsort(values, 100, sizeof(values[0]), compare_ints);
+  int sorted_sum = 0;
+  for (int i = 0; i < 100; ++i) {
+    if (values[i] != i + 1) return 10;
+    sorted_sum += values[i];
+  }
+
+  double left[8][8], right[8][8], product[8][8];
+  for (int i = 0; i < 8; ++i) for (int j = 0; j < 8; ++j) {
+    left[i][j] = (double)(i * 8 + j + 1);
+    right[i][j] = i == j ? 1.0 : 0.0;
+  }
+  for (int i = 0; i < 8; ++i) for (int j = 0; j < 8; ++j) {
+    double sum = 0.0;
+    for (int k = 0; k < 8; ++k) sum += left[i][k] * right[k][j];
+    product[i][j] = sum;
+  }
+  double checksum = 0.0;
+  for (int i = 0; i < 8; ++i) for (int j = 0; j < 8; ++j) checksum += product[i][j];
+  if (sorted_sum != 5050 || checksum != 2080.0) return 11;
+  printf("GCC_OK threads=%llu cas=%llu signals=%d mmap=verified qsort=%d matrix=%.1f\n",
+         (unsigned long long)atomic_load(&fetched),
+         (unsigned long long)atomic_load(&compare_exchanged), (int)signals_seen, sorted_sum, checksum);
+  return 0;
+}
+C
+gcc -O2 -pthread -std=c11 -msse2 -mfpmath=sse -Wall -Wextra -Werror /tmp/c3-stress.c -o /tmp/c3-stress
+/tmp/c3-stress`,
 };
 
 const expectedMarkers = {
@@ -147,22 +447,42 @@ const expectedMarkers = {
   git: /^GIT_OK version=\S+ commits=2 diff=verified gc=ok fsck=ok$/m,
   ruby: /^RUBY_OK version=\S+ sha256=verified hmac=verified gcm=roundtrip json=roundtrip zlib=roundtrip thread=7998000 fiber=done ripper=ok$/m,
   perl: /^PERL_OK version=\S+ sum=333328333350000 sha256=verified$/m,
-  redis: /^REDIS_OK version=\S+ setget=verified mset=verified incr=2 save=verified$/m,
+  redis: /^REDIS_OK version=\S+ setget=verified mset=verified incr=2 save=verified stopped=clean$/m,
+  postgres: /^POSTGRES_OK version=\S+ rows=200 sum=140700 join=grouped rollback=ok stopped=clean$/m,
+  nginx: new RegExp(`^NGINX_OK version=\\S+ body_sha256=${webBodySha256} body=verified stopped=clean$`, 'm'),
+  compression: new RegExp(`^COMPRESSION_OK bytes=262144 sha256=${deterministicPayloadSha256} zstd=roundtrip xz=roundtrip bzip2=roundtrip$`, 'm'),
+  'lua-jq': /^LUA_OK version=Lua 5\.4 table=42 coroutine=ready\/done\nJQ_OK count=3 sum=42 first=7$/m,
+  gcc: /^GCC_OK threads=40000 cas=40000 signals=1 mmap=verified qsort=5050 matrix=2080\.0$/m,
 };
+const apps = ['postgres', 'nginx', 'compression', 'lua-jq', 'redis', 'gcc'];
+const appImages = {
+  postgres: 'c3-b3-postgres',
+  nginx: 'c3-b3-web',
+  compression: 'c3-b3-tools',
+  'lua-jq': 'c3-b3-tools',
+  redis: 'c3-b3-tools',
+  gcc: 'c3-b3-gcc',
+};
+const reportImages = Object.fromEntries(Object.entries(imageMap).map(([name, info]) => [name, {
+  manifestDigest: info.manifestDigest,
+  archiveSha256: info.archiveSha256,
+  compressedLayerBytes: info.compressedLayerBytes,
+}]));
 
 const server = (await import('../server.mjs')).serve(0, async (req, res) => {
   const url = new URL(req.url ?? '/', 'http://127.0.0.1');
-  const match = /^\/api\/oci\/library\/c3-real-apps\/(manifests|blobs)\/([^/]+)$/.exec(url.pathname);
+  const match = /^\/api\/oci\/library\/(c3-b3-gcc|c3-b3-postgres|c3-b3-tools|c3-b3-web)\/(manifests|blobs)\/([^/]+)$/.exec(url.pathname);
   if (match) {
     if (req.method !== 'GET' || req.headers['x-wasys-image'] !== '1' || url.search) {
       res.writeHead(403, { 'Content-Type': 'text/plain' }).end('Invalid local OCI image request');
       return;
     }
-    const [, kind, reference] = match;
+    const [, imageName, kind, reference] = match;
+    const imageInfo = imageMap[imageName];
     let file;
     let contentType;
     if (kind === 'manifests' && reference === 'latest') {
-      file = join(ociDir, 'index.json');
+      file = join(imageInfo.dir, 'index.json');
       contentType = 'application/vnd.oci.image.index.v1+json';
     } else {
       const digest = /^sha256:([a-f0-9]{64})$/.exec(reference);
@@ -170,7 +490,7 @@ const server = (await import('../server.mjs')).serve(0, async (req, res) => {
         res.writeHead(400, { 'Content-Type': 'text/plain' }).end('Invalid OCI digest');
         return;
       }
-      file = join(ociDir, 'blobs', 'sha256', digest[1]);
+      file = join(imageInfo.dir, 'blobs', 'sha256', digest[1]);
       contentType = kind === 'manifests' ? 'application/vnd.oci.image.manifest.v1+json' : 'application/octet-stream';
     }
     try {
@@ -202,17 +522,18 @@ const report = {
   compilerArtifactId: process.env.WAFEX_ARTIFACT_ID,
   compilerArtifactDigest: process.env.WAFEX_ARTIFACT_DIGEST,
   compilerSha256: compiler,
-  imageRef: image,
-  ociArchiveSha256: process.env.C3_OCI_ARCHIVE_SHA256,
-  imageManifestDigest: process.env.C3_IMAGE_MANIFEST_DIGEST,
+  images: reportImages,
   diagnosticArm: process.env.C3_DIAG_ARM ?? null,
   settings: { instructionLimit: 64, tailChaining: true, linkedMemo: 'enabled', aslr: 'unchanged', featureOverrides: [] },
   apps: [],
 };
 
 try {
-  for (const app of Object.keys(scripts)) {
-    const row = { app, imageRef: image, resolvedImageDigest: null, pass: false, rc: null, arch: null, guestCleanExit: false, outputMarker: null, compilerResponses: [], shutdown: null };
+  for (const app of apps) {
+    const imageName = appImages[app];
+    const imageRef = imageName + ':latest';
+    const expectedImageDigest = imageMap[imageName].manifestDigest;
+    const row = { app, imageRef, expectedImageDigest, resolvedImageDigest: null, pass: false, rc: null, arch: null, guestCleanExit: false, outputMarker: null, compilerResponses: [], shutdown: null };
     report.apps.push(row);
     const context = await browser.newContext();
     const page = await context.newPage();
@@ -248,7 +569,7 @@ try {
     });
     try {
       await page.goto('http://127.0.0.1:' + server.address().port + '/run/', { waitUntil: 'domcontentloaded' });
-      await page.fill('#name', image);
+      await page.fill('#name', imageRef);
       await page.locator('details').first().evaluate((element) => { element.open = true; });
       await page.fill('#args', '["/bin/sh","-l"]');
       await page.click('#run');
@@ -260,8 +581,13 @@ try {
       assert.ok(await page.evaluate(() => /# /.test(window.serial)), 'Alpine shell prompt');
       row.resolvedImageDigest = await page.locator('#digest').getAttribute('title');
       assert.match(row.resolvedImageDigest ?? '', /^sha256:[a-f0-9]{64}$/, 'resolved Alpine image digest');
-      assert.equal(row.resolvedImageDigest, process.env.C3_IMAGE_MANIFEST_DIGEST, 'ephemeral image manifest digest');
-      const program = 'set -eu\ntest "$(uname -m)" = x86_64\necho "C3_ARCH=$(uname -m)"\n' + scripts[app];
+      assert.equal(row.resolvedImageDigest, expectedImageDigest, 'ephemeral image manifest digest');
+      const expectedWorkload = app === 'nginx'
+        ? `C3_EXPECTED_WEB_SHA256=${webBodySha256}\n`
+        : app === 'compression'
+          ? `C3_EXPECTED_PAYLOAD_SHA256=${deterministicPayloadSha256}\n`
+          : '';
+      const program = 'set -eu\ntest "$(uname -m)" = x86_64\necho "C3_ARCH=$(uname -m)"\n' + expectedWorkload + scripts[app];
       const encoded = Buffer.from(program, 'utf8').toString('base64');
       const base64Path = `/tmp/c3-${app}.b64`;
       let stageSequence = 0;
@@ -341,6 +667,7 @@ try {
       }
       console.error('REAL_APP_FAILED', app, row.error, JSON.stringify(row.shutdown));
     } finally {
+      row.logFile = `${app}.log`;
       await writeFile(`${outputDir}/${app}.log`, await page.evaluate(() => window.serial).catch(() => serial));
       await context.close();
     }
