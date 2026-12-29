@@ -326,3 +326,114 @@ test('dynamic proof rejects invalid endpoints, slots and record dependencies', (
   dv(bad).setUint8(33, 17);                 // a constant is not a live target
   assert.equal(putDynamic(createPortableCir({dynamicExit:true}), {...call, cir:bad}), false);
 });
+
+/* The fixup describes the address literal only. The loaded branch target is
+ * never a literal, and a CALL has a separate next-PC literal for its push. */
+function ripFixture(call, disp, form) {
+  const pc = 0x555500008120n, consumed = 6;
+  const encoded = new Uint8Array(4);
+  dv(encoded).setInt32(0, disp, true);
+  const bytes = Uint8Array.from([0xff, call ? 0x15 : 0x25, ...encoded,
+    0x90, 0x90, 0x90, 0x90, 0x90, 0x90]);
+  const copy = (dst, src) => [2, 8, dst, src, 0, 0, 0n];
+  const signed = BigInt.asUintN(64, BigInt(disp));
+  const records = [[1, 8, 16, 0, 0, 1,
+    pc + BigInt(consumed) + (form === 'literal' ? BigInt(disp) : 0n)]];
+  const fixups = [{offset:48, width:8}];
+  let loadIndex;
+  if (form === 'literal') {
+    records.push(copy(17, 16), [12, 8, 18, 17, 0, 0, 0n]);
+  } else if (form === 'add') {
+    records.push([3, 8, 17, 16, 0, 1, signed], [12, 8, 18, 17, 0, 0, 0n]);
+  } else {
+    records.push([12, 8, 18, 16, 0, 1, signed]);
+  }
+  loadIndex = records.length - 1;
+  if (call) {
+    fixups.push({offset:48 + records.length * 16, width:8});
+    records.push([1, 8, 20, 0, 0, 1, pc + BigInt(consumed)], copy(21, 4),
+      [4, 8, 22, 21, 0, 1, 8n], [13, 8, 0, 22, 20, 0, 0n], copy(4, 22));
+  }
+  records.push(copy(23, 18));
+  const cir = new Uint8Array(40 + records.length * 16), d = dv(cir);
+  d.setUint32(0, 0x33524943, true);
+  d.setUint32(4, cir.length, true);
+  d.setBigUint64(8, pc, true);
+  d.setUint8(32, 5);
+  d.setUint8(33, 23);
+  d.setUint16(34, 1, true);
+  d.setUint32(36, records.length, true);
+  records.forEach(([op, width, dst, src, src2, mode, imm], i) => {
+    const at = 40 + i * 16;
+    cir.set([op, width, dst, src, src2, mode], at);
+    d.setBigUint64(at + 8, imm, true);
+  });
+  return {pc, bytes, cir, consumed, fixups, loadIndex};
+}
+
+test('RIP-relative dynamic targets rebase only the proven address and CALL return', () => {
+  for (const call of [false, true]) for (const form of ['literal', 'add', 'load']) {
+    for (const disp of [-0x1234, 0x1234, 0]) {
+      const f = ripFixture(call, disp, form);
+      assert.equal(putDynamic(createPortableCir(), f), false);
+      const cache = createPortableCir({dynamicExit:true});
+      assert.equal(putDynamic(cache, f), true, `${call}/${form}/${disp}`);
+      assert.deepEqual(cache.lookup(f.pc, f.bytes, LIMIT, PAGES).cir, f.cir);
+      const moved = cache.lookup(f.pc + DELTA, f.bytes, LIMIT, PAGES);
+      assert.ok(moved);
+      const expected = new Uint8Array(f.cir), d = dv(expected);
+      d.setBigUint64(8, f.pc + DELTA, true);
+      for (const {offset} of f.fixups)
+        d.setBigUint64(offset, d.getBigUint64(offset, true) + DELTA, true);
+      assert.deepEqual(moved.cir, expected);
+      assert.deepEqual(moved.fixups, f.fixups);
+      const changed = new Uint8Array(f.bytes);
+      changed[changed.length - 1] ^= 1;
+      assert.equal(cache.lookup(f.pc + DELTA, changed, LIMIT, PAGES), null);
+      assert.equal(cache.lookup(f.pc + DELTA, f.bytes, LIMIT - 1, PAGES), null);
+    }
+  }
+});
+
+test('RIP-relative dynamic proof rejects missing provenance and unsafe operations', () => {
+  const f = ripFixture(true, -0x1234, 'add');
+  const reject = (cir = f.cir, fixups = f.fixups, consumed = f.consumed) =>
+    assert.equal(putDynamic(createPortableCir({dynamicExit:true}),
+      {...f, cir, consumed}, 1, fixups), false);
+  reject(f.cir, []);                        // no address or return proof
+  reject(f.cir, f.fixups.slice(0, 1));      // return is independently required
+  reject(f.cir, f.fixups.slice(1));         // address cannot be inferred
+  reject(f.cir, [...f.fixups].reverse());   // descriptors must be ordered
+  reject(f.cir, [f.fixups[0], f.fixups[0]]);
+  reject(f.cir, [{offset:80, width:8}, f.fixups[1]]); // load is not a literal
+  for (const change of [
+    d => d.setBigUint64(64, 0x80000000n, true), // ADD is not signed disp32
+    d => d.setUint8(75, 63),                  // undefined load base
+    d => d.setUint8(74, 64),                  // invalid destination slot
+    d => d.setUint8(77, 2),                   // invalid load mode
+    d => d.setUint8(78, 1),                   // reserved bits
+    d => d.setUint8(41, 4),                   // truncated address literal
+    d => d.setUint8(33, 16),                  // address is not loaded target
+    d => d.setUint8(33, 20),                  // return literal is not target
+    d => d.setUint16(34, 2, true),            // not one guest instruction
+    d => d.setBigUint64(f.fixups[1].offset, f.pc + 7n, true),
+    d => d.setBigUint64(48 + 5 * 16, 7n, true), // wrong stack decrement
+  ]) {
+    const cir = new Uint8Array(f.cir);
+    change(dv(cir));
+    reject(cir);
+  }
+  // Move the push store ahead of the checked load: fault order changes.
+  const cir = new Uint8Array(f.cir), load = 40 + f.loadIndex * 16;
+  const store = 40 + 6 * 16;
+  const oldLoad = cir.slice(load, load + 16);
+  cir.copyWithin(load, store, store + 16);
+  cir.set(oldLoad, store);
+  reject(cir);
+
+  const jump = ripFixture(false, 8, 'literal');
+  const bad = new Uint8Array(jump.cir), d = dv(bad);
+  d.setUint8(58, 1);  // write a guest register before the load
+  d.setUint8(75, 1);  // use that register as the load base
+  assert.equal(putDynamic(createPortableCir({dynamicExit:true}), {...jump, cir:bad}), false);
+});

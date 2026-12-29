@@ -159,10 +159,25 @@ function readProof(pc, cir, mask, consumed, allowRel32, dynamicExit) {
 function validDynamicBody(cir, slot, pc, consumed, offsets) {
   const d = view(cir), defined = new Uint8Array(64), capture = new Uint8Array(64);
   const constantAt = new Int16Array(64), stackDelta = new Array(64).fill(null);
+  // Address roots: -2 unknown, -1 live guest register, otherwise an offset
+  // supplied by the compiler's expanded proof. A load result is never a root.
+  const addressRoot = new Int16Array(64), addressBias = new Array(64).fill(0n);
+  const loadRoot = new Int16Array(64), loadAt = new Int16Array(64);
   defined.fill(1, 0, 16);
+  capture.fill(1, 0, 16); // entry guest registers are live values
   constantAt.fill(-1);
+  addressRoot.fill(-2);
+  addressRoot.fill(-1, 0, 16);
+  loadRoot.fill(-2);
+  loadAt.fill(-1);
   stackDelta[4] = 0n; // x86-64 RSP at entry
-  let stores = 0;
+  let stores = 0, returnOffset = -1, firstLoad = -1;
+  let prefixSafe = true, tailSafe = true, tailCopies = true, wroteRsp = false;
+  let subAt = -1, rspAt = -1;
+  const signed32 = v => {
+    const n = BigInt.asIntN(64, v);
+    return n >= -0x80000000n && n <= 0x7fffffffn ? n : null;
+  };
   for (let at = HEADER; at < cir.length; at += RECORD) {
     const op = d.getUint8(at), width = d.getUint8(at + 1);
     const dst = d.getUint8(at + 2), src = d.getUint8(at + 3);
@@ -171,6 +186,30 @@ function validDynamicBody(cir, slot, pc, consumed, offsets) {
     if (dst >= 64 || src >= 64 || src2 >= 64 || d.getUint16(at + 6, true) !== 0)
       return false;
     if (mode !== 1 && imm !== 0n) return false;
+    // A RIP-relative target has one checked load, a pure temporary prefix,
+    // and (for CALL) only its verified push afterwards.
+    if (firstLoad < 0) {
+      if (op === 12) firstLoad = at;
+      else if (width !== 8 || dst < 16 ||
+          !((op === 1 && mode === 1) || (op === 2 && mode === 0) ||
+            (op === 3 && (mode === 0 || mode === 1)))) prefixSafe = false;
+    } else {
+      const copyTarget = op === 2 && width === 8 && mode === 0 &&
+        dst >= 16 && loadAt[src] === firstLoad;
+      if (!copyTarget) tailCopies = false;
+      const push = (op === 13 && width === 8) ||
+        (op === 4 && width === 8 && dst >= 16 && mode === 1 && src2 === 0 &&
+          imm === 8n && stackDelta[src] === 0n && subAt < 0) ||
+        (op === 1 && width === 8 && dst >= 16 && mode === 1) ||
+        (op === 2 && width === 8 && mode === 0 &&
+          (dst >= 16 || (dst === 4 && stackDelta[src] === -8n)));
+      if (!push) tailSafe = false;
+      if (op === 4) { if (subAt >= 0) tailSafe = false; subAt = at; }
+      if (op === 2 && dst === 4) {
+        if (rspAt >= 0 || stackDelta[src] !== -8n) tailSafe = false;
+        wroteRsp = true; rspAt = at;
+      }
+    }
     if (op === 13) { // STORE: only the proven push of this CALL's return PC
       if (width !== 8 || dst !== 0 || (mode !== 0 && mode !== 1) ||
           !defined[src] || !defined[src2] || ++stores !== 1) return false;
@@ -179,19 +218,28 @@ function validDynamicBody(cir, slot, pc, consumed, offsets) {
         BigInt.asIntN(64, stackDelta[src] + (mode === 1 ? BigInt.asIntN(64, imm) : 0n));
       if (addressDelta !== -8n || atConst < 0 || !offsets.includes(atConst) ||
           d.getBigUint64(atConst, true) !== pc + BigInt(consumed)) return false;
+      returnOffset = atConst;
       continue;
     }
     if (width !== 4 && width !== 8) return false;
     let nextCapture = 0, nextConstant = -1, nextStack = null;
-    if (op === 1) { // CONST
+    let nextRoot = -2, nextBias = 0n, nextLoadRoot = -2, nextLoadAt = -1;
+    if (op === 1) { // CONST: only a compiler-listed literal is relocatable
       if (mode !== 1 || src !== 0 || src2 !== 0) return false;
-      if (width === 8) nextConstant = at + 8;
+      if (width === 8) {
+        nextConstant = at + 8;
+        if (offsets.includes(nextConstant)) nextRoot = nextConstant;
+      }
     } else if (op === 2) { // COPY
       if (mode !== 0 || src2 !== 0 || !defined[src]) return false;
       if (width === 8) {
-        nextCapture = src < 16 ? 1 : capture[src];
+        nextCapture = capture[src];
         nextConstant = constantAt[src];
         nextStack = stackDelta[src];
+        nextRoot = addressRoot[src];
+        nextBias = addressBias[src];
+        nextLoadRoot = loadRoot[src];
+        nextLoadAt = loadAt[src];
       }
     } else if (op === 3 || op === 4) { // ADD/SUB without flag writes
       if ((mode !== 0 && mode !== 1) || !defined[src] ||
@@ -200,10 +248,34 @@ function validDynamicBody(cir, slot, pc, consumed, offsets) {
         const delta = BigInt.asIntN(64, imm);
         nextStack = BigInt.asIntN(64, stackDelta[src] + (op === 3 ? delta : -delta));
       }
-    } else if (op === 12) { // LOAD: keep the original checked memory operation
+      if (width === 8 && op === 3 && mode === 1) {
+        const root = addressRoot[src], delta = signed32(imm);
+        if (root === -1) nextRoot = -1;
+        else if (root >= 0 && delta !== null) {
+          nextRoot = root;
+          nextBias = addressBias[src] + delta;
+        }
+      }
+    } else if (op === 12) { // LOAD: the loaded target is always a runtime value
       if (width !== 8 || (mode !== 0 && mode !== 1) || src2 !== 0 ||
           !defined[src] || stores) return false;
-      nextCapture = 2;
+      if (at !== firstLoad) return false;
+      const root = addressRoot[src];
+      if (root === -1) {
+        nextCapture = 2;
+        nextLoadRoot = -1;
+        nextLoadAt = at;
+      } else if (root >= 0) {
+        const disp = mode === 1 ? signed32(imm) : 0n;
+        const effective = disp === null ? 0n : d.getBigUint64(root, true) + addressBias[src] + disp;
+        const rel = effective - pc - BigInt(consumed);
+        if (disp !== null && userPC(effective) && d.getUint16(34, true) === 1 &&
+            consumed <= 15 && rel >= -0x80000000n && rel <= 0x7fffffffn) {
+          nextCapture = 2;
+          nextLoadRoot = root;
+          nextLoadAt = at;
+        } else return false;
+      } else return false;
     } else {
       return false;
     }
@@ -211,8 +283,23 @@ function validDynamicBody(cir, slot, pc, consumed, offsets) {
     capture[dst] = nextCapture;
     constantAt[dst] = nextConstant;
     stackDelta[dst] = nextStack;
+    addressRoot[dst] = nextRoot;
+    addressBias[dst] = nextBias;
+    loadRoot[dst] = nextLoadRoot;
+    loadAt[dst] = nextLoadAt;
   }
-  return !!defined[slot] && capture[slot] !== 0 && (!stores || stackDelta[4] === -8n);
+  if (!defined[slot] || capture[slot] === 0 || (stores && stackDelta[4] !== -8n)) return false;
+  const root = loadRoot[slot];
+  // The address fixup and CALL return fixup must be distinct, and no fixup
+  // may be silently treated as a dynamic target or left unexplained.
+  if (loadAt[slot] >= 0) {
+    if (!prefixSafe || !tailSafe || loadAt[slot] !== firstLoad ||
+        (!stores && (!tailCopies || wroteRsp)) ||
+        (stores && (!wroteRsp || subAt < 0 || subAt >= rspAt))) return false;
+  } else if (firstLoad >= 0) return false;
+  if (root >= 0 && (root === returnOffset || !offsets.includes(root))) return false;
+  if (offsets.length !== (root >= 0 ? 1 : 0) + (stores ? 1 : 0)) return false;
+  return constantAt[slot] < 0;
 }
 
 export function createPortableCir({maxBytes = 8 * 1024 * 1024, maxEntries = 4096,
