@@ -72,11 +72,18 @@ jobs:
             mkdir -p "$arm/@wasys-dev/unkernel"
             tar -xzf packed/"$arm"/wasys-dev-unkernel-*.tgz --strip-components 1 -C "$arm/@wasys-dev/unkernel"
           done < integration/perf/codegen-sdk.txt
+      - uses: actions/checkout@v4
+        with:
+          repository: wasys-dev/wafex
+          ref: f3835fad5d52560b25beb611fd4f17b04ee1e3d0
+          path: wf-memo
+          sparse-checkout: runtime
+          persist-credentials: false
       - name: Build the actual playground with isolated runtime assets
         working-directory: playground
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
-          OCI_RUNTIME_PAIRS=1 npm run build
+          MEMO_SOURCE="$GITHUB_WORKSPACE/wf-memo" OCI_RUNTIME_PAIRS=1 npm run build
           cp ../baseline/development/upstream32.wasm dist/
       - name: Import and bind the pinned cold IR compiler and Linux CPU
         env:
