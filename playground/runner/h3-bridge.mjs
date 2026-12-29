@@ -9,7 +9,7 @@ import {createJitMemo,matchesJitBlock,isBoundaryJitRequest,isPfnJitRequest,isPfn
 
 const u32 = value => typeof value === 'bigint' ? Number(value) : Number(value) >>> 0;
 const asPC = value => typeof value === 'bigint' ? value : BigInt(value);
-const normalOptions = Object.freeze({
+const defaultOptions = Object.freeze({
   multiblock:true, tailChaining:true, hoistFastMem:true, inlineTlb:false, mem32Table32:true,
 });
 const kernelNames = [
@@ -18,6 +18,10 @@ const kernelNames = [
 ];
 
 export function createH3Execution(mode, compiler, createImports, memory, kernelExports, requested) {
+  // One policy per worker and module memo. Keep the CIR fallback ABI unchanged.
+  const normalOptions=Object.freeze({...defaultOptions,
+    hoistFastMem:globalThis.h3HelperMode!=='internal',
+    inlineTlb:globalThis.h3HelperMode==='inline'});
   const enabled=requested!==null;
   if (enabled ? mode!=='hybrid' : mode!=='jit') throw Error('Invalid H3 execution mode');
   if (enabled && (!requested || ![2,3].includes(requested.coldSB) ||
@@ -231,6 +235,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       pc,candidate.consumed,output,candidate.cir.length))===1;
   }
   function jit(mem, pc, bytes, limit, countPtr, output, capacity, branchPage, prior, normalPfn=true) {
+    if (!m.jitCalls) console.log('H3_NORMAL_HELPERS',JSON.stringify(normalOptions));
     ++m.jitCalls;
     const options=branchPage===undefined ? normalOptions : {...normalOptions,branchPage};
     const pages=mem.buffer.byteLength/65536;

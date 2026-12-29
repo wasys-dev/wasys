@@ -2,6 +2,9 @@
 // Browser-only experiment. Compare revalidation policies in the same Linux CPU image.
 export async function runtimePair(profile) {
   const requestedProfile = profile;
+  const helpers=/^(inline|internal)-/.exec(profile);
+  globalThis.h3HelperMode=helpers?.[1] ?? 'standard';
+  if (helpers) profile=profile.slice(helpers[0].length);
   globalThis.h3FramePfn=profile.startsWith('pfn-');
   if (globalThis.h3FramePfn) profile=profile.slice(4);
   globalThis.h3Batch=profile.startsWith('batch-');
