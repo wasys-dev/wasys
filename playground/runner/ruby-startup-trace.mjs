@@ -32,6 +32,7 @@ const diagnosticArm = process.env.C3_DIAG_ARM ?? 'default64';
 const launchCount = Number(process.env.C3_LAUNCHES ?? 30);
 assert.ok(['default64', 'all1', 'all2_notail', 'notail64', 'seedcapture', 'nocache', 'noaslr', 'fixedseed', 'nostage16a4d6', 'pc1_16a4d6', 'pc1_pair', 'pc1_three', 'pc1_four'].includes(diagnosticArm), 'known diagnostic arm');
 assert.ok(Number.isInteger(launchCount) && launchCount >= 1 && launchCount <= 30, 'launch count is between 1 and 30');
+const detailedTrace = launchCount === 1 || ['pc1_16a4d6', 'pc1_pair', 'pc1_three', 'pc1_four'].includes(diagnosticArm);
 
 function instrumentWorker(source, arm) {
   const declaration = `let vm;
@@ -47,6 +48,7 @@ let c3PostAnchorCalls = 0;
 let c3RawCalls = 0;
 const c3DiagArm = ${JSON.stringify(arm)};
 const c3FullTrace = ${launchCount === 1};
+const c3DetailedTrace = ${detailedTrace};
 const c3ExactHashes = new Set([
   '456d0292e4334202', '7f8b59cb7a6eafdb', '92143def186f053f',
   '5a1f130917b136a7', '236d23a71a2e6079', 'fe95a7de19b42583',
@@ -105,7 +107,7 @@ const send = (type, value) => postMessage({ type, value });`;
             let page2Hash = null, page2Head = null, page2Hex = null;
             if (tracing) {
               const keepTraceData = c3FullTrace || c3TraceTotal < 512 || c3RubyBase === null ||
-                (c3RubyBase !== null && c3PostAnchorCalls < 16000);
+                (c3DetailedTrace && c3RubyBase !== null && c3PostAnchorCalls < 16000);
               pc = typeof args[0] === 'bigint' ? args[0].toString(16) : Number(args[0]).toString(16);
               if (keepTraceData) {
                 try {
@@ -130,8 +132,8 @@ const send = (type, value) => postMessage({ type, value });`;
                 c3BranchStageOverrideCount++;
               }
               if (c3RubyBase !== null) {
-                captureFullBlock = c3PostAnchorCalls < 512 ||
-                  (c3PostAnchorCalls >= 14000 && c3PostAnchorCalls < 16000);
+                captureFullBlock = c3DetailedTrace && (c3PostAnchorCalls < 512 ||
+                  (c3PostAnchorCalls >= 14000 && c3PostAnchorCalls < 16000));
                 c3PostAnchorCalls++;
                 if (captureFullBlock && inputHex === null) {
                   try {
@@ -195,8 +197,8 @@ const send = (type, value) => postMessage({ type, value });`;
             const result = compile(...args);
             if (tracing) {
               const status = c3Number(result);
-              const keepRecord = c3FullTrace || c3TraceTotal < 512 || captureFullBlock ||
-                (c3RubyBase !== null && c3PostAnchorCalls <= 16000);
+              const keepRecord = c3DetailedTrace && (c3FullTrace || c3TraceTotal < 512 || captureFullBlock ||
+                (c3RubyBase !== null && c3PostAnchorCalls <= 16000));
               let decoded = null, moduleHash = null, moduleHead = null, moduleHex = null, moduleLength = 0;
               try {
                 const memory = imports.env.memory.buffer;
@@ -256,7 +258,8 @@ const send = (type, value) => postMessage({ type, value });`;
                   invocation: c3TraceInvocation,
                   total: c3TraceTotal,
                   records: c3TraceRecords,
-                  recordsComplete: c3TraceTotal === c3TraceStored,
+                  recordsComplete: !c3DetailedTrace || c3TraceTotal === c3TraceStored,
+                  recordsCollected: c3DetailedTrace,
                   arm: c3DiagArm,
                   rubyAnchorPc: c3RubyAnchorPc,
                   rubyBase: c3RubyBase === null ? null : c3RubyBase.toString(16),
@@ -288,7 +291,8 @@ const send = (type, value) => postMessage({ type, value });`;
       const end = part.match(/C3TRACE_END_(\\d+)/);
       if (end && c3TraceInvocation === Number(end[1])) {
         send('diagnostic', {invocation: c3TraceInvocation, total: c3TraceTotal, records: c3TraceRecords,
-          recordsComplete: c3TraceTotal === c3TraceStored,
+          recordsComplete: !c3DetailedTrace || c3TraceTotal === c3TraceStored,
+          recordsCollected: c3DetailedTrace,
           arm: c3DiagArm, rubyAnchorPc: c3RubyAnchorPc,
           rubyBase: c3RubyBase === null ? null : c3RubyBase.toString(16), limitCounts: c3TraceLimitCounts,
           branchStageOverrideCount: c3BranchStageOverrideCount});
@@ -306,8 +310,8 @@ const results = [];
 const diagnostics = [];
 const diagnosticsForReport = () => launchCount === 1
   ? diagnostics
-  : diagnostics.map(({ invocation, total, arm, rubyAnchorPc, rubyBase, limitCounts, branchStageOverrideCount, records, recordsComplete }) => ({
-      invocation, total, arm, rubyAnchorPc, rubyBase, limitCounts, branchStageOverrideCount, recordCount: records.length, recordsComplete,
+  : diagnostics.map(({ invocation, total, arm, rubyAnchorPc, rubyBase, limitCounts, branchStageOverrideCount, records, recordsComplete, recordsCollected }) => ({
+      invocation, total, arm, rubyAnchorPc, rubyBase, limitCounts, branchStageOverrideCount, recordCount: records.length, recordsComplete, recordsCollected,
     }));
 const partialsForReport = (rows) => launchCount === 1
   ? rows
@@ -327,6 +331,7 @@ let failureSnapshot = null;
 let firstDifferences = [];
 let noAslrAvailable = false;
 let aslrPreflight = 'not-run';
+let seedPreflight = null;
 
 ctx.on('response', (response) => {
   if (new URL(response.url()).pathname !== '/preview/' + compiler + '.wasm') return;
@@ -443,6 +448,9 @@ try {
     }
     await send("base64 -d /tmp/c3-getrandom.b64 > /tmp/c3-getrandom.so && chmod 700 /tmp/c3-getrandom.so && printf 'C3SHIM_READY%s\\n' 'OK'");
     await marker('C3SHIM_READYOK');
+    const probeOffset = await send("rm -f /tmp/c3-getrandom-probe.log; LD_PRELOAD=/tmp/c3-getrandom.so C3_GETRANDOM_LOG=/tmp/c3-getrandom-probe.log ruby -e 'puts 1'; rc=$?; printf 'C3_PROBE_RC=%s C3_PROBE_LOG=' \"$rc\"; if [ -r /tmp/c3-getrandom-probe.log ]; then cat /tmp/c3-getrandom-probe.log; else printf 'none'; fi; printf 'C3SEEDPROBE_READY%s\\n' 'OK'");
+    await marker('C3SEEDPROBE_READYOK');
+    seedPreflight = await page.evaluate((start) => window.serial.slice(start), probeOffset);
   }
 
   for (let i = 0; i < launchCount; i++) {
@@ -491,6 +499,7 @@ try {
       startedAt,
       diagnosticArm,
       launchCount,
+      detailedTrace,
       compilerSource: process.env.PREVIEW_SOURCE,
       compilerSha256: compiler,
       image,
@@ -531,7 +540,7 @@ try {
     return { failedInvocation: failed.invocation, successfulInvocation: good.invocation, recordClass: 'libruby-input', identical: true, records: left.length, recordsComplete: true };
   };
   const successful = results.find((row) => row.pass);
-  firstDifferences = successful
+  firstDifferences = detailedTrace && successful
     ? results.filter((row) => !row.pass).map((row) => compareInputs(row, successful))
     : [];
   console.log('RUBY_TRACE_FIRST_DIFFERENCES', JSON.stringify(firstDifferences.map((row) => ({
@@ -562,10 +571,12 @@ try {
     startedAt,
     diagnosticArm,
     launchCount,
+    detailedTrace,
     compilerSource: process.env.PREVIEW_SOURCE,
     compilerSha256: compiler,
     image,
     shellMs,
+    seedPreflight,
     armConfig: {
       instructionLimit: diagnosticArm === 'all1' ? 1 : diagnosticArm === 'all2_notail' ? 2 : diagnosticArm === 'pc1_16a4d6' ? '1 at libruby+0x16a4d6' : diagnosticArm === 'pc1_pair' ? '1 at libruby+0x16a4d6 and +0x394009' : diagnosticArm === 'pc1_three' ? '1 at libruby+0x16a4d6, +0x394009, and +0x394072' : diagnosticArm === 'pc1_four' ? '1 at libruby+0x16a4d6, +0x394009, +0x394072, and +0x18d099' : 64,
       tailChaining: !['all1', 'all2_notail', 'notail64'].includes(diagnosticArm),
@@ -582,7 +593,7 @@ try {
       hashWitnesses: results.map((row) => row.hashWitness).filter((value) => value !== null),
       fixedSeedHashWitnesses: diagnosticArm === 'fixedseed' ? results.map((row) => row.hashWitness).filter((value) => value !== null) : [],
     },
-    outcomes: results.map(({ invocation, pass, rc, bug, randomBytes, text, processMap, trace }) => ({ invocation, pass, rc, bug, randomBytes, outputTail: pass ? '' : text.slice(-6000), processMap, compilerCalls: trace.total })),
+    outcomes: results.map(({ invocation, pass, rc, bug, hashWitness, randomBytes, text, processMap, trace }) => ({ invocation, pass, rc, bug, hashWitness, randomBytes, outputTail: pass ? '' : text.slice(-6000), processMap, compilerCalls: trace.total })),
     firstDifferences,
     shutdown,
     diagnostics: diagnosticsForReport(),
@@ -591,16 +602,19 @@ try {
   console.log('RUBY_TRACE_SUMMARY', JSON.stringify({
     arm: diagnosticArm,
     launches: launchCount,
+    detailedTrace,
     pass: results.filter((row) => row.pass).length,
     fail: results.filter((row) => !row.pass).length,
     armConfig: report.armConfig,
+    seedPreflight,
     addressEvidence: report.addressEvidence,
     source: report.compilerSource,
     compiler,
-    outcomes: report.outcomes.map(({ invocation, pass, rc, bug, compilerCalls, processMap }) => ({ invocation, pass, rc, bug, compilerCalls, mapChars: processMap?.length ?? 0 })),
+    outcomes: report.outcomes.map(({ invocation, pass, rc, bug, hashWitness, randomBytes, compilerCalls, processMap }) => ({ invocation, pass, rc, bug, hashWitness, randomBytes, compilerCalls, mapChars: processMap?.length ?? 0 })),
     firstDifferences,
     shutdown,
     guestCleanExit,
+    seedPreflight,
   }));
   assert.equal(results.length, launchCount, 'all startup launches were observed');
 } catch (error) {
@@ -631,6 +645,7 @@ try {
       startedAt,
       diagnosticArm,
       launchCount,
+      detailedTrace,
       compilerSource: process.env.PREVIEW_SOURCE,
       compilerSha256: compiler,
       image,
@@ -655,6 +670,7 @@ try {
       diagnostics: [...diagnosticsForReport(), ...partialsForReport(failureSnapshot?.partialDiagnostics ?? [])],
       shutdown,
       guestCleanExit,
+      seedPreflight,
       guestSerialTail: failureSnapshot?.guestSerialTail ?? null,
       stageText: failureSnapshot?.stageText ?? null,
     };
