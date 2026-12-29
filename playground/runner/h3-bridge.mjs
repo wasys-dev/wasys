@@ -508,8 +508,9 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         const e=kernel();
         if (enabled && !checked) throw Error('H3 kernel not checked');
         if (enabled && !controlsReady) {
-          if (Number(e.kwfex_abi10_write_policy(globalThis.h3WritePolicy))!==1)
-            throw Error('Write policy not enabled');
+          if (globalThis.h3WritePolicy || Number(e.kwfex_abi10_cir_preval_set_enabled(1))!==1 ||
+              Number(e.kwfex_abi10_cir_first_set_enabled(Number(globalThis.h3First)))!==1)
+            throw Error('Cannot configure resident CIR lookup');
           if (Number(e.kwfex_abi10_cir_chain_set_enabled(config.chainMode))!==1)
             throw Error('H3 chain mode configuration failed');
           if (diagnostic !== 'diag-fresh' && Number(e.kwfex_abi10_cir_rebind_set_enabled(1))!==1)

@@ -2,6 +2,8 @@
 // Browser-only experiment. Use the identical compiler and CPU for both arms.
 export async function runtimePair(profile) {
   const requestedProfile = profile;
+  globalThis.h3First = profile.startsWith('first-');
+  if (globalThis.h3First) profile=profile.slice(6);
   globalThis.h3ContentSets = profile.startsWith('sets-');
   if (globalThis.h3ContentSets) profile=profile.slice(5);
   globalThis.h3Rolling = profile.startsWith('rolling-');
@@ -73,9 +75,15 @@ export async function runtimePair(profile) {
       if (chain!==chainMode || (chainMode===0 && chainHits!==0) ||
           (chainMode<2 && (chainHintHits!==0 || crossPageHits!==0)))
         throw Error('Unexpected CIR chain mode');
+      const [first,probes,earlyHits] = Array.from(new BigUint64Array(
+        memory.buffer, Number(e.kwfex_abi10_cir_first_stats()),3),Number);
+      if (first!==Number(globalThis.h3First) || earlyHits>probes || (!first && probes))
+        throw Error('Invalid early CIR probe counters');
       const f = e.kwfex_abi10_flush_diag ? read(e.kwfex_abi10_flush_diag) : [];
       return {
-        chainHits, chainHintHits, crossPageHits,
+        rejectReasons:Array.from(new BigUint64Array(memory.buffer,
+          Number(e.kwfex_abi10_cir_preexec_auth_reject_stats()),11), Number),
+        probes, earlyHits, chainHits, chainHintHits, crossPageHits,
         activeSlots:b[6], installed:b[7], released:b[8], hits:b[12], misses:b[13], compiles:b[14],
         resident:b[15], evictions:b[16], invalidations:b[18], retired:b[19], multiblock:b[22],
         directMode:b[23], dispatches:b[25], tailHits:b[26], resolves:b[27], resolved:b[28],
@@ -158,6 +166,8 @@ export async function runtimePair(profile) {
       }
       if (globalThis.h3Portable) {
         const {portable:after,rolling}=globalThis.readH3Stats();
+        if (globalThis.h3First && !samples[3].backend.earlyHits)
+          throw Error('No resident IR hit');
         if (globalThis.h3Rolling) {
           console.log('H3_REFRESH',JSON.stringify({mode:requestedProfile,...rolling}));
           if (!rolling?.released || !rolling.cirWrites || !rolling.jitWrites ||

@@ -23,24 +23,34 @@ spec.loader.exec_module(drain)
 
 # CI run head differs from the synthetic PR merge used to name artifacts.
 KERNEL = {
-    "repo": "wasys-dev/kwfex", "repo_id": 1513618541,
-    "workflow": ".github/workflows/hybrid.yml", "branch": "codex/h3-w536-rebind",
-    "event": "workflow_dispatch", "run": 52578197526,
-    "head": "f01c647375460caf158bc770f2da4ac69ce68a76",
-    "build": "f01c647375460caf158bc770f2da4ac69ce68a76",
-    "artifact": 18169339651, "prefix": "experimental-linux-cir",
-    "archive_bytes": 13388843, "wasm_sha": "4452988e4f586be7d0c59ed3844b7d73a818c4d0c105fe5d8df2be706538558b",
-    "archive_sha": "b3e26f97c80f400c8042e954ae84ab58b36fb699fbcc35968adc8bf44319e428",
+    "repo": "wasys-dev/kwfex",
+    "repo_id": 1513618541,
+    "workflow": ".github/workflows/hybrid.yml",
+    "branch": "codex/h3-cir-first",
+    "event": "workflow_dispatch",
+    "run": 52596822197,
+    "head": "4542ae551ba965f9d0724822e913a105ed1ba336",
+    "build": "4542ae551ba965f9d0724822e913a105ed1ba336",
+    "artifact": 18177676989,
+    "prefix": "experimental-linux-cir",
+    "archive_bytes": 13524872,
+    "wasm_sha": "a062895c14673526708feecb03f4f0441242154f87a31910627773cf62783542",
+    "archive_sha": "10fa81ea367ecd07b64c2f94a5fa16499adf7160fe41f90bc0f82a0e261ca875"
 }
 COMPILER = {
-    "repo": "wasys-dev/wafex", "repo_id": 1457269669,
-    "workflow": ".github/workflows/ci.yml", "branch": "codex/h3-w536-python-fastpath",
-    "run": 52566171158, "head": "3ade7318cd32628447df09d92cfa08bca511c022",
-    "build": "13048871d8e09bc908308a82b2ccaf0424e84d5b",
-    "artifact": 18165835082, "prefix": "experimental-cir",
-    "archive_bytes": 1932448,
-    "archive_sha": "3605d725a02350e37aac491c5549dda1175ee7fcc31b8281771236cde0fa6485",
-    "wasm_sha": "39b233dc569aa8bc77765304b27c7a4b906f49a0c827b0c03d49c70792f7a021",
+    "repo": "wasys-dev/wafex",
+    "repo_id": 1457269669,
+    "workflow": ".github/workflows/ci.yml",
+    "branch": "codex/h3-cir-first",
+    "run": 52593179310,
+    "head": "22e33ecc625385633d0726aaafefb9463c207159",
+    "build": "22e33ecc625385633d0726aaafefb9463c207159",
+    "artifact": 18177815066,
+    "prefix": "experimental-cir",
+    "archive_bytes": 1934704,
+    "archive_sha": "204511ef8718608020eb100e4be9eb1f414abecd92e76a4e3df37d0dbf125b0c",
+    "wasm_sha": "a5a5b959fa3664bf8914e9a2a3e903c489ccf50222bba5b2a05e6aca8f3fe2e5",
+    "event": "workflow_dispatch"
 }
 
 
@@ -79,10 +89,10 @@ def open_pinned(pin):
         if commit.get("sha") != pin["head"] or parents != ["7f617786430e12a7660d5ff07983084488366697"]:
             raise ValueError("unexpected isolated compiler revision")
     elif pin is KERNEL:
-        if commit.get("sha") != pin["head"] or parents != ["31371bfcfaff23ab1e009d3476287a22222774ac"]:
-            raise ValueError("unexpected write policy revision")
-    elif commit.get("sha") != pin["build"] or len(parents) != 2 or parents[1] != pin["head"]:
-        raise ValueError(f"unexpected merge commit for {pin['repo']}")
+        if commit.get("sha") != pin["head"] or parents != ["2335dcd1d3708b49d1bf96032f2e1645a2e3811f"]:
+            raise ValueError("unexpected kernel revision")
+    elif pin is not COMPILER or commit.get("sha") != pin["head"] or parents != ["5166513f9faba5f6e42cfc669119683e9c05cab9"]:
+        raise ValueError("unexpected compiler revision")
 
     pages = json.loads(drain.api(f"runs/{pin['run']}/artifacts?per_page=100",
                                  drain.MAX_METADATA, paginate=True))
@@ -158,7 +168,7 @@ def import_h3():
         cap = member(bundle, "cir-linux/sidecar_cap.txt", 32)
         revision = member(bundle, "cir-linux/revision.txt", 64)
     if cap.strip() != b"32768" or revision.strip() != COMPILER["build"].encode():
-        raise ValueError("unexpected W536 sidecar capacity or revision")
+        raise ValueError("unexpected paired sidecar capacity or revision")
     if sha(compiler) != COMPILER["wasm_sha"]:
         raise ValueError("paired compiler SHA-256 mismatch")
 
