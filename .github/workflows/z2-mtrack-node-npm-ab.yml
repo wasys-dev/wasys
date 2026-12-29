@@ -11,11 +11,11 @@ on:
       wafex_sha:
         description: 'Pinned C1 wafex SHA'
         type: string
-        default: '4c4572bb0a1c4e82680d0e9442980aadb92cb4b1'
+        default: '842ecb33c6c4c60017f69f365f71f96e1a4d6388'
       wafex_snapshot_artifact_id:
         description: 'Pinned C1 wafex snapshot artifact ID'
         type: string
-        default: '18114674667'
+        default: '18122404029'
       kwfex_sha:
         description: 'Pinned C2 kwfex SHA'
         type: string
@@ -61,8 +61,8 @@ jobs:
       - name: Stage baseline and paired C1+C2 artifacts (verify revisions & sha256)
         env:
           GH_TOKEN: ${{ github.token }}
-          WAFEX_SHA: ${{ inputs.wafex_sha || '4c4572bb0a1c4e82680d0e9442980aadb92cb4b1' }}
-          WAFEX_ARTIFACT_ID: ${{ inputs.wafex_snapshot_artifact_id || '18114674667' }}
+          WAFEX_SHA: ${{ inputs.wafex_sha || '842ecb33c6c4c60017f69f365f71f96e1a4d6388' }}
+          WAFEX_ARTIFACT_ID: ${{ inputs.wafex_snapshot_artifact_id || '18122404029' }}
           KWFEX_SHA: ${{ inputs.kwfex_sha || 'd4ac8d91de42e53d288a6733c30d642f2883e6e8' }}
           KWFEX_ARTIFACT_ID: ${{ inputs.kwfex_artifact_id || '18113139797' }}
           BASE_SHA: ${{ inputs.baseline_compiler_sha || '827a8f86cdc8e3f239143db28dc6fd3becc45bab' }}
@@ -228,4 +228,4 @@ jobs:
           path: |
             playground/z2-mtrack-pin.json
             playground/z2-mtrack-node-npm-ab.jsonl
-            playground/z2-w588b-*.png
+            playground/z2-w589-*.png

@@ -39,9 +39,12 @@ const arms = [
   { name: "c1_c2_candidate", dir: resolve("dist-c1"), meta: pinMeta.c1 || {}, kwfex: pinMeta.kwfex || null },
 ];
 
-// Single persistent Node process using stdin.on('data') (avoids loading readline).
+// Single persistent Node process using stdin.on('data') (avoids loading readline)
+// with an exact 125s guest-side deadline watchdog so timed-out loops unwind cleanly
+// and ALWAYS report Exited 0 / active=0 / installed===released / compilerClosed closure
+// while still strictly FAILING acceptance on timeout.
 const NODE_PERSIST_CMD =
-  'node -e \'console.log("Z2_NODE_READY " + process.version); let b = ""; process.stdin.setEncoding("utf8"); process.stdin.on("data", (c) => { b += c; let i; while ((i = b.search(/[\\r\\n]/)) >= 0) { const t = b.slice(0, i).trim(); b = b.slice(i + 1); if (t === "quit") process.exit(0); if (!t) continue; const n = Number(t); if (!Number.isFinite(n)) continue; const t0 = process.hrtime.bigint(); let s = 0; for (let k = 0; k < n; k++) s += k * k; const ns = process.hrtime.bigint() - t0; console.log("Z2_NODE_STEP " + JSON.stringify({ n, sum: String(s), ns: String(ns) })); } });\'';
+  'node -e \'console.log("Z2_NODE_READY " + process.version); let b = ""; process.stdin.setEncoding("utf8"); process.stdin.on("data", (c) => { b += c; let i; while ((i = b.search(/[\\r\\n]/)) >= 0) { const t = b.slice(0, i).trim(); b = b.slice(i + 1); if (t === "quit") process.exit(0); if (!t) continue; const n = Number(t); if (!Number.isFinite(n)) continue; const dl = Date.now() + 125000; const t0 = process.hrtime.bigint(); let s = 0, to = 0, k = 0; for (; k < n; k++) { if ((k & 63) === 0 && Date.now() > dl) { to = 1; break; } s += k * k; } const ns = process.hrtime.bigint() - t0; if (to) console.log("Z2_NODE_TIMEOUT " + JSON.stringify({ n, k, ns: String(ns) })); else console.log("Z2_NODE_STEP " + JSON.stringify({ n, sum: String(s), ns: String(ns) })); } });\'';
 
 const STEPS = [
   { n: 100, expected: "328350", timeoutMs: 125000 },
@@ -311,10 +314,31 @@ async function runArm(browser, arm, round) {
         await page.keyboard.insertText(String(st.n));
         await page.keyboard.press("Enter");
         try {
-          const rx = new RegExp(`Z2_NODE_STEP \\{"n":${st.n},"sum":"(\\d+)","ns":"(\\d+)"\\}`);
-          const m = await waitMarker(rx, sa.offset, st.timeoutMs, `sum_${st.n}`);
+          const rx = new RegExp(`Z2_NODE_(?:STEP|TIMEOUT) \\{"n":${st.n},[^}]+\\}`);
+          const m = await waitMarker(rx, sa.offset, st.timeoutMs + 10000, `sum_${st.n}`);
           const fa = await snapCounters();
           const dc = diffC(fa.z2C, sa.z2C);
+          if (m.match.startsWith("Z2_NODE_TIMEOUT ")) {
+            const tp = JSON.parse(m.match.slice("Z2_NODE_TIMEOUT ".length));
+            row.steps[st.n] = {
+              ok: false,
+              timedOut: true,
+              kReached: tp.k,
+              guestMs: Number((Number(tp.ns) / 1e6).toFixed(2)),
+              wallMs: Math.round(m.ms - sa.ms),
+              dReadMiB: Number(((fa.read - sa.read) / 1048576).toFixed(2)),
+              dMod: dc.dMod,
+              dInst: dc.dInst,
+              totMod: fa.z2C?.moduleCtors ?? -1,
+              totInst: fa.z2C?.instanceCtors ?? -1,
+            };
+            row.firstHangStep = `sum_${st.n}`;
+            console.log(
+              `Z2_W589_TIMEOUT arm=${arm.name} step=sum_${st.n} k=${tp.k}/${st.n} wall_ms=${row.steps[st.n].wallMs} ` +
+                `d_mod=${dc.dMod} d_ict=${dc.dInst} tot_mod=${fa.z2C?.moduleCtors ?? -1} tot_ict=${fa.z2C?.instanceCtors ?? -1}`,
+            );
+            continue;
+          }
           const parsed = JSON.parse(m.match.slice("Z2_NODE_STEP ".length));
           assert.equal(parsed.sum, st.expected, `sum mismatch for n=${st.n}: ${parsed.sum} != ${st.expected}`);
           const rec = {
@@ -352,8 +376,9 @@ async function runArm(browser, arm, round) {
           row.firstHangStep = `sum_${st.n}`;
         }
       }
-      // Ask persistent Node to exit cleanly (or Ctrl-C if hung)
-      if (!row.firstHangStep) {
+      // Ask persistent Node to exit cleanly (guest watchdog unwound the loop cleanly!)
+      const nodeCleanQuit = !row.firstHangStep || row.steps[100000]?.timedOut || Object.values(row.steps).some((v) => v?.timedOut);
+      if (nodeCleanQuit) {
         const sq = await snapCounters();
         await page.locator(".xterm-helper-textarea").focus();
         await page.keyboard.insertText("quit");
@@ -421,18 +446,18 @@ async function runArm(browser, arm, round) {
     row.shutdown = shutdown;
     row.z2Counters = shutdown?.z2Counters || liveC || null;
     row.served = srv.getServed();
-    await page.screenshot({ path: `z2-w588b-${arm.name}-r${round}-failed.png`, timeout: 5000 }).catch(() => {});
+    await page.screenshot({ path: `z2-w589-${arm.name}-r${round}-failed.png`, timeout: 5000 }).catch(() => {});
   } finally {
-    await page.screenshot({ path: `z2-w588b-${arm.name}-r${round}.png`, timeout: 5000 }).catch(() => {});
+    await page.screenshot({ path: `z2-w589-${arm.name}-r${round}.png`, timeout: 5000 }).catch(() => {});
     await page.close();
     await ctx.close();
     srv.server.close();
     log(row);
     const zc = row.z2Counters || {};
     const fl = row.shutdown?.wafexFlush || row.shutdown?.flush || null;
-    const fmt = (n) => (row.steps[n]?.ok ? `${row.steps[n].wallMs}ms(g=${row.steps[n].guestMs}ms,m=${row.steps[n].dMod})` : (row.steps[n]?.skipped ? "SKIP" : "FAIL"));
+    const fmt = (n) => (row.steps[n]?.ok ? `${row.steps[n].wallMs}ms(g=${row.steps[n].guestMs}ms,m=${row.steps[n].dMod})` : (row.steps[n]?.timedOut ? `TO(k=${row.steps[n].kReached}/${n},m=${row.steps[n].dMod})` : (row.steps[n]?.skipped ? "SKIP" : "FAIL")));
     console.log(
-      `Z2_W588_ARM arm=${row.arm} r=${round} ok=${row.ok ? 1 : 0} ready=${row.readyOk ? row.readyMs : "FAIL"} ` +
+      `Z2_W589_ARM arm=${row.arm} r=${round} ok=${row.ok ? 1 : 0} ready=${row.readyOk ? row.readyMs : "FAIL"} ` +
         `n100=${fmt(100)} n1k=${fmt(1000)} n10k=${fmt(10000)} n100k=${fmt(100000)} ` +
         `npm=${row.npmOk ? row.npmMs : "SKIP/FAIL"} first_hang=${row.firstHangStep || "none"} ` +
         `closure_ok=${row.closureOk ? 1 : 0} boot_ms=${row.bootMs ?? -1} ` +
@@ -464,7 +489,7 @@ try {
 
 const allOk = results.length === arms.length * ROUNDS && results.every((r) => r.ok);
 console.log(
-  `Z2_W588_SUMMARY ok=${allOk ? 1 : 0} passed=${results.filter((r) => r.ok).length}/${results.length} ` +
+  `Z2_W589_SUMMARY ok=${allOk ? 1 : 0} passed=${results.filter((r) => r.ok).length}/${results.length} ` +
     `ready_passed=${results.filter((r) => r.readyOk).length}/${results.length} ` +
     `n100_passed=${results.filter((r) => r.steps[100]?.ok).length}/${results.length} ` +
     `n1k_passed=${results.filter((r) => r.steps[1000]?.ok).length}/${results.length} ` +
