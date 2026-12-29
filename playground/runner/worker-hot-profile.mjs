@@ -6,13 +6,40 @@ import {createHash} from 'node:crypto';
 
 const MAX_SCRIPTS=512, MAX_ROWS=32, MAX_SCRIPT_BYTES=32*1024*1024, MAX_FETCH_BYTES=96*1024*1024;
 const short=s=>String(s??'').slice(0,120);
+// Identify the exported block and local helpers by function index. Do not
+// assume a fixed import count or associate unrelated modules by symbol name.
+function runIndex(bytes) {
+  let i=8;
+  function leb() {
+    let n=0;
+    for (let shift=0;shift<=28 && i<bytes.length;shift+=7) {
+      const b=bytes[i++]; n+=(b&127)*2**shift;
+      if (!(b&128)) return n;
+    }
+    throw Error('Malformed module index');
+  }
+  while(i<bytes.length) {
+    const section=bytes[i++], size=leb(), end=i+size;
+    if(end>bytes.length) throw Error('Truncated module');
+    if(section===7) {
+      const count=leb();
+      for(let j=0;j<count;j++){
+        const n=leb(), name=bytes.toString('utf8',i,i+n); i+=n;
+        const kind=bytes[i++], idx=leb();
+        if(kind===0 && name==='run')return idx;
+      }
+    }
+    i=end;
+  }
+  return null;
+}
 function describe(bytes) {
   try {
     const module=new WebAssembly.Module(bytes);
     const imports=WebAssembly.Module.imports(module), exports=WebAssembly.Module.exports(module);
     const kind=exports.some(e=>e.name.startsWith('kwfex_abi10_')) ? 'kernel' :
       exports.some(e=>e.name==='WafexCompileSnapshot') ? 'compiler' : 'other';
-    return {kind,importCount:imports.length,exportCount:exports.length,
+    return {kind,runIndex:runIndex(bytes),importCount:imports.length,exportCount:exports.length,
       imports:imports.slice(0,16).map(i=>[short(i.module),short(i.name),i.kind]),
       exports:exports.slice(0,16).map(e=>[short(e.name),e.kind])};
   } catch {
@@ -152,6 +179,7 @@ export async function profileHotWorker(browser,mode) {
         rows.push(row);
       }
       assert.ok(resolved>0,'CDP did not return any sampled Wasm bytecode');
+      assert.ok(matched>0, 'No installed guest Wasm bodies matched');
       // Aggregate across script IDs before truncating the displayed rows.
       // Hundreds of small guest modules can dominate without any one being hot.
       const categories=new Map();

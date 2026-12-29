@@ -20,7 +20,7 @@ const kernelNames = [
 // module bytes. Exact bytes are retained within a bounded window; only hashes
 // and summaries are returned to the profiler.
 function createHotRegistry() {
-  const maxEntries=4096,maxBytes=32*1024*1024,maxBucket=32;
+  const maxEntries=16384,maxBytes=64*1024*1024,maxBucket=32;
   const buckets=new Map(), lru=new Map();
   const counts={offered:0,windowOffered:0,evictions:0,oversize:0};
   let held=0,measuring=false,done=false;
@@ -59,6 +59,10 @@ function createHotRegistry() {
     ++counts.offered;
     if (measuring) ++counts.windowOffered;
     if (bytes.length>maxBytes) { ++counts.oversize; return; }
+    // entryPcModules compiles only the prefix. The private 19-byte
+    // section binds a PC to an instance and never enters the V8 script.
+    const tag=trailer(bytes);
+    if (tag && tag.pc===pc.toString(16)) bytes=bytes.subarray(0,bytes.length-19);
     const key=hint(bytes);
     let bucket=buckets.get(key), entry=bucket?.find(e=>equal(e.bytes,bytes));
     if (!entry) {
@@ -70,7 +74,7 @@ function createHotRegistry() {
       }
       if (!bucket) { bucket=[]; buckets.set(key,bucket); }
       const copy=new Uint8Array(bytes);
-      entry={key,bytes:copy,trailer:trailer(copy),offered:0,windowOffered:0,
+      entry={key,bytes:copy,trailer:tag?.abi??null,offered:0,windowOffered:0,
         kinds:{jit:0,cold:0},pcs:[],pcOverflow:false};
       bucket.push(entry); held+=copy.length;
     } else lru.delete(entry);
