@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
-name: Chrome Python retirement and syscall correlation
+name: Compare single and multi-batch invalidation on x86 Linux
 on:
   push:
-    branches: [codex/oci-python-bulk]
+    branches: [codex/oci-python-drain]
 permissions:
   contents: read
   actions: read
@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        order: [bulk]
+        order: [forward, reverse]
     env:
       CPU_PROFILE: ${{ matrix.order }}
     runs-on: ubuntu-24.04
@@ -70,9 +70,17 @@ jobs:
           cp ../baseline/development/{upstream32,kernel32,trial}.wasm dist/
           node runner/stage-demand.mjs
           cp ../policy/runtime/demand-translation.mjs dist/run/
+      - name: Import the pinned multi-batch kernel from the same CPU build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAIN_RUN: '52503543570'
+          DRAIN_SHA: '4a2b36008b2cb64bbd530cc95b19fa64d9879142'
+        run: python3 playground/runner/import-drain.py
       - name: Launch the same Python ELF three times per VM and close Linux
         working-directory: playground
-        run: OCI_RUNTIME_PAIRS=1 node runner/exec.mjs python
+        run: |
+          OCI_RUNTIME_PAIRS=1 node runner/exec.mjs python
+          node runner/check-multibatch.mjs python.jsonl
       - uses: actions/upload-artifact@v4
         if: always()
         with:

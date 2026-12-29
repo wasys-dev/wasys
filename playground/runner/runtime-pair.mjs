@@ -15,7 +15,7 @@ export async function runtimePair(profile) {
   };
   const [{ createKernel }, kernel, compiler] = await Promise.all([
     import('/' + sdk + '/@wasys-dev/unkernel/dist/web.mjs'),
-    module(stock ? 'upstream32' : 'kernel32'),
+    module(stock ? 'upstream32' : profile === 'drain' ? 'drain' : 'kernel32'),
     stock ? null : module('trial'),
   ]);
   if (WebAssembly.Module.imports(kernel).some((e) => e.module === 'wafex') === stock)
@@ -26,37 +26,13 @@ export async function runtimePair(profile) {
   };
   const samples = [];
   let readStats;
-  function bind(kernel, memory, host) {
-    if (stock) return;
-    const free = host.kw_host_jit_free;
-    let prev = null, bins = new Map();
-    const nr = () => kernel.exports.kwfex_abi10_flush_nr_diag ?
-        Array.from(new BigUint64Array(memory.buffer, Number(kernel.exports.kwfex_abi10_flush_nr_diag()), 51), Number).slice(17,34) : [];
-    function mark() {
-      const f = new BigUint64Array(memory.buffer, Number(kernel.exports.kwfex_abi10_flush_diag()), 32);
-      const retired = Number(f[0]);
-      if (prev && prev.retired === retired) return;
-      const now = {retired, nr:nr(), switches:Number(f[10]), overflow:Number(f[23]), writes:Number(f[14])};
-      if (prev) {
-        const changed = [];
-        for (let i=0; i<now.nr.length-1; i+=2)
-          if (now.nr[i+1] > prev.nr[i+1]) changed.push(now.nr[i]);
-        if (now.nr[16] > prev.nr[16]) changed.push('other');
-        if (now.switches > prev.switches) changed.push('AS');
-        if (now.overflow > prev.overflow) changed.push('overflow');
-        if (!changed.length) changed.push(now.writes > prev.writes ? 'write' : 'none');
-        const key = changed.join('/');
-        bins.set(key,(bins.get(key) ?? 0) + retired-prev.retired);
-      }
-      prev = now;
-    }
-    host.kw_host_jit_free = (...args) => { mark(); return free(...args); };
+  function bind(kernel, memory) {
     readStats = () => {
       const e = kernel.exports;
       const read = (fn) => fn ? Array.from(new BigUint64Array(memory.buffer, Number(fn()), 32), Number) : [];
       const f = read(e.kwfex_abi10_flush_diag), b = read(e.kwfex_abi10_backend_stats);
-      mark();
-      return { nr:nr(), pollOverflows:f[23], pollBatch:f[24], totalEvents:f[25], writeEvents:f[27], bins:Object.fromEntries(bins),
+      const nr = Array.from(new BigUint64Array(memory.buffer, Number(e.kwfex_abi10_flush_nr_diag()),51),Number).slice(17,34);
+      return { nr, pollOverflows:f[23], pollBatch:f[24], totalEvents:f[25], writeEvents:f[27],
         flushAll: f[0], byRange: f[1], byPhys: f[2], totalInvalidations: f[4], stale: f[5],
         rebind: f[6], asSwitch: f[10], flushAllCalls: f[11], kernelWrite: f[14], signals: f[16],
         dataFlush: f[17], unbind: f[28], mismatches: f[30], rejects: f[31], hits: b[12], misses: b[13],
