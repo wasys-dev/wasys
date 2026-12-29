@@ -280,7 +280,7 @@ async function run(mode) {
 try {
   if (paired) {
     const failures = [];
-    const modes = ['pcproof'];
+    const modes = ['template','pcfifo','pcbind'];
     if (process.env.CPU_PROFILE === 'reverse') modes.reverse();
     for (const mode of modes) {
       try {

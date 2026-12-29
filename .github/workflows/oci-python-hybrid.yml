@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-name: Verify PC-neutral Wasm modules across three Linux processes
+name: Compare PC-neutral module reuse and eviction policies in Linux Chrome
 on:
   push:
     branches: [codex/oci-pc-global]
@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        order: [forward]
+        order: [forward, reverse]
     env:
       CPU_PROFILE: ${{ matrix.order }}
     runs-on: ubuntu-24.04

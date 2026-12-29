@@ -4,7 +4,8 @@ import { createDemandBranchPolicy, limitColdRestaging } from './demand-translati
 import { readZ2, diffZ2 } from './extract-z2.mjs';
 export async function runtimePair(profile) {
   const stock = profile === 'upstream';
-  globalThis.templateMode = ({pcproof:11,pcbind:9,template:1})[profile] ?? 0;
+  globalThis.templateMode = ({pcproof:11,pcbind:9,pcfifo:9,template:1})[profile] ?? 0;
+  globalThis.fifoModules=profile==='pcfifo';
   const recording=globalThis.templateMode!==0;
   globalThis.frontendJitOnly = !stock;
   globalThis.frontendPublicPythonImage = true;

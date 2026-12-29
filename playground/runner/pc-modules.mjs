@@ -30,7 +30,7 @@ export function pcModules() {
     ++misses;
     const copy=bytes.slice(0,n);
     const compiled=new WebAssembly.Module(copy);
-    if (!prior && n<=maxBytes) {
+    if (!prior && n<=maxBytes && (globalThis.fifoModules || (index.size<capacity && held+n<=maxBytes))) {
       while (index.size>=capacity || held+n>maxBytes) {
         const first=index.keys().next().value;
         held-=index.get(first).bytes.length;
