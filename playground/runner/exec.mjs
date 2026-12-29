@@ -275,7 +275,7 @@ async function run(mode) {
           ...(end.warm ? {early:end.early-prev.early,warm:diff(end.warm,prev.warm,['hits','verified','replayed','different'])} : {}),
           nr:end.backend.nr,
           cirEvictions:end.portable ? end.portable.evictions-prev.portable.evictions : 0,
-          ...diff(end.backend,prev.backend,['asSwitch','allEvents','kernelWrites','signalRedirect','pfnOverflow','writeOverflow','installed','evictions','invalidations','dispatches','tailHits','flushAll','rebind',
+          ...diff(end.backend,prev.backend,['asSwitch','allEvents','kernelWrites','signalRedirect','pfnOverflow','writeOverflow','installed','detached','rechecked','evictions','invalidations','dispatches','tailHits','flushAll','rebind',
             'chainHits','chainHintHits','crossPageHits']),
           ...diff(end.stats,prev.stats,['promotedEntries','insnsExecuted','authRejects']),
         };
@@ -348,8 +348,8 @@ try {
   if (paired) {
     const failures = [];
     const linkedRuns = [];
-    const modes = cliWorkload ? ['upstream', 'online-joint-defer-hot-exact-shared-sets-rolling-prefix-64', 'edge-online-joint-defer-hot-exact-shared-sets-rolling-prefix-64', 'edge-online-joint-defer-hot-exact-shared-sets-rolling-prefix-proof'] :
-      process.env.OCI_H3 === '1' ? ['upstream','online-joint-defer-hot-exact-shared-sets-rolling-prefix-64']
+    const variant = 'edge-online-joint-defer-hot-exact-shared-sets-rolling-prefix-64';
+    const modes = process.env.OCI_H3 === '1' ? ['upstream',variant,'batch-'+variant]
       : process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'
       ? ['upstream','linked-base','linked'] : ['upstream', 'drain', 'record'];
     if (process.env.CPU_PROFILE === 'reverse') modes.reverse();

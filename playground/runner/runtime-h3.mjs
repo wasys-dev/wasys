@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
-// Browser-only experiment. Compare two compiler builds with the same Linux CPU.
+// Browser-only experiment. Compare revalidation policies in the same Linux CPU image.
 export async function runtimePair(profile) {
   const requestedProfile = profile;
-  const reference=profile.startsWith('ref-');
-  if (reference) profile=profile.slice(4);
+  globalThis.h3Batch=profile.startsWith('batch-');
+  if (globalThis.h3Batch) profile=profile.slice(6);
   globalThis.h3Boundary=profile.startsWith('edge-');
   if (globalThis.h3Boundary) profile=profile.slice(5);
   globalThis.h3Fixed=profile.startsWith('fixed-');
@@ -74,7 +74,7 @@ export async function runtimePair(profile) {
   const [{ createKernel }, kernel, compiler] = await Promise.all([
     import('/off/@wasys-dev/unkernel/dist/web.mjs'),
     load(stock ? 'upstream32' : 'h3-kernel'),
-    stock ? null : load(reference ? 'h3-reference' : 'h3-compiler'),
+    stock ? null : load('h3-compiler'),
   ]);
   if (WebAssembly.Module.imports(kernel).some(e => e.module === 'wafex') === stock)
     throw Error('Unexpected CPU backend');
@@ -93,6 +93,8 @@ export async function runtimePair(profile) {
         return Array.from(new BigUint64Array(memory.buffer, address, 32), Number);
       };
       const b = read(e.kwfex_abi10_backend_stats);
+      const [recheckEnabled,detached,rechecked]=Array.from(new BigUint64Array(
+        memory.buffer,Number(e.kwfex_abi10_batch_counts()),3),Number);
       const [chain, chainHits, chainHintHits, crossPageHits] = Array.from(new BigUint64Array(
         memory.buffer, Number(e.kwfex_abi10_cir_chain_stats()), 4), Number);
       if (chain!==chainMode || (chainMode===0 && chainHits!==0) ||
@@ -102,7 +104,7 @@ export async function runtimePair(profile) {
       return {
         chainHits, chainHintHits, crossPageHits,
         activeSlots:b[6], installed:b[7], released:b[8], hits:b[12], misses:b[13], compiles:b[14],
-        resident:b[15], evictions:b[16], invalidations:b[18], retired:b[19], multiblock:b[22],
+        recheckEnabled, detached, rechecked, resident:b[15], evictions:b[16], invalidations:b[18], retired:b[19], multiblock:b[22],
         directMode:b[23], dispatches:b[25], tailHits:b[26], resolves:b[27], resolved:b[28],
         flushAll:f[0], rebind:f[6], pollOverflows:f[23],
         asSwitch:f[10], allEvents:f[11], kernelWrites:f[14], signalRedirect:f[16],
