@@ -23,8 +23,8 @@ docker run --rm --platform linux/amd64 -v "$PWD/dist/lab:/out" -v "$PWD/x11:/inp
     chmod +x /rootfs/usr/local/bin/*
     if [ "$2" = gimp-script ]; then touch /rootfs/usr/local/bin/use-script-fu; fi
     if [ "$2" = gimp ]; then
-      apk add --no-cache gcc musl-dev gimp-dev pkgconf
-      cc -Os -Wall -Wextra /inputs/image-batch.c $(pkg-config --cflags --libs gimp-2.0) -o /rootfs/usr/local/bin/image-batch
+      apk add --no-cache gcc musl-dev gimp-dev libpng-dev pkgconf
+      cc -Os -Wall -Wextra /inputs/image-batch.c $(pkg-config --cflags --libs gimp-2.0 libpng) -o /rootfs/usr/local/bin/image-batch
       mkdir -p /rootfs/usr/local/share/wasys
       cp /fixture.png /rootfs/usr/local/share/wasys/source.png
     fi

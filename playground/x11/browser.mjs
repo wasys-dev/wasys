@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 import { strict as assert } from 'node:assert';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
 import { chromium } from 'playwright-core';
 import { serve } from '../server.mjs';
 import { inspectFrame } from './assert-frame.mjs';
@@ -68,6 +70,22 @@ try {
     assert.match(output, /^GIMP_VERSION=GNU Image Manipulation Program version 2\.10\.\d+.*$/m);
     assert.match(output, /^GIMP_IMAGE=64x48 RGB=19,117,209 DELETED$/m);
     assert.match(output, /^GIMP_XCF=[1-9]\d*x[1-9]\d* RGB=19,117,209 CONTROL_OK REOPENED$/m);
+    const dimensions = output.match(/^GIMP_PNG=([1-9]\d*)x([1-9]\d*) LIBPNG_VERIFIED$/m);
+    assert.ok(dimensions, 'Missing independently verified PNG');
+    const download = page.waitForEvent('download');
+    await page.locator('#edited').click();
+    const file = await download;
+    assert.equal(file.suggestedFilename(), 'gimp-edited.png');
+    await file.saveAs('gimp-edited.png');
+    const png = readFileSync('gimp-edited.png');
+    assert.deepEqual(png.subarray(0, 8), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+    assert.equal(png.toString('ascii', 12, 16), 'IHDR');
+    assert.equal(png.readUInt32BE(16), Number(dimensions[1]));
+    assert.equal(png.readUInt32BE(20), Number(dimensions[2]));
+    const checksum = output.match(/^GIMP_PNG_SHA256=([a-f0-9]{64})$/m);
+    assert.ok(checksum, 'Missing guest PNG checksum');
+    assert.equal(createHash('sha256').update(png).digest('hex'), checksum[1]);
+    console.log('GIMP_PNG_DOWNLOAD_OK', dimensions[1], dimensions[2], png.length, checksum[1]);
     assert.match(output, /batch command executed successfully/);
     assert.match(output, /^STATUS=0$/m);
     console.log(

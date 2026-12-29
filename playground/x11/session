@@ -31,7 +31,38 @@ if [ "$1" = gimp ]; then
     png=$(find /usr/lib/gimp -name file-png -type f | head -1)
     test -x "$png"
     cp "$png" /tmp/plugins/file-png/
-    gimp "$@" --batch-interpreter=plug-in-wasys-image -b image -b quit
+    ready=/tmp/wasys-gimp-ready.$$
+    rm -f "$ready"
+    export WASYS_GIMP_READY="$ready"
+    trap 'rm -f "$ready"; kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+    if ! gimp "$@" --batch-interpreter=plug-in-wasys-image -b image -b quit; then
+      echo 'GIMP_EXPORT_FAILED stage=gimp-process' >&2
+      exit 1
+    fi
+    if ! test -s "$ready"; then
+      echo 'GIMP_EXPORT_FAILED stage=procedure' >&2
+      exit 1
+    fi
+    png_output=${WASYS_GIMP_PNG:-/tmp/wasys-edited.png}
+    if ! test -s "$png_output" || ! size=$(wc -c < "$png_output"); then
+      echo 'GIMP_EXPORT_FAILED stage=serial-stat' >&2
+      exit 1
+    fi
+    if [ "$size" -le 0 ] || [ "$size" -gt 2097152 ]; then
+      echo 'GIMP_EXPORT_FAILED stage=serial-size' >&2
+      exit 1
+    fi
+    if ! checksum=$(sha256sum "$png_output"); then
+      echo 'GIMP_EXPORT_FAILED stage=checksum' >&2
+      exit 1
+    fi
+    printf '\nGIMP_PNG_BEGIN\n'
+    if ! base64 "$png_output"; then
+      printf '\nGIMP_EXPORT_FAILED stage=serial-encode\n' >&2
+      exit 1
+    fi
+    printf '\nGIMP_PNG_END\n'
+    printf 'GIMP_PNG_SHA256=%s\n' "${checksum%% *}"
   fi
   printf 'GIMP_VERSION=%s\n' "$version"
   exit

@@ -10,7 +10,32 @@ function post(type, value) {
   worker?.postMessage({ type, value });
 }
 
+function resetExport() {
+  const link = $('edited');
+  if (link.hasAttribute('href')) URL.revokeObjectURL(link.href);
+  link.removeAttribute('href');
+  link.hidden = true;
+}
+
+async function verifyExport(parts) {
+  const checksum = serial.match(/^GIMP_PNG_SHA256=([a-f0-9]{64})$/m)?.[1];
+  const dims = serial.match(/^GIMP_PNG=([1-9]\d*)x([1-9]\d*) LIBPNG_VERIFIED$/m);
+  if (!checksum || !dims || !/^GIMP_XCF=\d+x\d+ RGB=19,117,209 CONTROL_OK REOPENED$/m.test(serial))
+    throw Error('Incomplete GIMP export');
+  const bytes = Uint8Array.from(atob(parts.join('')), c => c.charCodeAt(0));
+  const view = new DataView(bytes.buffer);
+  if (bytes.length < 33 || bytes.length > 2 * 1024 * 1024 ||
+      view.getUint32(0) !== 0x89504e47 || view.getUint32(4) !== 0x0d0a1a0a ||
+      view.getUint32(12) !== 0x49484452 || view.getUint32(16) !== Number(dims[1]) ||
+      view.getUint32(20) !== Number(dims[2])) throw Error('Invalid PNG header');
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  if (Array.from(hash, b => b.toString(16).padStart(2, '0')).join('') !== checksum)
+    throw Error('The downloaded bytes differ from the Linux file.');
+  return new Blob([bytes], { type: 'image/png' });
+}
+
 function pick(name) {
+  resetExport();
   app = name;
   files.value = '';
   $('run').disabled = true;
@@ -38,8 +63,8 @@ function pick(name) {
   if (gimp) {
     $('phase').textContent = 'GIMP batch mode';
     $('hint').textContent =
-      'Create an RGB image, write and read a pixel, then delete the image. No editor window opens. Allow 15–30 minutes.';
-    $('recipe').textContent = $('recipe').textContent.replace('codex/playground-x11', 'codex/gimp-startup');
+      'Edit a sample PNG in GIMP, reopen the saved XCF, then download the exported PNG. This batch runs without an editor window.';
+    $('recipe').textContent = $('recipe').textContent.replace('codex/playground-x11', 'codex/gimp-linux-acceptance');
   }
   if (oci) {
     $('phase').textContent = 'Run an image command';
@@ -128,6 +153,7 @@ function update() {
 }
 function launch() {
   if (worker || !files.files.length) return;
+  resetExport();
   if (!crossOriginIsolated || !WebAssembly.Suspending || !WebAssembly.promising)
     return stop(false, 'Browser support required', 'Open this page in a recent Chrome or Edge.');
   $('output').textContent = serial = '';
@@ -155,7 +181,11 @@ function launch() {
   current.onerror = (e) => {
     if (worker === current) stop(false, 'Worker error', e.message);
   };
-  current.onmessage = ({ data: { type, value } }) => {
+  // Serial can split either a marker or a base64 line between messages.
+  // Keep the payload out of the scrolling console and its 48K history.
+  const parts = [];
+  let pendingLine = '', receiving = false, complete = false, encodedLength = 0;
+  current.onmessage = async ({ data: { type, value } }) => {
     if (worker !== current) return;
     if (type === 'stage') $('phase').textContent = value;
     if (type === 'connected') {
@@ -163,7 +193,32 @@ function launch() {
       update();
     }
     if (type === 'output') {
-      serial = (serial + value.replaceAll('\r', '')).slice(-48000);
+      let text = value.replaceAll('\r', '');
+      if (app === 'gimp') {
+        const lines = (pendingLine + text).split('\n');
+        pendingLine = lines.pop();
+        text = '';
+        for (const line of lines) {
+          if (!receiving && !complete && line === 'GIMP_PNG_BEGIN') receiving = true;
+          else if (receiving && line === 'GIMP_PNG_END') {
+            receiving = false;
+            complete = true;
+          } else if (receiving) {
+            encodedLength += line.length;
+            if (encodedLength > 2796204 || parts.length > 65536 || !/^[A-Za-z0-9+/=]*$/.test(line))
+              return stop(false, 'Invalid PNG transfer', 'The export was too large or incomplete.');
+            if (line) parts.push(line);
+          } else text += line + '\n';
+        }
+        // The interactive shell prompt has no newline. Never buffer it.
+        if (!launched || pendingLine.length > 4096) {
+          if (receiving) return stop(false, 'Invalid PNG transfer', 'Unexpected line length.');
+          text += pendingLine;
+          pendingLine = '';
+        }
+        if (!text) return;
+      }
+      serial = (serial + text).slice(-48000);
       $('output').textContent = serial.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '');
       $('output').scrollTop = $('output').scrollHeight;
       update();
@@ -182,6 +237,18 @@ function launch() {
         /^STATUS=0$/m.test(serial) &&
         serial.includes('reboot: Power down') &&
         (app === 'x11' ? displayOpen : app === 'gimp' ? image : app === 'oci' || scene?.includes('Cube'));
+      if (ok && image && (complete || receiving || serial.includes('GIMP_PNG='))) {
+        try {
+          if (!complete) throw Error('Missing end of PNG transfer');
+          const file = await verifyExport(parts);
+          if (current !== worker) return;
+          $('edited').href = URL.createObjectURL(file);
+          $('edited').hidden = false;
+        } catch (error) {
+          if (current === worker) stop(false, 'Export failed', error.message);
+          return;
+        }
+      }
       stop(
         ok,
         ok
@@ -197,7 +264,7 @@ function launch() {
           ? app === 'oci'
             ? 'See the Linux console below for output.'
             : image
-              ? 'GIMP read back RGB (19, 117, 209) and deleted the 64 × 48 image.'
+              ? complete ? 'The edited XCF was reopened and the exported PNG verified.' : 'The RGB pixel test passed.'
               : scene || 'The X server exited and Linux shut down.'
           : 'Check the Linux console and the selected image.',
       );

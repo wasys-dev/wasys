@@ -77,7 +77,7 @@ const vm = await createKernel({
   },
   onOutput(data) {
     const line = typeof data === 'string' ? data : decoder.decode(data, { stream: true });
-    serial = (serial + line.replaceAll('\r', '')).slice(-16384);
+    serial = (serial + line.replaceAll('\r', '')).slice(app === 'gimp' ? -1048576 : -16384);
     process.stdout.write(line);
   },
 });
@@ -151,6 +151,10 @@ try {
   if (app === 'gimp' && !script &&
       !/^GIMP_XCF=[1-9]\d*x[1-9]\d* RGB=19,117,209 CONTROL_OK REOPENED$/m.test(serial))
     throw Error('Missing GIMP XCF round trip');
+  if (app === 'gimp' && !script && !/^GIMP_PNG=[1-9]\d*x[1-9]\d* LIBPNG_VERIFIED$/m.test(serial))
+    throw Error('Missing verified GIMP PNG export');
+  if (app === 'gimp' && !script && !/^GIMP_PNG_SHA256=[a-f0-9]{64}$/m.test(serial))
+    throw Error('Missing GIMP PNG checksum');
   if (
     code !== 0 ||
     !/^STATUS=0$/m.test(serial) ||
