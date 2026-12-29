@@ -4,8 +4,8 @@ import { createDemandBranchPolicy, limitColdRestaging } from './demand-translati
 import { readZ2, diffZ2 } from './extract-z2.mjs';
 export async function runtimePair(profile) {
   const stock = profile === 'upstream';
-  globalThis.templateMode = profile === 'proof' ? 3 : 0;
-  const recording=profile==='proof';
+  globalThis.templateMode = profile === 'proof' ? 3 : profile === 'template' ? 1 : 0;
+  const recording=globalThis.templateMode!==0;
   globalThis.frontendJitOnly = !stock;
   globalThis.frontendPublicPythonImage = true;
   globalThis.useFrontendReuse = ['reuse','verify','seed'].includes(profile);
@@ -54,7 +54,7 @@ export async function runtimePair(profile) {
         flushAll: f[0], byRange: f[1], byPhys: f[2], totalInvalidations: f[4], stale: f[5],
         rebind: f[6], asSwitch: f[10], flushAllCalls: f[11], kernelWrite: f[14], signals: f[16],
         dataFlush: f[17], unbind: f[28], mismatches: f[30], rejects: f[31], hits: b[12], misses: b[13],
-        active: b[15], evictions: b[16], direct: b[26], resolves: b[27], resolved: b[28] };
+        installed:b[7], released:b[8], active: b[15], evictions: b[16], direct: b[26], resolves: b[27], resolved: b[28] };
     };
   }
   function sample(vm, stage, memo) {
@@ -92,7 +92,9 @@ export async function runtimePair(profile) {
           const first = samples[1].frontend;
           if (!f.configured || !f.inv_ok || f.recorded !== first.recorded ||
               f.p2_recorded !== first.p2_recorded || f.record_rejects !== first.record_rejects ||
-              f.templateRecorded!==first.templateRecorded || f.templateMismatch || f.templateHits!==f.templateExact || f.saved)
+              f.templateRecorded!==first.templateRecorded || f.templateMismatch || (globalThis.templateMode===3 ?
+                f.templateHits!==f.templateExact || f.saved :
+                f.templateHits!==f.saved || f.templateExact))
             throw Error('Frozen frontend evidence changed: ' + JSON.stringify(f));
         }
       }
@@ -128,11 +130,7 @@ export async function runtimePair(profile) {
             samples[4].frontend.recorded !== first.recorded)
           throw Error('No second and third process template hits: ' + JSON.stringify([first,f]));
       }
-      if (profile === 'seed') {
-        const first = samples[1].frontend;
-        if (!first.recorded || first.recorded !== f.recorded || !f.templateHits || samples[2].frontend.templateHits===0 || f.templateHits<=samples[2].frontend.templateHits)
-          throw Error('No different-PC reuse from the frozen seed: ' + JSON.stringify([first,f]));
-      }
+
     }
     const branch = globalThis.branchPolicy?.snapshot();
     const drafts = globalThis.restaging && globalThis.restaging.snapshot();

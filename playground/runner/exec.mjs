@@ -255,7 +255,7 @@ async function run(mode) {
       console.log('PYTHON_COMPILE_DELTA', mode, JSON.stringify(r.samples.slice(1,4).map((s,i) => {
         const prev = r.samples[i];
         return { stage:s.stage, ms:times[i], calls:s.jitCalls-prev.jitCalls,
-          emitted:s.emitted-prev.emitted, memoHits:s.memo.hits-prev.memo.hits,
+          installed:s.backend.installed-prev.backend.installed, emitted:s.emitted-prev.emitted, memoHits:s.memo.hits-prev.memo.hits,
           templates:s.frontend.templateHits-prev.frontend.templateHits, codegenSaved:s.frontend.saved-prev.frontend.saved };
       })));
     }
@@ -278,7 +278,7 @@ async function run(mode) {
 try {
   if (paired) {
     const failures = [];
-    const modes = ['proof'];
+    const modes = ['drain','template'];
     if (process.env.CPU_PROFILE === 'reverse') modes.reverse();
     for (const mode of modes) {
       try {

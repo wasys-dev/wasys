@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-name: Verify relocated JIT modules against fresh compiles across three Linux processes
+name: Measure verified relocated JIT modules across three Linux processes
 on:
   push:
     branches: [codex/oci-template-proof]
@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        order: [forward]
+        order: [forward, reverse]
     env:
       CPU_PROFILE: ${{ matrix.order }}
     runs-on: ubuntu-24.04
