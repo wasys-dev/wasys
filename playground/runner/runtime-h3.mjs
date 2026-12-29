@@ -5,7 +5,8 @@ export async function runtimePair(profile) {
   globalThis.h3Diagnostic = trace ? profile : null;
   const stock = profile === 'upstream';
   globalThis.h3CirMemo = profile === 'h3-exact';
-  globalThis.h3Portable = profile === 'h3-proof';
+  globalThis.h3Replay = profile === 'h3-replay';
+  globalThis.h3Portable = profile === 'h3-proof' || globalThis.h3Replay;
   const experiment = /^h3-sb([23])-t(16|32|64)$/.exec(trace ? 'h3-sb2-t64' :
     globalThis.h3CirMemo || globalThis.h3Portable ? 'h3-sb3-t64' : profile);
   if (!stock && profile !== 'h3-base' && !experiment) throw Error('Unknown execution profile');
@@ -78,7 +79,8 @@ export async function runtimePair(profile) {
       if (globalThis.h3Portable) {
         const after=globalThis.readH3Stats().portable;
         if (!after.released || after.entries || after.bytes || after.mismatched ||
-            after.verified!==after.hits || !after.different ||
+            after.replayRejected || (globalThis.h3Replay ? after.replayed : after.verified)!==after.hits ||
+            !after.different || samples[1].portable.hits!==0 ||
             samples[1].portable.recorded!==after.recorded ||
             samples[2].portable.different===0 ||
             samples[3].portable.different<=samples[2].portable.different)

@@ -37,7 +37,8 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     ? createCirMemo({expanded:true,segmented:true}) : null;
   const portable=globalThis.h3Portable ?
     createPortableCir({maxBytes:32*1024*1024,maxEntries:32768}) : null;
-  const proof={verified:0, mismatched:0, different:0, maskEligible:0, released:false};
+  const proof={verified:0, mismatched:0, different:0, maskEligible:0, released:false,
+    replayed:0, replayRejected:0};
   let phase='idle';
   if (portable) {
     if (!enabled || memo || globalThis.h3Diagnostic || config.coldSB!==3)
@@ -186,8 +187,23 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
             ++memoEvents.nativeFallbacks;
           }
         }
-        // Always execute the newly compiled result, even on a complete match.
+        // Only candidates produced by the previous child. Both arms still
+        // require a live authorization and the same per-dispatch draft checks.
         const candidate=phase==='verify' && portable.lookup(pc,bytes,coldLimit,pages);
+        if (candidate && globalThis.h3Replay) {
+          if (candidate.cir.length<=u32(capacity) && candidate.consumed<=256) {
+            new Uint8Array(mem.buffer,u32(output),candidate.cir.length).set(candidate.cir);
+            if (Number(e.kwfex_abi10_cir_stage_draft(
+                pc,candidate.consumed,output,candidate.cir.length))===1) {
+              ++m.staged;
+              m.stagedBytes+=candidate.cir.length;
+              ++proof.replayed;
+              if (candidate.sourcePC!==pc) ++proof.different;
+              return -5;
+            }
+          }
+          ++proof.replayRejected;
+        }
         ++m.coldCalls;
         // SB3 retains the normal tail/hoist options in its single-block
         // trial. SB2 emits a provisional unchained block and retries on decline.
@@ -196,7 +212,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
           multiblock:false, tailChaining:config.coldSB===3, hoistFastMem:config.coldSB===3,
           inlineTlb:false, mem32Table32:true,
         });
-        if (candidate) compareFresh(candidate,pc,cold);
+        if (candidate && !globalThis.h3Replay) compareFresh(candidate,pc,cold);
         if (cold.needBranchPage!==undefined) {
           requestedPage=asPC(cold.needBranchPage);
           ++m.needBranchPage;
