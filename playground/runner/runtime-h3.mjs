@@ -2,6 +2,8 @@
 // Browser-only experiment. Use the identical compiler and CPU for both arms.
 export async function runtimePair(profile) {
   const requestedProfile = profile;
+  const control = /^policy([0-7])-/.exec(profile);
+  if (control) profile=profile.slice(control[0].length);
   globalThis.h3Prefix = profile.startsWith('prefix-');
   const combined = /^(prefix|record)-(proof|16|32|64|128|256)$/.exec(profile);
   if (combined) profile='decline-'+combined[2];
@@ -16,6 +18,7 @@ export async function runtimePair(profile) {
   globalThis.h3WritePolicy = profile==='wide-w1' ? 1 : profile==='wide-w3' ? 3 : 0;
   globalThis.h3MaxMiB = profile==='wide-large' ? 96 : 32;
   if (globalThis.h3WritePolicy || profile==='wide-large') profile='rel32-replay';
+  if (control) globalThis.h3WritePolicy=Number(control[1]);
   globalThis.h3Rel32 = profile === 'rel32-proof' || profile === 'rel32-replay';
   if (globalThis.h3Rel32) profile = profile === 'rel32-proof' ? 'xpage256-JITproof' : 'xpage256-JITreplay';
   const trace = profile.startsWith('diag-');
