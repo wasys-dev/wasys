@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
-name: Replay identical Linux Node Wasm block streams after Chrome shutdown
+name: Compare cache responses on a live Linux stream and replay bound installs
 on:
   push:
-    branches: [codex/runtime-identical-replay]
+    branches: [codex/bound-reuse-trace]
   workflow_dispatch:
 permissions:
   contents: read
@@ -10,7 +10,7 @@ jobs:
   node-ready:
     env:
       CHANGE: replay
-      BASE: d6f4f5d7841b897f54b6f075dfa78b6b8cb7c82a
+      BASE: 360882de2ad687ac1e9ac4fac3dc57999bcea41c
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     defaults:
@@ -73,29 +73,45 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: wasys-dev/wafex
-          ref: 17be8897a23557a6d6a2ba48151ba50c7301f42a
+          ref: 84e8271719d2ec0d11d0bfb8b50aeef7aa8696d7
           sparse-checkout: |
             runtime
             test
-          fetch-depth: 4
+          fetch-depth: 5
           path: _ci/runtime
           persist-credentials: false
       - name: Record one guest and compare identical input bytes in the browser
-        if: github.ref_name == 'codex/runtime-identical-replay'
+        if: github.ref_name == 'codex/bound-reuse-trace'
         run: |
           set -euo pipefail
           rt="$GITHUB_WORKSPACE/_ci/runtime"
           adapter="$GITHUB_WORKSPACE/_ci/adapter"
-          test "$(git -C "$rt" rev-parse HEAD~3)" = "$BASE"
-          test "$(git -C "$rt" diff --name-only "$BASE" HEAD -- runtime)" = $'runtime/bounded-module-reuse.mjs\nruntime/instance-reuse.mjs\nruntime/linked-memo.mjs'
+          test "$(git -C "$rt" rev-parse HEAD~4)" = "$BASE"
+          test "$(git -C "$rt" diff --name-only "$BASE" HEAD -- runtime)" = $'runtime/block-reuse.mjs\nruntime/bounded-module-reuse.mjs\nruntime/instance-reuse.mjs\nruntime/linked-memo.mjs'
           target=dist/modules/@wasys-dev/unkernel/dist/trackb
           cp "$adapter/backends/wafex/wasm/slot_host.mjs" "$target/host-adapter.mjs"
           cp "$rt"/runtime/{block-reuse,bounded-module-reuse,instance-reuse,same-bytes,snapshot-block,fastmem-helpers-wasm}.mjs "$target/"
           cp "$rt/runtime/same-bytes.mjs" dist/run/
-          cp "$rt/runtime/linked-memo.mjs" dist/run/
+          git -C "$rt" show "$BASE:runtime/linked-memo.mjs" > dist/run/baseline-memo.mjs
+          git -C "$rt" show "$BASE:runtime/instance-reuse.mjs" > dist/run/baseline-instance.mjs
+          cp "$rt/runtime/linked-memo.mjs" dist/run/candidate-memo.mjs
+          cp "$rt/runtime/instance-reuse.mjs" dist/run/candidate-instance.mjs
           git -C "$rt" show "$BASE:runtime/bounded-module-reuse.mjs" > dist/run/baseline.mjs
           cp "$rt/runtime/bounded-module-reuse.mjs" dist/run/candidate.mjs
-          cp runner/module-replay.mjs dist/run/
+          # Count decisions in an untimed duplicate, keeping the timed code intact.
+          sed -e '/^function fullKey(words, bytes, length) {/a\  ++fullKeyCalls;' \
+              -e 's/if (compareEntry(checked, words, bytes, length)) return checked;/if (compareEntry(checked, words, bytes, length)) { ++fullKeySkips; return checked; }/' \
+              dist/run/candidate.mjs > dist/run/diagnostic.mjs
+          grep -Fq '++fullKeyCalls;' dist/run/diagnostic.mjs
+          grep -Fq '++fullKeySkips;' dist/run/diagnostic.mjs
+          cat >> dist/run/diagnostic.mjs <<'EOF'
+          let fullKeyCalls=0, fullKeySkips=0;
+          export const replayDiagnostics = {createBoundedModuleReuse,
+            reset(){fullKeyCalls=fullKeySkips=0;},
+            snapshot(){return {fullKeyCalls,fullKeySkips};}};
+          EOF
+          echo "export {replayDiagnostics} from './diagnostic.mjs';" >> dist/run/candidate.mjs
+          cp runner/{module-replay,memo-shadow,instance-replay}.mjs dist/run/
           cat > "$target/slot_host.mjs" <<'EOF'
           export * from './host-adapter.mjs';
           import {createWafexHostRuntime as bind} from './host-adapter.mjs';
@@ -135,10 +151,10 @@ jobs:
           fi
           bash runner/stage-paired-node.sh
           export PAIRED_OFFLINE=1
-          sha256sum dist/run/{baseline,candidate}.mjs
+          sha256sum dist/run/{baseline,candidate}{,-memo,-instance}.mjs
           LOOKUP_ARM=trace node runner/node-ready-stepwise.mjs | tee "$RUNNER_TEMP/lookup.log"
       - uses: actions/upload-artifact@v4
-        if: always() && github.ref_name == 'codex/runtime-identical-replay'
+        if: always() && github.ref_name == 'codex/bound-reuse-trace'
         with:
           name: fixed-module-trace-summary
           path: ${{ runner.temp }}/lookup.log

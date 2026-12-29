@@ -3,7 +3,7 @@ import { createKernel } from '/modules/@wasys-dev/wasys/unkernel-web.mjs';
 import { resolveImage, withDisk, clearCache } from './disk.mjs';
 import { initrd } from './initrd.mjs';
 
-import { createLinkedMemo } from './linked-memo.mjs';
+import { withShadow, newShadowCounts } from './memo-shadow.mjs';
 
 let vm;
 const send = (type, value) => postMessage({ type, value });
@@ -21,6 +21,7 @@ async function boot({ name, command, cols, rows }) {
     let serial = '',
       ready = false;
     let memo;
+    const shadowCounts = newShadowCounts();
     let calls = 0,
       emitted = 0;
     let linkedMemoCallbackCalls = 0,
@@ -137,6 +138,7 @@ async function boot({ name, command, cols, rows }) {
           webAssemblyInstanceConstructs,
           webAssemblyInstanceConstructTimeMs,
         } : null,
+        shadow: {...shadowCounts},
         memo: cache ? {
           hits: cache.hits,
           branchHintHits: cache.branchHintHits,
@@ -305,6 +307,8 @@ async function boot({ name, command, cols, rows }) {
             : null,
         },
         windowDelta: {
+          shadowStart: start?.shadow,
+          shadowEnd: end?.shadow,
           webAssemblyCompileMs: delta('jit', 'compileMs'),
           webAssemblyModulesCompiled: delta('jit', 'compiled'),
           webAssemblyModulesFreed: delta('jit', 'freed'),
@@ -535,14 +539,14 @@ async function boot({ name, command, cols, rows }) {
             return result;
           };
         }
-        memo = createLinkedMemo(raw, () => imports.env.memory, {
+        memo = withShadow(raw, () => imports.env.memory, {
           twoPage: true,
           branchHints: true,
           expanded: true,
           shortBlocks: true,
           singleStepExactBytes: singleStepExactBytesEnabled,
           trackMissBreakdown: profileEnabled,
-        });
+        }, shadowCounts);
         if (profileEnabled) {
           for (const name of ['compile_snapshot', 'compile_snapshot_2page']) {
             const linked = memo.imports[name];

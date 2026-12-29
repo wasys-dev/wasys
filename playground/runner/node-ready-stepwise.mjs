@@ -271,6 +271,11 @@ async function run({jitless = false, singleStepExactBytes = false,
     });
     assert.deepEqual(results.map(r => r.start), [1, 1200000]);
     for (const result of results) console.log('IDENTICAL_REPLAY', JSON.stringify(result));
+    const instanceReport = await page.evaluate(async () => {
+      const {replayInstances} = await import('/run/instance-replay.mjs');
+      return replayInstances(window.moduleTraces.find(r => r.start === 1200000));
+    });
+    console.log('INSTANCE_REPLAY', JSON.stringify(instanceReport));
     row.correct = true;
   } catch (err) {
     row.error = err.message.slice(0, 300);
@@ -297,6 +302,12 @@ try {
   if (variant) {
     const [r] = results;
     const d = r.profile.windowDelta;
+    const {shadowStart:a, shadowEnd:b} = d;
+    const diff = Object.fromEntries(Object.keys(b).map(k => [k,b[k]-a[k]]));
+    console.log('SHADOW_RESULT',JSON.stringify({before:a, window:diff, total:b}));
+    assert.equal(diff.requests, d.linkedMemoCallbackCalls);
+    assert.equal(diff.baseline, r.profile.sum100000.compileCalls);
+    assert.equal(diff.baseline - diff.candidate, diff.saved - diff.lost);
     const step = r.steps.at(-1);
     assert.equal(d.boundedModuleReuse.lookupFailures, 0);
     assert.equal(r.shutdown.instanceReuse?.micFailures ?? 0, 0);
