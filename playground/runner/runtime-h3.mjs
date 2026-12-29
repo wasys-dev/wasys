@@ -2,7 +2,7 @@
 // Browser-only experiment. Use the identical compiler and CPU for both arms.
 export async function runtimePair(profile) {
   const requestedProfile = profile;
-  const control = /^policy([0-7])-/.exec(profile);
+  const control = /^policy((?:1[0-5]|[0-9]))-/.exec(profile);
   if (control) profile=profile.slice(control[0].length);
   globalThis.h3Prefix = profile.startsWith('prefix-');
   const combined = /^(prefix|record)-(proof|16|32|64|128|256)$/.exec(profile);
