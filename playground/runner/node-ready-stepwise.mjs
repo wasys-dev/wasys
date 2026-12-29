@@ -278,7 +278,7 @@ try {
   console.log('NODE_STEP_BROWSER_VERSION', browser.version());
   const results = [];
   const variant = process.env.LOOKUP_ARM;
-  const arms = variant ? [{singleStepExactBytes:true, boundedModuleReuse:true}] : [
+  const arms = variant ? [{singleStepExactBytes:true, boundedModuleReuse:true, instanceReuse:true}] : [
     {singleStepExactBytes:false, runNpm:true},
     {singleStepExactBytes:true, boundedModuleReuse:true, instanceReuse:true, runNpm:true},
     {jitless:true, runNpm:true},
@@ -290,15 +290,15 @@ try {
     const d = r.profile.windowDelta;
     const step = r.steps.at(-1);
     assert.equal(d.boundedModuleReuse.lookupFailures, 0);
-    assert.equal(d.boundedModuleReuse.hintHits > 0, variant === 'candidate');
-    assert.ok(d.boundedModuleReuse.hintHits <= d.boundedModuleReuse.hits);
+    assert.equal(r.shutdown.instanceReuse.micFailures, 0);
     console.log('LOOKUP_RESULT', JSON.stringify({variant, readyMs:r.readyMs,
       wallMs:step.wallMs, guestMs:Number(step.ns) / 1e6, sum:step.sum,
-      hintHits:d.boundedModuleReuse.hintHits, comparisonBytes:d.boundedModuleReuse.comparisonBytes,
+      mic:d.instanceReuse.micResetHits, promotions:d.instanceReuse.micPromotions, instanceMs:d.externalInstanceConstructTimeMs,
       hits:d.boundedModuleReuse.hits, misses:d.boundedModuleReuse.misses,
       modules:d.externalModuleConstructs, instances:d.externalInstanceConstructs,
       installed:r.shutdown.installed, released:r.shutdown.released,
       active:r.shutdown.active, closed:r.shutdown.compilerClosed}));
+    assert.equal(d.instanceReuse.micResetHits > 0, variant === 'candidate');
   }
 } finally {
   await context.close();

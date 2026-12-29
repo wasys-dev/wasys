@@ -2,7 +2,7 @@
 name: Node readiness stepwise
 on:
   push:
-    branches: [codex/node-ready-stepwise, codex/module-successor-ab]
+    branches: [codex/node-ready-stepwise, codex/mic-recycle-ab]
   workflow_dispatch:
 permissions:
   contents: read
@@ -59,39 +59,45 @@ jobs:
           sed -i "s/^const source = .*/const source = '$SOURCE';/;s/^const digest = .*/const digest = '$digest';/" runner/preview.mjs
           node runner/preview.mjs "$RUNNER_TEMP/compiler.wasm"
       - name: Run paired Node eval and real npm -v workloads
-        if: github.ref_name != 'codex/module-successor-ab'
+        if: github.ref_name != 'codex/mic-recycle-ab'
         run: node runner/node-ready-stepwise.mjs
       - uses: actions/checkout@v4
-        if: github.ref_name == 'codex/module-successor-ab'
+        if: github.ref_name == 'codex/mic-recycle-ab'
         with:
           repository: wasys-dev/unkernel
-          ref: 322b62a66c748488d26b3a36063e0ba675e3c596
+          ref: b10ed226efa3fa446a4bf5cf9f4a665a14d51f1f
           fetch-depth: 3
           path: _ci/candidate
           persist-credentials: false
-      - name: Compare successor lookup in fresh Chrome processes (ABBA)
-        if: github.ref_name == 'codex/module-successor-ab'
+      - name: Compare slot-local MIC reset in fresh Chrome processes (ABBA)
+        if: github.ref_name == 'codex/mic-recycle-ab'
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE/_ci/candidate"
-          node --test test/{bounded-module-reuse,linked-memo,same-bytes,module-ghost}.test.mjs
+          node --test test/{bounded-module-reuse,linked-memo,mic-instance-reuse,module-ghost}.test.mjs
           cd "$GITHUB_WORKSPACE/playground"
-          test "$(git -C ../_ci/candidate rev-parse HEAD^^)" = 4a75261056011a8b89dc95dd60d8075f8fb56d0e
-          target=dist/modules/@wasys-dev/unkernel/dist/trackb/bounded-module-reuse.mjs
+          test "$(git -C ../_ci/candidate rev-parse HEAD^)" = 4a75261056011a8b89dc95dd60d8075f8fb56d0e
+          target=dist/modules/@wasys-dev/unkernel/dist/trackb
+          cp ../_ci/candidate/js/trackb/instance-reuse.mjs "$target/"
+          cp ../_ci/candidate/js/trackb/slot_host.mjs "$target/mic-host.mjs"
           export PAIRED_OCI="$RUNNER_TEMP/paired-node-image"
           for variant in baseline candidate candidate baseline; do
-            if [[ "$variant" == baseline ]]; then
-              cp ../_ci/unkernel/js/trackb/bounded-module-reuse.mjs "$target"
-            else
-              cp ../_ci/candidate/js/trackb/bounded-module-reuse.mjs "$target"
-            fi
-            sha256sum "$target"
+            reset=false
+            if [[ "$variant" == candidate ]]; then reset=true; fi
+            cat > "$target/slot_host.mjs" <<EOF
+          export * from './mic-host.mjs';
+          import {createWafexHostRuntime as bind} from './mic-host.mjs';
+          export function createWafexHostRuntime(kernel, opts) {
+            return bind(kernel, {...opts, resetMIC:$reset});
+          }
+          EOF
+            sha256sum "$target"/{slot_host,mic-host,instance-reuse}.mjs
             LOOKUP_ARM="$variant" node runner/node-ready-stepwise.mjs | tee -a "$RUNNER_TEMP/lookup.log"
             export PAIRED_OFFLINE=1
           done
       - uses: actions/upload-artifact@v4
-        if: always() && github.ref_name == 'codex/module-successor-ab'
+        if: always() && github.ref_name == 'codex/mic-recycle-ab'
         with:
-          name: module-successor-ab
+          name: mic-recycle-ab
           path: ${{ runner.temp }}/lookup.log
           retention-days: 7
