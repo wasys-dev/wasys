@@ -720,7 +720,7 @@ try {
       ? hashWitness + 'puts "C3_RUBY_OK"; puts "C3MAP_BEGIN"; print File.read("/proc/self/maps"); puts "C3MAP_END"'
       : ['seedoffsetsearch', 'seedpairverify', 'seedstatetrace'].includes(diagnosticArm)
         ? 'puts "C3_RUBY_OK"; ' + hashWitness + 'puts "C3MAP_BEGIN"; print File.read("/proc/self/maps"); puts "C3MAP_END"'
-      : diagnosticArm === 'default64'
+      : diagnosticArm === 'default64' || diagnosticArm === 'siphashtrace'
         ? 'p (0...100000).sum{|i|i*i}'
         : 'p (0...100000).sum{|i|i*i}; ' + hashWitness + 'puts "C3MAP_BEGIN"; print File.read("/proc/self/maps"); puts "C3MAP_END"';
     const rubyCommand = "ruby -e '" + program + "'";

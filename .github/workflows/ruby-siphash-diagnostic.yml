@@ -75,7 +75,7 @@ jobs:
           sudo apt-get install -y wabt
           mkdir -p ruby-startup-trace-results/siphash
           jq '[.diagnostics[]?.stateTrace[]?]' "$result" > ruby-startup-trace-results/siphash/guest-state.json
-          jq -c '.diagnostics[]?.records[]? | select(.[26] | test("^27d1[0-9a-f]{2}$"))' "$result" > ruby-startup-trace-results/siphash/records.jsonl
+          jq -c '.diagnostics[]?.records[]? | select((.[26] | type)=="string" and (.[26] | test("^27d1[0-9a-f]{2}$")))' "$result" > ruby-startup-trace-results/siphash/records.jsonl
           count=0
           while IFS= read -r record; do
             pc=$(jq -r '.[26]' <<< "$record")
