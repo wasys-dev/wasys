@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
-name: Compare Pre-RA single-block interpretation in Chrome on x86-64 Linux
+name: Attribute Chrome worker time to Linux, compiler and generated code
 on:
   push:
-    branches: [codex/oci-record-only]
+    branches: [codex/h3-python-samples]
 permissions:
   contents: read
   actions: read
@@ -11,9 +11,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        order: [forward, reverse]
+        order: [forward]
     env:
       CPU_PROFILE: ${{ matrix.order }}
+      H3_SAMPLE: '1'
     runs-on: ubuntu-24.04
     timeout-minutes: 26
     steps:
@@ -84,5 +85,6 @@ jobs:
           name: chrome-python-${{ github.run_id }}-${{ matrix.order }}
           path: |
             playground/python.jsonl
+            playground/h3-profiles/*.cpuprofile
             baseline/development/build.json
             baseline/packed/*/unkernel.sha

@@ -7,6 +7,7 @@ import { appendFile, readFile, writeFile, mkdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import registry from '../registry.mjs';
 import {summarizeLinkedResults, summarizeLinkedRuns} from './linked-results.mjs';
+import {createH3Sampler} from './h3-sampling.mjs';
 
 const app = process.argv[2];
 const images = {
@@ -18,6 +19,9 @@ const images = {
 assert.ok(Object.hasOwn(images, app));
 const hosted = process.env.PLAYGROUND_URL;
 const paired = process.env.OCI_RUNTIME_PAIRS === '1';
+const h3Sample = process.env.H3_SAMPLE === '1';
+if (h3Sample) assert.ok(!hosted && paired && app === 'python' && process.env.OCI_H3 === '1' &&
+  !process.env.H3_DIAGNOSTIC, 'H3_SAMPLE requires the local paired H3 Python experiment');
 if (paired) assert.ok(!hosted && app === 'python');
 const compareSingleStep = !hosted && process.env.COMPARE_SINGLE_STEP === '1';
 // Record-only evidence. The first Python launch records, the next two reuse
@@ -155,7 +159,10 @@ async function run(mode) {
       }
     };
   });
+  let sampler=null, samplingEvidence=null;
   try {
+    if (h3Sample && mode==='h3-sb3-t64')
+      sampler=await createH3Sampler(page,new URL('/run/worker.mjs',url).href,mode);
     await page.goto(url + '/run/');
     await page.fill('#name', images[app]);
     await page
@@ -183,6 +190,7 @@ async function run(mode) {
       await page.evaluate((value) => window.runtimeWorker.postMessage({ type: 'sample', value }), stage);
     }
     if (paired) await sample('shell');
+    if (sampler) await sampler.start();
     async function send(cmd) {
       await page.locator('.xterm-helper-textarea').focus();
       await page.keyboard.insertText(cmd);
@@ -201,6 +209,10 @@ async function run(mode) {
       const t = await send(task + " && echo GOOD''" + i + " || echo FAIL''" + i);
       times.push(Math.round((await marker('GOOD' + i)) - t));
       if (paired) await sample('python' + i);
+    }
+    if (sampler) {
+      samplingEvidence=await sampler.finish();
+      console.log('H3_PROFILE',JSON.stringify({mode,...samplingEvidence}));
     }
     let hotMs;
     if (process.env.OCI_H3 === '1') {
@@ -223,6 +235,7 @@ async function run(mode) {
     assert.equal(await page.locator('#stage').innerText(), 'Exited 0');
     assert.equal(result.length, 1);
     const r = result[0];
+    if (samplingEvidence) r.h3Sampling=samplingEvidence;
     if (compareSingleStep) {
       assert.equal(r.reuse.singleStep, mode === 'memo');
       assert.ok(r.reuse.bytes <= 32 * 1024 * 1024);
@@ -305,6 +318,7 @@ async function run(mode) {
     console.log('EXEC_RESULT', JSON.stringify({ app, mode, shellMs, times, ...r }), serial.slice(-185));
     return r;
   } finally {
+    if (sampler) await sampler.dispose();
     console.log(
       'END',
       await page.locator('#stage').textContent(),
@@ -317,7 +331,7 @@ try {
   if (paired) {
     const failures = [];
     const linkedRuns = [];
-    const modes = process.env.H3_DIAGNOSTIC ? ['diag-pre','diag-post'] : process.env.OCI_H3 === '1' ? ['upstream','h3-sb3-t64','h3-replay']
+    const modes = h3Sample ? ['h3-sb3-t64'] : process.env.H3_DIAGNOSTIC ? ['diag-pre','diag-post'] : process.env.OCI_H3 === '1' ? ['upstream','h3-sb3-t64','h3-replay']
       : process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'
       ? ['upstream','linked-base','linked'] : ['upstream', 'drain', 'record'];
     if (process.env.CPU_PROFILE === 'reverse') modes.reverse();
