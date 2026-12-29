@@ -149,6 +149,8 @@ const send = (type, value) => postMessage({ type, value });`;
                   captureFullBlock = true;
                 if (c3DiagArm === 'seedpairverify' && c3OffsetMode === 'range4' && relativePc >= c3OffsetLow && relativePc < c3OffsetHigh)
                   captureFullBlock = true;
+                if (c3DiagArm === 'seedpairverify' && c3OffsetMode === 'all2' && relativePc >= 0x1305f9n && relativePc < 0x130669n)
+                  captureFullBlock = true;
                 c3PostAnchorCalls++;
                 if (captureFullBlock && inputHex === null) {
                   try {
@@ -385,16 +387,16 @@ let offsetSearch = diagnosticArm === 'seedoffsetsearch'
   : null;
 const pairVerifyConfigs = [
   { mode: 'all2', low: '', high: '' },
-  { mode: 'library4', low: '', high: '' },
-  { mode: 'range4', low: '130246', high: '130669' },
-  { mode: 'range4', low: '130246', high: '1303d4' },
-  { mode: 'range4', low: '1303d4', high: '130588' },
-  { mode: 'range4', low: '130588', high: '1305f9' },
   { mode: 'range4', low: '1305f9', high: '130669' },
-  { mode: 'pair4', low: '130664', high: '130667' },
+  { mode: 'range4', low: '1305f9', high: '13061e' },
+  { mode: 'range4', low: '13061e', high: '130635' },
+  { mode: 'range4', low: '130635', high: '130652' },
+  { mode: 'range4', low: '130652', high: '130669' },
+  { mode: 'exact4', low: '130664', high: '' },
+  { mode: 'exact4', low: '130667', high: '' },
 ];
 const pairVerification = diagnosticArm === 'seedpairverify'
-  ? { interval: ['130246', '130669'], partitions: ['130246:1303d4', '1303d4:130588', '130588:1305f9', '1305f9:130669'], candidates: ['130664', '130667'], targetLimit: 4, launches: [] }
+  ? { interval: ['1305f9', '130669'], partitions: ['1305f9:13061e', '13061e:130635', '130635:130652', '130652:130669'], candidates: ['130664', '130667'], targetLimit: 4, launches: [] }
   : null;
 
 function nextOffsetRange() {
@@ -761,7 +763,7 @@ try {
     shellMs,
     seedPreflight,
     armConfig: {
-      instructionLimit: diagnosticArm === 'seedlimitmatrix' ? 'per launch [2,3,4,5,6,64]' : diagnosticArm === 'seedoffsetsearch' ? 'all2 baseline; 4 on selected range or module' : diagnosticArm === 'seedpairverify' ? 'all2 baseline, libruby4, four interval partitions, and candidate pair4' : diagnosticArm === 'all1' ? 1 : diagnosticArm === 'all2_notail' ? 2 : diagnosticArm === 'pc1_16a4d6' ? '1 at libruby+0x16a4d6' : diagnosticArm === 'pc1_pair' ? '1 at libruby+0x16a4d6 and +0x394009' : diagnosticArm === 'pc1_three' ? '1 at libruby+0x16a4d6, +0x394009, and +0x394072' : diagnosticArm === 'pc1_four' ? '1 at libruby+0x16a4d6, +0x394009, +0x394072, and +0x18d099' : 64,
+      instructionLimit: diagnosticArm === 'seedlimitmatrix' ? 'per launch [2,3,4,5,6,64]' : diagnosticArm === 'seedoffsetsearch' ? 'all2 baseline; 4 on selected range or module' : diagnosticArm === 'seedpairverify' ? 'all2 snapshots, four tail interval partitions, and exact cap4 at +0x130664/+0x130667' : diagnosticArm === 'all1' ? 1 : diagnosticArm === 'all2_notail' ? 2 : diagnosticArm === 'pc1_16a4d6' ? '1 at libruby+0x16a4d6' : diagnosticArm === 'pc1_pair' ? '1 at libruby+0x16a4d6 and +0x394009' : diagnosticArm === 'pc1_three' ? '1 at libruby+0x16a4d6, +0x394009, and +0x394072' : diagnosticArm === 'pc1_four' ? '1 at libruby+0x16a4d6, +0x394009, +0x394072, and +0x18d099' : 64,
       tailChaining: !['all1', 'all2_notail', 'notail64', 'seedlimitmatrix', 'seedoffsetsearch', 'seedpairverify'].includes(diagnosticArm),
       linkedMemo: ['nocache', 'seedlimitmatrix', 'seedoffsetsearch', 'seedpairverify'].includes(diagnosticArm) ? 'bypassed' : diagnosticArm === 'all1' ? 'enabled but limit=1 bypasses entries' : 'enabled',
       aslr: diagnosticArm === 'noaslr' ? aslrPreflight : 'unchanged',
@@ -837,7 +839,7 @@ try {
       compilerSha256: compiler,
       image,
       armConfig: {
-        instructionLimit: diagnosticArm === 'seedlimitmatrix' ? 'per launch [2,3,4,5,6,64]' : diagnosticArm === 'seedoffsetsearch' ? 'all2 baseline; 4 on selected range or module' : diagnosticArm === 'seedpairverify' ? 'all2 baseline, libruby4, four interval partitions, and candidate pair4' : diagnosticArm === 'all1' ? 1 : diagnosticArm === 'all2_notail' ? 2 : diagnosticArm === 'pc1_16a4d6' ? '1 at libruby+0x16a4d6' : diagnosticArm === 'pc1_pair' ? '1 at libruby+0x16a4d6 and +0x394009' : diagnosticArm === 'pc1_three' ? '1 at libruby+0x16a4d6, +0x394009, and +0x394072' : diagnosticArm === 'pc1_four' ? '1 at libruby+0x16a4d6, +0x394009, +0x394072, and +0x18d099' : 64,
+        instructionLimit: diagnosticArm === 'seedlimitmatrix' ? 'per launch [2,3,4,5,6,64]' : diagnosticArm === 'seedoffsetsearch' ? 'all2 baseline; 4 on selected range or module' : diagnosticArm === 'seedpairverify' ? 'all2 snapshots, four tail interval partitions, and exact cap4 at +0x130664/+0x130667' : diagnosticArm === 'all1' ? 1 : diagnosticArm === 'all2_notail' ? 2 : diagnosticArm === 'pc1_16a4d6' ? '1 at libruby+0x16a4d6' : diagnosticArm === 'pc1_pair' ? '1 at libruby+0x16a4d6 and +0x394009' : diagnosticArm === 'pc1_three' ? '1 at libruby+0x16a4d6, +0x394009, and +0x394072' : diagnosticArm === 'pc1_four' ? '1 at libruby+0x16a4d6, +0x394009, +0x394072, and +0x18d099' : 64,
         tailChaining: !['all1', 'all2_notail', 'notail64', 'seedlimitmatrix', 'seedoffsetsearch', 'seedpairverify'].includes(diagnosticArm),
         linkedMemo: ['nocache', 'seedlimitmatrix', 'seedoffsetsearch', 'seedpairverify'].includes(diagnosticArm) ? 'bypassed' : diagnosticArm === 'all1' ? 'enabled but limit=1 bypasses entries' : 'enabled',
         aslr: diagnosticArm === 'noaslr' ? aslrPreflight : 'unchanged',
