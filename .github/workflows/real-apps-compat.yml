@@ -79,7 +79,7 @@ jobs:
           echo "Verified Wafex $SOURCE run=$RUN_ID artifact=$ARTIFACT_ID archive=$EXPECTED_ARCHIVE_SHA256 compiler=$compiler_sha"
       - name: Install the exact compiler into the ephemeral local preview
         run: node runner/preview.mjs "$RUNNER_TEMP/compiler.wasm"
-      - name: Run OpenSSL, SQLite, Git, Ruby, and Perl functional workloads
+      - name: Run OpenSSL, SQLite, Git, Ruby, Perl, and Redis functional workloads
         run: node runner/real-apps-compat.mjs
       - name: Assert normal settings, exact outputs, and balanced clean shutdowns
         run: |
@@ -90,7 +90,7 @@ jobs:
             .imageManifestDigest == $image_manifest and .ociArchiveSha256 == $image_archive and
             .diagnosticArm == null and .settings.instructionLimit == 64 and .settings.tailChaining == true and
             .settings.linkedMemo == "enabled" and .settings.aslr == "unchanged" and .settings.featureOverrides == [] and
-            (.apps | length) == 5 and all(.apps[]; .pass == true and .rc == 0 and
+            (.apps | length) == 6 and all(.apps[]; .pass == true and .rc == 0 and
               .arch == "x86_64" and .guestCleanExit == true and .outputMarker != null and (.compilerResponses | length) > 0 and
               (.resolvedImageDigest | test("^sha256:[a-f0-9]{64}$")) and .resolvedImageDigest == $image_manifest and .shutdown.id == .resolvedImageDigest and
               all(.compilerResponses[]; . == $compiler) and

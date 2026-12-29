@@ -121,6 +121,22 @@ my $sha = sha256_hex("abc");
 die "wrong result\n" unless $sum == 333328333350000 && $sha eq "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 printf "PERL_OK version=%s sum=%d sha256=verified\n", $^V, $sum;
 '`,
+  redis: String.raw`set -eu
+redis-server --daemonize yes --port 6379 --bind 127.0.0.1 --dir /tmp --dbfilename c3-redis.rdb --save '' --appendonly no --pidfile /tmp/c3-redis.pid --logfile /tmp/c3-redis.log
+trap 'redis-cli shutdown nosave >/dev/null 2>&1 || true' EXIT
+test "$(redis-cli ping)" = PONG
+redis-cli set c3:key value >/dev/null
+test "$(redis-cli get c3:key)" = value
+redis-cli mset c3:a 10 c3:b 20 c3:c 30 >/dev/null
+mvalues=$(redis-cli mget c3:a c3:b c3:c | tr '\n' '|')
+test "$mvalues" = '10|20|30|'
+test "$(redis-cli incr c3:counter)" = 1
+test "$(redis-cli incr c3:counter)" = 2
+redis-cli save >/dev/null
+test -s /tmp/c3-redis.rdb
+version=$(redis-server --version | awk '{sub(/^v=/, "", $3); print $3}')
+redis-cli shutdown nosave >/dev/null
+echo "REDIS_OK version=$version setget=verified mset=verified incr=2 save=verified"`,
 };
 
 const expectedMarkers = {
@@ -129,6 +145,7 @@ const expectedMarkers = {
   git: /^GIT_OK version=\S+ commits=2 diff=verified gc=ok fsck=ok$/m,
   ruby: /^RUBY_OK version=\S+ sha256=verified hmac=verified gcm=roundtrip json=roundtrip zlib=roundtrip thread=7998000 fiber=done ripper=ok$/m,
   perl: /^PERL_OK version=\S+ sum=333328333350000 sha256=verified$/m,
+  redis: /^REDIS_OK version=\S+ setget=verified mset=verified incr=2 save=verified$/m,
 };
 
 const server = (await import('../server.mjs')).serve(0, async (req, res) => {
