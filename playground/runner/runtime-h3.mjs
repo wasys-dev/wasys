@@ -2,6 +2,8 @@
 // Browser-only experiment. Use the identical compiler and CPU for both arms.
 export async function runtimePair(profile) {
   const requestedProfile = profile;
+  const deferred=profile.startsWith('defer-');
+  if (deferred) profile=profile.slice(6);
   globalThis.h3InheritHot = profile.startsWith('hot-');
   if (globalThis.h3InheritHot) profile=profile.slice(4);
   globalThis.h3Plain = profile.startsWith('exact-');
@@ -14,9 +16,9 @@ export async function runtimePair(profile) {
   globalThis.h3Rolling = profile.startsWith('rolling-');
   if (globalThis.h3Rolling) profile=profile.slice(8);
   globalThis.h3Prefix = profile.startsWith('prefix-');
-  const combined = /^(prefix|record)-(proof|16|32|64|128|256)$/.exec(profile);
+  const combined = /^(prefix|record)-(proof|16|32|64|128|256|512|1024)$/.exec(profile);
   if (combined) profile='decline-'+combined[2];
-  const heat = /^decline-(16|32|64|128|256)$/.exec(profile);
+  const heat = /^decline-(16|32|64|128|256|512|1024)$/.exec(profile);
   if (heat) profile='decline-replay';
   globalThis.h3ColdGlobal = profile === 'decline-proof' ? 'verify' : profile==='decline-replay' ? 'replay' : null;
   if (globalThis.h3ColdGlobal) profile=globalThis.h3ColdGlobal==='verify' ? 'pages-proof' : 'pages-replay';
@@ -33,7 +35,7 @@ export async function runtimePair(profile) {
   globalThis.h3Diagnostic = trace ? profile : null;
   const stock = profile === 'upstream';
   const xpage = ['xpage256','xpage256-CIR-replay','xpage256-JITproof','xpage256-JITreplay'].includes(profile);
-  const chainMode = xpage ? 2 : 0;
+  const chainMode = xpage ? (deferred ? 3 : 2) : 0;
   globalThis.h3CirMemo = profile === 'h3-exact';
   globalThis.h3PcMode = profile==='h3-global-proof' || profile==='xpage256-JITproof' ? 'verify' :
     profile==='h3-global-replay' || profile==='xpage256-JITreplay' ? 'replay' : null;
@@ -42,7 +44,7 @@ export async function runtimePair(profile) {
   globalThis.h3BodyProof = profile === 'h3-body-proof' || profile==='h3-body-replay' ||
     profile==='xpage256-CIR-replay' || !!globalThis.h3PcMode;
   globalThis.h3Portable = profile === 'h3-proof' || globalThis.h3Replay || globalThis.h3BodyProof;
-  const experiment = /^h3-sb([23])-t(16|32|64|128|256)$/.exec(trace ? 'h3-sb2-t64' :
+  const experiment = /^h3-sb([23])-t(16|32|64|128|256|512|1024)$/.exec(trace ? 'h3-sb2-t64' :
     xpage ? 'h3-sb3-t256' : globalThis.h3CirMemo || globalThis.h3Portable ? 'h3-sb3-t64' : profile);
   if (!stock && profile !== 'h3-base' && profile !== 'x86-exp' && !experiment) throw Error('Unknown execution profile');
   const mode = experiment ? 'hybrid' : 'jit';
@@ -200,7 +202,7 @@ export async function runtimePair(profile) {
             after.invalidCandidates || after.hits !== after.staged+after.stageRejected)
           throw Error('Invalid exact CIR reuse or cleanup '+JSON.stringify(after));
       }
-      if (chainMode===2) {
+      if (chainMode>=2) {
         for (const i of [1,2,3]) {
           const prev=samples[i-1].backend, now=samples[i].backend;
           if (!(now.chainHits>prev.chainHits && now.chainHintHits>prev.chainHintHits &&
