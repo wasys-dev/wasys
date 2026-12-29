@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
-// Z2 W583: Normal-V8 node:26-alpine Node/npm elapsed-time A/B harness on paired
-// C1 wafex compiler.wasm + C2 kwfex kernel*.wasm vs baseline 827a8f86.
+// Z2 W585: Normal-V8 node:26-alpine Node/npm A/B harness + diagnostic ladder
+// isolating whether the W583/W584 `node -e` stall happens at startup/eval
+// (`console.log(1)`) or loop JIT tier-up (1k -> 10k -> 100k sum=333328333350000).
 // Strict normal V8: no jitless, no timeout loosening, no retries, timeouts FAIL.
 import { chromium } from "playwright-core";
 import { createServer } from "node:http";
@@ -37,6 +38,11 @@ const arms = [
   { name: "c1_c2_candidate", dir: resolve("dist-c1"), meta: pinMeta.c1 || {}, kwfex: pinMeta.kwfex || null },
 ];
 
+const LADDER = [
+  { key: "eval1", cmd: "node -e 'console.log(1)'", rx: /\b1\b/, timeoutMs: 60000 },
+  { key: "sum1k", cmd: "node -e 'let s=0;for(let i=0;i<1000;i++)s+=i*i;console.log(s)'", rx: /332833500/, timeoutMs: 60000 },
+  { key: "sum10k", cmd: "node -e 'let s=0;for(let i=0;i<10000;i++)s+=i*i;console.log(s)'", rx: /333283335000/, timeoutMs: 60000 },
+];
 const NODE_V_CMD = "node -v";
 const NODE_V_RX = /v26\.\d+\.\d+/;
 const WORK_CMD = "node -e 'let s=0;for(let i=0;i<100000;i++)s+=i*i;console.log(s)'";
@@ -45,7 +51,7 @@ const NPM_V_CMD = "npm -v";
 const NPM_V_RX = /\d+\.\d+\.\d+/;
 
 const log = (row) => {
-  console.log("Z2_W583_ROW", JSON.stringify(row));
+  console.log("Z2_W585_ROW", JSON.stringify(row));
   appendFileSync(OUT_JSONL, JSON.stringify(row) + "\n");
 };
 
@@ -117,7 +123,7 @@ async function runArm(browser, arm, round) {
   const page = await ctx.newPage();
 
   let shutdown = null;
-  const consoleErrors = [];
+  const consoleMsgs = [];
   const runtimeStats = [];
   page.on("console", (m) => {
     const t = m.text();
@@ -125,11 +131,11 @@ async function runArm(browser, arm, round) {
       try { shutdown = JSON.parse(t.slice(15)); } catch {}
     } else if (/compiler|module|instance|install|slot|compile/i.test(t) && t.includes("{")) {
       runtimeStats.push(t.slice(0, 300));
-    } else if (m.type() === "error") {
-      consoleErrors.push(t.slice(0, 300));
+    } else if (m.type() === "error" || m.type() === "warning") {
+      consoleMsgs.push(`${m.type()}: ${t.slice(0, 260)}`);
     }
   });
-  page.on("pageerror", (e) => consoleErrors.push("PAGEERR: " + e.message.slice(0, 300)));
+  page.on("pageerror", (e) => consoleMsgs.push("PAGEERR: " + e.message.slice(0, 260)));
 
   await page.addInitScript(() => {
     window.serial = "";
@@ -162,56 +168,77 @@ async function runArm(browser, arm, round) {
     };
   });
 
-  async function waitMarker(rx, offset, timeoutMs) {
-    await page.waitForFunction(
-      ({ rx, offset }) =>
-        new RegExp(rx).test(window.serial.slice(offset)) ||
-        !!document.querySelector("#stage[data-mode=error]") ||
-        !!window.errMsg,
-      { rx: rx.source, offset },
-      { timeout: timeoutMs, polling: 40 },
-    );
-    const found = await page.evaluate(
-      ({ rx, offset }) => {
-        const m = window.serial.slice(offset).match(new RegExp(rx));
-        if (!m) return null;
-        const last = offset + m.index + m[0].length;
-        const ev = window.events.find((e) => e[0] >= last);
+  async function waitMarker(rx, offset, timeoutMs, label) {
+    const t0 = Date.now();
+    let lastHb = 0;
+    let lastRead = 0;
+    while (Date.now() - t0 < timeoutMs) {
+      const state = await page.evaluate(({ rx, offset }) => {
+        const slice = window.serial.slice(offset);
+        const m = slice.match(new RegExp(rx));
+        const errEl = document.querySelector("#stage[data-mode=error]");
+        let ms = performance.now() - window.start;
+        let end = -1;
+        if (m) {
+          end = offset + m.index + m[0].length;
+          const ev = window.events.find((e) => e[0] >= end);
+          if (ev) ms = ev[1];
+        }
         return {
-          end: last,
-          ms: ev ? ev[1] : performance.now() - window.start,
-          match: m[0].slice(-200),
-          errMsg: window.errMsg || null,
+          matched: m ? { end, ms, match: m[0].slice(-200) } : null,
+          err: errEl ? errEl.textContent : (window.errMsg || null),
+          read: window.metrics.read || 0,
+          reads: window.metrics.reads || 0,
+          stage: document.querySelector("#stage")?.textContent || "",
+          serialLen: window.serial.length,
         };
-      },
-      { rx: rx.source, offset },
-    );
-    if (!found) {
-      const stage = await page.locator("#stage").innerText().catch(() => "error");
-      throw new Error(`stage=${stage}`);
+      }, { rx: rx.source, offset });
+      if (state.matched) return state.matched;
+      if (state.err) throw new Error(`runtime_error=${state.err}`);
+      const dt = Date.now() - t0;
+      if (dt - lastHb >= 15000) {
+        lastHb = dt;
+        const dRead = state.read - lastRead;
+        lastRead = state.read;
+        console.log(`Z2_W585_HB arm=${arm.name} step=${label} dt_s=${Math.round(dt / 1000)} read_mib=${(state.read / 1048576).toFixed(2)} dread_kib=${(dRead / 1024).toFixed(1)} reads=${state.reads} serial_len=${state.serialLen} stage="${state.stage}"`);
+      }
+      await page.waitForTimeout(1000);
     }
-    return found;
+    throw new Error(`Timeout ${timeoutMs}ms exceeded`);
   }
 
-  async function runCmd(script, rx, timeoutMs = 125000) {
+  async function runCmd(label, script, rx, timeoutMs = 125000) {
     await page.locator(".xterm-helper-textarea").focus();
-    const s = await page.evaluate(() => ({ offset: window.serial.length, ms: performance.now() - window.start }));
+    const s = await page.evaluate(() => ({ offset: window.serial.length, ms: performance.now() - window.start, read: window.metrics.read || 0, reads: window.metrics.reads || 0 }));
     await page.keyboard.insertText(script + " && echo END''OK || echo END''BAD");
     await page.keyboard.press("Enter");
     let m;
     try {
-      m = await waitMarker(/END(OK|BAD)/, s.offset, timeoutMs);
+      m = await waitMarker(/END(OK|BAD)/, s.offset, timeoutMs, label);
     } catch (e) {
-      const tail = await page.evaluate((off) => window.serial.slice(off).slice(-400), s.offset).catch(() => "");
-      const cleanTail = tail.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "").replace(/\s+/g, " ").trim();
-      throw new Error(`${e.message} serial_tail="${cleanTail}"`);
+      const fin = await page.evaluate((off) => ({
+        tail: window.serial.slice(off).slice(-320),
+        read: window.metrics.read || 0,
+        reads: window.metrics.reads || 0,
+      }), s.offset).catch(() => ({ tail: "", read: 0, reads: 0 }));
+      const cleanTail = fin.tail.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "").replace(/\s+/g, " ").trim();
+      throw new Error(`${e.message} d_read_mib=${((fin.read - s.read) / 1048576).toFixed(2)} d_reads=${fin.reads - s.reads} serial_tail="${cleanTail}"`);
     }
-    const out = (await page.evaluate(([a, b]) => window.serial.slice(a, b), [s.offset, m.end]))
-      .replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "");
-    assert.equal(m.match, "ENDOK", `command failed: ${script} tail=${out.slice(-240)}`);
-    const rm = out.match(rx);
-    assert.ok(rm, `output mismatch for ${script}: tail=${out.slice(-240)}`);
-    return { elapsedMs: Math.round(m.ms - s.ms), match: rm[0].replace(/\s+/g, " ").trim() };
+    const fin = await page.evaluate(([a, b]) => ({
+      out: window.serial.slice(a, b),
+      read: window.metrics.read || 0,
+      reads: window.metrics.reads || 0,
+    }), [s.offset, m.end]);
+    const cleanOut = fin.out.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "");
+    assert.equal(m.match, "ENDOK", `command failed: ${script} tail=${cleanOut.slice(-240)}`);
+    const rm = cleanOut.match(rx);
+    assert.ok(rm, `output mismatch for ${script}: tail=${cleanOut.slice(-240)}`);
+    return {
+      elapsedMs: Math.round(m.ms - s.ms),
+      match: rm[0].replace(/\s+/g, " ").trim(),
+      dReadMiB: Number(((fin.read - s.read) / 1048576).toFixed(2)),
+      dReads: fin.reads - s.reads,
+    };
   }
 
   const row = {
@@ -227,10 +254,12 @@ async function runArm(browser, arm, round) {
     kwfexArtifactId: arm.kwfex?.artifactId || null,
     kwfexWired: arm.kwfex?.runtimeWired || "stock_baseline",
     ok: false,
-    npmOk: false,
     nodeOk: false,
+    ladder: {},
     sumOk: false,
+    npmOk: false,
     closureOk: false,
+    firstHangStep: null,
   };
 
   try {
@@ -241,48 +270,69 @@ async function runArm(browser, arm, round) {
     await page.fill("#args", '["/bin/sh","-l"]');
     await page.click("#run");
 
-    const sh = await waitMarker(/# (?:\x1b\[[0-9;?]*[a-zA-Z])?/, 0, 150000);
+    const sh = await waitMarker(/# (?:\x1b\[[0-9;?]*[a-zA-Z])?/, 0, 150000, "boot");
     row.preparedMs = Math.round(await page.evaluate(() => window.prepared || 0));
     row.bootMs = Math.round(sh.ms);
 
-    // 1. node -v
-    const nv = await runCmd(NODE_V_CMD, NODE_V_RX, 125000);
+    // 0. node -v
+    const nv = await runCmd("node_v", NODE_V_CMD, NODE_V_RX, 60000);
     row.nodeMs = nv.elapsedMs;
     row.nodeVersion = nv.match;
     row.nodeOk = true;
 
-    // 2. sum=333328333350000 (startup + steady; catch timeout so clean exit always records counters!)
-    try {
-      const work1 = await runCmd(WORK_CMD, WORK_RX, 125000);
-      row.workStartupMs = work1.elapsedMs;
-      row.sum1 = work1.match;
-      const work2 = await runCmd(WORK_CMD, WORK_RX, 125000);
-      row.workSteadyMs = work2.elapsedMs;
-      row.sum2 = work2.match;
-      row.sumOk = true;
-    } catch (e) {
-      row.sumError = e.message.slice(0, 480);
-      await page.keyboard.press("Control+c").catch(() => {});
-      await page.waitForTimeout(1000).catch(() => {});
+    // 1. Diagnostic ladder: eval1 -> sum1k -> sum10k (stop on first hang!)
+    for (const step of LADDER) {
+      if (row.firstHangStep) {
+        row.ladder[step.key] = { ok: false, skipped: row.firstHangStep };
+        continue;
+      }
+      try {
+        const res = await runCmd(step.key, step.cmd, step.rx, step.timeoutMs);
+        row.ladder[step.key] = { ok: true, ...res };
+      } catch (e) {
+        row.ladder[step.key] = { ok: false, error: e.message.slice(0, 420) };
+        row.firstHangStep = step.key;
+      }
     }
 
-    // 3. npm -v (strict 125s timeout; skip if sum hung? still try after Ctrl-C only if sumOk)
+    // 2. sum=333328333350000 (startup + steady)
+    if (!row.firstHangStep) {
+      try {
+        const work1 = await runCmd("sum100k_1", WORK_CMD, WORK_RX, 125000);
+        row.workStartupMs = work1.elapsedMs;
+        row.sum1 = work1.match;
+        const work2 = await runCmd("sum100k_2", WORK_CMD, WORK_RX, 125000);
+        row.workSteadyMs = work2.elapsedMs;
+        row.sum2 = work2.match;
+        row.sumOk = true;
+      } catch (e) {
+        row.sumError = e.message.slice(0, 480);
+        row.firstHangStep = "sum100k";
+      }
+    } else {
+      row.sumError = `skipped_after_${row.firstHangStep}_hang`;
+    }
+
+    // 3. npm -v (only if sum100k passed)
     if (row.sumOk) {
       try {
-        const npmv = await runCmd(NPM_V_CMD, NPM_V_RX, 125000);
+        const npmv = await runCmd("npm_v", NPM_V_CMD, NPM_V_RX, 125000);
         row.npmMs = npmv.elapsedMs;
         row.npmVersion = npmv.match;
         row.npmOk = true;
       } catch (e) {
         row.npmError = e.message.slice(0, 480);
-        await page.keyboard.press("Control+c").catch(() => {});
-        await page.waitForTimeout(1000).catch(() => {});
+        row.firstHangStep = "npm_v";
       }
     } else {
-      row.npmError = "skipped_after_sum_timeout";
+      row.npmError = `skipped_after_${row.firstHangStep}_hang`;
     }
 
-    // 4. Clean VM shutdown & full counters
+    // 4. Clean VM exit (try Ctrl-C once if hung)
+    if (row.firstHangStep) {
+      await page.keyboard.press("Control+c").catch(() => {});
+      await page.waitForTimeout(1000).catch(() => {});
+    }
     await page.locator(".xterm-helper-textarea").focus();
     await page.keyboard.insertText("exit");
     await page.keyboard.press("Enter");
@@ -291,7 +341,7 @@ async function runArm(browser, arm, round) {
     row.stageText = stageText;
     row.shutdown = shutdown;
     row.served = srv.getServed();
-    row.consoleErrors = consoleErrors;
+    row.consoleMsgs = consoleMsgs.slice(-10);
     row.runtimeStats = runtimeStats.slice(-5);
 
     row.closureOk =
@@ -304,28 +354,30 @@ async function runArm(browser, arm, round) {
     row.ok = row.nodeOk && row.sumOk && row.npmOk && row.closureOk;
   } catch (e) {
     row.error = e.message.slice(0, 400);
-    row.consoleErrors = consoleErrors;
+    row.consoleMsgs = consoleMsgs.slice(-10);
     row.shutdown = shutdown;
     row.served = srv.getServed();
-    await page.screenshot({ path: `z2-w583-${arm.name}-r${round}-failed.png`, timeout: 5000 }).catch(() => {});
+    await page.screenshot({ path: `z2-w585-${arm.name}-r${round}-failed.png`, timeout: 5000 }).catch(() => {});
   } finally {
-    await page.screenshot({ path: `z2-w583-${arm.name}-r${round}.png`, timeout: 5000 }).catch(() => {});
+    await page.screenshot({ path: `z2-w585-${arm.name}-r${round}.png`, timeout: 5000 }).catch(() => {});
     await page.close();
     await ctx.close();
     srv.server.close();
     log(row);
     console.log(
-      `Z2_W583_ARM arm=${row.arm} r=${round} ok=${row.ok ? 1 : 0} node_ok=${row.nodeOk ? 1 : 0} sum_ok=${row.sumOk ? 1 : 0} ` +
-        `npm_ok=${row.npmOk ? 1 : 0} closure_ok=${row.closureOk ? 1 : 0} mtrack_opt_in=${MTRACK_OPT_IN} ` +
+      `Z2_W585_ARM arm=${row.arm} r=${round} ok=${row.ok ? 1 : 0} node_ok=${row.nodeOk ? 1 : 0} ` +
+        `eval1=${row.ladder.eval1?.ok ? row.ladder.eval1.elapsedMs : "FAIL"} ` +
+        `sum1k=${row.ladder.sum1k?.ok ? row.ladder.sum1k.elapsedMs : (row.ladder.sum1k?.skipped ? "SKIP" : "FAIL")} ` +
+        `sum10k=${row.ladder.sum10k?.ok ? row.ladder.sum10k.elapsedMs : (row.ladder.sum10k?.skipped ? "SKIP" : "FAIL")} ` +
+        `sum100k=${row.sumOk ? `${row.workStartupMs}/${row.workSteadyMs}` : "FAIL"} ` +
+        `npm=${row.npmOk ? row.npmMs : "FAIL"} first_hang=${row.firstHangStep || "none"} ` +
+        `closure_ok=${row.closureOk ? 1 : 0} boot_ms=${row.bootMs ?? -1} node_ms=${row.nodeMs ?? -1} ` +
         `wafex=${(row.wafexSha || "").slice(0, 8)} kwfex=${(row.kwfexSha || "stock").slice(0, 8)} kwfex_wired=${row.kwfexWired} ` +
-        `csha=${(row.compilerSha || "").slice(0, 12)} boot_ms=${row.bootMs ?? -1} node_ms=${row.nodeMs ?? -1} ` +
-        `work1_ms=${row.workStartupMs ?? -1} work2_ms=${row.workSteadyMs ?? -1} npm_ms=${row.npmMs ?? -1} ` +
-        `node_v="${row.nodeVersion || ""}" npm_v="${row.npmVersion || ""}" sum1=${row.sum1 || ""} sum2=${row.sum2 || ""} ` +
         `exit="${row.stageText || ""}" closed=${row.shutdown?.compilerClosed ? 1 : 0} active=${row.shutdown?.active ?? -1} ` +
         `installed=${row.shutdown?.installed ?? -1} released=${row.shutdown?.released ?? -1} ` +
-        `shutdown_json=${JSON.stringify(row.shutdown || null)}` +
-        (row.sumError ? ` sum_err="${row.sumError.replace(/\n/g, " ")}"` : "") +
-        (row.npmError ? ` npm_err="${row.npmError.replace(/\n/g, " ")}"` : "") +
+        `console_n=${(row.consoleMsgs || []).length} shutdown_json=${JSON.stringify(row.shutdown || null)}` +
+        (row.firstHangStep && row.ladder[row.firstHangStep]?.error ? ` hang_err="${row.ladder[row.firstHangStep].error}"` : "") +
+        (row.sumError && row.firstHangStep === "sum100k" ? ` sum_err="${row.sumError}"` : "") +
         (row.error ? ` err="${row.error.replace(/\n/g, " ")}"` : ""),
     );
   }
@@ -334,7 +386,7 @@ async function runArm(browser, arm, round) {
 
 writeFileSync(OUT_JSONL, "");
 const browser = await chromium.launch({ channel: "chrome" });
-console.log("Z2_W583_ENV", JSON.stringify({ browser: browser.version(), cpu: cpus()[0].model, image: IMAGE, rounds: ROUNDS, mtrackOptIn: MTRACK_OPT_IN, kwfex: pinMeta.kwfex || null }));
+console.log("Z2_W585_ENV", JSON.stringify({ browser: browser.version(), cpu: cpus()[0].model, image: IMAGE, rounds: ROUNDS, mtrackOptIn: MTRACK_OPT_IN, kwfex: pinMeta.kwfex || null }));
 const results = [];
 try {
   for (let r = 1; r <= ROUNDS; r++) {
@@ -348,28 +400,13 @@ try {
 }
 
 const allOk = results.length === arms.length * ROUNDS && results.every((r) => r.ok);
-const med = (arr) => {
-  const s = arr.slice().sort((a, b) => a - b);
-  return s.length ? s[s.length >> 1] : -1;
-};
-const base = results.filter((r) => r.arm === "baseline");
-const cand = results.filter((r) => r.arm === "c1_c2_candidate");
 console.log(
-  `Z2_W583_SUMMARY ok=${allOk ? 1 : 0} passed=${results.filter((r) => r.ok).length}/${results.length} ` +
+  `Z2_W585_SUMMARY ok=${allOk ? 1 : 0} passed=${results.filter((r) => r.ok).length}/${results.length} ` +
     `node_passed=${results.filter((r) => r.nodeOk).length}/${results.length} ` +
     `sum_passed=${results.filter((r) => r.sumOk).length}/${results.length} ` +
     `npm_passed=${results.filter((r) => r.npmOk).length}/${results.length} ` +
     `closure_passed=${results.filter((r) => r.closureOk).length}/${results.length} ` +
-    `base_boot_ms=${med(base.filter((r) => r.bootMs > 0).map((r) => r.bootMs))} ` +
-    `cand_boot_ms=${med(cand.filter((r) => r.bootMs > 0).map((r) => r.bootMs))} ` +
-    `base_node_ms=${med(base.filter((r) => r.nodeOk).map((r) => r.nodeMs))} ` +
-    `cand_node_ms=${med(cand.filter((r) => r.nodeOk).map((r) => r.nodeMs))} ` +
-    `base_work1_ms=${med(base.filter((r) => r.sumOk).map((r) => r.workStartupMs))} ` +
-    `cand_work1_ms=${med(cand.filter((r) => r.sumOk).map((r) => r.workStartupMs))} ` +
-    `base_work2_ms=${med(base.filter((r) => r.sumOk).map((r) => r.workSteadyMs))} ` +
-    `cand_work2_ms=${med(cand.filter((r) => r.sumOk).map((r) => r.workSteadyMs))} ` +
-    `base_npm_ms=${med(base.filter((r) => r.npmOk).map((r) => r.npmMs))} ` +
-    `cand_npm_ms=${med(cand.filter((r) => r.npmOk).map((r) => r.npmMs))} ` +
+    `first_hangs=${results.map((r) => `${r.arm}:${r.firstHangStep || "none"}`).join(",")} ` +
     `kwfex_sha=${(pinMeta.kwfex?.kwfexSha || "").slice(0, 8)} kwfex_wired=${pinMeta.kwfex?.runtimeWired || "unknown"}`,
 );
-assert.ok(allOk, `Z2 W583 failed acceptance: ${results.filter((r) => !r.ok).length} arm(s) failed (timeouts fail acceptance)`);
+assert.ok(allOk, `Z2 W585 failed acceptance: ${results.filter((r) => !r.ok).length} arm(s) failed (timeouts fail acceptance)`);
