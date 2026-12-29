@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
-name: Measure verified relocated JIT modules across three Linux processes
+name: Verify PC-neutral Wasm modules across three Linux processes
 on:
   push:
-    branches: [codex/oci-template-proof]
+    branches: [codex/oci-pc-global]
 permissions:
   contents: read
   actions: read
@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        order: [forward, reverse]
+        order: [forward]
     env:
       CPU_PROFILE: ${{ matrix.order }}
     runs-on: ubuntu-24.04
@@ -81,8 +81,8 @@ jobs:
       - name: Fetch the paired frontend compiler
         env:
           GH_TOKEN: ${{ github.token }}
-          FRONTEND_RUN: '52558175679'
-          FRONTEND_SHA: '087447d5cbb43555d6c5ff870e803237340dfc59'
+          FRONTEND_RUN: '52571116101'
+          FRONTEND_SHA: 'a4c4ec6f8898446f6034b8e1b51ef245b69b9601'
         run: python3 playground/runner/import-frontend.py
       - uses: actions/cache@v4
         with:
