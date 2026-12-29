@@ -39,7 +39,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   const memo=enabled && globalThis.h3CirMemo===true
     ? createCirMemo({expanded:true,segmented:true}) : null;
   const portable=globalThis.h3Portable ?
-    createPortableCir({maxBytes:32*1024*1024,maxEntries:32768,allowRel32:globalThis.h3Rel32}) : null;
+    createPortableCir({maxBytes:globalThis.h3MaxMiB*1024*1024,maxEntries:globalThis.h3MaxMiB*1024,allowRel32:globalThis.h3Rel32}) : null;
   const proof={verified:0, mismatched:0, different:0, bodyDifferent:0, bodyEligible:0, maskEligible:0, released:false,
     replayed:0, replayRejected:0};
   let phase='idle';
@@ -359,6 +359,8 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         const e=kernel();
         if (enabled && !checked) throw Error('H3 kernel not checked');
         if (enabled && !controlsReady) {
+          if (Number(e.kwfex_abi10_write_policy(globalThis.h3WritePolicy))!==1)
+            throw Error('Write policy not enabled');
           if (Number(e.kwfex_abi10_cir_chain_set_enabled(config.chainMode))!==1)
             throw Error('H3 chain mode configuration failed');
           if (diagnostic !== 'diag-fresh' && Number(e.kwfex_abi10_cir_rebind_set_enabled(1))!==1)

@@ -245,12 +245,14 @@ async function run(mode) {
         const diff = (a,b,names) => Object.fromEntries(names.map(name => [name,a[name]-b[name]]));
         return {
           ...(end.coldMemo ? diff(end.coldMemo,prev.coldMemo,['lookups','hits','staged','stored']) : {}),
-          ...(end.portable ? diff(end.portable,prev.portable,['lookups','hits','maskEligible','farRecorded','farHits','badRequest','badHeader','badBody','noMask','bucketEvictions','evictions','storageBytes',
+          ...(end.portable ? diff(end.portable,prev.portable,['lookups','hits','maskEligible','farRecorded','farHits','badRequest','badHeader','badBody','noMask','bucketEvictions','storageBytes',
             'recorded','bodyEligible','bodyDifferent','rejected','verified','mismatched','different','replayed','replayRejected']) : {}),
           ...(end.pc ? {jit:diff(end.jitProof,prev.jitProof,['hits','eligible','exact','replayed','moved']),
             modules:diff(end.pc,prev.pc,['hits','moved','misses','plain','evictions'])} : {}),
           ...diff(end.preRA,prev.preRA,['totalFrontendDecodes','totalRARuns','exportHits','lowerCalls']),
-          ...diff(end.backend,prev.backend,['installed','evictions','invalidations','dispatches','tailHits','flushAll','rebind',
+          nr:end.backend.nr,
+          cirEvictions:end.portable ? end.portable.evictions-prev.portable.evictions : 0,
+          ...diff(end.backend,prev.backend,['asSwitch','allEvents','kernelWrites','signalRedirect','pfnOverflow','writeOverflow','installed','evictions','invalidations','dispatches','tailHits','flushAll','rebind',
             'chainHits','chainHintHits','crossPageHits']),
           ...diff(end.stats,prev.stats,['promotedEntries','insnsExecuted','authRejects']),
         };
@@ -322,7 +324,7 @@ try {
     const failures = [];
     const linkedRuns = [];
     const modes = process.env.OCI_H3 === '1' ?
-      ['rel32-proof']
+      ['upstream','xpage256','xpage256-JITreplay','rel32-replay','wide-w1','wide-w3','wide-large']
       : process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'
       ? ['upstream','linked-base','linked'] : ['upstream', 'drain', 'record'];
     if (process.env.CPU_PROFILE === 'reverse') modes.reverse();

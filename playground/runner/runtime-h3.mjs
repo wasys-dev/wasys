@@ -2,6 +2,9 @@
 // Browser-only experiment. Use the identical compiler and CPU for both arms.
 export async function runtimePair(profile) {
   const requestedProfile = profile;
+  globalThis.h3WritePolicy = profile==='wide-w1' ? 1 : profile==='wide-w3' ? 3 : 0;
+  globalThis.h3MaxMiB = profile==='wide-large' ? 96 : 32;
+  if (globalThis.h3WritePolicy || profile==='wide-large') profile='rel32-replay';
   globalThis.h3Rel32 = profile === 'rel32-proof' || profile === 'rel32-replay';
   if (globalThis.h3Rel32) profile = profile === 'rel32-proof' ? 'xpage256-JITproof' : 'xpage256-JITreplay';
   const trace = profile.startsWith('diag-');
@@ -62,6 +65,9 @@ export async function runtimePair(profile) {
         resident:b[15], evictions:b[16], invalidations:b[18], retired:b[19], multiblock:b[22],
         directMode:b[23], dispatches:b[25], tailHits:b[26], resolves:b[27], resolved:b[28],
         flushAll:f[0], rebind:f[6], pollOverflows:f[23],
+        asSwitch:f[10], allEvents:f[11], kernelWrites:f[14], signalRedirect:f[16],
+        pfnOverflow:f[18], writeOverflow:f[19],
+        nr:Array.from(new BigUint64Array(memory.buffer, Number(e.kwfex_abi10_flush_nr_diag()),51).slice(17,34),Number),
       };
     };
   }

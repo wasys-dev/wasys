@@ -23,12 +23,13 @@ spec.loader.exec_module(drain)
 # CI run head differs from the synthetic PR merge used to name artifacts.
 KERNEL = {
     "repo": "wasys-dev/kwfex", "repo_id": 1513618541,
-    "workflow": ".github/workflows/hybrid.yml", "branch": "codex/h3-w536-python-fastpath",
-    "run": 52568979936, "head": "31371bfcfaff23ab1e009d3476287a22222774ac",
-    "build": "ca40d7e40296dd18ad9012f37bc148b7b5277499",
-    "artifact": 18164408577, "prefix": "experimental-linux-cir",
-    "archive_bytes": 13303101, "wasm_sha": "0adbbcc21c6b823602930115a81f6496526dc3894a22ea38ce67a718bb229cd4",
-    "archive_sha": "9a3b44c4f8c9639aeb2029cb85b7077d072432fa7c59a0041885c0412d8b35c3",
+    "workflow": ".github/workflows/hybrid.yml", "branch": "codex/h3-w536-rebind",
+    "event": "workflow_dispatch", "run": 52578197526,
+    "head": "f01c647375460caf158bc770f2da4ac69ce68a76",
+    "build": "f01c647375460caf158bc770f2da4ac69ce68a76",
+    "artifact": 18169339651, "prefix": "experimental-linux-cir",
+    "archive_bytes": 13388843, "wasm_sha": "4452988e4f586be7d0c59ed3844b7d73a818c4d0c105fe5d8df2be706538558b",
+    "archive_sha": "b3e26f97c80f400c8042e954ae84ab58b36fb699fbcc35968adc8bf44319e428",
 }
 COMPILER = {
     "repo": "wasys-dev/wafex", "repo_id": 1457269669,
@@ -79,6 +80,9 @@ def open_pinned(pin):
     if pin is RELOC_EXPORTER:
         if commit.get("sha") != pin["head"] or parents != ["d333b5c12bea48977da5006a47b72499caf45fca"]:
             raise ValueError("unexpected isolated compiler revision")
+    elif pin is KERNEL:
+        if commit.get("sha") != pin["head"] or parents != ["31371bfcfaff23ab1e009d3476287a22222774ac"]:
+            raise ValueError("unexpected write policy revision")
     elif commit.get("sha") != pin["build"] or len(parents) != 2 or parents[1] != pin["head"]:
         raise ValueError(f"unexpected merge commit for {pin['repo']}")
 
