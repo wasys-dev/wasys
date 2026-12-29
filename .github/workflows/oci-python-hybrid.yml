@@ -11,10 +11,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        order: [forward]
+        order: [fixed, natural]
     env:
       CPU_PROFILE: ${{ matrix.order }}
-      Z4_PRESSURE_PC: '1'
+      Z4_PRESSURE_PC: ${{ matrix.order == 'fixed' && '1' || '0' }}
+      Z4_PRESSURE_ASLR: ${{ matrix.order == 'natural' && '1' || '0' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 26
     steps:
@@ -94,3 +95,19 @@ jobs:
             playground/python.jsonl
             baseline/development/build.json
             baseline/packed/*/unkernel.sha
+  compare:
+    needs: python
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: chrome-python-*
+          path: samples
+      - run: |
+          node playground/runner/compare-pressure-pc.mjs \
+            samples/chrome-python-${{ github.run_id }}-fixed/playground/python.jsonl \
+            samples/chrome-python-${{ github.run_id }}-natural/playground/python.jsonl

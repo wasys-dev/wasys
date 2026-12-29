@@ -18,7 +18,9 @@ const images = {
 assert.ok(Object.hasOwn(images, app));
 const hosted = process.env.PLAYGROUND_URL;
 const z4PressurePc = process.env.Z4_PRESSURE_PC === '1';
-const z4Pressure = process.env.Z4_PRESSURE === '1' || z4PressurePc;
+const z4PressureAslr = process.env.Z4_PRESSURE_ASLR === '1';
+assert.ok(!(z4PressurePc && z4PressureAslr), 'select one PC pressure arm per VM');
+const z4Pressure = process.env.Z4_PRESSURE === '1' || z4PressurePc || z4PressureAslr;
 const paired = process.env.OCI_RUNTIME_PAIRS === '1' || z4Pressure;
 if (paired) assert.ok(!hosted && app === 'python');
 const compareSingleStep = !hosted && !paired && process.env.COMPARE_SINGLE_STEP === '1';
@@ -56,11 +58,13 @@ function measureZ(mode, samples, times) {
 // verifies the flag, PID and executable mappings in the new image.
 const pcScript = String.raw`import json, os, sys
 
+FLAG = 0x0040000  # Linux ADDR_NO_RANDOMIZE
+
 def unsupported(reason):
     print('Z4PC=' + json.dumps({'status': 'unsupported', 'reason': str(reason)}), flush=True)
     raise SystemExit(77)
 
-try:
+def personality_api():
     import ctypes
     libc = ctypes.CDLL(None, use_errno=True)
     try:
@@ -69,41 +73,68 @@ try:
         personality.restype = ctypes.c_int
     except AttributeError:
         if os.uname().machine != 'x86_64':
-            unsupported('unknown personality syscall number')
+            raise OSError('unknown personality syscall number')
         syscall = libc.syscall
         syscall.restype = ctypes.c_long
         def personality(value):
             return syscall(ctypes.c_long(135), ctypes.c_ulong(value))
-    def get_personality():
+    def call(value):
         ctypes.set_errno(0)
-        value = personality(0xffffffff)
-        if value == -1:
-            raise OSError(ctypes.get_errno(), 'personality query failed')
-        return value
-    flag = 0x0040000  # Linux ADDR_NO_RANDOMIZE
+        result = personality(value)
+        if result == -1:
+            raise OSError(ctypes.get_errno(), 'personality call failed')
+        return result
+    return call
+
+api, api_error = None, None
+try:
+    api = personality_api()
+except (OSError, AttributeError, ImportError, ValueError) as exc:
+    api_error = str(exc)
+
+def query():
+    if api is None:
+        return None, api_error
+    try:
+        return api(0xffffffff), None
+    except (OSError, AttributeError, ValueError) as exc:
+        return None, str(exc)
+
+try:
     st = os.stat('/proc/self/exe')
     identity = str(st.st_dev) + ':' + str(st.st_ino)
-    if len(sys.argv) == 3:
-        old = get_personality()
-        ctypes.set_errno(0)
-        if personality(old | flag) == -1:
-            raise OSError(ctypes.get_errno(), 'setting ADDR_NO_RANDOMIZE failed')
-        if not get_personality() & flag:
-            unsupported('ADDR_NO_RANDOMIZE not set')
-        # Pause before exec so the host can sample the wrapper separately.
-        print('Z4PC_READY' + sys.argv[2] + '=' + str(os.getpid()), flush=True)
-        if sys.stdin.readline() != chr(10):
+    if len(sys.argv) == 4:
+        index, arm = sys.argv[2:4]
+        if arm not in ('fixed', 'natural'):
+            raise ValueError('invalid probe arm')
+        before, error = query()
+        if arm == 'fixed':
+            if error:
+                unsupported(error)
+            api(before | FLAG)
+            before, error = query()
+            if error or before is None or not before & FLAG:
+                unsupported(error or 'ADDR_NO_RANDOMIZE not set')
+        # Natural mode never calls personality with a setting value.
+        print('Z4PC_READY' + index + '=' + str(os.getpid()), flush=True)
+        # An interactive terminal may prepend a cursor-position reply.
+        # Require the indexed token sent after the host sample.
+        if not sys.stdin.readline().rstrip('\r\n').endswith('GO-' + index):
             unsupported('missing host acknowledgement')
         bootstrap = 'import base64,sys,zlib;exec(zlib.decompress(base64.b64decode(sys.argv[1])))'
-        os.execve(sys.executable, [sys.executable, '-c', bootstrap, sys.argv[1], 'after', identity, sys.argv[2]], os.environ)
+        os.execve(sys.executable, [sys.executable, '-c', bootstrap, sys.argv[1], 'after',
+                  identity, index, arm, '' if before is None else str(before), error or ''], os.environ)
         unsupported('execve returned')
-    if len(sys.argv) != 5 or sys.argv[2] != 'after':
+    if len(sys.argv) != 8 or sys.argv[2] != 'after' or sys.argv[5] not in ('fixed', 'natural'):
         raise ValueError('invalid probe arguments')
-    flags = get_personality()
-    if not flags & flag:
-        unsupported('ADDR_NO_RANDOMIZE lost across execve')
+    arm = sys.argv[5]
+    before = int(sys.argv[6]) if sys.argv[6] else None
+    flags, error = query()
+    errors = [e for e in (sys.argv[7], error) if e]
     if identity != sys.argv[3]:
         unsupported('ELF identity changed across execve')
+    if arm == 'fixed' and (errors or flags is None or not flags & FLAG):
+        unsupported('ADDR_NO_RANDOMIZE unavailable after execve')
     exe = os.readlink('/proc/self/exe')
     main, libpython = [], []
     with open('/proc/self/maps', encoding='utf-8') as maps:
@@ -119,9 +150,9 @@ try:
                 libpython.append([path] + segment)
     if not main:
         unsupported('executable ELF mappings unavailable')
-    print('Z4PC=' + json.dumps({'status': 'ok', 'pid': os.getpid(), 'ppid': os.getppid(),
-          'personality': flags, 'elf': identity, 'exe': exe, 'text': main, 'libpython': libpython},
-          sort_keys=True), flush=True)
+    print('Z4PC=' + json.dumps({'status': 'ok', 'arm': arm, 'pid': os.getpid(), 'ppid': os.getppid(),
+          'personalityBefore': before, 'personality': flags, 'personalityErrors': errors,
+          'elf': identity, 'exe': exe, 'text': main, 'libpython': libpython}, sort_keys=True), flush=True)
     print(sum(i*i for i in range(100000)), flush=True)
 except (OSError, AttributeError, ImportError, ValueError) as exc:
     unsupported(exc)
@@ -139,16 +170,20 @@ function pcWindows(samples, records) {
     assert.ok(s?.slots, 'missing PC phase slot counters');
     const { active, installed, released, fullRejects, capacity } = s.slots;
     for (const [key, value] of Object.entries({ active, installed, released, fullRejects, capacity,
-      jitCalls: s.jitCalls, decodes: s.decodes, hits: s.backend?.hits, misses: s.backend?.misses }))
+      jitCalls: s.jitCalls, decodes: s.decodes, hits: s.backend?.hits, misses: s.backend?.misses,
+      rebindHits: s.backend?.rebind, linkedHits: s.linkedHits }))
       counter(value, s.stage + '.' + key);
     assert.equal(installed, active + released, 'PC phase slot accounting');
     assert.ok(active <= capacity && capacity > 0, 'PC phase capacity');
     return { active, installed, released, fullRejects, capacity, jitCalls: s.jitCalls,
-      decodes: s.decodes, hits: s.backend.hits, misses: s.backend.misses };
+      decodes: s.decodes, hits: s.backend.hits, misses: s.backend.misses,
+      rebindHits: s.backend.rebind, linkedHits: s.linkedHits };
   };
   const difference = (a, b) => {
     assert.equal(a.capacity, b.capacity, 'PC phase capacity changed');
-    const keys = ['installed', 'released', 'fullRejects', 'jitCalls', 'decodes', 'hits', 'misses'];
+    // jitCalls counts invocations of compiler.compile; rebindHits counts PFN rebind hits.
+    const keys = ['installed', 'released', 'fullRejects', 'jitCalls', 'decodes', 'hits', 'misses',
+      'rebindHits', 'linkedHits'];
     for (const key of keys) assert.ok(b[key] >= a[key], 'PC phase counter decreased: ' + key);
     return { ...Object.fromEntries(keys.map(key => [key, b[key] - a[key]])),
       activeBefore: a.active, activeAfter: b.active, capacity: b.capacity };
@@ -163,29 +198,50 @@ function pcWindows(samples, records) {
   });
 }
 
-function assessPc(records, failure) {
-  if (failure) return { status: 'unsupported', reason: failure.reason, records };
+// A valid natural arm must show observed variation, and personality must have
+// been available and unchanged across exec. A missing personality still leaves
+// the measured mappings and independent counters in the output.
+function assessPc(records, failure, arm) {
+  if (failure) return { arm, status: 'unsupported', reason: failure.reason, records };
   assert.equal(records.length, 6, 'incomplete PC probe');
   const first = records[0], pids = new Set();
+  const unsupported = reason => ({ arm, status: 'unsupported', reason, records });
   for (const r of records) {
+    assert.equal(r.arm, arm, 'PC arm mismatch');
     assert.ok(Number.isSafeInteger(r.pid) && r.pid > 0 && Number.isSafeInteger(r.ppid) && r.ppid > 0,
       'invalid guest PID');
-    assert.ok(Number.isSafeInteger(r.personality) && (r.personality & 0x0040000),
-      'probe did not verify ADDR_NO_RANDOMIZE');
     assert.ok(typeof r.elf === 'string' && r.elf && Array.isArray(r.text) && r.text.length,
       'missing ELF identity or text mappings');
-    if (r.pid !== r.readyPid)
-      return { status: 'unsupported', reason: 'PID changed across execve', records };
-    if (pids.has(r.pid)) return { status: 'unsupported', reason: 'PID reused', records };
+    if (r.pid !== r.readyPid || pids.has(r.pid)) return unsupported('PID changed or was reused');
     pids.add(r.pid);
-    if (r.ppid !== first.ppid) return { status: 'unsupported', reason: 'shell parent changed', records };
-    if (r.elf !== first.elf || r.exe !== first.exe)
-      return { status: 'unsupported', reason: 'ELF identity changed', records };
-    if (JSON.stringify(r.text) !== JSON.stringify(first.text) ||
-        JSON.stringify(r.libpython) !== JSON.stringify(first.libpython))
-      return { status: 'unsupported', reason: 'executable mappings differ', records };
+    if (r.ppid !== first.ppid) return unsupported('shell parent changed');
+    if (r.elf !== first.elf || r.exe !== first.exe) return unsupported('ELF identity changed');
   }
-  return { status: 'verified', records };
+  for (const r of records) {
+    if (!Array.isArray(r.personalityErrors) || r.personalityErrors.length ||
+        !Number.isSafeInteger(r.personalityBefore) || !Number.isSafeInteger(r.personality))
+      return unsupported('personality unavailable; mappings and counts are observational only');
+    if (r.personalityBefore !== r.personality) return unsupported('personality changed across execve');
+    if (Boolean(r.personality & 0x0040000) !== (arm === 'fixed'))
+      return unsupported('unexpected ADDR_NO_RANDOMIZE flag');
+  }
+  const mapping = r => JSON.stringify([r.text, r.libpython]);
+  const varied = records.some(r => mapping(r) !== mapping(first));
+  if (arm === 'fixed' && varied) return unsupported('executable mappings differ');
+  if (arm === 'natural' && !varied) return unsupported('natural executable mappings did not vary');
+  return { arm, status: 'verified', records };
+}
+
+const pcCountKeys = ['installed', 'released', 'fullRejects', 'jitCalls', 'decodes', 'hits',
+  'misses', 'rebindHits', 'linkedHits'];
+function pcRounds(windows) {
+  // A round includes both wrapper startup and the re-exec target. The split
+  // remains in windows; neither interval includes time spent in the prior round.
+  const rounds = windows.map((w, i) => ({ round: i + 1, pid: w.pid,
+    ...Object.fromEntries(pcCountKeys.map(k => [k, w.wrapper[k] + w.target[k]])) }));
+  const rounds2to6 = rounds.length === 6 ? Object.fromEntries(pcCountKeys.map(k =>
+    [k, rounds.slice(1).reduce((sum, r) => sum + r[k], 0)])) : null;
+  return { rounds, rounds2to6 };
 }
 
 // Slot counters are read from the guest's slot manager before shutdown.
@@ -290,7 +346,8 @@ console.log(chrome.version(), app);
 let digest;
 async function run(mode) {
   const pressureRun = z4Pressure && mode === 'z4';
-  const pressurePc = z4PressurePc && mode === 'z4';
+  const pressurePc = (z4PressurePc || z4PressureAslr) && mode === 'z4';
+  const pcArm = z4PressureAslr ? 'natural' : 'fixed';
   const page = await ctx.newPage();
   page.on('console', (m) => {
     if (m.type() === 'error') console.error('Browser', m.text().slice(0, 210));
@@ -377,7 +434,7 @@ async function run(mode) {
     let pcFailure = null;
     for (let i = 0; i < (pressureRun ? 6 : app === 'postgres' ? 1 : 3); i++) {
       const task =
-        pressurePc ? pcCommand + ' ' + i : app === 'postgres'
+        pressurePc ? pcCommand + ' ' + i + ' ' + pcArm : app === 'postgres'
           ? 'postgres --version'
           : app === 'python'
             ? "python3 -c 'print(sum(i*i for i in range(100000)))'"
@@ -398,7 +455,9 @@ async function run(mode) {
           readyPid = Number(line.slice(ready.length));
           assert.ok(Number.isSafeInteger(readyPid) && readyPid > 0, 'invalid ready PID');
           await sample('pcReady' + i);
-          await page.keyboard.press('Enter');
+          await page.evaluate(index => window.runtimeWorker.postMessage({
+            type:'input', value:'GO-' + index + '\r'
+          }), i);
         }
       }
       times.push(Math.round((await marker((pressurePc ? 'PCDONE' : 'GOOD') + i,
@@ -482,8 +541,9 @@ async function run(mode) {
       assert.ok(typeof r.id === 'string' && r.id.length > 0, 'missing pressure image identity');
       // A single cold VM may download its image; later arms normally reuse it.
     }
-    const pcSummary = pressurePc ? { ...assessPc(pcRecords, pcFailure),
-      windows: pcWindows(r.samples, pcRecords) } : null;
+    const windows = pressurePc ? pcWindows(r.samples, pcRecords) : null;
+    const pcSummary = pressurePc ? { ...assessPc(pcRecords, pcFailure, pcArm),
+      windows, ...pcRounds(windows) } : null;
     const pressureRow = pressurePc ? { ...r, samples: r.samples.filter(s => !s.stage.startsWith('pcReady')) } : r;
     const pressureSummary = pressureRun && !pcFailure ? measurePressure(pressureRow, times, freshOutputs) : null;
     const summary = paired && !pressureRun && zProfiles.includes(mode) ? measureZ(mode, r.samples, times) : null;
