@@ -716,7 +716,9 @@ try {
       ? hashWitness + 'puts "C3_RUBY_OK"; puts "C3MAP_BEGIN"; print File.read("/proc/self/maps"); puts "C3MAP_END"'
       : ['seedoffsetsearch', 'seedpairverify', 'seedstatetrace'].includes(diagnosticArm)
         ? 'puts "C3_RUBY_OK"; ' + hashWitness + 'puts "C3MAP_BEGIN"; print File.read("/proc/self/maps"); puts "C3MAP_END"'
-      : 'p (0...100000).sum{|i|i*i}; ' + hashWitness + 'puts "C3MAP_BEGIN"; print File.read("/proc/self/maps"); puts "C3MAP_END"';
+      : diagnosticArm === 'default64'
+        ? 'p (0...100000).sum{|i|i*i}'
+        : 'p (0...100000).sum{|i|i*i}; ' + hashWitness + 'puts "C3MAP_BEGIN"; print File.read("/proc/self/maps"); puts "C3MAP_END"';
     const rubyCommand = "ruby -e '" + program + "'";
     const replaySeed = ['seedreplay', 'seedlimitmatrix', 'seedoffsetsearch', 'seedpairverify', 'seedstatetrace'].includes(diagnosticArm) && (process.env.C3_REPLAY_FIRST_ONLY !== '1' || i === 0);
     const command = diagnosticArm === 'noaslr' && noAslrAvailable
