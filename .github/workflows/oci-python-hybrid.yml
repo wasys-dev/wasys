@@ -1,13 +1,19 @@
 # SPDX-License-Identifier: MIT
-name: Python OCI in Chrome with matched x86 Linux runtimes
+name: Chrome x86 Python CPU time attribution
 on:
   push:
-    branches: [codex/oci-python-hybrid]
+    branches: [codex/oci-python-attribution]
 permissions:
   contents: read
   actions: read
 jobs:
   python:
+    strategy:
+      fail-fast: false
+      matrix:
+        order: [forward, reverse]
+    env:
+      CPU_PROFILE: ${{ matrix.order }}
     runs-on: ubuntu-24.04
     timeout-minutes: 26
     steps:
@@ -55,13 +61,14 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           OCI_RUNTIME_PAIRS=1 npm run build
           cp ../baseline/development/{upstream32,kernel32,trial}.wasm dist/
+          node runner/profile-stage.mjs
       - name: Launch the same Python ELF three times per VM and close Linux
         working-directory: playground
         run: OCI_RUNTIME_PAIRS=1 node runner/exec.mjs python
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: chrome-python-${{ github.run_id }}
+          name: chrome-python-${{ github.run_id }}-${{ matrix.order }}
           path: |
             playground/python.jsonl
             baseline/development/build.json

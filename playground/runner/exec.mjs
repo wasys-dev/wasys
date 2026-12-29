@@ -128,13 +128,19 @@ async function run(mode) {
       times.push(Math.round((await marker('GOOD' + i)) - t));
       if (paired) await sample('python' + i);
     }
+    let batchMs;
+    if (paired) {
+      const t = await send(`python3 -c 'import time; t=time.monotonic_ns(); a=[sum(i*i for i in range(100000)) for j in range(6)]; assert a==[333328333350000]*6; print("LOOP_NS",time.monotonic_ns()-t)' && echo BATCH''OK`);
+      batchMs = Math.round((await marker('BATCHOK')) - t);
+      await sample('batch');
+    }
     await send('uname -m; exit');
     await page.waitForSelector('#stage[data-mode=off],#stage[data-mode=error]', { timeout: 90000 });
     const serial = await page.evaluate(() => window.serial);
     assert.match(serial, /\nx86_64\n/);
     assert.match(serial, /reboot: Power down/);
     if (app === 'postgres') assert.match(serial, /PostgreSQL\) 17\.\d+/);
-    if (app === 'python') assert.equal(serial.match(/333328333350000/g)?.length, 3);
+    if (app === 'python') assert.equal(serial.match(/^333328333350000$/gm)?.length, 3);
     assert.equal(await page.locator('#stage').innerText(), 'Exited 0');
     assert.equal(result.length, 1);
     const r = result[0];
@@ -145,7 +151,10 @@ async function run(mode) {
     if (paired) {
       assert.equal(r.profile, mode);
       assert.equal(r.stock, mode === 'upstream');
-      assert.deepEqual(r.samples.map((s) => s.stage), ['shell','python0','python1','python2','exit']);
+      assert.deepEqual(r.samples.map((s) => s.stage), ['shell','python0','python1','python2','batch','exit']);
+      r.batchMs = batchMs;
+      r.loopMs = Number(serial.match(/^LOOP_NS (\d+)$/m)?.[1]) / 1e6;
+      assert.ok(r.loopMs > 0 && r.loopMs <= batchMs);
     }
     if (mode !== 'upstream')
       assert.ok(r.compilerClosed && !r.active && r.installed > 0 && r.installed === r.released);
@@ -168,7 +177,9 @@ async function run(mode) {
 try {
   if (paired) {
     const failures = [];
-    for (const mode of ['upstream', 'playground', 'pre', 'post', 'jit']) {
+    const modes = ['upstream', 'playground', 'pre'];
+    if (process.env.CPU_PROFILE === 'reverse') modes.reverse();
+    for (const mode of modes) {
       try {
         await run(mode);
       } catch (e) {

@@ -22,14 +22,59 @@ export async function runtimePair(profile) {
     ...(stock ? { kernel } : { wafexRuntime: { kernel, compiler, mode } }),
   };
   const samples = [];
+  const t = globalThis.cpuTrace = {
+    compilePathMs: 0, compilerMs: 0, adaptMs: 0, installMs: 0, moduleMs: 0, instanceMs: 0,
+    freeMs: 0, installs: 0, bytes: 0, calls: 0, single: 0, secondPage: 0, branchRetry: 0,
+    ir: 0, outputs: 0, instructions: 0, distinctPc: 0, reusedPc: 0,
+  };
+  const pcs = new Set();
+  function trace(imports) {
+    const host = imports.unkernel;
+    for (const [name, metric] of [['kw_host_jit_compile', 'installMs'], ['kw_host_jit_free', 'freeMs']]) {
+      const raw = host[name];
+      host[name] = (...args) => {
+        const before = performance.now();
+        const result = raw(...args);
+        t[metric] += performance.now() - before;
+        if (metric === 'installMs') {
+          t.installs++;
+          t.bytes += Number(args[1]);
+        }
+        return result;
+      };
+    }
+    if (stock) return;
+    for (const [name, two] of [['compile_snapshot', false], ['compile_snapshot_2page', true]]) {
+      const raw = imports.wafex[name];
+      imports.wafex[name] = (...args) => {
+        const before = performance.now();
+        const ret = raw(...args);
+        t.compilePathMs += performance.now() - before;
+        t.calls++;
+        if (two) t.secondPage++;
+        if (Number(args[two ? 9 : 6]) === 1) t.single++;
+        if (ret === 5) t.branchRetry++;
+        if (ret === -5) t.ir++;
+        if (ret >= 8) {
+          t.outputs++;
+          t.instructions += new DataView(imports.env.memory.buffer).getUint32(Number(args[two ? 6 : 3]), true);
+          if (pcs.has(args[0])) t.reusedPc++;
+          else pcs.add(args[0]);
+        }
+        return ret;
+      };
+    }
+  }
   function sample(vm, stage) {
+    t.distinctPc = pcs.size;
+    const timing = Object.fromEntries(Object.entries(t).map(([k,v]) => [k, Math.round(v * 10) / 10]));
     if (stock) {
-      const { compiled, failed, enabled } = vm.stats().jit;
-      samples.push({ stage, compiled, failed, enabled });
+      const { compiled, failed, enabled, compileMs } = vm.stats().jit;
+      samples.push({ stage, timing, compiled, failed, enabled, compileMs });
     } else {
       const { calls, preRA, cold, stats, linked } = vm.executionStats;
       samples.push({
-        stage, jitCalls: calls, decodes: preRA.totalFrontendDecodes, ra: preRA.totalRARuns,
+        stage, timing, jitCalls: calls, decodes: preRA.totalFrontendDecodes, ra: preRA.totalRARuns,
         irCalls: cold?.compileCalls ?? 0, insns: stats.insnsExecuted, promotions: stats.promotedEntries,
         linkedHits: linked?.hits ?? 0, preRA: preRA.mode, reuse: preRA.reuseHits,
       });
@@ -51,7 +96,9 @@ export async function runtimePair(profile) {
             : s.insnsExecuted !== 0))
         throw Error('Invalid execution evidence: ' + JSON.stringify(samples));
     }
+    if (!t.installs || (!stock && (!t.compilerMs || !t.moduleMs || !t.instanceMs || !t.calls)))
+      throw Error('Missing trace: ' + JSON.stringify(t));
     return { profile, samples, stock };
   }
-  return { createKernel, options, sample, finish };
+  return { createKernel, options, sample, finish, trace };
 }

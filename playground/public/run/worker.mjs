@@ -39,7 +39,7 @@ async function boot({ name, command, cols, rows }) {
       vsock: false,
       log: () => {},
       extraImports(imports) {
-        if (pair && profile !== 'playground') return;
+        if (pair && profile !== 'playground') return pair.trace(imports);
         const raw = { ...imports.wafex };
         for (const name of ['compile_snapshot', 'compile_snapshot_2page']) {
           const compile = raw[name];
@@ -58,6 +58,7 @@ async function boot({ name, command, cols, rows }) {
           singleStepExactBytes: true,
         });
         imports.wafex = memo.imports;
+        pair?.trace(imports);
       },
       onOutput(data) {
         const part = typeof data === 'string' ? data : decoder.decode(data, { stream: true });
