@@ -149,7 +149,7 @@ def import_frontend():
         expected = checksum(log, rb"([0-9a-f]{64})[ \t]+(?:[^\r\n]*/)?reuse-compiler\.wasm",
                             "reuse-compiler.wasm")
         if (hashlib.sha256(compiler).hexdigest() != expected or
-                expected != "52708ef6f1b6411b752a83717f63c2994ea94d7c6425f053666e98a5e35599a6"):
+                expected != "12d88df6dad5e4e9278f368f9ad3aec7a01cef35dedd4f27f014c0ee99718031"):
             raise ValueError("reuse compiler checksum mismatch")
     reuse_receipt["sha256"] = expected
 
