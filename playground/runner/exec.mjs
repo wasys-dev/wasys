@@ -256,6 +256,8 @@ async function run(mode) {
         const prev = r.samples[i];
         return { stage:s.stage, ms:times[i], calls:s.jitCalls-prev.jitCalls,
           installed:s.backend.installed-prev.backend.installed, emitted:s.emitted-prev.emitted, memoHits:s.memo.hits-prev.memo.hits,
+          modules:s.pc?s.pc.misses-prev.pc.misses+s.pc.plain-prev.pc.plain:undefined,
+          moduleHits:s.pc?s.pc.hits-prev.pc.hits:undefined, moved:s.pc?s.pc.moved-prev.pc.moved:undefined,
           templates:s.frontend.templateHits-prev.frontend.templateHits, codegenSaved:s.frontend.saved-prev.frontend.saved };
       })));
     }
@@ -278,7 +280,7 @@ async function run(mode) {
 try {
   if (paired) {
     const failures = [];
-    const modes = ['drain','template'];
+    const modes = ['pcproof'];
     if (process.env.CPU_PROFILE === 'reverse') modes.reverse();
     for (const mode of modes) {
       try {

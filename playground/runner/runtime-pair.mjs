@@ -4,7 +4,7 @@ import { createDemandBranchPolicy, limitColdRestaging } from './demand-translati
 import { readZ2, diffZ2 } from './extract-z2.mjs';
 export async function runtimePair(profile) {
   const stock = profile === 'upstream';
-  globalThis.templateMode = profile === 'proof' ? 3 : profile === 'template' ? 1 : 0;
+  globalThis.templateMode = ({pcproof:11,pcbind:9,template:1})[profile] ?? 0;
   const recording=globalThis.templateMode!==0;
   globalThis.frontendJitOnly = !stock;
   globalThis.frontendPublicPythonImage = true;
@@ -66,6 +66,7 @@ export async function runtimePair(profile) {
     } else {
       const { calls, preRA, cold, stats, linked } = vm.executionStats;
       samples.push({
+        pc:globalThis.readPcModules?.(),
         wildcard: stage === 'exit' ? undefined : readInvalidations(stage),
         backend: stage === 'exit' ? undefined : readStats(),
         evictions: stats.evictions, staged: stats.draftStaged, authRejects: stats.authRejects,
@@ -92,7 +93,7 @@ export async function runtimePair(profile) {
           const first = samples[1].frontend;
           if (!f.configured || !f.inv_ok || f.recorded !== first.recorded ||
               f.p2_recorded !== first.p2_recorded || f.record_rejects !== first.record_rejects ||
-              f.templateRecorded!==first.templateRecorded || f.templateMismatch || (globalThis.templateMode===3 ?
+              f.templateRecorded!==first.templateRecorded || f.templateMismatch || ((globalThis.templateMode & 2) ?
                 f.templateHits!==f.templateExact || f.saved :
                 f.templateHits!==f.saved || f.templateExact))
             throw Error('Frozen frontend evidence changed: ' + JSON.stringify(f));
@@ -108,6 +109,12 @@ export async function runtimePair(profile) {
         throw Error('Upstream execution failed');
     } else {
       await vm.close();
+      if (globalThis.templateMode & 8) {
+        const last=globalThis.readPcModules();
+        if (!last.closed || last.held || last.entries || !last.moved ||
+            !(samples[3].pc.moved>samples[2].pc.moved && samples[2].pc.moved>samples[1].pc.moved))
+          throw Error('No proven PC-neutral reuse or missing cache close: '+JSON.stringify(last));
+      }
       const exec = vm.executionStats;
       const s = exec.stats;
       if (exec.mode !== 'jit' || !(exec.calls > 0) || (exec.preRA && exec.preRA.mode !== 0) ||
