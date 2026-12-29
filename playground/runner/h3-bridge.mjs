@@ -20,7 +20,7 @@ const kernelNames = [
 // module bytes. Exact bytes are retained within a bounded window; only hashes
 // and summaries are returned to the profiler.
 function createHotRegistry() {
-  const maxEntries=16384,maxBytes=64*1024*1024,maxBucket=32;
+  const maxEntries=16384,maxBytes=64*1024*1024,maxBucket=512;
   const buckets=new Map(), lru=new Map();
   const counts={offered:0,windowOffered:0,evictions:0,oversize:0};
   let held=0,measuring=false,done=false;
@@ -54,7 +54,7 @@ function createHotRegistry() {
     const pc=new DataView(bytes.buffer,bytes.byteOffset+p+11,8).getBigUint64(0,true);
     return {abi,pc:pc.toString(16)};
   }
-  function note(pc,kind,bytes) {
+  function note(pc,kind,bytes,input,decoded) {
     if (done || !(bytes instanceof Uint8Array) || !bytes.length) return;
     ++counts.offered;
     if (measuring) ++counts.windowOffered;
@@ -74,11 +74,12 @@ function createHotRegistry() {
       }
       if (!bucket) { bucket=[]; buckets.set(key,bucket); }
       const copy=new Uint8Array(bytes);
-      entry={key,bytes:copy,trailer:tag?.abi??null,offered:0,windowOffered:0,
+      entry={key,bytes:copy,input:input.slice(0,48),decoded,ambiguous:false,trailer:tag?.abi??null,offered:0,windowOffered:0,
         kinds:{jit:0,cold:0},pcs:[],pcOverflow:false};
       bucket.push(entry); held+=copy.length;
     } else lru.delete(entry);
     lru.set(entry,true);
+    if (entry.decoded!==decoded || !equal(entry.input,input.subarray(0,48))) entry.ambiguous=true;
     ++entry.offered;
     if (measuring) ++entry.windowOffered;
     ++entry.kinds[kind];
@@ -104,7 +105,9 @@ function createHotRegistry() {
       for (let j=0;j<group.length;++j) {
         const e=group[j];
         const sha256=Array.from(new Uint8Array(hashes[j]),v=>v.toString(16).padStart(2,'0')).join('');
-        modules.push({sha256,bytes:e.bytes.length,trailer:e.trailer,offered:e.offered,
+        // Diagnostic only. Prefixes may contain more bytes than the decoded block.
+        modules.push({sha256,decoded:e.decoded,ambiguous:e.ambiguous,
+          prefix:Array.from(e.input,v=>v.toString(16).padStart(2,'0')).join(''),bytes:e.bytes.length,trailer:e.trailer,offered:e.offered,
           windowOffered:e.windowOffered,kinds:e.kinds,pcs:e.pcs.map(pc=>pc.toString(16)),
           pcOverflow:e.pcOverflow});
       }
@@ -292,7 +295,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     }
     return e;
   }
-  function copyResult(mem, output, capacity, countPtr, result, entryPC, kind) {
+  function copyResult(mem, output, capacity, countPtr, result, entryPC, kind, input) {
     if (result.needBranchPage!==undefined) {
       requestedPage=asPC(result.needBranchPage);
       ++m.needBranchPage;
@@ -302,7 +305,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     if (!result.block || result.block.byteLength>u32(capacity)) return 0;
     new Uint8Array(mem.buffer,u32(output),result.block.byteLength).set(result.block);
     new DataView(mem.buffer).setUint32(u32(countPtr),result.telemetry.decoded,true);
-    if (hot) hot.note(entryPC,kind,result.block);
+    if (hot) hot.note(entryPC,kind,result.block,input,result.telemetry.decoded);
     return result.block.byteLength;
   }
   function stagePortable(e,candidate,pc,mem,output,capacity) {
@@ -324,7 +327,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       replayLength=hit.consumed;
       ++jitProof.replayed;
       if (hit.moved) ++jitProof.moved;
-      return copyResult(mem,output,capacity,countPtr,hit.result,pc,'jit');
+      return copyResult(mem,output,capacity,countPtr,hit.result,pc,'jit',bytes);
     }
     const result=compiler.compile(pc,bytes,limit,pages,options);
     if (cacheable) {
@@ -348,7 +351,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         if (rollingWrite && stored) ++rolling.jitWrites;
       }
     }
-    return copyResult(mem,output,capacity,countPtr,result,pc,'jit');
+    return copyResult(mem,output,capacity,countPtr,result,pc,'jit',bytes);
   }
   function rollingRequest(pc,bytes,limit,pages) {
     return typeof pc==='bigint' && pc>0n && pc<(1n<<47n) &&
@@ -464,7 +467,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
           throw Error('Non-decline block in cold global memo');
         if (coldGlobalHit && coldGlobalMode==='replay') {
           if (coldGlobalHit.result.block.length<=u32(capacity)) {
-            const size=copyResult(mem,output,capacity,countPtr,coldGlobalHit.result,pc,'cold');
+            const size=copyResult(mem,output,capacity,countPtr,coldGlobalHit.result,pc,'cold',bytes);
             if (size>0) {
               replayLength=coldGlobalHit.consumed;
               ++coldGlobalProof.replayed;
@@ -588,7 +591,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         if (cold.block && config.coldSB===3) {
           // Node SB3 adopts this already adapted, normally chained block.
           // Count it only after it actually fits and is copied to the kernel.
-          const size=copyResult(mem,output,capacity,countPtr,cold,pc,'cold');
+          const size=copyResult(mem,output,capacity,countPtr,cold,pc,'cold',bytes);
           if (size>0) ++m.directBlocks;
           return size;
         }

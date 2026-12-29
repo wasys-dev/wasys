@@ -5,7 +5,7 @@ import {strict as assert} from 'node:assert';
 import {createHash} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 
-const MAX_SCRIPTS=512, MAX_SCRIPT_BYTES=32*1024*1024, MAX_FETCH_BYTES=96*1024*1024;
+const MAX_SCRIPTS=3072, MAX_SCRIPT_BYTES=32*1024*1024, MAX_FETCH_BYTES=96*1024*1024;
 const short=s=>String(s??'').slice(0,160);
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 function jsCategory(url) {
@@ -180,6 +180,15 @@ export async function profileStartWorker(browser,round) {
       const sort=(a,b)=>b.us-a.us || b.samples-a.samples;
       const all=[...functions.values()].sort(sort);
       const select=(predicate,n)=>all.filter(predicate).slice(0,n);
+      const byHash=new Map(registry.modules.map(m=>[m.sha256,m]));
+      const weight=new Map();
+      for (const f of all) if (f.category==='generated-wasm')
+        weight.set(f.identity,(weight.get(f.identity)??0)+f.us);
+      const hotPrefixes=[...weight.entries()].sort((a,b)=>b[1]-a[1]).slice(0,32).map(([hash,us])=>{
+        const {decoded,prefix,ambiguous,trailer,bytes,windowOffered}=byHash.get(hash);
+        return {hash,us,decoded,prefix,ambiguous,trailer,bytes,windowOffered};
+      });
+      console.log('H3_HOT_PREFIXES',JSON.stringify({round,hotPrefixes}));
       const wallUs=profile.endTime-profile.startTime;
       assert.ok(Number.isFinite(wallUs) && wallUs>0,'Invalid CDP profile duration');
       console.log('H3_START_PROFILE',JSON.stringify({round,commandMs,intervalUs:1000,
