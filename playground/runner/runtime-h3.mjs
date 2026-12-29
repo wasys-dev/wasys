@@ -2,6 +2,8 @@
 // Browser-only experiment. Use the identical compiler and CPU for both arms.
 export async function runtimePair(profile) {
   const requestedProfile = profile;
+  globalThis.h3Online=profile.startsWith('online-');
+  if (globalThis.h3Online) profile=profile.slice(7);
   globalThis.h3FirstUse=profile.startsWith('first-');
   if (globalThis.h3FirstUse) profile=profile.slice(6);
   globalThis.h3Dynamic = profile.startsWith('dyn-');
@@ -28,7 +30,7 @@ export async function runtimePair(profile) {
   if (heat) profile='decline-replay';
   globalThis.h3ColdGlobal = profile === 'decline-proof' ? 'verify' : profile==='decline-replay' ? 'replay' : null;
   if (globalThis.h3ColdGlobal) profile=globalThis.h3ColdGlobal==='verify' ? 'pages-proof' : 'pages-replay';
-  globalThis.h3WarmRecord = combined ? (combined[2]==='proof' ? 'verify' : 'replay') : profile==='warm-proof' ? 'verify' : profile==='warm-replay' ? 'replay' : null;
+  globalThis.h3WarmRecord = globalThis.h3Online ? null : combined ? (combined[2]==='proof' ? 'verify' : 'replay') : profile==='warm-proof' ? 'verify' : profile==='warm-replay' ? 'replay' : null;
   if (globalThis.h3WarmRecord && !combined) profile='pages-replay';
   globalThis.pageWindows = profile==='pages-proof' || profile==='pages-replay';
   if (globalThis.pageWindows) profile=profile==='pages-proof' ? 'rel32-proof' : 'rel32-replay';
@@ -117,6 +119,7 @@ export async function runtimePair(profile) {
     if (globalThis.h3ColdGlobal) {
       const snap = globalThis.readH3Stats();
       Object.assign(samples.at(-1), {fallback:snap.coldGlobal, reasons:snap.reasons, early:snap.early, warm:snap.warmRecord});
+      if (globalThis.h3Online) return;
       if (stage === 'shell') globalThis.setColdGlobalPhase('record');
       if (stage === 'python0') globalThis.setColdGlobalPhase('verify');
     }
@@ -198,8 +201,8 @@ export async function runtimePair(profile) {
         if ((globalThis.h3Rel32 && !(after.farHits > 0 && after.farRecorded > 0)) ||
             !after.released || after.entries || after.bytes || after.mismatched ||
             after.replayRejected || (globalThis.h3Replay ? after.replayed : after.verified)!==after.hits ||
-            !after.different || samples[1].portable.hits!==0 ||
-            samples[1].portable.recorded+(rolling?.cirWrites??0)!==after.recorded ||
+            !after.different || (globalThis.h3Online ? !samples[1].portable.hits : samples[1].portable.hits!==0) ||
+            (globalThis.h3Online ? 0 : samples[1].portable.recorded)+(rolling?.cirWrites??0)!==after.recorded ||
             samples[2].portable.different===0 ||
             samples[3].portable.different<=samples[2].portable.different ||
             (globalThis.h3BodyProof && (!after.bodyDifferent || !samples[3].portable.bodyDifferent)))

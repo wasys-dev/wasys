@@ -65,16 +65,19 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   const coldGlobalProof=coldGlobalMemo ? {eligible:0,exact:0,moved:0,replayed:0,
     capacityFallbacks:0,released:false} : null;
   let coldGlobalPhase='idle';
-  if (coldGlobalMemo) globalThis.setColdGlobalPhase=next=>{
+  function bindCold() {
+    // Binding must be enabled before the first recorded cold trial.
+    if (compiler.preRAColdControl(4,1n)!==1n) throw Error('No cold global PC binding');
+    if (compiler.preRAColdControl(6,1n)!==1n || (coldGlobalMode==='verify' && compiler.preRAColdControl(7,1n)!==1n))
+      throw Error('Missing cold entry control');
+    if (globalThis.h3Prefix && compiler.preRAColdControl(9,1n)!==1n)
+      throw Error('Missing early prefix support');
+    if (frameBinding && compiler.preRAColdControl(8,1n)!==1n)
+      throw Error('Missing frame entry control');
+  }
+  if (coldGlobalMemo && !globalThis.h3Online) globalThis.setColdGlobalPhase=next=>{
     if (coldGlobalPhase==='idle' && next==='record') {
-      // Binding must be enabled before the first recorded cold trial.
-      if (compiler.preRAColdControl(4,1n)!==1n) throw Error('No cold global PC binding');
-      if (compiler.preRAColdControl(6,1n)!==1n || (coldGlobalMode==='verify' && compiler.preRAColdControl(7,1n)!==1n))
-        throw Error('Missing cold entry control');
-      if (globalThis.h3Prefix && compiler.preRAColdControl(9,1n)!==1n)
-        throw Error('Missing early prefix support');
-      if (frameBinding && compiler.preRAColdControl(8,1n)!==1n)
-        throw Error('Missing frame entry control');
+      bindCold();
       coldGlobalPhase=next;
     } else if (coldGlobalPhase==='record' && next==='verify') coldGlobalPhase=next;
     else throw Error('Unexpected cold global phase '+coldGlobalPhase+' -> '+next);
@@ -86,11 +89,14 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     throw Error('Invalid H3 rolling mode');
   const rolling=rollingFlag ? {cirWrites:0,jitWrites:0,coldWrites:0,released:false} : null;
   const jitProof={inherited:0,inheritedMoved:0,eligible:0,exact:0,moved:0,replayed:0,released:false};
+  const online=globalThis.h3Online===true;
+  if (online && (!rolling || !portable || !coldGlobalMemo || !jitMemo || warm))
+    throw Error('Online reuse requires a complete rolling policy');
   let replayLength=null;
   if (portable) {
     if (!enabled || memo || globalThis.h3Diagnostic || config.coldSB!==3)
       throw Error('Unexpected relocation policy');
-    globalThis.setPortablePhase=next=>{
+    if (!globalThis.h3Online) globalThis.setPortablePhase=next=>{
       if ((phase==='idle' && next==='record') || (phase==='record' && next==='verify')) phase=next;
       else throw Error('Unexpected phase transition '+phase+' -> '+next);
       // The default verify phase is read only. Rolling mode keeps the same
@@ -274,6 +280,12 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         if (Number(e.kwfex_abi10_cir_set_enabled(1,config.threshold))!==1)
           throw Error('H3 cold IR configuration failed');
         if (diagnostic !== 'diag-post' && compiler.preRAColdControl(1,1n)!==1n) throw Error('H3 Pre-RA enable failed');
+        // All three caches are live from the first request. No process or
+        // workload boundary is needed to admit or validate a translation.
+        if (online) {
+          bindCold();
+          phase=coldGlobalPhase='verify';
+        }
         configured=true;
       }
       if (Number(e.kwfex_abi10_cir_can_attempt(pc))!==0) {
