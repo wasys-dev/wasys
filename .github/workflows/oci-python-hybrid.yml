@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
-name: Measure real Chrome Linux frontend reuse across Python launches
+name: Measure Chrome Linux replay only from the first Python launch
 on:
   push:
-    branches: [codex/oci-frontend-staging]
+    branches: [codex/oci-record-only]
 permissions:
   contents: read
   actions: read
@@ -17,7 +17,7 @@ jobs:
         run: |
           set -euo pipefail
           for attempt in {1..45}; do
-            state=$(gh api repos/wasys-dev/wafex/actions/runs/52510534273 --jq '.conclusion // .status')
+            state=$(gh api repos/wasys-dev/wafex/actions/runs/52517221163 --jq '.conclusion // .status')
             case "$state" in
               success) exit 0 ;;
               queued|pending|in_progress|waiting|requested) sleep 30 ;;
@@ -99,18 +99,22 @@ jobs:
       - name: Fetch the paired frontend compiler
         env:
           GH_TOKEN: ${{ github.token }}
-          FRONTEND_RUN: '52510534273'
-          FRONTEND_SHA: '4b8add661e9852f5f073a83846011fbe6063a4e7'
+          FRONTEND_RUN: '52517221163'
+          FRONTEND_SHA: '518c0e6c372ea50cc09aac0383d09dc010048633'
         run: python3 playground/runner/import-frontend.py
       - uses: actions/checkout@v4
         if: matrix.order == 'forward'
         with:
           repository: wasys-dev/wafex
-          ref: 6b6e497a78568d140ed51267149a645435c73109
+          ref: 518c0e6c372ea50cc09aac0383d09dc010048633
           path: marker-check
           persist-credentials: false
           sparse-checkout: test/z3-snapshot-dyn-python-reuse.mjs
           sparse-checkout-cone-mode: false
+      - uses: actions/cache@v4
+        with:
+          path: playground/.oci-python
+          key: oci-python-amd64-126f2210ebec7ff8255c04c07ffe01d28b3bbce1bad53db9eb07291d26515b42
       - name: Launch the same Python ELF three times per VM and close Linux
         working-directory: playground
         run: |
@@ -118,6 +122,7 @@ jobs:
       - name: Compare compact markers for verified, plain and cached dynamic ELF blocks
         if: always() && matrix.order == 'forward'
         run: |
+          git -C marker-check apply ../playground/runner/frontend-selective.patch
           node marker-check/test/z3-snapshot-dyn-python-reuse.mjs \
             playground/dist/frontend-baseline-compiler.wasm playground/dist/reuse-compiler.wasm
       - uses: actions/upload-artifact@v4

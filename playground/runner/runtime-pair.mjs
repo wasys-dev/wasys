@@ -44,6 +44,8 @@ export async function runtimePair(profile) {
     };
   }
   function sample(vm, stage) {
+    if (profile === 'record' && stage !== ['shell','python0','python1','python2','exit'][samples.length])
+      throw Error('Unexpected record sample: ' + stage);
     if (stock) {
       const { compiled, failed, enabled } = vm.stats().jit;
       samples.push({ stage, compiled, failed, enabled });
@@ -60,6 +62,25 @@ export async function runtimePair(profile) {
       // Sample messages and subsequent shell input use the same Worker port.
       // All replay hits after this point must originate before Python #2.
       if (profile === 'seed' && stage === 'python0') globalThis.freezeFrontendWrites();
+      if (profile === 'record') {
+        const f = samples.at(-1).frontend;
+        if (stage === 'shell') {
+          if (f.configured || f.lookups || f.hits || f.recorded)
+            throw Error('Frontend active before the shell boundary');
+          globalThis.startFrontendRecording();
+        } else if (stage === 'python0') {
+          if (!f.configured || !f.inv_ok || !f.recorded || !f.decodes ||
+              f.lookups || f.hits || f.diffPC || f.samePC)
+            throw Error('Record-only phase failed: ' + JSON.stringify(f));
+          globalThis.freezeFrontendWrites();
+        } else {
+          const first = samples[1].frontend;
+          if (!f.configured || !f.inv_ok || f.recorded !== first.recorded ||
+              f.p2_recorded !== first.p2_recorded || f.record_rejects !== first.record_rejects ||
+              f.hits !== f.diffPC + f.samePC || f.lookups !== f.hits + f.misses)
+            throw Error('Frozen frontend evidence changed: ' + JSON.stringify(f));
+        }
+      }
     }
   }
   async function finish(vm) {
@@ -86,6 +107,12 @@ export async function runtimePair(profile) {
            (globalThis.verifyFrontendReuse && !f.verify_exact)) :
           (f.configured || f.hits || f.lookups))
         throw Error('Invalid frontend evidence: ' + JSON.stringify(f));
+      if (profile === 'record') {
+        const first = samples[1].frontend;
+        if (!first.recorded || f.recorded !== first.recorded || f.diffPC <= first.diffPC ||
+            samples[4].frontend.recorded !== first.recorded)
+          throw Error('No different-PC reuse from the frozen recording: ' + JSON.stringify([first,f]));
+      }
       if (profile === 'seed') {
         const first = samples[1].frontend;
         if (!first.recorded || first.recorded !== f.recorded || f.diffPC <= first.diffPC)

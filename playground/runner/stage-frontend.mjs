@@ -60,10 +60,10 @@ for (const arm of ['off', 'session']) {
       'frontend reuse unavailable: use the pinned reuse compiler');
     return e.WafexFrontendReuseControl(op, arg0, arg1);
   }
-  function configureFrontendReuse() {
+  function configureFrontendReuse(flags=globalThis.verifyFrontendReuse ? 1 : 0) {
     if (frontendConfigured) return;
     assert.equal(frontendControl(0, 1n, 4096), 1n, 'frontend reuse configuration failed');
-    assert.equal(frontendControl(2, 0n, globalThis.verifyFrontendReuse ? 1 : 0), 1n, 'frontend reuse flags failed');
+    assert.equal(frontendControl(2, 0n, flags), 1n, 'frontend reuse flags failed');
     assert.equal(frontendControl(10, 0n, 1), 1n, 'frontend syscall rebind configuration failed');
     frontendConfigured=true;
   }
@@ -86,6 +86,14 @@ for (const arm of ['off', 'session']) {
     return stats;
   };
   globalThis.readFrontendReuse=readFrontendReuse;
+  // Start from an empty session after the shell sample. Flag 4 records
+  // without lookup; flag 2 below later permits lookup without recording.
+  globalThis.startFrontendRecording=()=> {
+    assert(!frontendConfigured && !busy && !closed && globalThis.useFrontendReuse!==true,
+      'frontend recording must start once at the shell boundary');
+    configureFrontendReuse(4);
+    globalThis.useFrontendReuse=true;
+  };
   globalThis.freezeFrontendWrites=()=> {
     assert(frontendConfigured && !busy && !closed);
     assert.equal(frontendControl(2,0n,2),1n,'freeze frontend writes');

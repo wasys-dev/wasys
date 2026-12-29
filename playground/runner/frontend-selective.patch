@@ -1,0 +1,88 @@
+diff --git a/test/z3-snapshot-dyn-python-reuse.mjs b/test/z3-snapshot-dyn-python-reuse.mjs
+--- a/test/z3-snapshot-dyn-python-reuse.mjs
++++ b/test/z3-snapshot-dyn-python-reuse.mjs
+@@ -32,7 +32,7 @@
+   }
+ }
+ 
+-function makeCompiler(mod) {
++function makeCompiler(mod, captureArtifacts = false) {
+   const memory = new WebAssembly.Memory({ address: 'i64', shared: true, initial: 512n, maximum: 262144n });
+   const dv = () => new DataView(memory.buffer);
+   const u8 = (p, n) => new Uint8Array(memory.buffer, Number(p), Number(n));
+@@ -107,7 +107,8 @@
+         u8(a + 24, curBytes.length).set(curBytes);
+       },
+       result(ptr, len, decoded, blocks, ops, reads) {
+-        curResult = { len: Number(len), decoded: Number(decoded), blocks: Number(blocks), ops: Number(ops), reads: Number(reads) };
++        curResult = { len: Number(len), decoded: Number(decoded), blocks: Number(blocks), ops: Number(ops), reads: Number(reads),
++          ...(captureArtifacts ? { artifact: Buffer.from(u8(ptr, len)) } : {}) };
+       },
+     },
+   };
+@@ -355,7 +356,65 @@
+   return { compiled, failed, p2Staged, wallMs, importMs, importedOk, wire: outWire, st, biases, p2Spans, markerCounts };
+ }
+ 
++// Exercise the selective controls against the real snapshot compiler. Each
++// baseline is compiled without reuse at the exact destination PC.
++function checkSelectiveModes() {
++  const c = makeCompiler(reuseMod, true);
++  const page = new Uint8Array(4096).fill(0xcc);
++  // mov eax, 17; add eax, 3; ret. The same page is used at three PCs.
++  page.set([0xb8, 17, 0, 0, 0, 0x83, 0xc0, 3, 0xc3]);
++  const changed = Uint8Array.from(page);
++  changed[7] = 5; // Same prefix, different decoded instruction bytes.
++  const pcs = [0x10000000n, 0x20000000n, 0x30000000n];
++  const flags = BASE_FLAGS | REUSE_FLAG;
++  function compile(pc, bytes, mode) {
++    const r = c.compileSlice(pc, bytes, mode, null);
++    assert.equal(r.status, 0, 'snapshot must compile');
++    assert(r.result && !r.p2Staged && r.result.decoded > 0, 'expected a successful single-page snapshot');
++    const artifact = r.result.artifact;
++    assert(artifact && artifact.length > 8 && artifact.subarray(0, 4).equals(Buffer.from([0, 97, 115, 109])),
++      'missing full Wasm artifact');
++    return { ...r.result, markers: r.markers };
++  }
++  function same(actual, expected, label) {
++    assert.deepEqual(actual.artifact, expected.artifact, label + ': full Wasm differs');
++    assert.equal(actual.decoded, expected.decoded, label + ': decoded count differs');
++    assert.equal(actual.markers, expected.markers, label + ': marker count differs');
++  }
++  const baseline = pcs.map(pc => compile(pc, page, BASE_FLAGS));
++  const changedBaseline = compile(pcs[2], changed, BASE_FLAGS);
++  assert.equal(c.ctrl(0, 1n, 64), 1n);
++  assert.equal(c.ctrl(2, 0n, 4), 1n); // RecordOnly: never look up.
++  for (let i = 0; i < 2; ++i) {
++    same(compile(pcs[i], page, flags), baseline[i], 'record ' + i);
++    assert.equal(c.stat(0), 0, 'RecordOnly performed a lookup');
++    assert.equal(c.stat(1), 0, 'RecordOnly hit a cached entry');
++    assert.equal(c.stat(2), 0, 'RecordOnly performed a lookup miss');
++    assert.equal(c.stat(5), i + 1, 'RecordOnly did not record');
++    assert.equal(c.stat(21), 0, 'RecordOnly performed a page-2 peek');
++  }
++  assert.equal(c.stat(7), 2, 'expected two distinct source entries');
++  const evictions = c.stat(8);
++  assert.equal(c.ctrl(2, 0n, 2), 1n); // ReadOnly: look up, never record.
++  same(compile(pcs[2], page, flags), baseline[2], 'cross-PC hit');
++  assert.equal(c.stat(0), 1, 'expected one read-only lookup');
++  assert.equal(c.stat(1), 1, 'expected a read-only hit');
++  assert.equal(c.stat(22), 1, 'expected a different source PC');
++  assert.equal(c.stat(23), 0, 'unexpected same-PC hit');
++  assert.equal(c.stat(5), 2, 'ReadOnly recorded on hit');
++  same(compile(pcs[2], changed, flags), changedBaseline, 'changed-byte miss');
++  assert.equal(c.stat(0), 2, 'expected a changed-byte lookup');
++  assert.equal(c.stat(1), 1, 'changed bytes must not hit');
++  assert.equal(c.stat(2), 1, 'changed bytes must miss');
++  assert.equal(c.stat(5), 2, 'ReadOnly recorded on miss');
++  assert.equal(c.stat(7), 2, 'ReadOnly changed the cache size');
++  assert.equal(c.stat(8), evictions, 'ReadOnly evicted an entry');
++  console.log('[PASS] snapshot frontend RecordOnly/ReadOnly full artifacts and byte guard');
++}
++
++checkSelectiveModes();
++
+ runLaunch('warmup', { useReuse: false });
+ const off1 = runLaunch('off1', { useReuse: false, checkMarkers: true });
+ const off2 = runLaunch('off2', { useReuse: false });
+ const off3 = runLaunch('off3', { useReuse: false });
