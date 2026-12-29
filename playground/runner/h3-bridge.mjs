@@ -9,7 +9,7 @@ import {createJitMemo,matchesJitBlock,isBoundaryJitRequest} from './h3-jit-memo.
 
 const u32 = value => typeof value === 'bigint' ? Number(value) : Number(value) >>> 0;
 const asPC = value => typeof value === 'bigint' ? value : BigInt(value);
-const normalOptions = Object.freeze({
+const baseOptions = Object.freeze({
   multiblock:true, tailChaining:true, hoistFastMem:true, inlineTlb:false, mem32Table32:true,
 });
 const kernelNames = [
@@ -24,7 +24,12 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       ![0,1].includes(requested.ac) || ![16,32,64,128,256,512,1024].includes(requested.threshold) ||
       ![0,1,2,3].includes(requested.chainMode ?? 0)))
     throw Error('Invalid H3 cold policy');
+  // Fixed per worker. Neither cold single-block lowering nor guest
+  // permissions change; only normal multi-block emission is varied.
+  const normalOptions=globalThis.h3Inline===true
+    ? Object.freeze({...baseOptions,inlineTlb:true}) : baseOptions;
   const config=enabled ? Object.freeze({
+    inlineTlb: normalOptions.inlineTlb,
     coldSB:requested.coldSB, ac:requested.ac, threshold:requested.threshold,
     chainMode:requested.chainMode ?? 0,
   }) : null;

@@ -364,7 +364,7 @@ try {
     const failures = [];
     const linkedRuns = [];
     const variant='edge-online-joint-defer-hot-exact-shared-sets-rolling-prefix-64';
-    const modes = cliWorkload ? ['upstream',...['cap8192-','split-cap8192-','cap16384-','split-cap16384-'].map(prefix=>prefix+variant)] :
+    const modes = cliWorkload ? ['upstream',...['split-cap16384-','inline-split-cap16384-'].map(prefix=>prefix+variant)] :
       process.env.OCI_H3 === '1' ? ['upstream','online-joint-defer-hot-exact-shared-sets-rolling-prefix-64']
       : process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'
       ? ['upstream','linked-base','linked'] : ['upstream', 'drain', 'record'];

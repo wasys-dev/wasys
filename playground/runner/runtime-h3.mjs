@@ -2,6 +2,8 @@
 // Browser-only experiment. Compare two compiler builds with the same Linux CPU.
 export async function runtimePair(profile) {
   const requestedProfile = profile;
+  globalThis.h3Inline=profile.startsWith('inline-');
+  if (globalThis.h3Inline) profile=profile.slice(7);
   globalThis.h3Rebalance=profile.startsWith('split-');
   if (globalThis.h3Rebalance) profile=profile.slice(6);
   const ceiling=/^cap(8192|12288|16384)-/.exec(profile);
