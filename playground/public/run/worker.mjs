@@ -280,6 +280,8 @@ async function boot({ name, command, cols, rows }) {
         evictions: after.evictions - before.evictions,
         micPromotions: after.micPromotions - before.micPromotions,
         micResetHits: after.micResetHits - before.micResetHits,
+        burstAdmissions: after.burstAdmissions - before.burstAdmissions,
+        burstHits: after.burstHits - before.burstHits,
         auditedSafe: after.auditedSafe - before.auditedSafe,
         skippedUnsafe: after.skippedUnsafe - before.skippedUnsafe,
         mutablePrivateGlobals: after.mutablePrivateGlobals - before.mutablePrivateGlobals,

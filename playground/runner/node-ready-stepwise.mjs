@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Run a fixed Node workload and stock npm with normal V8 in both fresh Linux boots.
+// Compare idle instance policies for the same Node sums on x86-64 Linux.
 import { strict as assert } from 'node:assert';
 import { once } from 'node:events';
 import { Readable } from 'node:stream';
@@ -264,14 +264,14 @@ try {
   const results = [];
   const variant = process.env.LOOKUP_ARM;
   assert.ok(['baseline', 'candidate'].includes(variant));
-  results.push(await run({singleStepExactBytes:true, boundedModuleReuse:true, instanceReuse:true, runNpm:true}));
+  results.push(await run({singleStepExactBytes:true, boundedModuleReuse:true, instanceReuse:true, runNpm:false}));
   assert.ok(!results[0].error, results[0].error);
   if (variant) {
     const [r] = results;
     const d = r.profile.windowDelta;
     const step = r.steps.at(-1);
-    assert.equal(r.shutdown.boundedModuleReuse.protectRepeatModules, variant === 'candidate');
-    if (variant === 'candidate') assert.ok(r.shutdown.boundedModuleReuse.protectedPromotions > 0);
+    assert.equal(r.shutdown.boundedModuleReuse.protectRepeatModules, false);
+    assert.equal(r.shutdown.instanceReuse.reuseBurstInstances, variant === 'candidate');
     assert.equal(d.boundedModuleReuse.lookupFailures, 0);
     assert.equal(r.shutdown.instanceReuse?.micFailures ?? 0, 0);
     assert.equal(r.profile.instanceReuseEnabled, true);
@@ -289,15 +289,17 @@ try {
       compilerCalls:r.profile.sum100000.compileCalls,
       linkedRequests:d.linkedMemoCallbackCalls, nonCompilerMs:d.linkedMemoNonCompilerCallbackTimeMs,
       rawMs:d.rawCompilerCallbackTimeMs, memoHits:d.memoHits, memoMisses:d.memoMisses,
+      burstHits:d.instanceReuse.burstHits, burstAdmissions:d.instanceReuse.burstAdmissions,
+      totalBurstHits:r.shutdown.instanceReuse.burstHits, totalBurstAdmissions:r.shutdown.instanceReuse.burstAdmissions,
+      reuseHits:d.instanceReuse.hits, evictions:d.instanceReuse.evictions,
       mic:d.instanceReuse?.micResetHits ?? 0, promotions:d.instanceReuse?.micPromotions ?? 0, instanceMs:d.externalInstanceConstructTimeMs,
       hits:d.boundedModuleReuse.hits, misses:d.boundedModuleReuse.misses,
       modules:d.externalModuleConstructs, instances:d.externalInstanceConstructs,
       installed:r.shutdown.installed, released:r.shutdown.released,
       active:r.shutdown.active, closed:r.shutdown.compilerClosed}));
-    assert.equal(r.npm.rc, 0, 'stock npm -v did not exit successfully');
-    assert.equal(r.npm.version, '11.21.3', 'unexpected npm version for the pinned Node image');
+    assert.equal(r.correct, true);
     assert.equal((d.instanceReuse?.micResetHits ?? 0) > 0, true);
-    assert.equal(d.externalInstanceConstructs + (d.instanceReuse?.micResetHits ?? 0), d.boundedModuleReuse.hits + d.boundedModuleReuse.misses);
+    assert.equal(d.externalInstanceConstructs + d.instanceReuse.hits, d.boundedModuleReuse.hits + d.boundedModuleReuse.misses);
   }
 } finally {
   await context.close();
