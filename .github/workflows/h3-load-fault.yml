@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
-name: Check read translation reuse across fallback, remap and page edges
+name: Check adjacent reads, whole-span translation and precise second faults
 on:
   push:
-    branches: [codex/h3-ab-base-once]
+    branches: [codex/h3-ab-nearby]
 permissions:
   actions: read
   contents: read
@@ -27,5 +27,5 @@ jobs:
       - run: python3 playground/runner/import-h3.py
         env:
           GH_TOKEN: ${{ github.token }}
-      - run: node runner/h3-load-fault.mjs
+      - run: node runner/h3-nearby-proof.mjs
         working-directory: playground
