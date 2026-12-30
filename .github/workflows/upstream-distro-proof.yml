@@ -1,0 +1,114 @@
+# SPDX-License-Identifier: MIT
+name: Upstream distro proof (Z3)
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - integration/upstream-distro/**
+      - .github/workflows/upstream-distro-proof.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: upstream-distro-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  unit-and-real-alpine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Run synthetic upstream-distro unit tests
+        run: node --test integration/upstream-distro/upstream-distro.test.mjs
+      - name: Export real Alpine 3.21.3 amd64 image with python3, nodejs, npm, and zlib
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/out"
+          docker pull --platform linux/amd64 alpine:3.21.3
+          docker run --rm --platform linux/amd64 -v "$RUNNER_TEMP/out:/out" alpine:3.21.3 sh -eu -c '
+            test "$(cat /etc/alpine-release)" = "3.21.3"
+            apk add --no-cache python3 nodejs npm zlib
+            apk info -v musl busybox zlib python3 nodejs npm | sort > /out/installed-packages.txt
+            cat /out/installed-packages.txt
+            tar -cf /out/alpine-3.21.3-amd64-apps.tar \
+              --exclude=./proc --exclude=./sys --exclude=./dev --exclude=./.dockerenv \
+              --exclude=./out \
+              -C / .
+          '
+      - name: Stage and verify shared x86_64 cpio with loader/ISA and libz export proof
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/out"
+          node integration/upstream-distro/stage-x86_64-alpine.mjs \
+            --base "$OUT/alpine-3.21.3-amd64-apps.tar" \
+            --require /usr/bin/python3 \
+            --require /usr/bin/node \
+            --require /usr/bin/npm \
+            --require-libz \
+            --alpine-release 3.21.3 \
+            --add-dev-console \
+            --out "$OUT/shared-alpine-3.21.3-x86_64.cpio" \
+            --provenance "$OUT/shared-alpine-3.21.3-x86_64.provenance.json" \
+            > /dev/null
+          node integration/upstream-distro/verify-x86_64-loader.mjs \
+            "$OUT/shared-alpine-3.21.3-x86_64.cpio" \
+            --require /usr/bin/python3 \
+            --require /usr/bin/node \
+            --require /usr/bin/npm \
+            --require-libz \
+            --alpine-release 3.21.3 \
+            --out "$OUT/loader-proof.json" \
+            > /dev/null
+          jq -e '
+            .ok == true and
+            .arch == "x86_64" and
+            .alpineRelease == "3.21.3" and
+            .emX8664Count > 0 and
+            (.wrongArchEntries | length) == 0 and
+            (.rejectedEntries | length) == 0 and
+            (.missingNeeded | length) == 0 and
+            (.missingRequired | length) == 0 and
+            (.symlinkErrors | length) == 0 and
+            .interpreters == ["/lib/ld-musl-x86_64.so.1"] and
+            .libz.present == true and
+            .libz.soname == "libz.so.1" and
+            .libz.verifiedSymbols == ["crc32", "adler32", "crc32_z", "adler32_z"]
+          ' "$OUT/loader-proof.json"
+          cat <<'EOF' > "$OUT/target-kernel-pins.json"
+          {
+            "unkernelRepo": "https://github.com/wasys-dev/unkernel",
+            "unkernelBranch": "codex/upstream-kwemu",
+            "officialCommit": "3aa13b15fb25da369d3ce861cd1b6f6ae491624d",
+            "kwfexRun": 52721160423,
+            "kwfexMergeSha": "783e2aacf8c2edb39c85f729c1dfa6e6aea4b056",
+            "linuxArtifactId": 18229420799,
+            "kernels": {
+              "UP64": "bb1a247ea585e811466875edc196c85caa50f32b0524929111aec37f90686505",
+              "UP32": "fc46eee8279813e4cf787534b37ba16bdee1ef7e4ebac19691129d2d78f83b24",
+              "SMP32": "d5e78d8ce048288db84de0ac8a79e54238c53fa89e0be4279ac979751b13a512"
+            }
+          }
+          EOF
+          (
+            cd "$OUT"
+            sha256sum shared-alpine-3.21.3-x86_64.cpio shared-alpine-3.21.3-x86_64.provenance.json loader-proof.json installed-packages.txt target-kernel-pins.json > SHA256SUMS
+            cat SHA256SUMS
+          )
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: upstream-alpine-3.21.3-x86_64-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/out/shared-alpine-3.21.3-x86_64.cpio
+            ${{ runner.temp }}/out/shared-alpine-3.21.3-x86_64.provenance.json
+            ${{ runner.temp }}/out/loader-proof.json
+            ${{ runner.temp }}/out/installed-packages.txt
+            ${{ runner.temp }}/out/target-kernel-pins.json
+            ${{ runner.temp }}/out/SHA256SUMS
+          retention-days: 7
+          if-no-files-found: warn

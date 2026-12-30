@@ -19,6 +19,56 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_MANIFEST = path.join(__dirname, "manifest.json");
 const S_IFMT = 0o170000;
 const S_IFDIR = 0o040000;
+const S_IFCHR = 0o020000;
+
+function injectBootScaffold(entries, links) {
+  const ensureDir = (name, mode = 0o040755) => {
+    if (!entries.has(name)) {
+      entries.set(name, {
+        name,
+        mode,
+        type: S_IFDIR,
+        uid: 0,
+        gid: 0,
+        nlink: 2,
+        mtime: 0,
+        size: 0,
+        devmajor: 0,
+        devminor: 0,
+        rdevmajor: 0,
+        rdevminor: 0,
+        data: Buffer.alloc(0),
+      });
+    }
+  };
+  const ensureChr = (name, perm, rdevmajor, rdevminor) => {
+    if (!entries.has(name)) {
+      entries.set(name, {
+        name,
+        mode: S_IFCHR | perm,
+        type: S_IFCHR,
+        uid: 0,
+        gid: 0,
+        nlink: 1,
+        mtime: 0,
+        size: 0,
+        devmajor: 0,
+        devminor: 0,
+        rdevmajor,
+        rdevminor,
+        data: Buffer.alloc(0),
+      });
+      links.delete(name);
+    }
+  };
+  ensureDir(".");
+  ensureDir("dev");
+  ensureDir("proc");
+  ensureDir("sys");
+  ensureDir("tmp", 0o041777);
+  ensureChr("dev/console", 0o600, 5, 1);
+  ensureChr("dev/null", 0o666, 1, 3);
+}
 
 function mergeLayer(targetEntries, targetLinks, layer, { allowReplace = false, layerLabel = "overlay" } = {}) {
   const ordered = [...layer.entries.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
@@ -54,6 +104,7 @@ export async function stageX8664Alpine({
   expectedAlpineRelease = null,
   allowOverlayReplace = false,
   requireOci = false,
+  addDevConsole = false,
 }) {
   if (!baseRootfs || !outputCpio) {
     throw new Error("stageX8664Alpine requires baseRootfs and outputCpio");
@@ -104,6 +155,10 @@ export async function stageX8664Alpine({
       whiteoutsApplied,
       ociProvenance: layer.ociProvenance ?? null,
     });
+  }
+
+  if (addDevConsole) {
+    injectBootScaffold(entries, links);
   }
 
   const allRequired = [
@@ -185,6 +240,7 @@ function parseArgs(argv) {
     expectedAlpineRelease: null,
     allowOverlayReplace: false,
     requireOci: false,
+    addDevConsole: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -198,12 +254,13 @@ function parseArgs(argv) {
     else if (arg === "--gzip") opts.gzip = true;
     else if (arg === "--require-libz") opts.requireLibz = true;
     else if (arg === "--require-oci") opts.requireOci = true;
+    else if (arg === "--add-dev-console") opts.addDevConsole = true;
     else if (arg === "--allow-overlay-replace") opts.allowOverlayReplace = true;
     else throw new Error(`Unknown or incomplete argument: ${arg}`);
   }
   if (!opts.baseRootfs || !opts.outputCpio) {
     throw new Error(
-      "Usage: stage-x86_64-alpine.mjs --base <dir|cpio|tar|oci-dir|oci-tar> --out <out.cpio> [--overlay <dir|cpio|tar|oci>] [--provenance <file.json>] [--require /path] [--require-libz] [--require-oci] [--gzip] [--allow-overlay-replace]",
+      "Usage: stage-x86_64-alpine.mjs --base <dir|cpio|tar|oci-dir|oci-tar> --out <out.cpio> [--overlay <dir|cpio|tar|oci>] [--provenance <file.json>] [--require /path] [--require-libz] [--require-oci] [--add-dev-console] [--gzip] [--allow-overlay-replace]",
     );
   }
   return opts;

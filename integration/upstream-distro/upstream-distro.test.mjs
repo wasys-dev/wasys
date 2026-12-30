@@ -830,12 +830,21 @@ test("OCI layout dir and tar.gz archive stage amd64 layers with whiteouts and re
       overlays: [overlayTar],
       outputCpio: outOverlay,
       requireLibz: true,
+      addDevConsole: true,
     });
     assert.equal(provOverlay.overlays[0].whiteoutsApplied, 1);
     const parsedOverlay = parseNewcCpio(fs.readFileSync(outOverlay));
     assert.equal(parsedOverlay.entries.has("etc/opaque-dir"), false);
     assert.equal(parsedOverlay.entries.has("etc/opaque-dir/fresh.txt"), false);
     assert.equal(parsedOverlay.entries.has("etc/overlay-marker"), true);
+    const devConsole = parsedOverlay.entries.get("dev/console");
+    assert.equal(devConsole?.mode, 0o020600);
+    assert.equal(devConsole?.rdevmajor, 5);
+    assert.equal(devConsole?.rdevminor, 1);
+    const devNull = parsedOverlay.entries.get("dev/null");
+    assert.equal(devNull?.mode, 0o020666);
+    assert.equal(devNull?.rdevmajor, 1);
+    assert.equal(devNull?.rdevminor, 3);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
