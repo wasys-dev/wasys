@@ -392,6 +392,7 @@ async function run(mode) {
           loopProbe[phase.toLowerCase()+'Ns']=Number(match[1]);
         }
         if (wafex) {
+          console.log('HOT_SAMPLES',JSON.stringify(r.samples));
           assert.ok(r.hotTier?.closed && r.hotTier.compiles>0);
           for (const i of [6,7]) {
             const after=r.samples[i].hotTier,before=r.samples[i-1].hotTier;

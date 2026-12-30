@@ -96,7 +96,14 @@ export function makeHot(module) {
       record={n,bytes:snapshot,run:lower(pc,snapshot,n)};
       cache.set(pc,record);
     } else if (record.run) stats.reused++;
-    if (!record.run) {stats.declined++;return 0;}
+    if (!record.run) {
+      if (stats.declined<4 || (len===9 && n===3 && !stats.loopDecline)) {
+        console.error('Declined hot candidate',pc.toString(16),n,Array.from(bytes).join(','));
+        if (len===9 && n===3) stats.loopDecline=true;
+      }
+      stats.declined++;
+      return 0;
+    }
     const regs=new BigUint64Array(kernelMemory.buffer,Number(reg),18);
     if (regs[16]!==pc) throw Error('wrong hot PC');
     enter(frame,regs);

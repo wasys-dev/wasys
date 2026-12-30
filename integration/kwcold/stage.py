@@ -16,7 +16,9 @@ print('HOT_COMPILER', hashlib.sha256(wasm).hexdigest())
 for name in ['snapshot-compiler.mjs', 'snapshot-block.mjs', 'fastmem-helpers-wasm.mjs']:
     src = (Path('wf-host/runtime') / name).read_text()
     if name == 'snapshot-compiler.mjs':
-        src = (src.replace('process.hrtime.bigint()', 'BigInt(Math.floor(performance.now()*1e6))')
+        src = (src.replace('globalThis.crypto.getRandomValues(target.subarray(off, Math.min(off + 65536, target.byteLength)));',
+                           'const chunk = new Uint8Array(Math.min(65536,target.byteLength-off)); globalThis.crypto.getRandomValues(chunk); target.set(chunk,off);')
+                  .replace('process.hrtime.bigint()', 'BigInt(Math.floor(performance.now()*1e6))')
                   .replace('Buffer.from(bytes(ptr,len)).toString()', 'new TextDecoder().decode(bytes(ptr,len).slice())')
                   .replace('process.stderr.write(Buffer.from(bytes(p,n)))', 'console.error(new TextDecoder().decode(bytes(p,n).slice()))')
                   .replace('process.stderr.write(Buffer.from(bytes(b,c)))', 'console.error(new TextDecoder().decode(bytes(b,c).slice()))')
