@@ -3,11 +3,15 @@
 export async function runtimePair(profile) {
   const requestedProfile = profile;
   const variant='pfn-batch-edge-online-joint-defer-hot-exact-shared-sets-rolling-prefix-32';
+  globalThis.h3WarmFunnel=profile.startsWith('funnel-');
+  if (globalThis.h3WarmFunnel) profile=profile.slice(7);
   const warmControl=profile.startsWith('warm-control-');
   if (warmControl) profile=profile.slice(13);
   globalThis.h3WarmTargets=profile.startsWith('warm-targets-');
   if (warmControl && globalThis.h3WarmTargets) throw Error('Mixed warm profiles');
   globalThis.h3WarmAccounting=warmControl || globalThis.h3WarmTargets;
+  if (globalThis.h3WarmFunnel && !globalThis.h3WarmAccounting)
+    throw Error('Warm funnel requires a warm accounting profile');
   if (globalThis.h3WarmTargets) profile=profile.slice(13);
   const alternative=profile.startsWith('alt-');
   if (alternative) profile=profile.slice(4);
@@ -246,6 +250,7 @@ export async function runtimePair(profile) {
     }
     samples.push({ stage, region:h3Snap.region, backend, calls, preRA, stats, cold, coldMemo, bridge:h3, portable,
       ...(warmTargets ? {warmTargets} : {}),
+      ...(globalThis.h3WarmFunnel ? {warmFunnel:h3Snap.warmFunnel} : {}),
       ...(h3Snap.regionCoverage ? {regionCoverage:h3Snap.regionCoverage} : {}),
       ...(stageFixed ? {stageFixed} : {}),
       ...(h3Snap.alignedProof ? {alignedProof:h3Snap.alignedProof} : {}),

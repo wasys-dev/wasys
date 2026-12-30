@@ -101,6 +101,9 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   const warmTargets=globalThis.h3WarmTargets ?
     {queries:0,offered:0,consumed:0,covered:0,regions:0,retried:0,grown:0,published:0} : null;
   const warmAccounting=globalThis.h3WarmAccounting??false;
+  const warmFunnel=globalThis.h3WarmFunnel??false;
+  if (typeof warmFunnel!=='boolean' || (warmFunnel && !warmAccounting))
+    throw Error('Warm funnel requires warm accounting');
   if (typeof warmAccounting!=='boolean' || (warmAccounting && (!stageFixed || !alignedOrigin)) ||
       (warmTargets && !warmAccounting)) throw Error('Invalid warm admission accounting');
   if ((warmTargets || warmAccounting) && (!alignedOrigin || globalThis.h3PcMode!=='replay' ||
@@ -849,6 +852,25 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       if (staged) compiler.clearBranchPage();
     }
   }
+  function readWarmFunnel(read) {
+    const names=['authenticated','compiled','prepared','armed','installed','published','ambiguous','mixedQueries'];
+    if (typeof read!=='function') return {status:'unavailable',values:null};
+    try {
+      const values={};
+      for (let i=0;i<names.length;++i) {
+        const raw=read(8+i);
+        if (typeof raw!=='number' && typeof raw!=='bigint') return {status:'invalid',values:null};
+        const n=Number(raw);
+        if (!Number.isSafeInteger(n) || n<0) return {status:'invalid',values:null};
+        values[names[i]]=n;
+      }
+      // Older kernels return zero for unknown indices. Zero alone cannot
+      // distinguish an unused funnel from an unsupported ABI.
+      return {status:Object.values(values).some(n=>n!==0) ? 'observed' : 'zero-or-unsupported',values};
+    } catch {
+      return {status:'unavailable',values:null};
+    }
+  }
   function snapshot() {
     if (final) return final;
     if (stageFixed) {
@@ -870,6 +892,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     const coldMemo=memoStats ? {...memoStats,...memoEvents,
       invalidations:memoStats.replacements} : null;
     return {mode, region:{...region}, regionCoverage:coverage ? coverage.snapshot() : null,
+      ...(warmFunnel ? {warmFunnel:readWarmFunnel(kernelExports().kwfex_abi10_fixed_entry_stats)} : {}),
       ...(stageFixed ? {stageFixed:{...stageFixed}} : {}),
       ...(warmTargets ? {warmTargets:{...warmTargets}} : {}),
       ...(alignedProof ? {alignedProof:{...alignedProof,ready:alignedReady}} : {}), config, normalJit:{inlineTlb:normalOptions.inlineTlb,hoistFastMem:normalOptions.hoistFastMem},

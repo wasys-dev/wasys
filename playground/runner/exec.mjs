@@ -42,6 +42,22 @@ function h3CounterDelta(start,end) {
     out['cir'+k[0].toUpperCase()+k.slice(1)]=diff(start.stats[k],end.stats[k],k);
   return out;
 }
+// Diagnostics only: old kernels return zero for unknown fixed-entry indices.
+// Require at least one observed nonzero before interpreting zeros as counters.
+function warmFunnelReport(samples) {
+  const keys=['authenticated','compiled','prepared','armed','installed','published','ambiguous','mixedQueries'];
+  const readings=samples.map(s=>s.warmFunnel);
+  if (readings.some(r=>!r || !['observed','zero-or-unsupported'].includes(r.status) ||
+      !r.values || keys.some(k=>!Number.isSafeInteger(r.values[k]) || r.values[k]<0)))
+    return {status:'unavailable-or-invalid',end:null,delta:null};
+  if (!readings.some(r=>r.status==='observed'))
+    return {status:'zero-or-unsupported',end:null,delta:null};
+  if (readings.some((r,i)=>i && keys.some(k=>r.values[k]<readings[i-1].values[k])))
+    return {status:'nonmonotonic',end:null,delta:null};
+  return {status:'observed',end:readings.at(-1).values,
+    delta:samples.slice(1,4).map((s,i)=>({stage:s.stage,
+      ...Object.fromEntries(keys.map(k=>[k,readings[i+1].values[k]-readings[i].values[k]]))}))};
+}
 // Cumulative diagnostic counters; storage fields are end-of-window gauges.
 function regionCoverageDelta(start,end) {
   assert.ok(start && end,'Missing region coverage snapshots');
@@ -70,10 +86,13 @@ if (h3AlignedOrigin) assert.ok(paired && !hosted && process.env.OCI_H3==='1' &&
 const h3WarmAB=process.env.H3_WARM_AB==='1';
 if (h3WarmAB) assert.ok(h3AlignedOrigin && paired && !hosted && process.env.OCI_H3==='1',
   'Warm targets require the local aligned AP comparison');
+const h3WarmFunnel=process.env.H3_WARM_FUNNEL==='1';
+if (h3WarmFunnel) assert.ok(h3WarmAB,'Warm funnel requires the warm comparison');
 const h3CandidateMode=(h3AlignedOrigin ? 'alt-aligned-' : h3RegionCoverage ? 'alt-coverage-' :
   h3StageFixed ? 'alt-stage-fixed-' : 'alt-')+h3Variant;
-const h3WarmControlMode='warm-control-'+h3CandidateMode;
-const h3WarmMode='warm-targets-'+h3CandidateMode;
+const funnelPrefix=h3WarmFunnel ? 'funnel-' : '';
+const h3WarmControlMode=funnelPrefix+'warm-control-'+h3CandidateMode;
+const h3WarmMode=funnelPrefix+'warm-targets-'+h3CandidateMode;
 const h3Pins=process.env.OCI_H3==='1' && paired
   ? JSON.parse(await readFile('dist/h3-compiler-pins.json','utf8')) : null;
 if (h3Pins) {
@@ -459,6 +478,7 @@ async function run(mode) {
         ...(r.alignedProof ? {alignedProofEnd:r.alignedProof} : {}),
         ...(warmAdmission ? {warmAdmission,
           ...(mode===h3WarmMode && !warmAdmission.workloadHits ? {performanceAcceptance:false} : {})} : {}),
+        ...(h3WarmFunnel && alignedArm ? {warmFunnel:warmFunnelReport(r.samples)} : {}),
         ...(r.warmTargets ? {warmTargetsEnd:r.warmTargets,
           warmTargetsDelta:r.samples.slice(1,4).map((s,i)=>({stage:s.stage,
             ...Object.fromEntries(Object.keys(s.warmTargets).map(k=>[k,s.warmTargets[k]-r.samples[i].warmTargets[k]]))}))} : {}),
