@@ -126,6 +126,26 @@ typedef struct {
 typedef struct {
     int sType;
     void *pNext;
+    VkBool32 robustImageAccess;
+    VkBool32 inlineUniformBlock;
+    VkBool32 descriptorBindingInlineUniformBlockUpdateAfterBind;
+    VkBool32 pipelineCreationCacheControl;
+    VkBool32 privateData;
+    VkBool32 shaderDemoteToHelperInvocation;
+    VkBool32 shaderTerminateInvocation;
+    VkBool32 subgroupSizeControl;
+    VkBool32 computeFullSubgroups;
+    VkBool32 synchronization2;
+    VkBool32 textureCompressionASTC_HDR;
+    VkBool32 shaderZeroInitializeWorkgroupMemory;
+    VkBool32 dynamicRendering;
+    VkBool32 shaderIntegerDotProduct;
+    VkBool32 maintenance4;
+} MiniVkVulkan13Features;
+
+typedef struct {
+    int sType;
+    void *pNext;
     VkBool32 dynamicRendering;
 } MiniVkDynRenderFeat;
 
@@ -277,7 +297,10 @@ static void probe_caps(void) {
                         MiniVkFeatures f;
                         memset(&f, 0, sizeof(f));
                         if (get_feat2) {
-                            MiniVkSync2Feat s2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES, NULL, 0};
+                            MiniVkVulkan13Features v13;
+                            memset(&v13, 0, sizeof(v13));
+                            v13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
+                            MiniVkSync2Feat s2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES, &v13, 0};
                             MiniVkDynRenderFeat dr = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES, &s2, 0};
                             MiniVkFeatures2 f2;
                             memset(&f2, 0, sizeof(f2));
@@ -285,8 +308,8 @@ static void probe_caps(void) {
                             f2.pNext = &dr;
                             get_feat2(pd, &f2);
                             f = f2.features;
-                            dyn_render = dr.dynamicRendering ? 1 : 0;
-                            sync2 = s2.synchronization2 ? 1 : 0;
+                            dyn_render = (dr.dynamicRendering || v13.dynamicRendering) ? 1 : 0;
+                            sync2 = (s2.synchronization2 || v13.synchronization2) ? 1 : 0;
                         } else if (get_feat) {
                             get_feat(pd, &f);
                         }

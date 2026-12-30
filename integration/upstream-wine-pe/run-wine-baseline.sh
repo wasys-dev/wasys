@@ -46,8 +46,9 @@ cat "$out/wine-gui.log"
 
 echo "=== Capturing bounded WINEDEBUG=+virtual,+loaddll trace (separate non-timing run) ==="
 WINEDEBUG=+virtual,+loaddll xvfb-run -a -s "-screen 0 640x480x24" "$WINE_BIN" "$out/pe_scene_probe.exe" --headless-diag > /dev/null 2> "$out/winedebug-full.log" || true
-grep -E 'trace:(virtual|loaddll):' "$out/winedebug-full.log" | head -n 120 > "$out/winedebug-virtual-summary.txt" || true
-virtual_lines=$(grep -c 'trace:virtual:' "$out/winedebug-full.log" || true)
+echo "WINEDEBUG_RAW_LINES=$(wc -l < "$out/winedebug-full.log")"
+grep -E ':(virtual|loaddll):' "$out/winedebug-full.log" | head -n 120 > "$out/winedebug-virtual-summary.txt" || true
+virtual_lines=$(grep -c ':virtual:' "$out/winedebug-full.log" || true)
 echo "WINEDEBUG_VIRTUAL_LINES=$virtual_lines"
 head -n 30 "$out/winedebug-virtual-summary.txt" || true
 rm -f "$out/winedebug-full.log"
@@ -67,4 +68,6 @@ jq -n \
 node "$src/generate-report.mjs" "$out/report-input.json" "$out/wine-pe-baseline-report.json"
 cat "$out/wine-pe-baseline-report.json" >> "$GITHUB_STEP_SUMMARY" || true
 sha256sum "$out/pe_scene_probe.exe" "$out/wine-pe-baseline-report.json" "$out/wine-headless.log" "$out/wine-gui.log" > "$out/SHA256SUMS"
-rm -rf "$WINEPREFIX"
+WINESERVER=$(command -v wineserver || { [ -x /usr/lib/wine/wineserver64 ] && echo /usr/lib/wine/wineserver64; } || true)
+if [ -n "$WINESERVER" ]; then "$WINESERVER" -k || true; "$WINESERVER" -w || true; fi
+rm -rf "$WINEPREFIX" || true
