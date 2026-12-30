@@ -43,6 +43,57 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   if (typeof compiler.preRAColdControl!=='function' ||
       typeof compiler.getPreRAColdStats!=='function') throw Error('Missing H3 compiler controls');
 
+  const spanFlag=globalThis.h3SpanSample??false;
+  if (typeof spanFlag!=='boolean') throw Error('Invalid H3 span sample flag');
+  // Trace only the candidate. Probe once; older compilers never receive the
+  // enable command. The compiler's 64-record buffer is reset for each sample.
+  const span=spanFlag ? {supported:false,normalCompiles:0,samples:0,emptySamples:0,
+    records:0,dropped:0,shapeOverflow:0,shapes:new Map()} : null;
+  if (span && enabled && globalThis.h3CompilerAB===true) {
+    try { span.supported=compiler.preRAColdControl(27,0n)===0x48535001n; }
+    catch { span.supported=false; }
+  }
+  function spanWord(op,arg=0n) {
+    const value=compiler.preRAColdControl(op,arg);
+    if (typeof value!=='bigint' || value<0n || value>BigInt(Number.MAX_SAFE_INTEGER))
+      throw Error('Invalid H3 span trace word');
+    return Number(value);
+  }
+  function collectSpan() {
+    const count=spanWord(23), dropped=spanWord(26);
+    if (count>64) throw Error('Invalid H3 span trace count');
+    span.records+=count; span.dropped+=dropped;
+    if (!count) ++span.emptySamples;
+    for (let i=0;i<count;++i) {
+      const head=word=>spanWord(24,(BigInt(i)<<8n)|BigInt(word));
+      // Schema 0x48535001: read only scalar header fields, never addresses
+      // or instruction bytes. A record represents a discovered load pair.
+      const shape={stop:head(0),lastOp:head(1),memory:head(3),outcome:head(4),
+        stream0:head(10),gates:head(13)};
+      const key=[shape.stop,shape.lastOp,shape.memory,shape.outcome,shape.stream0,shape.gates].join(':');
+      const cell=span.shapes.get(key);
+      if (cell) ++cell.count;
+      else if (span.shapes.size<256) span.shapes.set(key,{...shape,count:1});
+      else ++span.shapeOverflow;
+    }
+  }
+  function compileNormal(pc,bytes,limit,pages,options) {
+    if (!span?.supported || (++span.normalCompiles%64)!==0)
+      return compiler.compile(pc,bytes,limit,pages,options);
+    if (compiler.preRAColdControl(22,1n)!==1n) throw Error('Cannot enable H3 span trace');
+    ++span.samples;
+    let result;
+    try { result=compiler.compile(pc,bytes,limit,pages,options); }
+    finally {
+      if (compiler.preRAColdControl(22,0n)!==0n) throw Error('Cannot disable H3 span trace');
+    }
+    collectSpan();
+    return result;
+  }
+  function spanSnapshot() {
+    return span ? {...span,shapes:Array.from(span.shapes.values(),s=>({...s}))} : null;
+  }
+
   const base=createImports(compiler, memory);
   if (globalThis.h3CirMemo!==undefined && typeof globalThis.h3CirMemo!=='boolean')
     throw Error('Invalid H3 CIR memo flag');
@@ -289,10 +340,11 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   // normal JIT request. Disabling it temporarily also restores ordinary fp
   // multi-entry output (control 15 remains off). Control 16 clears control 5,
   // so retain the just-produced proofs before restoring the mode.
-  function compileLegacy(pc,bytes,limit,pages,options) {
+  function compileLegacy(pc,bytes,limit,pages,options,normal=false) {
     if (compiler.preRAColdControl(16,0n)!==0n) throw Error('Cannot suspend aligned origin');
     try {
-      const result=compiler.compile(pc,bytes,limit,pages,options);
+      const result=normal ? compileNormal(pc,bytes,limit,pages,options) :
+        compiler.compile(pc,bytes,limit,pages,options);
       return {result,portable:compiler.preRAColdControl(5),outcome:compiler.preRAColdControl(10)};
     } finally {
       if (compiler.preRAColdControl(16,1n)!==1n) throw Error('Cannot restore aligned origin');
@@ -380,17 +432,17 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     }
     let legacy=null, result;
     if (alignedOrigin && (!normalPfn || branchPage!==undefined || !isPfnJitRequest(pc,bytes,limit,pages))) {
-      legacy=compileLegacy(pc,bytes,limit,pages,options);
+      legacy=compileLegacy(pc,bytes,limit,pages,options,true);
       result=legacy.result;
     } else {
-      result=compiler.compile(pc,bytes,limit,pages,options);
+      result=compileNormal(pc,bytes,limit,pages,options);
       // An implicit branch-page request is never an aligned region.
       if (alignedOrigin && compiler.preRAColdControl(17)===1n &&
           (compiler.getUsedBranchPage()!==0n || compiler.preRAColdControl(10)!==7n ||
            result.coldDeclined!==undefined || result.needPage!==undefined ||
            result.needBranchPage!==undefined || result.coldIR!==undefined ||
            !isAlignedFrameBlock(result.block,pc))) {
-        legacy=compileLegacy(pc,bytes,limit,pages,options);
+        legacy=compileLegacy(pc,bytes,limit,pages,options,true);
         result=legacy.result;
       }
     }
@@ -809,6 +861,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       invalidations:memoStats.replacements} : null;
     return {mode, region:{...region}, regionCoverage:coverage ? coverage.snapshot() : null,
       ...(stageFixed ? {stageFixed:{...stageFixed}} : {}),
+      ...(span ? {spanSample:spanSnapshot()} : {}),
       ...(alignedProof ? {alignedProof:{...alignedProof,ready:alignedReady}} : {}), config, normalJit:{inlineTlb:normalOptions.inlineTlb,hoistFastMem:normalOptions.hoistFastMem},
       calls:m.coldCalls+m.jitCalls-jitProof.replayed-m.fixedReplay, preRA, stats, linked:null, coldMemo,
       rolling:rolling ? {...rolling,phase,coldGlobalPhase} : null,

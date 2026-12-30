@@ -14,6 +14,7 @@ export async function runtimePair(profile) {
   globalThis.h3RegionCoverage=profile.startsWith('coverage-');
   if (globalThis.h3RegionCoverage) profile=profile.slice(9);
   globalThis.h3CompilerAB=profile===variant;
+  globalThis.h3SpanSample=alternative && globalThis.h3CompilerAB;
   if (globalThis.h3RegionCoverage && (!alternative || !globalThis.h3CompilerAB))
     throw Error('Invalid region coverage profile');
   if (globalThis.h3StageFixedEntries && (!alternative || !globalThis.h3CompilerAB || globalThis.h3RegionCoverage))
@@ -355,6 +356,11 @@ export async function runtimePair(profile) {
             : s.insnsExecuted !== 0))
         throw Error('Invalid execution evidence: ' + JSON.stringify(samples.at(-1)));
     }
+    const spanSample=globalThis.h3SpanSample ? globalThis.readH3Stats().spanSample : undefined;
+    if (globalThis.h3SpanSample && (!spanSample?.supported || !spanSample.samples ||
+        spanSample.samples!==Math.floor(spanSample.normalCompiles/64) || !spanSample.records ||
+        spanSample.shapes.reduce((sum,row)=>sum+row.count,spanSample.shapeOverflow)!==spanSample.records))
+      throw Error('Missing or incomplete span sample '+JSON.stringify(spanSample));
     const normalJit=stock ? undefined : globalThis.readH3Stats().normalJit;
     const regionCoverage=globalThis.h3RegionCoverage ? globalThis.readH3Stats().regionCoverage : undefined;
     if (globalThis.h3RegionCoverage && (!regionCoverage || !regionCoverage.clears ||
@@ -374,7 +380,7 @@ export async function runtimePair(profile) {
         !alignedProof.replayStaged || alignedProof.replayStaged>alignedProof.staged ||
         !stageFixed?.reused))
       throw Error('Missing aligned origin replay or resident entry evidence '+JSON.stringify({alignedProof,stageFixed}));
-    return { profile:requestedProfile, samples, stock, h3:true, normalJit, regionCoverage, stageFixed, alignedProof,
+    return { profile:requestedProfile, samples, stock, h3:true, spanSample, normalJit, regionCoverage, stageFixed, alignedProof,
       compiler:stock ? undefined : {variant:variantName, sha:compilerSha} };
   }
   return { createKernel, options, sample, finish, bind };

@@ -2,7 +2,7 @@
 name: Compare Pre-RA single-block interpretation in Chrome on x86-64 Linux
 on:
   push:
-    branches: [codex/h3-ap-direct]
+    branches: [codex/h3-ap-span-sample]
 permissions:
   contents: read
   actions: read
@@ -101,7 +101,7 @@ jobs:
         working-directory: playground
         run: |
           node --test runner/h3-jit-memo.test.mjs
-          H3_ALIGNED_ORIGIN=1 OCI_RUNTIME_PAIRS=1 OCI_H3=1 node runner/exec.mjs python
+          OCI_RUNTIME_PAIRS=1 OCI_H3=1 node runner/exec.mjs python
       - uses: actions/checkout@v4
         if: success() && matrix.order == 'forward'
         with:

@@ -183,7 +183,7 @@ def import_h3():
         raise ValueError("kernel manifest does not match the pinned compiler pair")
 
     compiler = load_compiler(COMPILER, "c899e364e5cffd8345d21d785bc48e699c751f3c")
-    candidate = load_compiler(candidate_pin_data, "6b23ac513b0ab55924c264c708745bef0d96d4a3")
+    candidate = load_compiler(candidate_pin_data, "22a8e9a1b6c0fb6416df93193ede3c6a81dce4fa")
     pins = {"original": sha(compiler), "candidate": sha(candidate)}
     if pins["original"] == pins["candidate"]:
         raise ValueError("compiler artifacts are identical")

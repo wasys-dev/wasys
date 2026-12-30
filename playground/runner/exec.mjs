@@ -371,6 +371,10 @@ async function run(mode) {
           ...diff(end.stats,prev.stats,['promotedEntries','insnsExecuted','authRejects']),
         };
       });
+      if (mode===h3CandidateMode) {
+        assert.ok(r.spanSample?.records && r.spanSample.samples);
+        console.log('H3_SPAN_SAMPLE',JSON.stringify(r.spanSample));
+      }
       if (h3RegionCoverage && mode===h3CandidateMode)
         assert.ok(r.regionCoverage?.clears && r.regionCoverage.valid>0 && !r.regionCoverage.invalid &&
           !r.regionCoverage.entries && !r.regionCoverage.storageBytes && !r.regionCoverage.nodes &&
@@ -389,6 +393,7 @@ async function run(mode) {
         ...(h3RegionCoverage ? {diagnostic:'region-coverage',performanceAcceptance:false} : {}),
         ...(h3AlignedOrigin ? {diagnostic:'aligned-origin',performanceAcceptance:false} :
           h3StageFixed ? {diagnostic:'stage-fixed-entries',performanceAcceptance:false} : {}),
+        diagnostic:"load-span-sampling",performanceAcceptance:false,
         shellMs,times,hotMs,delta,compiler:r.compiler,normalJit:r.normalJit,
         ...(r.regionCoverage ? {regionCoverageEnd:r.regionCoverage} : {}),
         ...(r.stageFixed ? {stageFixedEnd:r.stageFixed} : {}),
