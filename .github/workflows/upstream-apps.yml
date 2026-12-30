@@ -49,6 +49,9 @@ jobs:
           container=$(docker create --platform linux/amd64 c3-upstream-apps:ci)
           docker export "$container" | tar -xf - -C "$RUNNER_TEMP/upstream-app-rootfs"
           docker rm "$container"
+          # Keep Alpine's /etc/mtab -> /proc/mounts resolvable during static staging.
+          mkdir -p "$RUNNER_TEMP/upstream-app-rootfs/proc"
+          : > "$RUNNER_TEMP/upstream-app-rootfs/proc/mounts"
           node z3-upstream-distro/integration/upstream-distro/stage-x86_64-alpine.mjs \
             --base "$RUNNER_TEMP/upstream-app-rootfs" \
             --require /usr/bin/python3 \
