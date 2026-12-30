@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
-name: Check adjacent reads, whole-span translation and precise second faults
+name: Inspect post-RA read addresses and span formation
 on:
   push:
-    branches: [codex/h3-ab-nearby-inline]
+    branches: [codex/h3-read-decision]
 permissions:
   actions: read
   contents: read
@@ -27,5 +27,5 @@ jobs:
       - run: python3 playground/runner/import-h3.py
         env:
           GH_TOKEN: ${{ github.token }}
-      - run: node runner/h3-nearby-proof.mjs
+      - run: node runner/h3-nearby-trace.mjs
         working-directory: playground
