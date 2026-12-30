@@ -182,7 +182,12 @@ run_gui_probe() {
     cp "$dbg_log" /tmp/loaddll-gui.log || true
     grep 'i386-windows/' "$strace_log" > /tmp/openat-hits-gui.log || true
   fi
-  grep -i -E 'wow|i386|err:|could not load|failed|import_dll|not found|c0000135|syswow64|build_module.*wow64' "$dbg_log" 2>/dev/null | head -n 60 > "$out_dir/probe-${mode}-diag.log" || true
+  grep -i -E 'err:|could not load|failed to load|import_dll|c0000135|not found|syswow64|build_module.*wow64|init_peb.*wow64' "$dbg_log" 2>/dev/null | tail -n 80 > "$out_dir/probe-${mode}-diag.log" || true
+  if [ "$mode" = "win64_gui_pruned" ] && [ "$rc" != "0" ]; then
+    echo "=== PRUNED FAIL: last 40 module/err lines ==="
+    grep -i -E 'could not load|failed to load|import_dll|c0000135|not found|looking for L"' "$dbg_log" 2>/dev/null | tail -n 40 > "$out_dir/probe-${mode}-missing.log" || true
+    cat "$out_dir/probe-${mode}-missing.log" || true
+  fi
   grep -E 'modify_ldt|set_thread_area|get_thread_area|MAP_32BIT|ENOSYS|futex_waitv|eventfd2|seccomp|unshare|--- SIG(SEGV|ILL|BUS|ABRT)' "$strace_log" 2>/dev/null | head -n 80 > "$sys_hits" || true
   cat "$out_log" || true
   echo "MODE_${mode}_RC=$rc WAYLANDDRV_LINES=$wl_lines"
@@ -369,7 +374,59 @@ echo "I386_WINDOWS_PRUNED files=$PRUNED_FILES bytes=$PRUNED_BYTES mib=$PRUNED_MI
 cat "$out_dir/i386-windows-extract.txt"
 
 # Verify fresh prefix + console + GUI + safe winmm audio on the PRUNED subset ONLY!
-run_gui_probe "win64_gui_pruned" "0"
+# If early loader reports a missing PE32 module (e.g. non-static forwarder/delayload),
+# pull ONLY that exact file from the backup and retry (bounded, recording every addition).
+PRUNED_ADDED=0
+for iter in 1 2 3 4 5; do
+  run_gui_probe "win64_gui_pruned" "0"
+  prc=$(cat "$out_dir/rc-win64_gui_pruned.txt")
+  [ "$prc" = "0" ] && break
+  [ -f "$out_dir/probe-win64_gui_pruned-missing.log" ] || break
+  added_now=$(python3 - "$out_dir/probe-win64_gui_pruned-missing.log" "/tmp/i386-windows-full-bak" "$WINE_ROOT/i386-windows" "$out_dir/i386-windows-minimal-allowlist.txt" <<'PY'
+import os, re, shutil, sys
+log_p, bak_dir, dst_dir, list_p = sys.argv[1:5]
+avail = {n.lower(): n for n in os.listdir(bak_dir) if os.path.isfile(os.path.join(bak_dir, n))}
+cur = {n.lower() for n in os.listdir(dst_dir)}
+text = open(log_p, encoding="utf-8", errors="replace").read()
+cands = []
+# Look at all DLL/EXE/DRV names mentioned in missing/looking lines (prioritize explicit failures).
+for pat in (
+    r'import_dll Library ([A-Za-z0-9_.\-]+\.(?:dll|drv|exe))',
+    r'could not load ([A-Za-z0-9_.\-]+\.(?:dll|drv|exe))',
+    r'failed to load L"[^"]*\\([A-Za-z0-9_.\-]+\.(?:dll|drv|exe))"',
+    r'looking for L"(?:[^"]*\\)?([A-Za-z0-9_.\-]+\.(?:dll|drv|exe))"',
+):
+    for m in re.findall(pat, text, flags=re.I):
+        ml = m.lower()
+        if ml in avail and ml not in cur and ml not in cands:
+            cands.append(ml)
+added = []
+with open(list_p, "a", encoding="utf-8") as fh:
+    for ml in cands:
+        real = avail[ml]
+        src = os.path.join(bak_dir, real)
+        dst = os.path.join(dst_dir, real)
+        shutil.copy2(src, dst)
+        fh.write(f"{real} {os.path.getsize(src)}\n")
+        added.append(real)
+        cur.add(ml)
+print(" ".join(added))
+PY
+)
+  echo "PRUNED_ITER=$iter ADDED=[$added_now]"
+  [ -n "$added_now" ] || break
+  PRUNED_ADDED=$((PRUNED_ADDED + 1))
+done
+if [ "$PRUNED_ADDED" -gt 0 ]; then
+  sort -u -o "$out_dir/i386-windows-minimal-allowlist.txt" "$out_dir/i386-windows-minimal-allowlist.txt"
+  PRUNED_FILES=$(find "$WINE_ROOT/i386-windows" -maxdepth 1 -type f | wc -l)
+  PRUNED_BYTES=$(du -sb "$WINE_ROOT/i386-windows" | awk '{print $1}')
+  PRUNED_MIB=$(python3 -c "print(round($PRUNED_BYTES / (1024 * 1024), 2))")
+  sed -i "s/^I386_WINDOWS_PRUNED_FILES=.*/I386_WINDOWS_PRUNED_FILES=$PRUNED_FILES/" "$out_dir/i386-windows-extract.txt"
+  sed -i "s/^I386_WINDOWS_PRUNED_BYTES=.*/I386_WINDOWS_PRUNED_BYTES=$PRUNED_BYTES/" "$out_dir/i386-windows-extract.txt"
+  sed -i "s/^I386_WINDOWS_PRUNED_MIB=.*/I386_WINDOWS_PRUNED_MIB=$PRUNED_MIB/" "$out_dir/i386-windows-extract.txt"
+  echo "I386_WINDOWS_PRUNED_FINAL files=$PRUNED_FILES bytes=$PRUNED_BYTES mib=$PRUNED_MIB"
+fi
 rm -rf /tmp/i386-windows-full-bak
 
 python3 - "$out_dir" "$WINE_VER" "$ARCH" "$TRACE_LIST" <<'PY'
