@@ -67,6 +67,14 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       typeof compiler.getUsedBranchPage!=='function' || compiler.preRAColdControl(14,0n)!==0x524d0001n)))
     throw Error('Fixed entry staging requires the candidate H3 compiler');
   const stageFixed=stageFixedFlag ? {regions:0,attempted:0,staged:0,rejected:0} : null;
+  const loopShape=globalThis.h3LoopShape??false;
+  if (typeof loopShape!=='boolean' || (loopShape && (!globalThis.h3LoopReads || !stageFixed)))
+    throw Error('Invalid loop shape diagnostics');
+  if (loopShape) {
+    compiler.preRAColdControl(47,2n);
+    if (compiler.preRAColdControl(47,1n)!==1n || compiler.preRAColdControl(46,22n)!==-1n)
+      throw Error('Missing loop shape diagnostics');
+  }
   // Aligned mode leaves ordinary frame templates enabled when it falls back.
   // Pinning every multi-entry result would defeat that fallback.
   if ((stageFixed || coverage) &&
@@ -812,7 +820,13 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     const memoStats=memo ? memo.snapshot() : null;
     const coldMemo=memoStats ? {...memoStats,...memoEvents,
       invalidations:memoStats.replacements} : null;
+    let loopShapeCounts;
+    if (loopShape) {
+      loopShapeCounts=Array.from({length:22},(_,i)=>Number(compiler.preRAColdControl(46,BigInt(i))));
+      if (loopShapeCounts.some(n=>!Number.isSafeInteger(n) || n<0)) throw Error('Invalid loop shape counter');
+    }
     return {mode, region:{...region}, regionCoverage:coverage ? coverage.snapshot() : null,
+      ...(loopShape ? {loopShape:loopShapeCounts} : {}),
       ...(stageFixed ? {stageFixed:{...stageFixed}} : {}),
       ...(alignedProof ? {alignedProof:{...alignedProof,ready:alignedReady}} : {}), config, normalJit:{inlineTlb:normalOptions.inlineTlb,hoistFastMem:normalOptions.hoistFastMem},
       calls:m.coldCalls+m.jitCalls-jitProof.replayed-m.fixedReplay, preRA, stats, linked:null, coldMemo,
@@ -921,6 +935,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
           rolling.released=true;
         }
         final=snapshot();
+        if (loopShape && compiler.preRAColdControl(47,0n)!==0n) throw Error('Cannot stop loop shape diagnostics');
         globalThis.readH3Stats=() => final;
       }
     },

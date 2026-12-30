@@ -70,6 +70,21 @@ function alignedCompilerCosts(samples) {
       jitBytes:s.jitProof.bytes,coldBytes:s.fallback.bytes,totalBytes:s.jitProof.bytes+s.fallback.bytes};
   });
 }
+const loopShapeNames=['pageCache','stackPage','noBackedge','helper','guard','noMemoryLoad','tracker',
+  'blocks','entry','selfEdge','exitShape','memoryWrite','operand','dynamicBase','stackBase',
+  'mixedBase','span','baseWritten','tooFewReads','sameOffset','unsupported','accepted'];
+function loopShapeReport(samples,final) {
+  const readings=[...samples.map(s=>s.loopShape),final];
+  for (let i=0;i<readings.length;++i) {
+    const values=readings[i], previous=readings[i-1];
+    assert.ok(Array.isArray(values) && values.length===loopShapeNames.length &&
+      values.every((n,j)=>Number.isSafeInteger(n) && n>=0 && (!previous || n>=previous[j])),
+      'Invalid loop shape histogram');
+  }
+  const named=values=>Object.fromEntries(loopShapeNames.map((k,i)=>[k,values[i]]));
+  return {final:named(final),delta:samples.slice(1,4).map((s,i)=>({stage:s.stage,
+    ...named(s.loopShape.map((n,j)=>n-readings[i][j]))}))};
+}
 // Cumulative diagnostic counters; storage fields are end-of-window gauges.
 function regionCoverageDelta(start,end) {
   assert.ok(start && end,'Missing region coverage snapshots');
@@ -99,7 +114,10 @@ const h3AlignedAB=process.env.H3_ALIGNED_AB==='1';
 if (h3AlignedAB) assert.ok(h3AlignedOrigin && paired && !hosted && process.env.OCI_H3==='1',
   'Aligned compiler comparison requires aligned origin and local H3 pairing');
 const h3OriginalAlignedMode='original-aligned-'+h3Variant;
-const h3CandidateMode=(h3AlignedOrigin ? 'alt-aligned-' : h3RegionCoverage ? 'alt-coverage-' :
+const h3LoopShape=process.env.H3_LOOP_SHAPE==='1';
+if (h3LoopShape) assert.ok(h3AlignedOrigin && paired && !hosted && process.env.OCI_H3==='1',
+  'Loop shape diagnostics require the local aligned candidate');
+const h3CandidateMode=(h3LoopShape ? 'loop-shape-' : '')+(h3AlignedOrigin ? 'alt-aligned-' : h3RegionCoverage ? 'alt-coverage-' :
   h3StageFixed ? 'alt-stage-fixed-' : 'alt-')+h3Variant;
 const h3Pins=process.env.OCI_H3==='1' && paired
   ? JSON.parse(await readFile('dist/h3-compiler-pins.json','utf8')) : null;
@@ -421,11 +439,17 @@ async function run(mode) {
           'Incomplete fixed entry staging evidence');
       else assert.equal(r.stageFixed,undefined,'Unexpected fixed entry staging arm');
       const alignedCosts=h3AlignedAB && alignedArm ? alignedCompilerCosts(r.samples) : undefined;
+      const loopShape=h3LoopShape && mode===h3CandidateMode ? loopShapeReport(r.samples,r.loopShape) : undefined;
+      if (!loopShape) {
+        assert.equal(r.loopShape,undefined,'Unexpected loop shape diagnostic');
+        assert.ok(r.samples.every(s=>s.loopShape===undefined),'Unexpected loop shape sample');
+      }
       console.log('H3_ROUND', JSON.stringify({mode,...(cliWorkload ? {workload:'json-tool'} : {}),
         ...(h3RegionCoverage ? {diagnostic:'region-coverage',performanceAcceptance:false} : {}),
         ...(h3AlignedOrigin ? {diagnostic:'aligned-origin',performanceAcceptance:false} :
           h3StageFixed ? {diagnostic:'stage-fixed-entries',performanceAcceptance:false} : {}),
         ...(alignedCosts ? {experiment:'aligned-compiler-ab',alignedCosts} : {}),
+        ...(loopShape ? {loopShape} : {}),
         shellMs,times,hotMs,delta,compiler:r.compiler,normalJit:r.normalJit,
         ...(r.regionCoverage ? {regionCoverageEnd:r.regionCoverage} : {}),
         ...(r.stageFixed ? {stageFixedEnd:r.stageFixed} : {}),

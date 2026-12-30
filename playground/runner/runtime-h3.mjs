@@ -3,6 +3,8 @@
 export async function runtimePair(profile) {
   const requestedProfile = profile;
   const variant='pfn-batch-edge-online-joint-defer-hot-exact-shared-sets-rolling-prefix-32';
+  globalThis.h3LoopShape=profile.startsWith('loop-shape-');
+  if (globalThis.h3LoopShape) profile=profile.slice(11);
   // The original compiler needs the same aligned path as the candidate.
   // Keep its identity separate from the existing alt- compiler selector.
   const alignedOriginal=profile.startsWith('original-aligned-');
@@ -18,6 +20,8 @@ export async function runtimePair(profile) {
   globalThis.h3RegionCoverage=profile.startsWith('coverage-');
   if (globalThis.h3RegionCoverage) profile=profile.slice(9);
   globalThis.h3CompilerAB=profile===variant;
+  if (globalThis.h3LoopShape && (!alternative || !globalThis.h3AlignedOrigin || !globalThis.h3CompilerAB))
+    throw Error('Loop shape diagnostics require the candidate aligned compiler');
   if (globalThis.h3RegionCoverage && (!alternative || !globalThis.h3CompilerAB))
     throw Error('Invalid region coverage profile');
   if (alignedOriginal && (alternative || !globalThis.h3AlignedOrigin || !globalThis.h3CompilerAB))
@@ -202,6 +206,7 @@ export async function runtimePair(profile) {
         throw Error('Invalid AP host sample '+stage+' '+JSON.stringify({a,pc,backend}));
     }
     samples.push({ stage, region:h3Snap.region, backend, calls, preRA, stats, cold, coldMemo, bridge:h3, portable,
+      ...(globalThis.h3LoopShape ? {loopShape:h3Snap.loopShape} : {}),
       ...(h3Snap.regionCoverage ? {regionCoverage:h3Snap.regionCoverage} : {}),
       ...(h3Snap.stageFixed ? {stageFixed:h3Snap.stageFixed} : {}),
       ...(h3Snap.alignedProof ? {alignedProof:h3Snap.alignedProof} : {}),
@@ -381,7 +386,8 @@ export async function runtimePair(profile) {
         !alignedProof.replayStaged || alignedProof.replayStaged>alignedProof.staged ||
         !stageFixed?.reused))
       throw Error('Missing aligned origin replay or resident entry evidence '+JSON.stringify({alignedProof,stageFixed}));
-    return { profile:requestedProfile, samples, stock, h3:true, normalJit, regionCoverage, stageFixed, alignedProof,
+    const loopShape=globalThis.h3LoopShape ? globalThis.readH3Stats().loopShape : undefined;
+    return { profile:requestedProfile, samples, stock, h3:true, normalJit, regionCoverage, stageFixed, alignedProof, loopShape,
       compiler:stock ? undefined : {variant:variantName, sha:compilerSha} };
   }
   return { createKernel, options, sample, finish, bind };
