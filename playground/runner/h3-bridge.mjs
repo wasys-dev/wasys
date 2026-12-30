@@ -55,7 +55,7 @@ function createHotRegistry() {
     const pc=new DataView(bytes.buffer,bytes.byteOffset+p+11,8).getBigUint64(0,true);
     return {abi,pc:pc.toString(16)};
   }
-  function note(pc,kind,bytes,source,decoded,limit) {
+  function note(pc,kind,bytes,source,decoded,limit,pages) {
     if (done || !(bytes instanceof Uint8Array) || !bytes.length) return;
     ++counts.offered;
     if (measuring) ++counts.windowOffered;
@@ -84,7 +84,7 @@ function createHotRegistry() {
     if (measuring) ++entry.windowOffered;
     ++entry.kinds[kind];
     if (!entry.input && source && kind==='jit' && bytes.length===1067) {
-      entry.input={decoded,limit,available:source.length,prefix:Array.from(source.subarray(0,128))};
+      entry.input={decoded,limit,pages,offset:Number(pc&4095n),available:source.length,prefix:Array.from(source.subarray(0,128))};
     }
     if (typeof pc==='bigint' && !entry.pcs.includes(pc)) {
       if (entry.pcs.length<8) entry.pcs.push(pc);
@@ -327,7 +327,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     }
     if (result.needPage!==undefined) { ++m.needPage; return -1; }
     if (!result.block || result.block.byteLength>u32(capacity)) return 0;
-    if (hot) hot.note(entryPC,kind,result.block,input,result.telemetry.decoded,limit);
+    if (hot) hot.note(entryPC,kind,result.block,input,result.telemetry.decoded,limit,mem.buffer.byteLength/65536);
     new Uint8Array(mem.buffer,u32(output),result.block.byteLength).set(result.block);
     new DataView(mem.buffer).setUint32(u32(countPtr),result.telemetry.decoded,true);
     return result.block.byteLength;

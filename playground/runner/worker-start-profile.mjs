@@ -23,7 +23,7 @@ async function reemit(input,identity) {
     try {
       assert.equal(compiler.preRAColdControl(8,1n),1n);
       for(const inlineTlb of [false,true]) {
-        const result=compiler.compile(0x400000n,Buffer.from(input.prefix),input.limit,4096,
+        const result=compiler.compile(0x400000n+BigInt(input.offset),Buffer.from(input.prefix),input.limit,input.pages,
           {inlineTlb,hoistFastMem:true,multiblock:true,mem32Table32:true,tailChaining:true});
         assert.equal(result.telemetry.decoded,input.decoded);
         const frame=compiler.preRAColdControl(5)===1n;
@@ -33,7 +33,8 @@ async function reemit(input,identity) {
       }
     } finally {compiler.close();}
   }
-  console.log('H3_REEMIT',JSON.stringify({identity,results}));
+  console.log('H3_REEMIT',JSON.stringify({identity,pages:input.pages,results}));
+  assert.ok(results[0].matches, 'Unmatched baseline: cannot claim hot-code equivalence');
 }
 async function readStreamShape(input) {
   const dir=await mkdtemp(join(tmpdir(),'hot-stream-'));
