@@ -88,7 +88,9 @@ export async function runtimePair(profile) {
   if (globalThis.h3Rel32) profile = profile === 'rel32-proof' ? 'xpage256-JITproof' : 'xpage256-JITreplay';
   const trace = profile.startsWith('diag-');
   globalThis.h3Diagnostic = trace ? profile : null;
-  const stock = profile === 'upstream';
+  const stockAB = profile === 'upstream-jit' || profile === 'upstream-nojit';
+  const stock = profile === 'upstream' || stockAB;
+  const stockJit = profile !== 'upstream-nojit';
   const xpage = ['xpage256','xpage256-CIR-replay','xpage256-JITproof','xpage256-JITreplay'].includes(profile);
   const chainMode = xpage ? (deferred ? 3 : 2) : 0;
   globalThis.h3CirMemo = profile === 'h3-exact';
@@ -108,6 +110,13 @@ export async function runtimePair(profile) {
   globalThis.h3LoopReads=alternative && globalThis.h3AlignedOrigin;
   const variantName=alternative ? 'candidate' : 'original';
   let compilerSha=null;
+  const stockKernelSha=stockAB ? await (async () => {
+    const response=await fetch('/kwcold-pin.json');
+    if (!response.ok) throw Error('Missing upstream pin');
+    const pin=await response.json();
+    if (!/^[0-9a-f]{64}$/.test(pin.sha256)) throw Error('Invalid upstream pin');
+    return pin.sha256;
+  })() : null;
   const pins=stock ? null : await (async () => {
     const response=await fetch('/h3-compiler-pins.json');
     if (!response.ok) throw Error('Missing H3 compiler pins');
@@ -123,21 +132,21 @@ export async function runtimePair(profile) {
     if (expectedSha) {
       const hash=await crypto.subtle.digest('SHA-256', bytes);
       const actual=Array.from(new Uint8Array(hash), b=>b.toString(16).padStart(2,'0')).join('');
-      if (actual!==expectedSha) throw Error('H3 compiler SHA-256 mismatch: '+file);
-      compilerSha=actual;
+      if (actual!==expectedSha) throw Error('Wasm SHA-256 mismatch: '+file);
+      if (!stock) compilerSha=actual;
     }
     return WebAssembly.compile(bytes);
   }
   const [{ createKernel }, kernel, compiler] = await Promise.all([
     import('/off/@wasys-dev/unkernel/dist/web.mjs'),
-    load(stock ? 'upstream32' : 'h3-kernel'),
+    load(stock ? 'upstream32' : 'h3-kernel', stockKernelSha),
     stock ? null : load(alternative ? 'h3-candidate-compiler' : 'h3-compiler', pins[variantName]),
   ]);
   if (!stock && compilerSha!==pins[variantName]) throw Error('Missing verified H3 compiler');
   if (WebAssembly.Module.imports(kernel).some(e => e.module === 'wafex') === stock)
     throw Error('Unexpected CPU backend');
   const options = {
-    cpus: 1, jit: true, cmdline: 'console=hvc0 rdinit=/init',
+    cpus: 1, jit: stockJit, cmdline: 'console=hvc0 rdinit=/init',
     ...(stock ? { kernel } : { wafexRuntime: { kernel, compiler, mode } }),
   };
   const samples = [];
@@ -224,11 +233,16 @@ export async function runtimePair(profile) {
     }
   }
   async function finish(vm) {
+    let stockStopped;
     if (trace) console.error('H3_DIAG '+JSON.stringify(vm.executionStats));
     sample(vm, 'exit');
     if (stock) {
       const last = samples.at(-1);
-      if ((await vm.stop()).code || !last.enabled || !(last.compiled > 0) || last.failed !== 0)
+      const stopped=await vm.stop();
+      stockStopped=stopped.code===0;
+      const validJit=stockJit ? last.enabled===true && last.compiled>0 :
+        last.enabled===false && last.compiled===0;
+      if (stopped.code || (stockAB && !stockStopped) || !validJit || last.failed !== 0)
         throw Error('Upstream execution failed');
     } else {
       await vm.close();
@@ -387,7 +401,9 @@ export async function runtimePair(profile) {
         !stageFixed?.reused))
       throw Error('Missing aligned origin replay or resident entry evidence '+JSON.stringify({alignedProof,stageFixed}));
     const loopShape=globalThis.h3LoopShape ? globalThis.readH3Stats().loopShape : undefined;
-    return { profile:requestedProfile, samples, stock, h3:true, normalJit, regionCoverage, stageFixed, alignedProof, loopShape,
+    return { profile:requestedProfile, samples, stock, h3:true, stockKernelSha:stockKernelSha ?? undefined,
+      stockStopped:stockAB ? stockStopped : undefined,
+      normalJit, regionCoverage, stageFixed, alignedProof, loopShape,
       compiler:stock ? undefined : {variant:variantName, sha:compilerSha} };
   }
   return { createKernel, options, sample, finish, bind };

@@ -19,9 +19,18 @@ assert.ok(Object.hasOwn(images, app));
 const hosted = process.env.PLAYGROUND_URL;
 const paired = process.env.OCI_RUNTIME_PAIRS === '1';
 const cliWorkload = process.env.H3_CLI_WORKLOAD === '1';
+const kwColdAB = process.env.KW_COLD_AB === '1';
 if (paired) assert.ok(!hosted && app === 'python');
-if (cliWorkload) assert.ok(paired && !hosted && app === 'python' && process.env.OCI_H3 === '1',
+if (kwColdAB) assert.ok(paired && !hosted && app === 'python' && process.env.OCI_H3 !== '1' &&
+  process.env.OCI_INSTALL !== '1' && process.env.OCI_LINKED !== '1', 'Invalid upstream JIT comparison');
+if (cliWorkload) assert.ok(paired && !hosted && app === 'python' && (process.env.OCI_H3 === '1' || kwColdAB),
   'CLI workload requires the local H3 Python comparison');
+const kwColdPin=kwColdAB ? JSON.parse(await readFile('dist/kwcold-pin.json','utf8')) : null;
+if (kwColdPin) {
+  assert.match(kwColdPin.sha256,/^[0-9a-f]{64}$/,'Missing upstream SHA');
+  assert.equal(createHash('sha256').update(await readFile('dist/upstream32.wasm')).digest('hex'),
+    kwColdPin.sha256,'Upstream file mismatch');
+}
 // POSIX shell quoting: the JSON is one single-quoted argument. The pipe
 // supplies stdin without a file, network access, or an extra Python helper.
 const cliTask=String.raw`printf '%s\n' '{"z":3,"a":[true,null,{"b":2,"a":"x"}]}' | NO_COLOR=1 python3 -m json.tool --compact --sort-keys`;
@@ -271,7 +280,7 @@ async function run(mode) {
     await page.fill('#args', '["/bin/sh","-l"]');
     const start = await page.evaluate(() => performance.now());
     await page.click('#run');
-    const marker = async (needle, ms = 150000) => {
+    const marker = async (needle, ms = kwColdAB ? 600000 : 150000) => {
       await page.waitForFunction(
         (n) => window.serial.includes(n) || document.querySelector('#stage[data-mode=error]'),
         needle,
@@ -314,12 +323,12 @@ async function run(mode) {
       if (paired) await sample('python' + i);
     }
     let hotMs, hotStart, hotEnd;
-    if (process.env.OCI_H3 === '1' && !cliWorkload) {
+    if ((process.env.OCI_H3 === '1' && !cliWorkload) || kwColdAB) {
       // The second input holds Python after HOTEND until the end snapshot.
       // Both reads occur outside the serial-timestamped interval.
       const hot = "f=lambda:sum(i*i for i in range(100000)); f(); print(\"HOT\"+\"BEGIN\",flush=True); input(); print(\"HOT\"+\"END\",sum(f() for _ in range(12)),flush=True); input()";
       async function hotSnapshot() {
-        if (mode==='upstream') return null;
+        if (mode==='upstream' || kwColdAB) return null;
         const workers=page.workers().filter(w=>new URL(w.url()).pathname==='/run/worker.mjs');
         assert.equal(workers.length,1,'Expected one Linux runtime Worker');
         return workers[0].evaluate(()=>{
@@ -338,7 +347,7 @@ async function run(mode) {
       assert.ok(hotMs>0);
     }
     await send('uname -m; exit');
-    await page.waitForSelector('#stage[data-mode=off],#stage[data-mode=error]', { timeout: 90000 });
+    await page.waitForSelector('#stage[data-mode=off],#stage[data-mode=error]', { timeout: kwColdAB ? 600000 : 90000 });
     const serial = await page.evaluate(() => window.serial);
     assert.match(serial, /\nx86_64\n/);
     assert.match(serial, /reboot: Power down/);
@@ -357,11 +366,34 @@ async function run(mode) {
     }
     if (paired) {
       assert.equal(r.profile, mode);
-      assert.equal(r.stock, mode === 'upstream');
+      assert.equal(r.stock, mode === 'upstream' || (kwColdAB && ['upstream-jit','upstream-nojit'].includes(mode)));
       assert.deepEqual(r.samples.map((s) => s.stage), ['shell','python0','python1','python2','exit']);
     }
-    if (mode !== 'upstream')
+    if (mode !== 'upstream' && !kwColdAB)
       assert.ok(r.compilerClosed && !r.active && r.installed > 0 && r.installed === r.released);
+    if (kwColdAB) {
+      assert.equal(r.code,0,'Linux guest exit');
+      assert.equal(r.stockStopped,true,'Upstream did not stop cleanly');
+      assert.equal(r.stockKernelSha,kwColdPin.sha256,'Worker kernel SHA mismatch');
+      assert.equal(r.compiler,undefined,'Unexpected H3 compiler');
+      const enabled=mode==='upstream-jit';
+      assert.ok(enabled || mode==='upstream-nojit','Unexpected upstream arm');
+      let previous=0;
+      for (const s of r.samples) {
+        assert.equal(s.enabled,enabled,'Unexpected JIT mode at '+s.stage);
+        assert.ok(Number.isSafeInteger(s.compiled) && s.compiled>=previous,'Invalid JIT count at '+s.stage);
+        assert.equal(s.failed,0,'JIT failures at '+s.stage);
+        if (!enabled) assert.equal(s.compiled,0,'Unexpected JIT compilation at '+s.stage);
+        previous=s.compiled;
+      }
+      if (enabled) assert.ok(previous>0,'Control did not compile');
+      assert.ok(Number.isSafeInteger(hotMs) && hotMs>0,'Missing hot workload');
+      const cold=r.samples.slice(1,4).map((s,i)=>({stage:s.stage,ms:times[i],
+        compiled:s.compiled-r.samples[i].compiled,failed:s.failed-r.samples[i].failed}));
+      r.hotMs=hotMs;
+      console.log('KW_COLD_ROUND',JSON.stringify({mode,workload:cliWorkload?'json-tool':'python-squares',
+        kernelSha:r.stockKernelSha,jitEnabled:enabled,shellMs,cold,hotMs,exit:r.samples.at(-1),stopped:r.stockStopped}));
+    }
     if (paired && mode === 'record') checkRecordGate(r);
     if (process.env.OCI_H3 === '1') {
       assert.equal(r.h3, true);
@@ -527,7 +559,7 @@ try {
     const failures = [];
     const linkedRuns = [];
     const compilerEvidence=new Map();
-    const modes = process.env.OCI_H3 === '1' ? ['upstream',h3AlignedAB ? h3OriginalAlignedMode : h3Variant,h3CandidateMode]
+    const modes = kwColdAB ? ['upstream-jit','upstream-nojit'] : process.env.OCI_H3 === '1' ? ['upstream',h3AlignedAB ? h3OriginalAlignedMode : h3Variant,h3CandidateMode]
       : process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'
       ? ['upstream','linked-base','linked'] : ['upstream', 'drain', 'record'];
     if (process.env.CPU_PROFILE === 'reverse') modes.reverse();

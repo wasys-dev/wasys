@@ -1,0 +1,117 @@
+# SPDX-License-Identifier: MIT
+name: Compare upstream Linux with and without JIT in Chrome
+on:
+  push:
+    branches: [codex/kwcold-ab]
+    paths: ['.github/workflows/kwcold.yml', 'playground/runner/exec.mjs', 'playground/runner/runtime-h3.mjs']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  python:
+    strategy:
+      fail-fast: false
+      matrix:
+        order: [forward, reverse]
+        workload: [squares, cli]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CPU_PROFILE: ${{ matrix.order }}
+      H3_CLI_WORKLOAD: ${{ matrix.workload == 'cli' && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 5ed132d0bc7537ffd02ba208b12ecad43fd84fb5
+          path: baseline
+      - uses: actions/checkout@v4
+        with:
+          repository: wasys-dev/unkernel
+          ref: 7300bcd4319b002141e73c88e45067a880d656ef
+          persist-credentials: false
+          path: sdk-source
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '25.9.0'
+      - name: Import only the pinned upstream Linux kernel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, io, json, pathlib, subprocess, zipfile
+          def api(path):
+              return subprocess.check_output(['gh', 'api', 'repos/wasys-dev/kwfex/actions/' + path])
+          def sha(data):
+              return hashlib.sha256(data).hexdigest()
+          run_id = '52188340861'
+          run = json.loads(api('runs/' + run_id))
+          if not (run['event'] == 'pull_request' and run['head_branch'] == 'codex/rc-cir-linux'
+                  and run['head_sha'] == 'e18cf54311e61c492a3b6bc976b8fa633dc0f755'
+                  and run['path'] == '.github/workflows/hybrid.yml' and run['conclusion'] == 'success'
+                  and run['head_repository']['full_name'] == 'wasys-dev/kwfex'):
+              raise ValueError('Unexpected upstream kernel build')
+          listing = json.loads(api('runs/' + run_id + '/artifacts?per_page=100'))
+          if len(listing['artifacts']) != listing['total_count']:
+              raise ValueError('Incomplete artifact listing')
+          name = 'experimental-linux-cir-3460a4ceea1da9a803f02f170238e148886f0d43'
+          artifact, = [a for a in listing['artifacts'] if a['name'] == name and not a['expired']]
+          expected = '971756e1eac9f0c3c296969bc678d1a87d27e6bb0fb9e5dfd9c631d703452486'
+          archive = api('artifacts/' + str(artifact['id']) + '/zip')
+          if artifact['digest'] != 'sha256:' + expected or sha(archive) != expected:
+              raise ValueError('Unexpected upstream artifact digest')
+          with zipfile.ZipFile(io.BytesIO(archive)) as z:
+              if z.namelist().count('result/upstream32.wasm') != 1:
+                  raise ValueError('Missing unique upstream kernel')
+              info = z.getinfo('result/upstream32.wasm')
+              if not 0 < info.file_size <= 128 * 1024 * 1024:
+                  raise ValueError('Unexpected upstream kernel size')
+              kernel = z.read(info)
+              digest = sha(kernel)
+              if digest + '  upstream32.wasm' not in z.read('result/comparison.txt').decode().splitlines():
+                  raise ValueError('Upstream kernel digest mismatch')
+          out = pathlib.Path('playground/dist')
+          out.mkdir(parents=True, exist_ok=True)
+          (out / 'upstream32.wasm').write_bytes(kernel)
+          (out / 'kwcold-pin.json').write_text(json.dumps(dict(sha256=digest, run=run_id,
+              artifact=artifact['id'], archive=expected)) + '\n')
+          print('Upstream kernel SHA-256:', digest)
+          PY
+      - name: Build the single pinned SDK
+        working-directory: baseline
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-audit --no-fund
+          bash integration/check-packages.sh "$GITHUB_WORKSPACE/sdk-source" "$PWD/packed"
+          for arm in off session; do
+            mkdir -p "$arm/@wasys-dev/unkernel"
+            tar -xzf packed/wasys-dev-unkernel-*.tgz --strip-components 1 -C "$arm/@wasys-dev/unkernel"
+          done
+      - name: Build playground and retain the verified upstream kernel
+        working-directory: playground
+        run: |
+          set -euo pipefail
+          mv dist/upstream32.wasm dist/kwcold-pin.json "$RUNNER_TEMP/"
+          npm ci --ignore-scripts --no-audit --no-fund
+          OCI_RUNTIME_PAIRS=1 npm run build
+          cp "$RUNNER_TEMP/upstream32.wasm" "$RUNNER_TEMP/kwcold-pin.json" dist/
+          cp runner/runtime-h3.mjs dist/run/runtime-pair.mjs
+      - uses: actions/cache@v4
+        with:
+          path: playground/.oci-python
+          key: oci-python-amd64-126f2210ebec7ff8255c04c07ffe01d28b3bbce1bad53db9eb07291d26515b42
+      - name: Run upstream JIT on and off in Chrome
+        working-directory: playground
+        run: OCI_RUNTIME_PAIRS=1 KW_COLD_AB=1 node runner/exec.mjs python
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kwcold-${{ github.run_id }}-${{ matrix.order }}-${{ matrix.workload }}
+          path: |
+            playground/python.jsonl
+            playground/dist/kwcold-pin.json
+          if-no-files-found: warn
