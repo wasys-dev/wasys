@@ -135,6 +135,12 @@ export function buildWinePeBaselineReport({
             devices: Number(gAudio.devs),
             opened: gAudio.opened === "1",
             writtenFrames: Number(gAudio.written_frames),
+            acceptedFrames: Number(gAudio.accepted_frames ?? gAudio.written_frames),
+            completedFrames: Number(gAudio.completed_frames ?? gAudio.written_frames),
+            timedOut: gAudio.timed_out === "1",
+            unprepareErr: Number(gAudio.unprepare_err ?? 0),
+            closeErr: Number(gAudio.close_err ?? 0),
+            queuedLeak: gAudio.queued_leak === "1",
             mmError: Number(gAudio.err),
           }
         : null,

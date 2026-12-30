@@ -500,16 +500,110 @@ static void probe_caps(void) {
     if (gl) FreeLibrary(gl);
 }
 
-static void probe_audio(void) {
+typedef struct {
+    DWORD completed_count;
+    int timed_out;
+    MMRESULT unprepare_err;
+    MMRESULT close_err;
+    int queued_leak;
+} WaveDrainResult;
+
+static int hdr_is_done_and_dequeued(const WAVEHDR *h) {
+    return (h->dwFlags & WHDR_DONE) && !(h->dwFlags & WHDR_INQUEUE);
+}
+
+static WaveDrainResult drain_and_free_waveout(
+    HWAVEOUT hwo,
+    WAVEHDR *hdrs,
+    int16_t **bufs,
+    DWORD submitted,
+    DWORD total_bufs,
+    DWORD timeout_ms,
+    PFN_waveOutReset fn_reset,
+    PFN_waveOutUnprepareHeader fn_unprep,
+    PFN_waveOutClose fn_close
+) {
+    WaveDrainResult res;
+    memset(&res, 0, sizeof(res));
+
+    /* Bounded completion wait using wrap-safe tick difference (never fixed sleep!). */
+    DWORD start = GetTickCount();
+    while (res.completed_count < submitted) {
+        DWORD done = 0;
+        for (DWORD b = 0; b < submitted; b++) {
+            if (hdr_is_done_and_dequeued(&hdrs[b])) done++;
+        }
+        res.completed_count = done;
+        if (done >= submitted) break;
+        if ((DWORD)(GetTickCount() - start) >= timeout_ms) {
+            res.timed_out = 1;
+            break;
+        }
+        Sleep(5);
+    }
+
+    /* On timeout, call waveOutReset and re-wait so driver releases ownership before unprepare. */
+    if (res.timed_out && fn_reset) {
+        (void)fn_reset(hwo);
+        DWORD rstart = GetTickCount();
+        for (;;) {
+            DWORD done = 0;
+            for (DWORD b = 0; b < submitted; b++) {
+                if (hdr_is_done_and_dequeued(&hdrs[b])) done++;
+            }
+            if (done >= submitted || (DWORD)(GetTickCount() - rstart) >= 2000u) break;
+            Sleep(5);
+        }
+    }
+
+    /* Unprepare strictly checked buffers; NEVER free(buf) if still queued or unprepare failed! */
+    for (DWORD b = 0; b < total_bufs; b++) {
+        if (!bufs[b]) continue;
+        int safe_to_free = 1;
+        if (hdrs[b].dwFlags & WHDR_PREPARED) {
+            if (hdrs[b].dwFlags & WHDR_INQUEUE) {
+                safe_to_free = 0;
+                res.queued_leak = 1;
+                if (res.unprepare_err == MMSYSERR_NOERROR) res.unprepare_err = WAVERR_STILLPLAYING;
+            } else {
+                MMRESULT u = fn_unprep(hwo, &hdrs[b], sizeof(hdrs[b]));
+                if (u != MMSYSERR_NOERROR) {
+                    safe_to_free = 0;
+                    res.queued_leak = 1;
+                    if (res.unprepare_err == MMSYSERR_NOERROR) res.unprepare_err = u;
+                } else if (hdrs[b].dwFlags & WHDR_INQUEUE) {
+                    safe_to_free = 0;
+                    res.queued_leak = 1;
+                    if (res.unprepare_err == MMSYSERR_NOERROR) res.unprepare_err = WAVERR_STILLPLAYING;
+                }
+            }
+        }
+        if (safe_to_free) {
+            free(bufs[b]);
+            bufs[b] = NULL;
+        }
+    }
+
+    res.close_err = fn_close(hwo);
+    return res;
+}
+
+static int probe_audio(DWORD timeout_ms) {
     HMODULE wm = LoadLibraryA("winmm.dll");
     UINT devs = 0;
     int opened = 0;
-    DWORD written_frames = 0;
+    DWORD accepted_frames = 0;
+    DWORD completed_frames = 0;
+    int timed_out = 0;
+    int queued_leak = 0;
     MMRESULT err = 0;
+    MMRESULT unprepare_err = 0;
+    MMRESULT close_err = 0;
 
     if (!wm) {
-        printf("WINE_PE_AUDIO winmm=0 devs=0 opened=0 written_frames=0 err=%lu\n", (unsigned long)GetLastError());
-        return;
+        printf("WINE_PE_AUDIO winmm=0 devs=0 opened=0 written_frames=0 accepted_frames=0 completed_frames=0 timed_out=0 unprepare_err=0 close_err=0 queued_leak=0 err=%lu\n",
+               (unsigned long)GetLastError());
+        return 0;
     }
 
     PFN_waveOutGetNumDevs fn_num = NULL;
@@ -517,6 +611,7 @@ static void probe_audio(void) {
     PFN_waveOutPrepareHeader fn_prep = NULL;
     PFN_waveOutWrite fn_write = NULL;
     PFN_waveOutUnprepareHeader fn_unprep = NULL;
+    PFN_waveOutReset fn_reset = NULL;
     PFN_waveOutClose fn_close = NULL;
     FARPROC fp;
     fp = GetProcAddress(wm, "waveOutGetNumDevs"); memcpy(&fn_num, &fp, sizeof(fn_num));
@@ -524,6 +619,7 @@ static void probe_audio(void) {
     fp = GetProcAddress(wm, "waveOutPrepareHeader"); memcpy(&fn_prep, &fp, sizeof(fn_prep));
     fp = GetProcAddress(wm, "waveOutWrite"); memcpy(&fn_write, &fp, sizeof(fn_write));
     fp = GetProcAddress(wm, "waveOutUnprepareHeader"); memcpy(&fn_unprep, &fp, sizeof(fn_unprep));
+    fp = GetProcAddress(wm, "waveOutReset"); memcpy(&fn_reset, &fp, sizeof(fn_reset));
     fp = GetProcAddress(wm, "waveOutClose"); memcpy(&fn_close, &fp, sizeof(fn_close));
 
     if (fn_num) devs = fn_num();
@@ -543,39 +639,47 @@ static void probe_audio(void) {
             opened = 1;
             const DWORD frames = 4800; /* 100 ms deterministic triangle-wave tone */
             int16_t *pcm = (int16_t *)calloc((size_t)frames * 2, sizeof(int16_t));
+            WAVEHDR hdr;
+            memset(&hdr, 0, sizeof(hdr));
+            DWORD submitted = 0;
             if (pcm) {
                 for (DWORD i = 0; i < frames; i++) {
                     int16_t s = (int16_t)(((int)(i % 100) - 50) * 160);
                     pcm[i * 2] = s;
                     pcm[i * 2 + 1] = s;
                 }
-                WAVEHDR hdr;
-                memset(&hdr, 0, sizeof(hdr));
                 hdr.lpData = (LPSTR)pcm;
                 hdr.dwBufferLength = frames * fmt.nBlockAlign;
                 err = fn_prep(hwo, &hdr, sizeof(hdr));
                 if (err == MMSYSERR_NOERROR) {
                     err = fn_write(hwo, &hdr, sizeof(hdr));
                     if (err == MMSYSERR_NOERROR) {
-                        written_frames = frames;
-                        Sleep(120);
+                        accepted_frames = frames;
+                        submitted = 1;
                     }
-                    fn_unprep(hwo, &hdr, sizeof(hdr));
                 }
-                free(pcm);
             }
-            fn_close(hwo);
+            WaveDrainResult dr = drain_and_free_waveout(hwo, &hdr, &pcm, submitted, 1, timeout_ms, fn_reset, fn_unprep, fn_close);
+            completed_frames = dr.completed_count * frames;
+            timed_out = dr.timed_out;
+            unprepare_err = dr.unprepare_err;
+            close_err = dr.close_err;
+            queued_leak = dr.queued_leak;
         }
     }
-    printf("WINE_PE_AUDIO winmm=1 devs=%u opened=%d written_frames=%lu err=%u\n",
-           devs, opened, (unsigned long)written_frames, (unsigned)err);
+    printf("WINE_PE_AUDIO winmm=1 devs=%u opened=%d written_frames=%lu accepted_frames=%lu completed_frames=%lu timed_out=%d unprepare_err=%u close_err=%u queued_leak=%d err=%u\n",
+           devs, opened, (unsigned long)accepted_frames, (unsigned long)accepted_frames, (unsigned long)completed_frames,
+           timed_out, (unsigned)unprepare_err, (unsigned)close_err, queued_leak, (unsigned)err);
     FreeLibrary(wm);
+    if (queued_leak || unprepare_err != MMSYSERR_NOERROR || close_err != MMSYSERR_NOERROR) return 54;
+    return 0;
 }
 
-static int run_audio_stream(void) {
+static int run_audio_stream(DWORD timeout_ms) {
     HMODULE wm = LoadLibraryA("winmm.dll");
     if (!wm) {
-        printf("WINE_PE_AUDIO_STREAM buffers=8 completed=0 frames=0 expected_frames=9600 err=%lu\n", (unsigned long)GetLastError());
+        printf("WINE_PE_AUDIO_STREAM devs=0 buffers=8 completed=0 accepted_frames=0 completed_frames=0 expected_frames=9600 timed_out=0 unprepare_err=0 close_err=0 queued_leak=0 err=%lu\n",
+               (unsigned long)GetLastError());
         return 50;
     }
     PFN_waveOutGetNumDevs fn_num = NULL;
@@ -596,7 +700,7 @@ static int run_audio_stream(void) {
 
     UINT devs = fn_num ? fn_num() : 0;
     if (devs == 0 || !fn_open || !fn_prep || !fn_write || !fn_unprep || !fn_reset || !fn_close) {
-        printf("WINE_PE_AUDIO_STREAM devs=%u buffers=8 completed=0 frames=0 expected_frames=9600 err=2\n", devs);
+        printf("WINE_PE_AUDIO_STREAM devs=%u buffers=8 completed=0 accepted_frames=0 completed_frames=0 expected_frames=9600 timed_out=0 unprepare_err=0 close_err=0 queued_leak=0 err=2\n", devs);
         FreeLibrary(wm);
         return 51;
     }
@@ -613,7 +717,8 @@ static int run_audio_stream(void) {
     HWAVEOUT hwo = NULL;
     MMRESULT err = fn_open(&hwo, WAVE_MAPPER, &fmt, 0, 0, CALLBACK_NULL);
     if (err != MMSYSERR_NOERROR || !hwo) {
-        printf("WINE_PE_AUDIO_STREAM devs=%u buffers=8 completed=0 frames=0 expected_frames=9600 err=%u\n", devs, (unsigned)err);
+        printf("WINE_PE_AUDIO_STREAM devs=%u buffers=8 completed=0 accepted_frames=0 completed_frames=0 expected_frames=9600 timed_out=0 unprepare_err=0 close_err=0 queued_leak=0 err=%u\n",
+               devs, (unsigned)err);
         FreeLibrary(wm);
         return 52;
     }
@@ -624,7 +729,7 @@ static int run_audio_stream(void) {
     memset(hdrs, 0, sizeof(hdrs));
     memset(bufs, 0, sizeof(bufs));
 
-    DWORD submitted = 0, completed = 0;
+    DWORD submitted = 0;
     for (int b = 0; b < NBUF; b++) {
         bufs[b] = (int16_t *)calloc((size_t)BFRAMES * 2, sizeof(int16_t));
         if (!bufs[b]) { err = MMSYSERR_NOMEM; break; }
@@ -643,28 +748,21 @@ static int run_audio_stream(void) {
         submitted++;
     }
 
-    DWORD deadline = GetTickCount() + 2500;
-    while (completed < submitted && GetTickCount() < deadline) {
-        completed = 0;
-        for (DWORD b = 0; b < submitted; b++) {
-            if (hdrs[b].dwFlags & WHDR_DONE) completed++;
-        }
-        if (completed < submitted) Sleep(5);
-    }
-
-    MMRESULT r_err = fn_reset(hwo);
-    if (err == MMSYSERR_NOERROR && r_err != MMSYSERR_NOERROR) err = r_err;
-    for (int b = 0; b < NBUF; b++) {
-        if (hdrs[b].dwFlags & WHDR_PREPARED) fn_unprep(hwo, &hdrs[b], sizeof(hdrs[b]));
-        free(bufs[b]);
-    }
-    fn_close(hwo);
+    WaveDrainResult dr = drain_and_free_waveout(hwo, hdrs, bufs, submitted, NBUF, timeout_ms, fn_reset, fn_unprep, fn_close);
     FreeLibrary(wm);
 
-    DWORD frames = completed * BFRAMES;
-    int ok = (err == MMSYSERR_NOERROR && completed == NBUF);
-    printf("WINE_PE_AUDIO_STREAM devs=%u buffers=%d completed=%lu frames=%lu expected_frames=%d err=%u\n",
-           devs, NBUF, (unsigned long)completed, (unsigned long)frames, NBUF * BFRAMES, (unsigned)err);
+    DWORD accepted_frames = submitted * BFRAMES;
+    DWORD completed_frames = dr.completed_count * BFRAMES;
+    int ok = (err == MMSYSERR_NOERROR &&
+              dr.completed_count == NBUF &&
+              !dr.timed_out &&
+              dr.unprepare_err == MMSYSERR_NOERROR &&
+              dr.close_err == MMSYSERR_NOERROR &&
+              !dr.queued_leak);
+    printf("WINE_PE_AUDIO_STREAM devs=%u buffers=%d completed=%lu frames=%lu accepted_frames=%lu completed_frames=%lu expected_frames=%d timed_out=%d unprepare_err=%u close_err=%u queued_leak=%d err=%u\n",
+           devs, NBUF, (unsigned long)dr.completed_count, (unsigned long)completed_frames,
+           (unsigned long)accepted_frames, (unsigned long)completed_frames, NBUF * BFRAMES,
+           dr.timed_out, (unsigned)dr.unprepare_err, (unsigned)dr.close_err, dr.queued_leak, (unsigned)err);
     return ok ? 0 : 53;
 }
 
@@ -887,11 +985,13 @@ int main(int argc, char **argv) {
     int audio_stream = 0;
     DWORD auto_click_ms = 150;
     DWORD auto_exit_ms = 400;
+    DWORD audio_timeout_ms = 5000;
 
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--headless-diag")) headless_diag = 1;
         else if (!strcmp(argv[i], "--gui")) headless_diag = 0;
         else if (!strcmp(argv[i], "--audio-stream")) audio_stream = 1;
+        else if (!strcmp(argv[i], "--audio-timeout-ms") && i + 1 < argc) audio_timeout_ms = (DWORD)strtoul(argv[++i], NULL, 10);
         else if (!strcmp(argv[i], "--renderer") && i + 1 < argc) {
             const char *ren = argv[++i];
             if (!strcmp(ren, "vulkan")) renderer_vk = 1;
@@ -909,10 +1009,14 @@ int main(int argc, char **argv) {
     probe_init_info();
     probe_reservations();
     probe_caps();
-    probe_audio();
+    int audio_rc = probe_audio(audio_timeout_ms);
+    if (audio_rc != 0) {
+        printf("WINE_PE_EXIT status=%d mode=audio-cleanup-error\n", audio_rc);
+        return audio_rc;
+    }
 
     if (audio_stream) {
-        int rc = run_audio_stream();
+        int rc = run_audio_stream(audio_timeout_ms);
         printf("WINE_PE_EXIT status=%d mode=audio-stream\n", rc);
         return rc;
     }
