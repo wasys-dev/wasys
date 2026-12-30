@@ -26,16 +26,16 @@ KERNEL = {
     "repo": "wasys-dev/kwfex",
     "repo_id": 1513618541,
     "workflow": ".github/workflows/hybrid.yml",
-    "branch": "codex/h3-warm-grants",
+    "branch": "codex/h3-warm-proof",
     "event": "workflow_dispatch",
-    "run": 52681935288,
-    "head": "2cd681acf973de95f630c9f8572bab1105269342",
-    "build": "2cd681acf973de95f630c9f8572bab1105269342",
-    "artifact": 18213345290,
+    "run": 52685266585,
+    "head": "74db8ae4e72ea6973882a56c2f0e8d6b47a48429",
+    "build": "74db8ae4e72ea6973882a56c2f0e8d6b47a48429",
+    "artifact": 18213717788,
     "prefix": "experimental-linux-cir",
-    "archive_bytes": 13422363,
-    "wasm_sha": "bae3bc504fc05528b4342d8cf62e980b46866e1aa85bf889ed402a5dd733d2a4",
-    "archive_sha": "6be31322c24914dd01ea29874e7de9c69992dff8bf9bb4875f4087a3a8602e03"
+    "archive_bytes": 13423094,
+    "wasm_sha": "a792a1f950e802eaf853faa3962625acf0f18508ef8003b7c21f98914454d5fb",
+    "archive_sha": "f1014c70a105cc65e4316c3b91e10995575357a2054acbcffc92e554a0e8cc5d"
 }
 COMPILER = {
     "repo": "wasys-dev/wafex",
@@ -172,7 +172,7 @@ def import_h3():
         raise ValueError("GH_TOKEN is required")
     candidate_pin_data = candidate_pin()
 
-    with open_pinned(KERNEL, "2209869ba2098281d7971d6f2a79c99c53a5faf9") as bundle:
+    with open_pinned(KERNEL, "2cd681acf973de95f630c9f8572bab1105269342") as bundle:
         manifest = json.loads(member(bundle, "result/manifest.json", drain.MAX_METADATA))
         kernel = wasm(bundle, "result/kernel32.wasm")
     if not (manifest.get("schema") == "track-b-abi10-formal-bundle-v1"
@@ -183,7 +183,7 @@ def import_h3():
         raise ValueError("kernel manifest does not match the pinned compiler pair")
 
     compiler = load_compiler(COMPILER, "c899e364e5cffd8345d21d785bc48e699c751f3c")
-    candidate = load_compiler(candidate_pin_data, "2148ee480d04fe92b2d111ac612768dbb558e599")
+    candidate = load_compiler(candidate_pin_data, "d12ca1962cb79897f9419f3c378e32a548d31320")
     pins = {"original": sha(compiler), "candidate": sha(candidate)}
     if pins["original"] == pins["candidate"]:
         raise ValueError("compiler artifacts are identical")
