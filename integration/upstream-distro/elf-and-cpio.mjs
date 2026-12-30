@@ -16,15 +16,27 @@ export const PT_INTERP = 3;
 
 export const DT_NULL = 0n;
 export const DT_NEEDED = 1n;
+export const DT_HASH = 4n;
 export const DT_STRTAB = 5n;
+export const DT_SYMTAB = 6n;
 export const DT_STRSZ = 10n;
+export const DT_SYMENT = 11n;
 export const DT_SONAME = 14n;
 export const DT_RPATH = 15n;
 export const DT_RUNPATH = 29n;
+export const DT_GNU_HASH = 0x6ffffef5n;
+
+export const SHT_STRTAB = 3;
+export const SHT_DYNSYM = 11;
+export const ELF64_SYM_SIZE = 24;
+export const SHN_UNDEF = 0;
+export const STB_GLOBAL = 1;
+export const STB_WEAK = 2;
 
 export const DEFAULT_ALLOWED_INTERPRETERS = ["/lib/ld-musl-x86_64.so.1"];
 export const DEFAULT_LIB_SEARCH_PATHS = ["lib", "usr/lib"];
 export const DEFAULT_REQUIRED_ENTRIES = ["/bin/busybox", "/bin/sh"];
+export const DEFAULT_REQUIRED_LIBZ_SYMBOLS = ["crc32", "adler32", "crc32_z", "adler32_z"];
 
 const S_IFMT = 0o170000;
 const S_IFDIR = 0o040000;
@@ -62,7 +74,7 @@ export function normalizeArchivePath(raw, allowRoot = false) {
   return name;
 }
 
-function normalizeSymlinkJoin(parentDir, target) {
+export function normalizeSymlinkJoin(parentDir, target) {
   if (!target || /[\x00-\x1f\x7f\\]/.test(target)) {
     throw new Error(`Invalid symlink target: ${JSON.stringify(target)}`);
   }
@@ -83,7 +95,7 @@ function normalizeSymlinkJoin(parentDir, target) {
   return baseParts.length ? baseParts.join("/") : ".";
 }
 
-function isGzipBuffer(buf) {
+export function isGzipBuffer(buf) {
   return buf.length >= 2 && buf[0] === GZIP_MAGIC_0 && buf[1] === GZIP_MAGIC_1;
 }
 
@@ -263,6 +275,189 @@ export function parseElf64(bytes, label = "<memory>") {
     rpath,
     runpath,
   };
+}
+
+function readExportedSymbols(data, symtabOff, symCount, symEntSize, strStart, strEnd, label) {
+  const MAX_DYNSYMS = 65536;
+  if (symEntSize < ELF64_SYM_SIZE) {
+    throw new Error(`Invalid ELF64 symbol entry size ${symEntSize} in ${label}`);
+  }
+  const boundedCount = Math.min(symCount, MAX_DYNSYMS);
+  if (symtabOff + boundedCount * symEntSize > data.length) {
+    throw new Error(`ELF64 dynsym table out of bounds in ${label}`);
+  }
+  const exported = new Set();
+  for (let i = 0; i < boundedCount; i++) {
+    const pos = symtabOff + i * symEntSize;
+    const stName = data.readUInt32LE(pos);
+    const stInfo = data[pos + 4];
+    const stShndx = data.readUInt16LE(pos + 6);
+    const bind = stInfo >> 4;
+    if (stShndx === SHN_UNDEF || (bind !== STB_GLOBAL && bind !== STB_WEAK) || stName === 0) {
+      continue;
+    }
+    if (strStart + stName >= strEnd) {
+      throw new Error(`ELF64 dynsym string offset ${stName} out of bounds in ${label}`);
+    }
+    const name = readCString(data, strStart + stName, strEnd);
+    if (name) exported.add(name);
+  }
+  return exported;
+}
+
+export function parseElf64Exports(bytes, label = "<memory>") {
+  const data = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
+  if (data.length < 64 || !isElfBuffer(data)) {
+    throw new Error(`Invalid ELF64 header in ${label}`);
+  }
+  if (data[4] !== ELF_CLASS_64 || data[5] !== ELF_DATA_LSB) {
+    throw new Error(`Unsupported ELF class/endianness in ${label} (expected ELF64 LSB)`);
+  }
+
+  // 1) Prefer SHT_DYNSYM section header when present (standard GCC/Clang/Alpine/musl .so).
+  const eShoff = data.readBigUInt64LE(40);
+  const eShentsize = data.readUInt16LE(58);
+  const eShnum = data.readUInt16LE(60);
+  if (eShoff > 0n && eShnum > 0 && eShentsize >= 64) {
+    const shTableEnd = eShoff + BigInt(eShnum) * BigInt(eShentsize);
+    if (eShoff <= BigInt(data.length) && shTableEnd <= BigInt(data.length)) {
+      const shoffNum = Number(eShoff);
+      for (let i = 0; i < eShnum; i++) {
+        const off = shoffNum + i * eShentsize;
+        const shType = data.readUInt32LE(off + 4);
+        if (shType !== SHT_DYNSYM) continue;
+        const shOffset = data.readBigUInt64LE(off + 24);
+        const shSize = data.readBigUInt64LE(off + 32);
+        const shLink = data.readUInt32LE(off + 40);
+        const shEntsize = data.readBigUInt64LE(off + 56) || BigInt(ELF64_SYM_SIZE);
+        if (shLink >= eShnum || shOffset + shSize > BigInt(data.length)) {
+          throw new Error(`Invalid SHT_DYNSYM section metadata in ${label}`);
+        }
+        const strOff = shoffNum + shLink * eShentsize;
+        if (data.readUInt32LE(strOff + 4) !== SHT_STRTAB) {
+          throw new Error(`SHT_DYNSYM sh_link does not point to SHT_STRTAB in ${label}`);
+        }
+        const strOffset = data.readBigUInt64LE(strOff + 24);
+        const strSize = data.readBigUInt64LE(strOff + 32);
+        if (strOffset + strSize > BigInt(data.length)) {
+          throw new Error(`Linked SHT_STRTAB out of bounds in ${label}`);
+        }
+        const symCount = Number(shSize / shEntsize);
+        return {
+          source: "sht_dynsym",
+          exports: readExportedSymbols(
+            data,
+            Number(shOffset),
+            symCount,
+            Number(shEntsize),
+            Number(strOffset),
+            Number(strOffset + strSize),
+            label,
+          ),
+        };
+      }
+    }
+  }
+
+  // 2) Fallback to PT_DYNAMIC + DT_SYMTAB + DT_HASH / DT_GNU_HASH (stripped PH-only ELF64).
+  const ePhoff = data.readBigUInt64LE(32);
+  const ePhentsize = data.readUInt16LE(54);
+  const ePhnum = data.readUInt16LE(56);
+  const loads = [];
+  let dynamicSeg = null;
+  if (ePhnum > 0 && ePhentsize >= 56 && ePhoff + BigInt(ePhnum) * BigInt(ePhentsize) <= BigInt(data.length)) {
+    const phoffNum = Number(ePhoff);
+    for (let i = 0; i < ePhnum; i++) {
+      const off = phoffNum + i * ePhentsize;
+      const pType = data.readUInt32LE(off);
+      const pOffset = data.readBigUInt64LE(off + 8);
+      const pVaddr = data.readBigUInt64LE(off + 16);
+      const pFilesz = data.readBigUInt64LE(off + 32);
+      if (pType === PT_LOAD && pOffset + pFilesz <= BigInt(data.length)) {
+        loads.push({ offset: pOffset, vaddr: pVaddr, filesz: pFilesz });
+      } else if (pType === PT_DYNAMIC && pOffset + pFilesz <= BigInt(data.length)) {
+        dynamicSeg = { offset: Number(pOffset), size: Number(pFilesz) };
+      }
+    }
+  }
+
+  if (dynamicSeg && dynamicSeg.size >= 16) {
+    let symtabVaddr = null;
+    let strtabVaddr = null;
+    let strsz = null;
+    let syment = ELF64_SYM_SIZE;
+    let hashVaddr = null;
+    let gnuHashVaddr = null;
+    const limit = dynamicSeg.offset + dynamicSeg.size;
+    for (let pos = dynamicSeg.offset; pos + 16 <= limit; pos += 16) {
+      const dTag = data.readBigUInt64LE(pos);
+      const dVal = data.readBigUInt64LE(pos + 8);
+      if (dTag === DT_NULL) break;
+      if (dTag === DT_SYMTAB) symtabVaddr = dVal;
+      else if (dTag === DT_STRTAB) strtabVaddr = dVal;
+      else if (dTag === DT_STRSZ) strsz = dVal;
+      else if (dTag === DT_SYMENT) syment = Number(dVal);
+      else if (dTag === DT_HASH) hashVaddr = dVal;
+      else if (dTag === DT_GNU_HASH) gnuHashVaddr = dVal;
+    }
+
+    if (symtabVaddr !== null && strtabVaddr !== null) {
+      const symMap = vaddrToFileOffset(loads, symtabVaddr);
+      const strMap = vaddrToFileOffset(loads, strtabVaddr);
+      if (symMap && strMap) {
+        const strStart = Number(strMap.offset);
+        const strEnd = strsz !== null ? Math.min(Number(strMap.segEnd), Number(strMap.offset + strsz)) : Number(strMap.segEnd);
+
+        if (hashVaddr !== null) {
+          const hashMap = vaddrToFileOffset(loads, hashVaddr);
+          if (hashMap && Number(hashMap.offset) + 8 <= data.length) {
+            const symCount = data.readUInt32LE(Number(hashMap.offset) + 4);
+            return {
+              source: "dt_hash",
+              exports: readExportedSymbols(data, Number(symMap.offset), symCount, syment, strStart, strEnd, label),
+            };
+          }
+        }
+
+        if (gnuHashVaddr !== null) {
+          const gMap = vaddrToFileOffset(loads, gnuHashVaddr);
+          if (gMap && Number(gMap.offset) + 16 <= data.length) {
+            const gOff = Number(gMap.offset);
+            const nbuckets = data.readUInt32LE(gOff);
+            const symoffset = data.readUInt32LE(gOff + 4);
+            const bloomSize = data.readUInt32LE(gOff + 8);
+            const bucketsOff = gOff + 16 + bloomSize * 8;
+            const chainsOff = bucketsOff + nbuckets * 4;
+            if (chainsOff <= data.length) {
+              let maxBucket = 0;
+              for (let b = 0; b < nbuckets; b++) {
+                const idx = data.readUInt32LE(bucketsOff + b * 4);
+                if (idx > maxBucket) maxBucket = idx;
+              }
+              let symCount = symoffset;
+              if (maxBucket >= symoffset) {
+                let idx = maxBucket;
+                while (idx < 65536) {
+                  const chainPos = chainsOff + (idx - symoffset) * 4;
+                  if (chainPos + 4 > data.length) break;
+                  const val = data.readUInt32LE(chainPos);
+                  idx++;
+                  if (val & 1) break;
+                }
+                symCount = idx;
+              }
+              return {
+                source: "dt_gnu_hash",
+                exports: readExportedSymbols(data, Number(symMap.offset), symCount, syment, strStart, strEnd, label),
+              };
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return { source: null, exports: new Set() };
 }
 
 export function parseNewcCpio(input, { allowGzip = true } = {}) {
@@ -612,6 +807,7 @@ export function verifyX8664Archive(parsed, options = {}) {
     expectedAlpineRelease = null,
     expectedLibzSoname = "libz.so.1",
     expectedLibcSoname = "libc.musl-x86_64.so.1",
+    requiredLibzSymbols = DEFAULT_REQUIRED_LIBZ_SYMBOLS,
     requireLibz = false,
     scanAllElfs = true,
     strictSymlinks = true,
@@ -751,11 +947,15 @@ export function verifyX8664Archive(parsed, options = {}) {
     return info;
   }
 
+  let libzEntry = null;
   for (const libDir of defaultLibrarySearchPaths) {
-    if (!libzPath && expectedLibzSoname) {
+    if (!libzEntry && expectedLibzSoname) {
       try {
         const z = resolveVfsPath(entries, links, `${libDir}/${expectedLibzSoname}`);
-        if (z && (z.mode & S_IFMT) === S_IFREG && isElfBuffer(z.data)) libzPath = `/${z.name}`;
+        if (z && (z.mode & S_IFMT) === S_IFREG && isElfBuffer(z.data)) {
+          libzEntry = z;
+          libzPath = `/${z.name}`;
+        }
       } catch {
         // Ignore; handled by symlink check.
       }
@@ -770,7 +970,58 @@ export function verifyX8664Archive(parsed, options = {}) {
     }
   }
 
-  if (requireLibz && !libzPath) {
+  let libz = {
+    present: false,
+    path: null,
+    soname: null,
+    sha256: null,
+    bytes: null,
+    requiredSymbols: [...requiredLibzSymbols],
+    verifiedSymbols: [],
+    missingSymbols: [...requiredLibzSymbols],
+    exportTableSource: null,
+  };
+
+  if (libzEntry) {
+    let libzSoname = null;
+    try {
+      const zInfo = parseElf64(libzEntry.data, `/${libzEntry.name}`);
+      libzSoname = zInfo.soname;
+    } catch {
+      // Reported below during scanAllElfs / inspectElfEntry.
+    }
+    let exportInfo = { source: null, exports: new Set() };
+    try {
+      exportInfo = parseElf64Exports(libzEntry.data, `/${libzEntry.name}`);
+    } catch (err) {
+      if (requireLibz) {
+        errors.push(`Failed to parse dynamic symbol exports of /${libzEntry.name}: ${err.message}`);
+      }
+    }
+    const verifiedSymbols = requiredLibzSymbols.filter((sym) => exportInfo.exports.has(sym));
+    const missingSymbols = requiredLibzSymbols.filter((sym) => !exportInfo.exports.has(sym));
+    libz = {
+      present: true,
+      path: libzPath,
+      soname: libzSoname,
+      sha256: sha256Hex(libzEntry.data),
+      bytes: libzEntry.data.length,
+      requiredSymbols: [...requiredLibzSymbols],
+      verifiedSymbols,
+      missingSymbols,
+      exportTableSource: exportInfo.source,
+    };
+    if (requireLibz) {
+      if (libzSoname !== null && expectedLibzSoname && libzSoname !== expectedLibzSoname) {
+        errors.push(`libz SONAME mismatch in ${libzPath}: got '${libzSoname}', expected '${expectedLibzSoname}'`);
+      }
+      if (exportInfo.source === null) {
+        errors.push(`Missing dynamic symbol table (SHT_DYNSYM/DT_HASH/DT_GNU_HASH) in ${libzPath}`);
+      } else if (missingSymbols.length > 0) {
+        errors.push(`libz (${libzPath}) missing required zlib exports: ${missingSymbols.join(", ")}`);
+      }
+    }
+  } else if (requireLibz) {
     errors.push(`Missing required ${expectedLibzSoname} in ${defaultLibrarySearchPaths.join("/")}`);
   }
 
@@ -850,6 +1101,7 @@ export function verifyX8664Archive(parsed, options = {}) {
     libcPath,
     libzPresent: libzPath !== null,
     libzPath,
+    libz,
     missingRequired,
     missingNeeded,
     wrongArchEntries,

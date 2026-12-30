@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -8,19 +9,28 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import {
+  DEFAULT_REQUIRED_LIBZ_SYMBOLS,
+  DT_HASH,
   DT_NEEDED,
   DT_NULL,
   DT_RUNPATH,
   DT_SONAME,
   DT_STRSZ,
   DT_STRTAB,
+  DT_SYMENT,
+  DT_SYMTAB,
+  ELF64_SYM_SIZE,
   ELF_MACHINE_AARCH64,
   ELF_MACHINE_X86_64,
   PT_DYNAMIC,
   PT_INTERP,
   PT_LOAD,
+  SHT_DYNSYM,
+  SHT_STRTAB,
+  STB_GLOBAL,
   loadDefaultManifest,
   parseElf64,
+  parseElf64Exports,
   parseNewcCpio,
   verifyX8664Archive,
   writeReproducibleNewcCpio,
@@ -31,6 +41,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MANIFEST_PATH = path.join(__dirname, "manifest.json");
 const VERIFY_CLI = path.join(__dirname, "verify-x86_64-loader.mjs");
 
+const sha256Digest = (bytes) => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+
 function makeElf64({
   machine = ELF_MACHINE_X86_64,
   type = 3,
@@ -38,29 +50,53 @@ function makeElf64({
   needed = [],
   soname = null,
   runpath = null,
+  exports = [],
+  undefSymbols = [],
+  emitSectionHeaders = true,
 } = {}) {
   const strings = [""];
   const addStr = (s) => {
-    const start = strings.join("\0").length + 1;
+    const start = Buffer.byteLength(strings.join("\0"), "utf8") + 1;
     strings.push(s);
     return BigInt(start);
   };
 
   const dynEntries = [];
-  if (needed.length || soname || runpath) {
+  if (needed.length || soname || runpath || exports.length || undefSymbols.length) {
     for (const lib of needed) dynEntries.push([DT_NEEDED, addStr(lib)]);
     if (soname) dynEntries.push([DT_SONAME, addStr(soname)]);
     if (runpath) dynEntries.push([DT_RUNPATH, addStr(runpath)]);
   }
+
+  const syms = [];
+  if (exports.length || undefSymbols.length) {
+    syms.push({ stName: 0, stInfo: 0, stShndx: 0 }); // STN_UNDEF
+    for (const name of exports) {
+      syms.push({ stName: Number(addStr(name)), stInfo: (STB_GLOBAL << 4) | 2, stShndx: 1 });
+    }
+    for (const name of undefSymbols) {
+      syms.push({ stName: Number(addStr(name)), stInfo: (STB_GLOBAL << 4) | 2, stShndx: 0 });
+    }
+  }
+
   const strtabBuf = Buffer.from(`${strings.join("\0")}\0`, "utf8");
   const interpBuf = interp ? Buffer.from(`${interp}\0`, "utf8") : null;
+  const hasDyn = dynEntries.length > 0 || syms.length > 0;
 
-  const phCount = 1 + (interpBuf ? 1 : 0) + (dynEntries.length ? 1 : 0);
+  const phCount = 1 + (interpBuf ? 1 : 0) + (hasDyn ? 1 : 0);
   const phOff = 64;
   const phSize = 56;
   const payloadOff = phOff + phCount * phSize;
   const parts = [];
   let cursor = payloadOff;
+
+  const align8 = () => {
+    const pad = (8 - (cursor % 8)) % 8;
+    if (pad) {
+      parts.push(Buffer.alloc(pad));
+      cursor += pad;
+    }
+  };
 
   let interpOff = 0;
   if (interpBuf) {
@@ -69,21 +105,52 @@ function makeElf64({
     cursor += interpBuf.length;
   }
 
+  let strtabOff = 0;
+  let symOff = 0;
+  let symBuf = null;
+  let hashOff = 0;
+  let hashBuf = null;
   let dynOff = 0;
   let dynBuf = null;
-  let strtabOff = 0;
-  if (dynEntries.length) {
+
+  if (hasDyn) {
     strtabOff = cursor;
     parts.push(strtabBuf);
     cursor += strtabBuf.length;
-    const pad = (8 - (cursor % 8)) % 8;
-    if (pad) {
-      parts.push(Buffer.alloc(pad));
-      cursor += pad;
+
+    if (syms.length) {
+      align8();
+      symOff = cursor;
+      symBuf = Buffer.alloc(syms.length * ELF64_SYM_SIZE);
+      syms.forEach((sym, idx) => {
+        const base = idx * ELF64_SYM_SIZE;
+        symBuf.writeUInt32LE(sym.stName, base);
+        symBuf[base + 4] = sym.stInfo;
+        symBuf.writeUInt16LE(sym.stShndx, base + 6);
+      });
+      parts.push(symBuf);
+      cursor += symBuf.length;
+
+      align8();
+      hashOff = cursor;
+      hashBuf = Buffer.alloc((2 + 1 + syms.length) * 4);
+      hashBuf.writeUInt32LE(1, 0); // nbucket
+      hashBuf.writeUInt32LE(syms.length, 4); // nchain == symbol count
+      parts.push(hashBuf);
+      cursor += hashBuf.length;
     }
+
+    align8();
     const allDyn = [
       [DT_STRTAB, BigInt(strtabOff)],
       [DT_STRSZ, BigInt(strtabBuf.length)],
+      ...(symBuf
+        ? [
+            [DT_SYMTAB, BigInt(symOff)],
+            [DT_SYMENT, BigInt(ELF64_SYM_SIZE)],
+            [DT_HASH, BigInt(hashOff)],
+          ]
+        : []),
       ...dynEntries,
       [DT_NULL, 0n],
     ];
@@ -97,15 +164,39 @@ function makeElf64({
     cursor += dynBuf.length;
   }
 
+  let shOff = 0;
+  let shCount = 0;
+  if (emitSectionHeaders && symBuf) {
+    align8();
+    shOff = cursor;
+    shCount = 3;
+    const shBuf = Buffer.alloc(shCount * 64);
+    // [1] SHT_STRTAB
+    shBuf.writeUInt32LE(SHT_STRTAB, 64 + 4);
+    shBuf.writeBigUInt64LE(BigInt(strtabOff), 64 + 24);
+    shBuf.writeBigUInt64LE(BigInt(strtabBuf.length), 64 + 32);
+    // [2] SHT_DYNSYM
+    shBuf.writeUInt32LE(SHT_DYNSYM, 128 + 4);
+    shBuf.writeBigUInt64LE(BigInt(symOff), 128 + 24);
+    shBuf.writeBigUInt64LE(BigInt(symBuf.length), 128 + 32);
+    shBuf.writeUInt32LE(1, 128 + 40); // sh_link -> [1]
+    shBuf.writeBigUInt64LE(BigInt(ELF64_SYM_SIZE), 128 + 56);
+    parts.push(shBuf);
+    cursor += shBuf.length;
+  }
+
   const out = Buffer.alloc(cursor);
   out.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0], 0);
   out.writeUInt16LE(type, 16);
   out.writeUInt16LE(machine, 18);
   out.writeUInt32LE(1, 20);
   out.writeBigUInt64LE(BigInt(phOff), 32);
+  out.writeBigUInt64LE(BigInt(shOff), 40);
   out.writeUInt16LE(64, 52);
   out.writeUInt16LE(phSize, 54);
   out.writeUInt16LE(phCount, 56);
+  out.writeUInt16LE(shCount ? 64 : 0, 58);
+  out.writeUInt16LE(shCount, 60);
 
   const writePh = (idx, pType, pFlags, pOff, pVaddr, pFilesz) => {
     const base = phOff + idx * phSize;
@@ -130,6 +221,117 @@ function makeElf64({
     writePos += part.length;
   }
   return out;
+}
+
+function makeTarHeader(name, size, { typeFlag = "0", mode = 0o644, linkName = "" } = {}) {
+  const hdr = Buffer.alloc(512, 0);
+  hdr.write(name, 0, 100, "utf8");
+  hdr.write(`${mode.toString(8).padStart(7, "0")}\0`, 100, 8, "ascii");
+  hdr.write("0000000\0", 108, 8, "ascii");
+  hdr.write("0000000\0", 116, 8, "ascii");
+  hdr.write(`${size.toString(8).padStart(11, "0")}\0`, 124, 12, "ascii");
+  hdr.write("00000000000\0", 136, 12, "ascii");
+  hdr.fill(0x20, 148, 156);
+  hdr.write(typeFlag, 156, 1, "ascii");
+  if (linkName) hdr.write(linkName, 157, 100, "utf8");
+  hdr.write("ustar\0", 257, 6, "ascii");
+  hdr.write("00", 263, 2, "ascii");
+  let sum = 0;
+  for (const byte of hdr) sum += byte;
+  hdr.write(`${sum.toString(8).padStart(6, "0")}\0 `, 148, 8, "ascii");
+  return hdr;
+}
+
+function makeTar(records) {
+  const chunks = [];
+  for (const rec of records) {
+    const data = Buffer.isBuffer(rec.data) ? rec.data : Buffer.from(rec.data ?? "");
+    const typeFlag = rec.typeFlag ?? "0";
+    const size = typeFlag === "0" ? data.length : 0;
+    chunks.push(makeTarHeader(rec.name, size, { typeFlag, mode: rec.mode ?? (typeFlag === "5" ? 0o755 : 0o644), linkName: rec.linkName ?? "" }));
+    if (size > 0) {
+      chunks.push(data);
+      const pad = (512 - (size % 512)) % 512;
+      if (pad) chunks.push(Buffer.alloc(pad));
+    }
+  }
+  chunks.push(Buffer.alloc(1024));
+  return Buffer.concat(chunks);
+}
+
+function buildOciLayoutFiles({ architecture = "amd64", osName = "linux", layers = [], indexManifests = null, corruptLayerDigest = false } = {}) {
+  const blobs = new Map();
+  const putBlob = (buf) => {
+    const digest = sha256Digest(buf);
+    blobs.set(digest.slice(7), buf);
+    return { digest, size: buf.length };
+  };
+
+  const layerDescs = layers.map((layerBuf) => {
+    const { digest, size } = putBlob(layerBuf);
+    return {
+      mediaType: "application/vnd.oci.image.layer.v1.tar+gzip",
+      digest: corruptLayerDigest ? `sha256:${"0".repeat(64)}` : digest,
+      size,
+    };
+  });
+
+  const cfgBuf = Buffer.from(JSON.stringify({ architecture, os: osName }), "utf8");
+  const cfg = putBlob(cfgBuf);
+
+  const manifestBuf = Buffer.from(
+    JSON.stringify({
+      schemaVersion: 2,
+      mediaType: "application/vnd.oci.image.manifest.v1+json",
+      config: { mediaType: "application/vnd.oci.image.config.v1+json", digest: cfg.digest, size: cfg.size },
+      layers: layerDescs,
+    }),
+    "utf8",
+  );
+  const manifest = putBlob(manifestBuf);
+
+  const index = {
+    schemaVersion: 2,
+    manifests: indexManifests ?? [
+      {
+        mediaType: "application/vnd.oci.image.manifest.v1+json",
+        digest: manifest.digest,
+        size: manifest.size,
+        platform: { os: osName, architecture },
+      },
+    ],
+  };
+
+  return {
+    "oci-layout": Buffer.from(JSON.stringify({ imageLayoutVersion: "1.0.0" }), "utf8"),
+    "index.json": Buffer.from(JSON.stringify(index), "utf8"),
+    blobs,
+    manifestDigest: manifest.digest,
+    configDigest: cfg.digest,
+    layerDigests: layerDescs.map((l) => l.digest),
+  };
+}
+
+function writeOciLayoutDir(dir, layout) {
+  fs.mkdirSync(path.join(dir, "blobs/sha256"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "oci-layout"), layout["oci-layout"]);
+  fs.writeFileSync(path.join(dir, "index.json"), layout["index.json"]);
+  for (const [hex, buf] of layout.blobs) {
+    fs.writeFileSync(path.join(dir, "blobs/sha256", hex), buf);
+  }
+}
+
+function packOciLayoutTar(layout) {
+  const records = [
+    { name: "oci-layout", data: layout["oci-layout"], mode: 0o644 },
+    { name: "index.json", data: layout["index.json"], mode: 0o644 },
+    { name: "blobs", typeFlag: "5", mode: 0o755 },
+    { name: "blobs/sha256", typeFlag: "5", mode: 0o755 },
+  ];
+  for (const [hex, buf] of layout.blobs) {
+    records.push({ name: `blobs/sha256/${hex}`, data: buf, mode: 0o644 });
+  }
+  return gzipSync(makeTar(records));
 }
 
 function makeRawNewcEntry(name, data, mode, { magic = "070701", nlink = 1, checksum = null } = {}) {
@@ -172,7 +374,11 @@ function buildBaseEntries({ machine = ELF_MACHINE_X86_64, includeLibz = true, in
   link("lib/libc.musl-x86_64.so.1", "ld-musl-x86_64.so.1");
 
   if (includeLibz) {
-    file("usr/lib/libz.so.1.3.1", makeElf64({ machine, soname: "libz.so.1" }), 0o100755);
+    file(
+      "usr/lib/libz.so.1.3.1",
+      makeElf64({ machine, soname: "libz.so.1", exports: DEFAULT_REQUIRED_LIBZ_SYMBOLS }),
+      0o100755,
+    );
     link("usr/lib/libz.so.1", "libz.so.1.3.1");
   }
 
@@ -397,7 +603,11 @@ test("stageX8664Alpine is deterministic, merges overlays, blocks arm64, and CLI 
     fs.symlinkSync("busybox", path.join(baseDir, "bin/sh"));
     fs.writeFileSync(path.join(baseDir, "lib/ld-musl-x86_64.so.1"), makeElf64({ machine: ELF_MACHINE_X86_64 }), { mode: 0o755 });
     fs.symlinkSync("ld-musl-x86_64.so.1", path.join(baseDir, "lib/libc.musl-x86_64.so.1"));
-    fs.writeFileSync(path.join(baseDir, "usr/lib/libz.so.1"), makeElf64({ machine: ELF_MACHINE_X86_64, soname: "libz.so.1" }), { mode: 0o755 });
+    fs.writeFileSync(
+      path.join(baseDir, "usr/lib/libz.so.1"),
+      makeElf64({ machine: ELF_MACHINE_X86_64, soname: "libz.so.1", exports: DEFAULT_REQUIRED_LIBZ_SYMBOLS }),
+      { mode: 0o755 },
+    );
     fs.writeFileSync(
       path.join(overlayDir, "usr/bin/python3"),
       makeElf64({
@@ -447,6 +657,185 @@ test("stageX8664Alpine is deterministic, merges overlays, blocks arm64, and CLI 
 
     const failRun = spawnSync(process.execPath, [VERIFY_CLI, badOverlayDir], { encoding: "utf8" });
     assert.equal(failRun.status, 1);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("ELF64 dynsym verification checks libz checksum exports via SHT_DYNSYM and DT_HASH fallback", () => {
+  const fullLibz = makeElf64({ soname: "libz.so.1", exports: DEFAULT_REQUIRED_LIBZ_SYMBOLS });
+  const parsedSht = parseElf64Exports(fullLibz, "/usr/lib/libz.so.1");
+  assert.equal(parsedSht.source, "sht_dynsym");
+  for (const sym of DEFAULT_REQUIRED_LIBZ_SYMBOLS) {
+    assert.equal(parsedSht.exports.has(sym), true);
+  }
+
+  const strippedLibz = makeElf64({
+    soname: "libz.so.1",
+    exports: DEFAULT_REQUIRED_LIBZ_SYMBOLS,
+    emitSectionHeaders: false,
+  });
+  const parsedHash = parseElf64Exports(strippedLibz, "/usr/lib/libz.so.1");
+  assert.equal(parsedHash.source, "dt_hash");
+  for (const sym of DEFAULT_REQUIRED_LIBZ_SYMBOLS) {
+    assert.equal(parsedHash.exports.has(sym), true);
+  }
+
+  const entries = buildBaseEntries({ includeLibz: false, includeDynamicApp: false });
+  entries.set("usr/lib/libz.so.1", {
+    name: "usr/lib/libz.so.1",
+    mode: 0o100755,
+    nlink: 1,
+    data: makeElf64({
+      soname: "libz.so.1",
+      exports: ["crc32", "adler32", "crc32_z"],
+      undefSymbols: ["adler32_z"],
+    }),
+  });
+  const report = verifyX8664Archive(parseNewcCpio(writeReproducibleNewcCpio(entries)), {
+    requireLibz: true,
+    expectedAlpineRelease: "3.21.3",
+  });
+  assert.equal(report.ok, false);
+  assert.deepEqual(report.libz.missingSymbols, ["adler32_z"]);
+  assert.equal(report.libz.soname, "libz.so.1");
+  assert.equal(report.libz.sha256?.length, 64);
+});
+
+test("OCI layout dir and tar.gz archive stage amd64 layers with whiteouts and reject arm64", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "wasys-oci-test-"));
+  try {
+    const layer1 = gzipSync(
+      makeTar([
+        { name: "etc/alpine-release", data: "3.21.3\n", mode: 0o644 },
+        { name: "etc/remove-me", data: "old\n", mode: 0o644 },
+        { name: "etc/opaque-dir/stale.txt", data: "stale\n", mode: 0o644 },
+        { name: "bin/busybox", data: makeElf64({ machine: ELF_MACHINE_X86_64 }), mode: 0o755 },
+        { name: "bin/sh", typeFlag: "1", linkName: "bin/busybox", mode: 0o755 },
+        { name: "lib/ld-musl-x86_64.so.1", data: makeElf64({ machine: ELF_MACHINE_X86_64 }), mode: 0o755 },
+        { name: "lib/libc.musl-x86_64.so.1", typeFlag: "2", linkName: "ld-musl-x86_64.so.1" },
+      ]),
+    );
+    const layer2 = gzipSync(
+      makeTar([
+        { name: "etc/.wh.remove-me", data: "", mode: 0o644 },
+        { name: "etc/opaque-dir/.wh..wh..opq", data: "", mode: 0o644 },
+        { name: "etc/opaque-dir/fresh.txt", data: "fresh\n", mode: 0o644 },
+        {
+          name: "usr/lib/libz.so.1.3.1",
+          data: makeElf64({ machine: ELF_MACHINE_X86_64, soname: "libz.so.1", exports: DEFAULT_REQUIRED_LIBZ_SYMBOLS }),
+          mode: 0o755,
+        },
+        { name: "usr/lib/libz.so.1", typeFlag: "2", linkName: "libz.so.1.3.1" },
+        {
+          name: "usr/bin/python3",
+          data: makeElf64({
+            machine: ELF_MACHINE_X86_64,
+            interp: "/lib/ld-musl-x86_64.so.1",
+            needed: ["libc.musl-x86_64.so.1", "libz.so.1"],
+          }),
+          mode: 0o755,
+        },
+      ]),
+    );
+
+    const amd64Layout = buildOciLayoutFiles({ architecture: "amd64", osName: "linux", layers: [layer1, layer2] });
+    const ociDir = path.join(tmp, "oci-amd64");
+    writeOciLayoutDir(ociDir, amd64Layout);
+    const ociTarPath = path.join(tmp, "oci-amd64.tar.gz");
+    fs.writeFileSync(ociTarPath, packOciLayoutTar(amd64Layout));
+
+    const outDirCpio = path.join(tmp, "from-dir.cpio");
+    const outTarCpio = path.join(tmp, "from-tar.cpio");
+    const provDir = await stageX8664Alpine({
+      baseRootfs: ociDir,
+      outputCpio: outDirCpio,
+      requiredEntries: ["/usr/bin/python3"],
+      requireLibz: true,
+      requireOci: true,
+    });
+    const provTar = await stageX8664Alpine({
+      baseRootfs: ociTarPath,
+      outputCpio: outTarCpio,
+      requiredEntries: ["/usr/bin/python3"],
+      requireLibz: true,
+      requireOci: true,
+    });
+    assert.equal(provDir.output.sha256, provTar.output.sha256);
+    assert.equal(provDir.baseRootfs.ociProvenance.architecture, "amd64");
+    assert.equal(provDir.baseRootfs.ociProvenance.totalWhiteoutsApplied, 2);
+    assert.equal(provDir.libz.soname, "libz.so.1");
+    assert.deepEqual(provDir.libz.verifiedSymbols, DEFAULT_REQUIRED_LIBZ_SYMBOLS);
+
+    const parsed = parseNewcCpio(fs.readFileSync(outDirCpio));
+    assert.equal(parsed.entries.has("etc/remove-me"), false);
+    assert.equal(parsed.entries.has("etc/opaque-dir/stale.txt"), false);
+    assert.equal(parsed.entries.has("etc/opaque-dir/fresh.txt"), true);
+
+    // Reject arm64 OCI config outright.
+    const arm64Dir = path.join(tmp, "oci-arm64");
+    writeOciLayoutDir(arm64Dir, buildOciLayoutFiles({ architecture: "arm64", osName: "linux", layers: [layer1] }));
+    await assert.rejects(
+      stageX8664Alpine({ baseRootfs: arm64Dir, outputCpio: path.join(tmp, "bad-arm.cpio"), requireOci: true }),
+      /architecture mismatch.*arm64/,
+    );
+
+    // Reject arm64-only OCI index outright (no silent fallback).
+    const armIdxDir = path.join(tmp, "oci-arm-index");
+    writeOciLayoutDir(
+      armIdxDir,
+      buildOciLayoutFiles({
+        architecture: "amd64",
+        layers: [layer1],
+        indexManifests: [
+          {
+            mediaType: "application/vnd.oci.image.manifest.v1+json",
+            digest: amd64Layout.manifestDigest,
+            size: 10,
+            platform: { os: "linux", architecture: "arm64" },
+          },
+        ],
+      }),
+    );
+    await assert.rejects(
+      stageX8664Alpine({ baseRootfs: armIdxDir, outputCpio: path.join(tmp, "bad-idx.cpio"), requireOci: true }),
+      /no linux\/amd64 manifest/,
+    );
+
+    // Reject corrupt layer digest.
+    const badDigestDir = path.join(tmp, "oci-bad-digest");
+    writeOciLayoutDir(
+      badDigestDir,
+      buildOciLayoutFiles({ architecture: "amd64", layers: [layer1], corruptLayerDigest: true }),
+    );
+    await assert.rejects(
+      stageX8664Alpine({ baseRootfs: badDigestDir, outputCpio: path.join(tmp, "bad-dig.cpio"), requireOci: true }),
+      /digest mismatch/,
+    );
+
+    // Plain tar.gz overlay applies .wh.* whiteout directly against base rootfs.
+    const overlayTar = path.join(tmp, "overlay.tar.gz");
+    fs.writeFileSync(
+      overlayTar,
+      gzipSync(
+        makeTar([
+          { name: "etc/.wh.opaque-dir", data: "", mode: 0o644 },
+          { name: "etc/overlay-marker", data: "ok\n", mode: 0o644 },
+        ]),
+      ),
+    );
+    const outOverlay = path.join(tmp, "with-overlay.cpio");
+    const provOverlay = await stageX8664Alpine({
+      baseRootfs: outDirCpio,
+      overlays: [overlayTar],
+      outputCpio: outOverlay,
+      requireLibz: true,
+    });
+    assert.equal(provOverlay.overlays[0].whiteoutsApplied, 1);
+    const parsedOverlay = parseNewcCpio(fs.readFileSync(outOverlay));
+    assert.equal(parsedOverlay.entries.has("etc/opaque-dir"), false);
+    assert.equal(parsedOverlay.entries.has("etc/opaque-dir/fresh.txt"), false);
+    assert.equal(parsedOverlay.entries.has("etc/overlay-marker"), true);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

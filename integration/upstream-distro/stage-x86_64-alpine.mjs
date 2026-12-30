@@ -7,12 +7,13 @@ import {
   DEFAULT_ALLOWED_INTERPRETERS,
   DEFAULT_LIB_SEARCH_PATHS,
   DEFAULT_REQUIRED_ENTRIES,
-  loadArchiveOrDirectory,
+  DEFAULT_REQUIRED_LIBZ_SYMBOLS,
   loadDefaultManifest,
   sha256Hex,
   verifyX8664Archive,
   writeReproducibleNewcCpio,
 } from "./elf-and-cpio.mjs";
+import { extractTarLayerInto, loadStagingInput } from "./oci-and-tar.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_MANIFEST = path.join(__dirname, "manifest.json");
@@ -52,6 +53,7 @@ export async function stageX8664Alpine({
   requireLibz = false,
   expectedAlpineRelease = null,
   allowOverlayReplace = false,
+  requireOci = false,
 }) {
   if (!baseRootfs || !outputCpio) {
     throw new Error("stageX8664Alpine requires baseRootfs and outputCpio");
@@ -60,6 +62,10 @@ export async function stageX8664Alpine({
   const manifestRaw = await fsp.readFile(manifestPath);
   const manifest = loadDefaultManifest(manifestPath);
   const policy = manifest.loaderPolicy ?? {};
+  const ociOpts = {
+    requiredOs: manifest.distro?.requiredOciOs ?? "linux",
+    requiredArch: manifest.distro?.requiredOciArchitecture ?? "amd64",
+  };
 
   const pkgRef = manifest.distro?.packageInventoryRef;
   let alpinePackagesSha256 = null;
@@ -69,22 +75,34 @@ export async function stageX8664Alpine({
     alpinePackagesSha256 = sha256Hex(pkgRaw);
   }
 
-  const base = await loadArchiveOrDirectory(baseRootfs);
+  const base = await loadStagingInput(baseRootfs, { ...ociOpts, requireOci });
   const entries = new Map(base.entries);
   const links = new Map(base.links);
   const overlayDigests = [];
 
   for (const overlayPath of overlays) {
-    const layer = await loadArchiveOrDirectory(overlayPath);
-    mergeLayer(entries, links, layer, {
-      allowReplace: allowOverlayReplace,
-      layerLabel: path.basename(overlayPath),
-    });
+    const layer = await loadStagingInput(overlayPath, ociOpts);
+    let whiteoutsApplied = 0;
+    if (layer.rawTarBytes && !layer.ociProvenance) {
+      // Plain tar/tar.gz layer: replay directly onto merged entries/links so OCI .wh.* whiteouts apply in order.
+      const stats = extractTarLayerInto(layer.rawTarBytes, entries, links, {
+        allowReplace: allowOverlayReplace,
+      });
+      whiteoutsApplied = stats.whiteoutsApplied;
+    } else {
+      mergeLayer(entries, links, layer, {
+        allowReplace: allowOverlayReplace,
+        layerLabel: path.basename(overlayPath),
+      });
+      whiteoutsApplied = layer.ociProvenance?.totalWhiteoutsApplied ?? 0;
+    }
     overlayDigests.push({
       path: overlayPath,
       format: layer.format,
       sha256: layer.sha256 ?? null,
       entryCount: layer.entries.size,
+      whiteoutsApplied,
+      ociProvenance: layer.ociProvenance ?? null,
     });
   }
 
@@ -101,6 +119,7 @@ export async function stageX8664Alpine({
       expectedAlpineRelease: expectedAlpineRelease ?? manifest.distro?.version ?? null,
       expectedLibzSoname: policy.expectedLibzSoname ?? "libz.so.1",
       expectedLibcSoname: policy.expectedLibcSoname ?? "libc.musl-x86_64.so.1",
+      requiredLibzSymbols: policy.requiredLibzSymbols ?? DEFAULT_REQUIRED_LIBZ_SYMBOLS,
       requireLibz,
       scanAllElfs: policy.scanAllElfs ?? true,
       strictSymlinks: policy.strictSymlinks ?? true,
@@ -121,7 +140,7 @@ export async function stageX8664Alpine({
   await fsp.writeFile(outputCpio, archiveBytes);
 
   const provenance = {
-    schemaVersion: 1,
+    schemaVersion: 2,
     arch: "x86_64",
     targetKernel: manifest.targetKernel,
     distro: manifest.distro,
@@ -132,8 +151,10 @@ export async function stageX8664Alpine({
       format: base.format,
       sha256: base.sha256 ?? null,
       entryCount: base.entries.size,
+      ociProvenance: base.ociProvenance ?? null,
     },
     overlays: overlayDigests,
+    libz: proof.libz,
     output: {
       path: outputCpio,
       format: gzip ? "newc.gz" : "newc",
@@ -163,6 +184,7 @@ function parseArgs(argv) {
     requireLibz: false,
     expectedAlpineRelease: null,
     allowOverlayReplace: false,
+    requireOci: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -175,12 +197,13 @@ function parseArgs(argv) {
     else if (arg === "--alpine-release" && i + 1 < argv.length) opts.expectedAlpineRelease = argv[++i];
     else if (arg === "--gzip") opts.gzip = true;
     else if (arg === "--require-libz") opts.requireLibz = true;
+    else if (arg === "--require-oci") opts.requireOci = true;
     else if (arg === "--allow-overlay-replace") opts.allowOverlayReplace = true;
     else throw new Error(`Unknown or incomplete argument: ${arg}`);
   }
   if (!opts.baseRootfs || !opts.outputCpio) {
     throw new Error(
-      "Usage: stage-x86_64-alpine.mjs --base <dir|cpio> --out <out.cpio> [--overlay <dir|cpio>] [--provenance <file.json>] [--require /path] [--require-libz] [--gzip] [--allow-overlay-replace]",
+      "Usage: stage-x86_64-alpine.mjs --base <dir|cpio|tar|oci-dir|oci-tar> --out <out.cpio> [--overlay <dir|cpio|tar|oci>] [--provenance <file.json>] [--require /path] [--require-libz] [--require-oci] [--gzip] [--allow-overlay-replace]",
     );
   }
   return opts;

@@ -7,10 +7,11 @@ import {
   DEFAULT_ALLOWED_INTERPRETERS,
   DEFAULT_LIB_SEARCH_PATHS,
   DEFAULT_REQUIRED_ENTRIES,
-  loadArchiveOrDirectory,
+  DEFAULT_REQUIRED_LIBZ_SYMBOLS,
   loadDefaultManifest,
   verifyX8664Archive,
 } from "./elf-and-cpio.mjs";
+import { loadStagingInput } from "./oci-and-tar.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_MANIFEST = path.join(__dirname, "manifest.json");
@@ -70,7 +71,10 @@ export async function runVerify(argv) {
     ...(manifest.requiredEntries ?? DEFAULT_REQUIRED_ENTRIES),
     ...opts.required,
   ];
-  const parsed = await loadArchiveOrDirectory(opts.input);
+  const parsed = await loadStagingInput(opts.input, {
+    requiredOs: manifest.distro?.requiredOciOs ?? "linux",
+    requiredArch: manifest.distro?.requiredOciArchitecture ?? "amd64",
+  });
   const report = verifyX8664Archive(parsed, {
     allowedInterpreters: policy.allowedInterpreters ?? DEFAULT_ALLOWED_INTERPRETERS,
     defaultLibrarySearchPaths: policy.defaultLibrarySearchPaths ?? DEFAULT_LIB_SEARCH_PATHS,
@@ -78,6 +82,7 @@ export async function runVerify(argv) {
     expectedAlpineRelease: opts.alpineRelease ?? manifest.distro?.version ?? null,
     expectedLibzSoname: policy.expectedLibzSoname ?? "libz.so.1",
     expectedLibcSoname: policy.expectedLibcSoname ?? "libc.musl-x86_64.so.1",
+    requiredLibzSymbols: policy.requiredLibzSymbols ?? DEFAULT_REQUIRED_LIBZ_SYMBOLS,
     requireLibz: opts.requireLibz,
     scanAllElfs: opts.scanAllElfs && (policy.scanAllElfs ?? true),
     strictSymlinks: policy.strictSymlinks ?? true,
@@ -88,6 +93,7 @@ export async function runVerify(argv) {
   const payload = {
     input: opts.input,
     inputSha256: parsed.sha256 ?? null,
+    ociProvenance: parsed.ociProvenance ?? null,
     targetKernel: manifest.targetKernel ?? null,
     ...report,
   };
