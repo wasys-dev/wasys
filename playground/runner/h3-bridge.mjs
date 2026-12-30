@@ -48,10 +48,16 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   // Trace only the candidate. Probe once; older compilers never receive the
   // enable command. The compiler's 64-record buffer is reset for each sample.
   const span=spanFlag ? {supported:false,normalCompiles:0,samples:0,emptySamples:0,
-    records:0,dropped:0,shapeOverflow:0,loadStops:{},shapes:new Map()} : null;
+    records:0,dropped:0,shapeOverflow:0,loadStops:{},shapes:new Map(),
+    affine:{supported:false,attempts:null,accepted:null}} : null;
   if (span && enabled && globalThis.h3CompilerAB===true) {
     try { span.supported=compiler.preRAColdControl(27,0n)===0x48535001n; }
     catch { span.supported=false; }
+    if (span.supported) {
+      try { span.affine.supported=compiler.preRAColdControl(28,2n)===0x48414601n; }
+      catch { span.affine.supported=false; }
+      if (span.affine.supported) { span.affine.attempts=0; span.affine.accepted=0; }
+    }
   }
   function spanWord(op,arg=0n) {
     const value=compiler.preRAColdControl(op,arg);
@@ -93,6 +99,9 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   function compileNormal(pc,bytes,limit,pages,options) {
     if (!span?.supported || (++span.normalCompiles%64)!==0)
       return compiler.compile(pc,bytes,limit,pages,options);
+    // Counters bracket exactly the same sampled normal compilation as the
+    // existing trace. Unobserved compilations are not attributed to the sample.
+    const before=span.affine.supported ? [spanWord(28),spanWord(29)] : null;
     if (compiler.preRAColdControl(22,1n)!==1n) throw Error('Cannot enable H3 span trace');
     ++span.samples;
     let result;
@@ -100,11 +109,18 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     finally {
       if (compiler.preRAColdControl(22,0n)!==0n) throw Error('Cannot disable H3 span trace');
     }
+    if (before) {
+      const attempts=spanWord(28)-before[0], accepted=spanWord(29)-before[1];
+      if (attempts<0 || accepted<0 || accepted>attempts) throw Error('Invalid H3 affine counters');
+      span.affine.attempts+=attempts;
+      span.affine.accepted+=accepted;
+    }
     collectSpan();
     return result;
   }
   function spanSnapshot() {
-    return span ? {...span,loadStops:{...span.loadStops},shapes:Array.from(span.shapes.values(),s=>({...s}))} : null;
+    return span ? {...span,affine:{...span.affine,used:span.affine.supported ? span.affine.accepted>0 : null},
+      loadStops:{...span.loadStops},shapes:Array.from(span.shapes.values(),s=>({...s}))} : null;
   }
 
   const base=createImports(compiler, memory);

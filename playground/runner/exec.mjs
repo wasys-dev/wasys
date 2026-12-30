@@ -373,6 +373,20 @@ async function run(mode) {
       });
       if (mode===h3CandidateMode) {
         assert.ok(r.spanSample?.records && r.spanSample.samples);
+        const affine=r.spanSample.affine;
+        assert.ok(affine && typeof affine.supported==='boolean','Missing H3 affine capability');
+        if (process.env.H3_AFFINE_READ==='1')
+          assert.ok(affine.supported,'Candidate compiler lacks H3 affine proof');
+        if (affine.supported) {
+          assert.ok(Number.isSafeInteger(affine.attempts) && affine.attempts>=0 &&
+            Number.isSafeInteger(affine.accepted) && affine.accepted>=0 &&
+            affine.accepted<=affine.attempts && affine.used===(affine.accepted>0),
+            'Invalid sampled H3 affine counters');
+        } else {
+          assert.equal(affine.attempts,null);
+          assert.equal(affine.accepted,null);
+          assert.equal(affine.used,null);
+        }
         console.log('H3_SPAN_SAMPLE',JSON.stringify(r.spanSample));
       }
       if (h3RegionCoverage && mode===h3CandidateMode)
