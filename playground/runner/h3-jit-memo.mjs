@@ -161,10 +161,11 @@ export function createJitMemo({frame=false,protect=false,room=false,small=false,
   // Payload/entry limits are complementary for the two separate domains.
   if (typeof rebalance!=='boolean' || (rebalance && !room && !small))
     throw new TypeError('Rebalancing requires a partitioned memo');
-  // Transfer 8 MiB and 2048 entries between the two existing queues.
+  // In the aligned region trial, keep 4 MiB / 1024 entries for cold
+  // declines. Normal region modules and snapshots share the balance.
   // The aggregate is unchanged. No translation changes its admission rules.
-  const reserve=rebalance ? 2048 : 4096;
-  const reserveBytes=(rebalance ? 8 : 16)*1024*1024;
+  const reserve=rebalance ? (alignedOrigin ? 1024 : 2048) : 4096;
+  const reserveBytes=(rebalance ? (alignedOrigin ? 4 : 8) : 16)*1024*1024;
   const maxEntries=room ? 16384-reserve : small ? reserve : MAX_ENTRIES;
   const maxBytes=room ? 64*1024*1024-reserveBytes : small ? reserveBytes : MAX_BYTES;
   // A second process scans the same working set in almost the same order.
