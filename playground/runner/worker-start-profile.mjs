@@ -42,7 +42,9 @@ async function reemit(input,identity) {
     console.log('H3_LOAD_IR',JSON.stringify({identity,operations:result.telemetry.operations}));
   } finally {inspect.close();}
   console.log('H3_REEMIT',JSON.stringify({identity,pages:input.pages,results}));
-  assert.ok(results[0].matches, 'Unmatched baseline: cannot claim hot-code equivalence');
+  assert.ok(results[0].matches && results[1].matches,'Both baseline policies must match the sampled hot module');
+  assert.ok(results[2].matches,'Inline TLB disabled must keep existing output');
+  assert.ok(!results[3].matches,'Indexed read pair must change actual sampled hot module');
 }
 async function readStreamShape(input) {
   const dir=await mkdtemp(join(tmpdir(),'hot-stream-'));
