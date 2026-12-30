@@ -2,8 +2,11 @@
 // REAL HEADLESS PLAYWRIGHT CHROMIUM WEBGPU + WEBAUDIO + DUAL-SHUTDOWN SELF-TEST
 // scope=browser_driver_chromium_self_test (NOT guest Linux Vulkan execution!)
 // Uses exact WebGPU flags from pinned pithings/unkernel @ 3aa13b15 test/chromium.ts.
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runDualBrowserCheck } from "./vk-browser-driver.mjs";
 
@@ -181,12 +184,12 @@ canvas.addEventListener("click", (e) => {
 </body>
 </html>`;
 
-function isAlive(pid) {
+function countPidsMatching(marker) {
   try {
-    process.kill(pid, 0);
-    return true;
+    const out = execFileSync("pgrep", ["-f", marker], { encoding: "utf8" }).trim();
+    return out ? out.split(/\s+/).filter(Boolean).length : 0;
   } catch {
-    return false;
+    return 0;
   }
 }
 
@@ -202,16 +205,19 @@ try {
   const result = await runDualBrowserCheck(
     { kernel: "self-test-only", disk: "self-test-only" },
     async (runIdx) => {
-      const browser = await chromium.launch({ headless: true, args: WEBGPU_FLAGS });
-      const proc = browser.process();
-      const pid = proc?.pid ?? null;
-      const context = await browser.newContext({ viewport: { width: 256, height: 256 } });
-      const page = await context.newPage();
+      const udd = mkdtempSync(join(tmpdir(), `kwfex-vk-run${runIdx}-`));
+      const context = await chromium.launchPersistentContext(udd, {
+        headless: true,
+        viewport: { width: 256, height: 256 },
+        args: WEBGPU_FLAGS,
+      });
+      const page = context.pages()[0] || await context.newPage();
       await page.goto(url, { waitUntil: "domcontentloaded" });
       await page.waitForFunction(() => window.__state.ready || window.__state.error, null, { timeout: 30000 });
       const st0 = await page.evaluate(() => window.__state);
       if (st0.error) {
-        await browser.close();
+        await context.close();
+        rmSync(udd, { recursive: true, force: true });
         throw new Error(`Chromium run ${runIdx} page error: ${st0.error}`);
       }
       await page.mouse.click(128, 128);
@@ -225,8 +231,8 @@ try {
       const leakedPages = context.pages().length - 1;
       await page.close();
       await context.close();
-      await browser.close();
-      const leakedProcesses = pid && isAlive(pid) ? 1 : 0;
+      const leakedProcesses = countPidsMatching(udd);
+      rmSync(udd, { recursive: true, force: true });
 
       const guestLog = [
         `VK_PROBE_INIT api=1.2.314 device="${rendererDesc}" vendor=0x0000 device_id=0x0000 type=4`,
