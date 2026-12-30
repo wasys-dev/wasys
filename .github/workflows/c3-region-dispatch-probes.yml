@@ -180,6 +180,14 @@ jobs:
         run: |
           set -euo pipefail
           jq -r '
+            (.runs[] |
+              ["C3_RUN_REPORT", .workload, .repetition, .rc, .arch, .outputMarker, .wallMs,
+               .resolvedImageDigest, .guestCleanExit, .shutdown.installed, .shutdown.released,
+               .shutdown.active, .shutdown.compilerClosed, .telemetry.compileCalls,
+               .telemetry.compiledRegions, .telemetry.decodedInstructions,
+               .telemetry.backend.dispatcherEntries, .telemetry.backend.guestFaults]
+               | map(tostring) | join("|")),
+            (
             .runs[] as $run |
             ($run.segments[] |
               ["C3_PHASE_REPORT", $run.workload, $run.repetition, .startPhase, .endPhase, .durationMs,
@@ -201,6 +209,7 @@ jobs:
             (["C3_FAULT_REPORT", $run.workload, $run.repetition,
               $run.faultAttribution.totalSinceWasysReady, $run.faultAttribution.coveredByNamedPhases,
               $run.faultAttribution.betweenMarkersOrOutsideNamedPhases] | map(tostring) | join("|"))
+            )
           ' region-dispatch-results/results.json
       - uses: actions/upload-artifact@v4
         if: always()
