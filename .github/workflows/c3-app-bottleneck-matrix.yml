@@ -1,0 +1,162 @@
+# SPDX-License-Identifier: MIT
+name: C3 real-app bottleneck matrix
+on:
+  push:
+    branches: [codex/c3-app-compile-storm-audit]
+    paths:
+      - .github/workflows/c3-app-bottleneck-matrix.yml
+      - playground/public/run/app-bottleneck-instrument.mjs
+      - playground/runner/app-bottleneck-*
+      - playground/runner/app-bottleneck-matrix.mjs
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+jobs:
+  app-bottleneck-matrix:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    defaults:
+      run:
+        working-directory: playground
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '25.9.0'
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - uses: docker/setup-buildx-action@v3
+        with:
+          driver: docker-container
+      - name: Build three compact Alpine OCI images and enforce compressed-layer cap
+        run: |
+          set -euo pipefail
+          mkdir -p app-bottleneck-results/oci
+          image_map='{}'
+          for spec in 'php app-bottleneck-php.Dockerfile' 'runtime app-bottleneck-runtime.Dockerfile' 'gcc app-bottleneck-gcc.Dockerfile'; do
+            name=$(printf '%s\n' "$spec" | cut -d' ' -f1)
+            dockerfile=$(printf '%s\n' "$spec" | cut -d' ' -f2)
+            image_name="c3-app-bottleneck-$name"
+            image_ref="$image_name:latest"
+            image_tar="$RUNNER_TEMP/$image_name.oci.tar"
+            image_dir="$RUNNER_TEMP/$image_name-oci"
+            docker buildx build --platform linux/amd64 --file "$PWD/runner/$dockerfile" --tag "$image_ref" --output "type=oci,dest=$image_tar" "$PWD/runner"
+            mkdir "$image_dir"
+            tar -xf "$image_tar" -C "$image_dir"
+            test -s "$image_dir/index.json"
+            manifest=$(jq -er '.manifests[] | select(.platform.os == "linux" and .platform.architecture == "amd64") | .digest' "$image_dir/index.json")
+            [[ "$manifest" =~ ^sha256:[a-f0-9]{64}$ ]]
+            manifest_file="$image_dir/blobs/sha256/${manifest#sha256:}"
+            layer_bytes=$(jq -er '[.layers[].size] | add' "$manifest_file")
+            test "$layer_bytes" -gt 0
+            test "$layer_bytes" -lt 104857600
+            archive_sha=$(sha256sum "$image_tar" | cut -d' ' -f1)
+            cp "$image_tar" "app-bottleneck-results/oci/$image_name.oci.tar"
+            image_map=$(jq -cn --argjson old "$image_map" --arg name "$image_name" --arg dir "$image_dir" --arg manifest "$manifest" --arg archive "$archive_sha" --argjson layers "$layer_bytes" '$old + {($name): {dir: $dir, manifestDigest: $manifest, archiveSha256: $archive, compressedLayerBytes: $layers}}')
+            echo "Built $image_name manifest=$manifest compressed_layers=$layer_bytes archive_sha256=$archive_sha"
+          done
+          image_map_path="$RUNNER_TEMP/c3-app-bottleneck-image-map.json"
+          printf '%s\n' "$image_map" > "$image_map_path"
+          echo "C3_IMAGE_MAP_PATH=$image_map_path" >> "$GITHUB_ENV"
+          cat "$image_map_path"
+      - name: Verify and stage frozen Wafex PR 169 compiler snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: '52600153672'
+          SOURCE: '238650c98fd7164105713b97abe85d1e538e54f2'
+          ARTIFACT_ID: '18177014279'
+          EXPECTED_ARCHIVE_SHA256: '9ecb2d1326a3bbdd566d599231d5d3b088106bd8597ed0f706a41c36134c5b53'
+          EXPECTED_COMPILER_SHA256: 'b9f0f991b6a9afc40d501ee7cff23e7980fab3d00df484cec9b8dd2e3a257a7c'
+        run: |
+          set -euo pipefail
+          gh api "repos/wasys-dev/wafex/actions/runs/$RUN_ID" > "$RUNNER_TEMP/wafex-run.json"
+          jq -e --arg source "$SOURCE" '.head_sha == $source and .status == "completed" and .conclusion == "success"' "$RUNNER_TEMP/wafex-run.json" >/dev/null
+          gh api "repos/wasys-dev/wafex/actions/artifacts/$ARTIFACT_ID" > "$RUNNER_TEMP/wafex-artifact.json"
+          jq -e --arg name "snapshot-$SOURCE" '.id == 18177014279 and .name == $name and .expired == false and .digest == ("sha256:" + env.EXPECTED_ARCHIVE_SHA256)' "$RUNNER_TEMP/wafex-artifact.json" >/dev/null
+          gh api "repos/wasys-dev/wafex/actions/artifacts/$ARTIFACT_ID/zip" > "$RUNNER_TEMP/compiler.zip"
+          echo "$EXPECTED_ARCHIVE_SHA256  $RUNNER_TEMP/compiler.zip" | sha256sum -c -
+          test "$(unzip -p "$RUNNER_TEMP/compiler.zip" revisions.txt | sed -n '1p')" = "$SOURCE"
+          unzip -p "$RUNNER_TEMP/compiler.zip" compiler.wasm > "$RUNNER_TEMP/compiler.wasm"
+          compiler_sha=$(sha256sum "$RUNNER_TEMP/compiler.wasm" | cut -d' ' -f1)
+          test "$compiler_sha" = "$EXPECTED_COMPILER_SHA256"
+          {
+            echo "PREVIEW_SOURCE=$SOURCE"
+            echo "PREVIEW_DIGEST=$compiler_sha"
+            echo "WAFEX_RUN_ID=$RUN_ID"
+            echo "WAFEX_SOURCE=$SOURCE"
+            echo "WAFEX_ARTIFACT_ID=$ARTIFACT_ID"
+            echo "WAFEX_ARTIFACT_DIGEST=$EXPECTED_ARCHIVE_SHA256"
+          } >> "$GITHUB_ENV"
+          echo "Verified frozen Wafex source=$SOURCE run=$RUN_ID artifact=$ARTIFACT_ID compiler=$compiler_sha"
+      - name: Install pinned compiler into ephemeral preview
+        run: node runner/preview.mjs "$RUNNER_TEMP/compiler.wasm"
+      - name: Run PHP JIT control and five Alpine application workloads
+        run: node runner/app-bottleneck-matrix.mjs
+      - name: Assert exact outputs, telemetry, normal settings and shutdown
+        run: |
+          set -euo pipefail
+          jq -e --arg source '238650c98fd7164105713b97abe85d1e538e54f2' --arg compiler 'b9f0f991b6a9afc40d501ee7cff23e7980fab3d00df484cec9b8dd2e3a257a7c' '
+            .wafexSource == $source and .compilerSha256 == $compiler and
+            .settings.instructionLimit == 64 and .settings.tailChaining == true and
+            .settings.linkedMemo == "enabled" and .settings.aslr == "unchanged" and .settings.featureOverrides == [] and
+            .observer.inputFingerprinting == false and .observer.memoryLoadWrapped == false and
+            (.images | keys | length) == 3 and
+            all(.images[]; .compressedLayerBytes > 0 and .compressedLayerBytes < 104857600 and
+              (.manifestDigest | test("^sha256:[a-f0-9]{64}$")) and (.archiveSha256 | test("^[a-f0-9]{64}$"))) and
+            (.runs | length) == 7 and
+            ([.runs[] | select(.workload == "php84_pcre_jit1")] | length) == 1 and
+            ([.runs[] | select(.workload == "php84_pcre_jit0")] | length) == 1 and
+            all(.runs[];
+              .pass == true and .rc == 0 and .guestStage == "Exited 0" and .guestCleanExit == true and
+              .wallMs > 0 and .arch == "x86_64" and .outputMarker != null and
+              .resolvedImageDigest == .expectedImageDigest and
+              (.compilerResponses | length) > 0 and all(.compilerResponses[]; . == $compiler) and
+              all(.additionalOutputMatches[]; .matched == true) and
+              .shutdown.compilerClosed == true and .shutdown.active == 0 and
+              .shutdown.installed > 0 and .shutdown.installed == .shutdown.released and
+              .telemetry.backendAvailable == true and .telemetry.observer.realm == "worker" and
+              .telemetry.decodedCountUnavailable == 0 and .telemetry.preRALowerCalls == null and
+              .workloadCounters.compileCalls > 0 and .workloadCounters.successfulRegions > 0 and
+              .workloadCounters.uniqueCompilePcCount > 0 and
+              .workloadCounters.totalFrontendDecodes > 0 and
+              .workloadCounters.limitOneCompileCalls <= .workloadCounters.compileCalls and
+              .workloadCounters.averageDecodedInstructionsPerRegion > 0 and
+              .workloadCounters.backend.dispatcherEntries > 0 and
+              .workloadCounters.backend.tailResolveCalls >= .workloadCounters.backend.tailResolveHits and
+              .workloadCounters.backend.tailResolveCalls >= .workloadCounters.backend.tailResolveMisses and
+              (.segments | length) > 0 and all(.segments[]; .available == true)) and
+            ([.runs[] | select(.workload == "php84_pcre_jit1")][0].pcreJitObserved) == "1" and
+            ([.runs[] | select(.workload == "php84_pcre_jit0")][0].pcreJitObserved) == "0"
+          ' app-bottleneck-results/results.json
+          echo "C3_APP_BOTTLENECK_CI_RUN=$GITHUB_RUN_ID"
+          echo "C3_APP_BOTTLENECK_COMMIT=$GITHUB_SHA"
+      - name: Emit compact per-app evidence
+        run: |
+          set -euo pipefail
+          jq -r '.runs[] |
+            ["C3_APP_ROW", .workload, .rc, .wallMs, .pcreJitObserved, .gccVersion,
+             .workloadCounters.compileCalls, .workloadCounters.successfulRegions,
+             .workloadCounters.uniqueCompilePcCount, .workloadCounters.totalFrontendDecodes,
+             .workloadCounters.averageDecodedInstructionsPerRegion,
+             .workloadCounters.limitOneCompileCalls, .workloadCounters.limitOnePct,
+             .workloadCounters.backend.backendCompiles, .workloadCounters.backend.dispatcherEntries,
+             .workloadCounters.backend.directTailHits, .workloadCounters.backend.tailResolveHits,
+             .workloadCounters.backend.tailResolveMisses, .workloadCounters.backend.evictions,
+             .workloadCounters.backend.invalidations, .workloadCounters.backend.guestFaultStops,
+             (.anonymousWritableExecutableMappings | length),
+             .slotClosure.installed, .slotClosure.released, .slotClosure.active, .slotClosure.compilerClosed]
+             | map(tostring) | join("|")' app-bottleneck-results/results.json
+          jq -r '.runs[] | .segments[] | ["C3_APP_PHASE", input_filename, .startPhase, .endPhase, .wallMs,
+             .compile.compileCalls, .compile.successfulRegions, .compile.decodedX86Instructions,
+             .backend.dispatcherEntries, .backend.directTailHits, .backend.tailResolveMisses]
+             | map(tostring) | join("|")' app-bottleneck-results/results.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: c3-app-bottleneck-${{ github.run_id }}
+          path: playground/app-bottleneck-results/
+          if-no-files-found: warn
+          retention-days: 14
