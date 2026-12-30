@@ -1,7 +1,18 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
-import { buildGameCheckArgs, runDualBrowserCheck } from "./vk-browser-driver.mjs";
+import {
+  SOUND_FORMAT_S16_LE,
+  SOUND_FORMAT_U8,
+  buildGameCheckArgs,
+  createSoundTapSink,
+  loadAndVerifyBundleManifest,
+  runDualBrowserCheck,
+} from "./vk-browser-driver.mjs";
 
 function goodAttempt(leakedProcesses = 0, leakedPages = 0) {
   return {
@@ -33,6 +44,10 @@ function goodAttempt(leakedProcesses = 0, leakedPages = 0) {
       },
     },
   };
+}
+
+function sha(buf) {
+  return createHash("sha256").update(buf).digest("hex");
 }
 
 test("buildGameCheckArgs targets pinned unkernel x86-game-check.mjs --wayland --click --capture-shaders", () => {
@@ -78,4 +93,66 @@ test("dual clean shutdown FAILS when run 2 leaks a process or page", async () =>
   assert.equal(res.ok, false);
   assert.ok(res.failures.includes("run2:leaked_processes:1"));
   assert.ok(res.failures.includes("run2:leaked_pages:2"));
+});
+
+test("createSoundTapSink tracks S16_LE and U8 PCM samples, non-zeros, and worklet underruns", () => {
+  const tap = createSoundTapSink();
+  const s16 = new Uint8Array(8);
+  const dv = new DataView(s16.buffer);
+  dv.setInt16(0, 0, true);
+  dv.setInt16(2, 1200, true);
+  dv.setInt16(4, -900, true);
+  dv.setInt16(6, 0, true);
+  tap.onState({ open: true, playing: true, format: null }, "start");
+  tap.onChunk({ format: { rate: 48000, channels: 2, format: SOUND_FORMAT_S16_LE, frameBytes: 4 }, data: s16, frames: 2 });
+  tap.onChunk({ format: { rate: 48000, channels: 1, format: SOUND_FORMAT_U8, frameBytes: 1 }, data: new Uint8Array([128, 200]), frames: 2 });
+  tap.reportWorkletStats({ underruns: 0, dropped: 1 });
+  const t = tap.getTelemetry();
+  assert.equal(t.capturedSamples, 6);
+  assert.equal(t.nonZeroSamples, 3);
+  assert.equal(t.chunks, 2);
+  assert.equal(t.underruns, 0);
+  assert.equal(t.dropped, 1);
+  assert.deepEqual(t.events, ["start"]);
+});
+
+test("loadAndVerifyBundleManifest verifies SHA-256 and rejects mismatch or missing file", () => {
+  const dir = mkdtempSync(join(tmpdir(), "vk-man-"));
+  try {
+    const names = {
+      kernel: "unkernel.wasm",
+      naga: "kwvk-naga.wasm",
+      disk: "x86-root.ext4",
+      probe: "vk_wayland_probe",
+      vert: "probe.vert.spv",
+      frag: "probe.frag.spv",
+    };
+    const manifest = {};
+    for (const [k, f] of Object.entries(names)) {
+      const content = Buffer.from(`fixture-${k}`);
+      writeFileSync(join(dir, f), content);
+      manifest[k] = { path: f, sha256: sha(content) };
+    }
+    const mp = join(dir, "vk-bundle-manifest.json");
+    writeFileSync(mp, JSON.stringify(manifest));
+
+    const loaded = loadAndVerifyBundleManifest(mp);
+    assert.equal(loaded.kernel, join(dir, "unkernel.wasm"));
+    assert.equal(loaded.verifiedHashes.frag, sha(Buffer.from("fixture-frag")));
+    const args = buildGameCheckArgs({ bundleManifest: mp });
+    assert.ok(args.includes(join(dir, "unkernel.wasm")));
+    assert.ok(args.includes(join(dir, "x86-root.ext4")));
+
+    // Tamper hash -> MUST throw
+    manifest.disk.sha256 = "0".repeat(64);
+    writeFileSync(mp, JSON.stringify(manifest));
+    assert.throws(() => loadAndVerifyBundleManifest(mp), /sha256 mismatch/);
+
+    // Missing file -> MUST throw
+    manifest.disk.path = "missing.ext4";
+    writeFileSync(mp, JSON.stringify(manifest));
+    assert.throws(() => loadAndVerifyBundleManifest(mp), /missing on disk/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -90,3 +90,24 @@ jobs:
             integration/upstream-vk-browser/FIXTURE-CONTRACT.md
           retention-days: 7
           if-no-files-found: error
+
+  chromium-driver-self-test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install Playwright Chromium for WebGPU/WebAudio self-test
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pw"
+          npm --prefix "$RUNNER_TEMP/pw" install --no-save playwright
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Run real headless Chromium WebGPU + WebAudio + dual-shutdown self-test
+        run: |
+          set -euo pipefail
+          PW_PATH="$RUNNER_TEMP/pw/node_modules/playwright" \
+            node integration/upstream-vk-browser/chromium-self-test.mjs
