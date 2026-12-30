@@ -1,0 +1,61 @@
+{
+  "schemaVersion": 1,
+  "id": "wasys-upstream-distro-glibc-x86_64",
+  "targetKernel": {
+    "repository": "https://github.com/pithings/unkernel",
+    "commit": "3aa13b15fb25da369d3ce861cd1b6f6ae491624d",
+    "abi": "kw_emu.h ABI 9",
+    "config": "CONFIG_WASM_X86=y",
+    "profiles": {
+      "up": "KWEMU",
+      "smp": "KWEMU_SMP"
+    },
+    "sharedRootfs": true
+  },
+  "distro": {
+    "name": "debian",
+    "version": "bookworm",
+    "arch": "x86_64",
+    "requiredOciOs": "linux",
+    "requiredOciArchitecture": "amd64",
+    "keyPackages": {
+      "libc": "libc6",
+      "zlib": "zlib1g",
+      "python": "python3"
+    }
+  },
+  "loaderPolicy": {
+    "requiredArch": "x86_64",
+    "requiredElfClass": 2,
+    "requiredElfData": 1,
+    "requiredElfMachine": 62,
+    "allowedInterpreters": [
+      "/lib64/ld-linux-x86-64.so.2"
+    ],
+    "defaultLibrarySearchPaths": [
+      "lib/x86_64-linux-gnu",
+      "usr/lib/x86_64-linux-gnu",
+      "lib64",
+      "usr/lib64",
+      "lib",
+      "usr/lib"
+    ],
+    "useLdSoConf": true,
+    "expectedLibcSoname": "libc.so.6",
+    "expectedLibzSoname": "libz.so.1",
+    "requiredLibzSymbols": [
+      "crc32",
+      "adler32",
+      "crc32_z",
+      "adler32_z"
+    ],
+    "forbidArm64Substitution": true,
+    "forbidWafexOrFex": true,
+    "scanAllElfs": true,
+    "strictSymlinks": true
+  },
+  "requiredEntries": [
+    "/bin/sh",
+    "/usr/bin/python3"
+  ]
+}
