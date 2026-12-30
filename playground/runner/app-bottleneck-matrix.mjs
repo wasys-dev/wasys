@@ -117,6 +117,35 @@ const workloads = [
     ],
   },
   {
+    name: 'sqlite3_memory',
+    image: 'c3-app-bottleneck-runtime',
+    command: "printf 'C3_PHASE|sqlite3|startup_begin\\n'; /opt/c3/app-bottleneck-sqlite-memory.sh",
+    expected: /^SQLITE_OK version=\S+ rows=1000 sum=1501500 groups=17 rollback=ok integrity=ok$/m,
+    additionalExpected: [
+      /^SQLITE_QUERY rows=1000 sum=4504500$/m,
+      /^SQLITE_TRANSACTION rollback=ok$/m,
+      /^SQLITE_INTEGRITY result=ok$/m,
+      /^SQLITE_AGGREGATE rows=1000 sum=1501500 groups=17$/m,
+      /^SQLITE_SPIN total=5000050000$/m,
+    ],
+    segments: [
+      ['runner_command_begin', 'runner_command_complete', 'inclusive full in-memory SQLite command', true],
+      ['runner_command_begin', 'sqlite3_startup_begin', 'outer shell setup before SQLite'],
+      ['sqlite3_startup_begin', 'sqlite3_startup_complete', 'SQLite CLI startup with in-memory pragmas'],
+      ['sqlite3_schema_begin', 'sqlite3_schema_complete', 'SQLite schema creation'],
+      ['sqlite3_insert_begin', 'sqlite3_insert_complete', 'SQLite recursive bulk insert'],
+      ['sqlite3_index_begin', 'sqlite3_index_complete', 'SQLite index creation'],
+      ['sqlite3_join_begin', 'sqlite3_join_complete', 'SQLite indexed join'],
+      ['sqlite3_transaction_begin', 'sqlite3_transaction_complete', 'SQLite transaction and rollback'],
+      ['sqlite3_integrity_begin', 'sqlite3_integrity_complete', 'SQLite integrity check'],
+      ['sqlite3_aggregate_begin', 'sqlite3_aggregate_complete', 'SQLite aggregate and group query'],
+      ['sqlite3_recursive_sum_begin', 'sqlite3_recursive_sum_complete', 'SQLite recursive sum'],
+      ['sqlite3_final_verification_begin', 'sqlite3_final_verification_complete', 'SQLite final exact-output verification'],
+      ['sqlite3_shutdown_begin', 'sqlite3_shutdown_complete', 'SQLite shutdown'],
+      ['sqlite3_shutdown_complete', 'runner_command_complete', 'outer shell cleanup after SQLite'],
+    ],
+  },
+  {
     name: 'sqlite3_syscall_trace',
     image: 'c3-app-bottleneck-runtime',
     command: "printf 'C3_PHASE|sqlite3|startup_begin\\n'; C3_SYSCALL_TRACE=1 /opt/c3/app-bottleneck-sqlite.sh",
@@ -163,6 +192,59 @@ const workloads = [
     ],
   },
   {
+    name: 'invalidation_probe',
+    image: 'c3-app-bottleneck-gcc',
+    command: "set -e; printf 'C3_PHASE|probe|compile_begin\\n'; gcc -O2 -std=gnu11 -Wall -Wextra -Werror /opt/c3/invalidation-causal-probe.c -o /tmp/c3-invalidation-causal-probe; printf 'C3_PHASE|probe|compile_complete\\n'; /tmp/c3-invalidation-causal-probe",
+    expected: /^INVALIDATION_PROBE_OK arms=19 checksum=949905000 rwx_code_returns=120$/m,
+    additionalExpected: [
+      /^PROBE_ARM\|control\|n=20\|mmap=0\|munmap=0\|mprotect=0\|madvise=0\|brk_pairs=0\|malloc_pairs=0\|rwx_returns=0$/m,
+      /^PROBE_ARM\|control\|n=100\|mmap=0\|munmap=0\|mprotect=0\|madvise=0\|brk_pairs=0\|malloc_pairs=0\|rwx_returns=0$/m,
+      /^PROBE_ARM\|anon_rw_unmap\|n=20\|mmap=20\|munmap=20\|mprotect=0\|madvise=0\|brk_pairs=0\|malloc_pairs=0\|rwx_returns=0$/m,
+      /^PROBE_ARM\|anon_rw_unmap\|n=100\|mmap=100\|munmap=100\|mprotect=0\|madvise=0\|brk_pairs=0\|malloc_pairs=0\|rwx_returns=0$/m,
+      /^PROBE_ARM\|anon_mmap_only\|n=20\|mmap=20\|munmap=0\|mprotect=0\|madvise=0\|brk_pairs=0\|malloc_pairs=0\|rwx_returns=0$/m,
+      /^PROBE_ARM\|anon_mmap_only\|n=100\|mmap=100\|munmap=0\|mprotect=0\|madvise=0\|brk_pairs=0\|malloc_pairs=0\|rwx_returns=0$/m,
+      /^PROBE_ARM\|anon_mmap_fixed\|n=20\|mmap=20\|munmap=0\|mprotect=0\|madvise=0\|brk_pairs=0\|malloc_pairs=0\|rwx_returns=0$/m,
+      /^PROBE_ARM\|anon_mmap_fixed\|n=100\|mmap=100\|munmap=0\|mprotect=0\|madvise=0\|brk_pairs=0\|malloc_pairs=0\|rwx_returns=0$/m,
+      /^PROBE_ARM\|anon_mmap_cleanup\|n=120\|mmap=0\|munmap=120\|mprotect=0\|madvise=0\|brk_pairs=0\|malloc_pairs=0\|rwx_returns=0$/m,
+      /^PROBE_ARM\|anon_mmap_fixed_cleanup\|n=1\|mmap=0\|munmap=1\|mprotect=0\|madvise=0\|brk_pairs=0\|malloc_pairs=0\|rwx_returns=0$/m,
+      /^PROBE_ARM\|brk_malloc\|n=20\|mmap=0\|munmap=0\|mprotect=0\|madvise=0\|brk_pairs=20\|malloc_pairs=20\|rwx_returns=0$/m,
+      /^PROBE_ARM\|brk_malloc\|n=100\|mmap=0\|munmap=0\|mprotect=0\|madvise=0\|brk_pairs=100\|malloc_pairs=100\|rwx_returns=0$/m,
+      /^PROBE_ARM\|mprotect_rw\|n=20\|mmap=0\|munmap=0\|mprotect=40\|madvise=0\|brk_pairs=0\|malloc_pairs=0\|rwx_returns=0$/m,
+      /^PROBE_ARM\|mprotect_rw\|n=100\|mmap=0\|munmap=0\|mprotect=200\|madvise=0\|brk_pairs=0\|malloc_pairs=0\|rwx_returns=0$/m,
+      /^PROBE_ARM\|madvise_dontneed\|n=20\|mmap=0\|munmap=0\|mprotect=0\|madvise=20\|brk_pairs=0\|malloc_pairs=0\|rwx_returns=0$/m,
+      /^PROBE_ARM\|madvise_dontneed\|n=100\|mmap=0\|munmap=0\|mprotect=0\|madvise=100\|brk_pairs=0\|malloc_pairs=0\|rwx_returns=0$/m,
+      /^PROBE_ARM\|file_rw_unmap\|n=20\|mmap=20\|munmap=20\|mprotect=0\|madvise=0\|brk_pairs=0\|malloc_pairs=0\|rwx_returns=0$/m,
+      /^PROBE_ARM\|file_rw_unmap\|n=100\|mmap=100\|munmap=100\|mprotect=0\|madvise=0\|brk_pairs=0\|malloc_pairs=0\|rwx_returns=0$/m,
+      /^PROBE_ARM\|rwx_exec_unmap\|n=20\|mmap=20\|munmap=20\|mprotect=0\|madvise=0\|brk_pairs=0\|malloc_pairs=0\|rwx_returns=20$/m,
+      /^PROBE_ARM\|rwx_exec_unmap\|n=100\|mmap=100\|munmap=100\|mprotect=0\|madvise=0\|brk_pairs=0\|malloc_pairs=0\|rwx_returns=100$/m,
+    ],
+    segments: [
+      ['probe_compile_begin', 'probe_compile_complete', 'guest GCC build of causal probe'],
+      ['probe_warmup_begin', 'probe_warmup_complete', 'branch-dense warmup before all measured arms'],
+      ['probe_control20_begin', 'probe_control20_complete', 'no-memory-syscall control at N=20'],
+      ['probe_control100_begin', 'probe_control100_complete', 'no-memory-syscall control at N=100'],
+      ['probe_anon_rw_unmap20_begin', 'probe_anon_rw_unmap20_complete', 'anonymous RW mmap plus munmap, N=20'],
+      ['probe_anon_rw_unmap100_begin', 'probe_anon_rw_unmap100_complete', 'anonymous RW mmap plus munmap, N=100'],
+      ['probe_anon_mmap_only20_begin', 'probe_anon_mmap_only20_complete', 'anonymous RW mmap only, N=20'],
+      ['probe_anon_mmap_only100_begin', 'probe_anon_mmap_only100_complete', 'anonymous RW mmap only, N=100'],
+      ['probe_anon_mmap_fixed20_begin', 'probe_anon_mmap_fixed20_complete', 'anonymous RW MAP_FIXED remap only, N=20'],
+      ['probe_anon_mmap_fixed100_begin', 'probe_anon_mmap_fixed100_complete', 'anonymous RW MAP_FIXED remap only, N=100'],
+      ['probe_anon_mmap_cleanup_begin', 'probe_anon_mmap_cleanup_complete', 'separately bracketed mmap-only cleanup munmaps'],
+      ['probe_anon_mmap_fixed_cleanup_begin', 'probe_anon_mmap_fixed_cleanup_complete', 'separately bracketed MAP_FIXED cleanup munmap'],
+      ['probe_brk_malloc20_begin', 'probe_brk_malloc20_complete', 'brk growth/shrink and small malloc/free, N=20'],
+      ['probe_brk_malloc100_begin', 'probe_brk_malloc100_complete', 'brk growth/shrink and small malloc/free, N=100'],
+      ['probe_mprotect_rw20_begin', 'probe_mprotect_rw20_complete', 'non-executable RW/R mprotect pairs, N=20'],
+      ['probe_mprotect_rw100_begin', 'probe_mprotect_rw100_complete', 'non-executable RW/R mprotect pairs, N=100'],
+      ['probe_madvise_dontneed20_begin', 'probe_madvise_dontneed20_complete', 'anonymous RW MADV_DONTNEED, N=20'],
+      ['probe_madvise_dontneed100_begin', 'probe_madvise_dontneed100_complete', 'anonymous RW MADV_DONTNEED, N=100'],
+      ['probe_file_rw_unmap20_begin', 'probe_file_rw_unmap20_complete', 'file-backed RW mmap plus munmap, N=20'],
+      ['probe_file_rw_unmap100_begin', 'probe_file_rw_unmap100_complete', 'file-backed RW mmap plus munmap, N=100'],
+      ['probe_rwx_exec_unmap20_begin', 'probe_rwx_exec_unmap20_complete', 'positive control executing anonymous RWX mapping, N=20'],
+      ['probe_rwx_exec_unmap100_begin', 'probe_rwx_exec_unmap100_complete', 'positive control executing anonymous RWX mapping, N=100'],
+      ['probe_final_cleanup_begin', 'probe_final_cleanup_complete', 'closing setup mappings and deleting probe file'],
+    ],
+  },
+  {
     name: 'gcc15_syscall_trace',
     image: 'c3-app-bottleneck-gcc',
     command: "printf 'C3_PHASE|gcc15|startup_begin\\n'; C3_SYSCALL_TRACE=1 /opt/c3/app-bottleneck-gcc.sh",
@@ -191,6 +273,12 @@ const workloads = [
     ],
   },
 ];
+
+const requestedWorkloads = (process.env.C3_WORKLOADS ?? '').split(',').map((name) => name.trim()).filter(Boolean);
+const selectedWorkloads = requestedWorkloads.length === 0
+  ? workloads
+  : workloads.filter((workload) => requestedWorkloads.includes(workload.name));
+assert.equal(selectedWorkloads.length, requestedWorkloads.length || workloads.length, 'all requested workload names are known');
 
 const server = (await import('../server.mjs')).serve(0, async (req, res) => {
   const url = new URL(req.url ?? '/', 'http://127.0.0.1');
@@ -340,8 +428,7 @@ function phaseByName(telemetry, name) {
 }
 
 try {
-  for (let index = 0; index < workloads.length; index++) {
-    const workload = workloads[index];
+  for (const workload of selectedWorkloads) {
     const imageRef = workload.image + ':latest';
     const expectedImageDigest = imageMap[workload.image].manifestDigest;
     const row = {
@@ -489,6 +576,8 @@ try {
       row.rc = /^\d+$/.test(rcText) ? Number(rcText) : null;
       row.arch = normalized.match(/^C3_ARCH=(\S+)$/m)?.[1] ?? null;
       row.outputMarker = normalized.match(workload.expected)?.[0] ?? null;
+      row.guestEvidenceLines = normalized.split('\n').map((line) => line.trim()).filter((line) =>
+        /^(?:C3_ARCH=|C3_PHASE\||C3_MAP_TEXT\||SQLITE_|PROBE_ARM\||INVALIDATION_PROBE_OK|C3_APP_DONE_)/.test(line));
       row.pcreJitObserved = normalized.match(/^C3_PCRE_JIT[=|]([01])$/m)?.[1] ?? null;
       row.gccVersion = normalized.match(/^C3_GCC_VERSION=(\S+)$/m)?.[1] ?? null;
       row.additionalOutputMatches = (workload.additionalExpected ?? []).map((pattern) => ({
