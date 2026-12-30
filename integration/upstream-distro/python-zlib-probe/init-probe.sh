@@ -9,7 +9,7 @@ mount -t sysfs sysfs /sys 2>/dev/null || true
 mount -t tmpfs tmpfs /tmp 2>/dev/null || true
 
 MODE=disabled
-PRELOAD_SO=/opt/z3-probe/libkwfex_zlib_preload_probe.so
+PRELOAD_SO=/opt/z3-probe/libkwfex_zlib_thunk_musl_probe.so
 if [ -r /proc/cmdline ]; then
   for arg in $(cat /proc/cmdline); do
     case "$arg" in
@@ -36,23 +36,29 @@ PRELOAD_PRESENT=0
 if [ -r "$PRELOAD_SO" ]; then PRELOAD_PRESENT=1; fi
 echo "Z3_PRELOAD_PRESENT=$PRELOAD_PRESENT"
 
+PRELOAD_SPEC="$PRELOAD_SO"
+if [ -r /usr/lib/libz.so.1 ]; then
+  # CPython loads zlib with RTLD_LOCAL; preload libz.so.1 after the shim so RTLD_NEXT resolves real guest libz.
+  PRELOAD_SPEC="$PRELOAD_SO:/usr/lib/libz.so.1"
+fi
+
+STATS_FILE=/tmp/z3-thunk-stats.txt
+rm -f "$STATS_FILE"
+
 RC=1
-if [ "$MODE" = "enabled" ]; then
-  if [ "$PRELOAD_PRESENT" = "1" ]; then
-    LD_PRELOAD="$PRELOAD_SO" KWFEX_THUNK_ZLIB=1 /usr/bin/python3 /opt/z3-probe/probe.py
-    RC=$?
-  else
-    KWFEX_THUNK_ZLIB=1 /usr/bin/python3 /opt/z3-probe/probe.py
-    RC=$?
-  fi
+THUNK_VAL=0
+if [ "$MODE" = "enabled" ]; then THUNK_VAL=1; fi
+if [ "$PRELOAD_PRESENT" = "1" ]; then
+  LD_PRELOAD="$PRELOAD_SPEC" KWFEX_THUNK_ZLIB="$THUNK_VAL" KWFEX_THUNK_STATS_DUMP=1 KWFEX_THUNK_STATS_FILE="$STATS_FILE" \
+    /usr/bin/python3 /opt/z3-probe/probe.py
+  RC=$?
 else
-  if [ "$PRELOAD_PRESENT" = "1" ]; then
-    LD_PRELOAD="$PRELOAD_SO" KWFEX_THUNK_ZLIB=0 /usr/bin/python3 /opt/z3-probe/probe.py
-    RC=$?
-  else
-    KWFEX_THUNK_ZLIB=0 /usr/bin/python3 /opt/z3-probe/probe.py
-    RC=$?
-  fi
+  KWFEX_THUNK_ZLIB="$THUNK_VAL" /usr/bin/python3 /opt/z3-probe/probe.py
+  RC=$?
+fi
+
+if [ -r "$STATS_FILE" ]; then
+  cat "$STATS_FILE"
 fi
 
 echo "PY_ZLIB_EXIT=$RC"
