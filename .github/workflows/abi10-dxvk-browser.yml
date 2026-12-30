@@ -1,0 +1,97 @@
+# SPDX-License-Identifier: MIT
+# Isolated path-scoped CI for Z2 ABI 10 (pithings/unkernel @ 242405bb, #534)
+# D3D9 -> D3D11 (DXVK 1.10.3) browser consumer, pixel oracle & Chrome self-test.
+# Zero edits to ABI 9 (wasys#42), Desktop workflows, upstream/**, or kwfex.
+name: ABI 10 DXVK browser oracle (Z2)
+
+on:
+  pull_request:
+    paths:
+      - 'integration/abi10-dxvk-browser/**'
+      - '.github/workflows/abi10-dxvk-browser.yml'
+  push:
+    branches:
+      - codex/z2-abi10-dxvk-browser
+    paths:
+      - 'integration/abi10-dxvk-browser/**'
+      - '.github/workflows/abi10-dxvk-browser.yml'
+  workflow_dispatch:
+    inputs:
+      bundle_run_id:
+        description: 'Optional wasys-dev/kwfex Actions run ID delivering codex/c3-abi10-vk-bundle'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  abi10-dxvk-contracts:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check out read-only unkernel@242405bb
+        run: |
+          set -euo pipefail
+          git init -q "$RUNNER_TEMP/unkernel-abi10"
+          git -C "$RUNNER_TEMP/unkernel-abi10" fetch -q --no-tags --depth=1 \
+            https://github.com/pithings/unkernel.git 242405bba3ba617b63044c03e6d7d8ce53bf82f1
+          git -C "$RUNNER_TEMP/unkernel-abi10" checkout -q FETCH_HEAD -- \
+            .agents/wine.md .agents/vk.md vk/icd/icd.c \
+            test/wine/pins.sh test/wine/browser-check.mjs test/wine/browser-page.js test/wine/page-check.mjs
+      - name: Run ABI 10 upstream Wine/DXVK contract tests
+        run: |
+          set -euo pipefail
+          UNKERNEL_DIR="$RUNNER_TEMP/unkernel-abi10" \
+            node --test integration/abi10-dxvk-browser/test-abi10-upstream-contract.mjs
+          echo "ABI10_UPSTREAM_WINE_CONTRACT=PASS"
+      - name: Run ABI 10 D3D9->D3D11 DXVK 1.10.3 oracle unit tests
+        run: |
+          set -euo pipefail
+          node --test integration/abi10-dxvk-browser/test-abi10-dxvk-oracle.mjs
+          echo "ABI10_DXVK_ORACLE_TESTS=PASS"
+      - name: Upload ABI 10 manifest contract artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: abi10-dxvk-browser-${{ github.sha }}
+          path: |
+            integration/abi10-dxvk-browser/MANIFEST-CONTRACT.md
+            integration/abi10-dxvk-browser/abi10-dxvk-manifest.mjs
+            integration/abi10-dxvk-browser/abi10-dxvk-oracle.mjs
+          retention-days: 7
+          if-no-files-found: error
+
+  abi10-chrome-self-test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Fetch SHA-512-verified playwright-core-1.58.2.tgz (hosted google-chrome, ~2s)
+        run: |
+          set -euo pipefail
+          TGZ="$RUNNER_TEMP/playwright-core-1.58.2.tgz"
+          EXPECTED_SRI="sha512-yZkEtftgwS8CsfYo7nm0KE8jsvm6i/PTgVtB8DL726wNf6H2IMsDuxCpJj59KDaxCtSnrWan2AeDqM7JBaultg=="
+          curl -fsSL https://registry.npmjs.org/playwright-core/-/playwright-core-1.58.2.tgz -o "$TGZ"
+          ACTUAL_SRI="sha512-$(openssl dgst -sha512 -binary "$TGZ" | base64 -w0)"
+          test "$ACTUAL_SRI" = "$EXPECTED_SRI"
+          echo "PLAYWRIGHT_CORE_SRI=PASS"
+          mkdir -p "$RUNNER_TEMP/pw-core"
+          tar -xzf "$TGZ" -C "$RUNNER_TEMP/pw-core"
+          command -v google-chrome
+          google-chrome --version
+      - name: Run hosted Chrome ABI 10 D3D9->D3D11 dual clean-close self-test
+        run: |
+          set -euo pipefail
+          PW_CORE_PATH="$RUNNER_TEMP/pw-core/package" \
+            CHROME_BIN="$(command -v google-chrome)" \
+            node integration/abi10-dxvk-browser/chrome-abi10-self-test.mjs
