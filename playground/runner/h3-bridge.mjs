@@ -6,7 +6,7 @@ import {createCirMemo} from './cir-memo.mjs';
 import {createPortableCir} from './h3-portable.mjs';
 import {createFixedPcMemo} from './h3-fixed-pc.mjs';
 import {createRegionCoverage} from './h3-region-coverage.mjs';
-import {createJitMemo,matchesJitBlock,isBoundaryJitRequest,isPfnJitRequest,isPfnFrameBlock} from './h3-jit-memo.mjs';
+import {createJitMemo,matchesJitBlock,isBoundaryJitRequest,isPfnJitRequest,isPfnFrameBlock,isAlignedFrameBlock} from './h3-jit-memo.mjs';
 
 // Trial-only. Compiler results do not authorize page access or new entries.
 function readRegionEntries(compiler) {
@@ -90,6 +90,12 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   if (typeof boundary!=='boolean' || (boundary && (!frameBinding ||
       !['verify','replay'].includes(globalThis.h3PcMode))))
     throw Error('Boundary reuse requires normal frame JIT memo');
+  const alignedOrigin=globalThis.h3AlignedOrigin??false;
+  if (typeof alignedOrigin!=='boolean' || (alignedOrigin && (!frameBinding || boundary ||
+      !stageFixed || !globalThis.h3PcMode || globalThis.h3FramePfn || globalThis.h3Fixed)))
+    throw Error('Aligned origins require single-page frame JIT and fixed entry staging');
+  const alignedProof=alignedOrigin ? {priorRejected:0,stageSkipped:0,stageRejected:0,staged:0,
+    replayStaged:0,verified:0,replayed:0,moved:0,released:false} : null;
   const boundaryProof=boundary ? {lookups:0,hits:0,eligible:0,verified:0,replayed:0,
     rejected:0,stored:0,released:false} : null;
   const framePfn=globalThis.h3FramePfn??false;
@@ -98,17 +104,30 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     throw Error('Frame PFN proof requires normal frame JIT memo');
   const pfnProof=framePfn ? {fresh:0,replayed:0,moved:0,memoCertified:0,
     delivered:0,mismatch:0,rejected:0,discarded:0,released:false} : null;
+  let alignedReady=false;
   function bindFrame() {
     if (frameBinding && compiler.preRAColdControl(8,1n)!==1n)
       throw Error('Missing frame entry control');
     if (boundary && compiler.preRAColdControl(11,1n)!==1n)
       throw Error('Missing boundary frame entry control');
+    if (alignedOrigin && !alignedReady) {
+      if (compiler.preRAColdControl(16,1n)!==1n) throw Error('Missing aligned-origin control');
+      alignedReady=true;
+    }
+  }
+  // Configure the producer before any compilation, not at the next phase change.
+  if (alignedOrigin) bindFrame();
+  function alignedHit(hit,pc,bytes,limit,pages) {
+    if (!alignedOrigin) return true;
+    const r=hit?.alignedRequest;
+    return !!r && r.pc===pc && r.bytes===bytes && r.limit===limit && r.pages===pages &&
+      (r.originPC&4095n)===(pc&4095n);
   }
   // This instance contains only SB3 cold-decline blocks. The normal JIT memo
   // below is deliberately separate, even when both use the same compiler.
   const split=!!globalThis.h3Joint;
   if (split && (!coldGlobalMode || !globalThis.h3PcMode)) throw Error('Split requires both translation policies');
-  const coldGlobalMemo=coldGlobalMode ? createJitMemo({frame:frameBinding,small:split,rebalance:split}) : null;
+  const coldGlobalMemo=coldGlobalMode ? createJitMemo({frame:frameBinding,small:split,rebalance:split,alignedOrigin}) : null;
   const coldGlobalProof=coldGlobalMemo ? {eligible:0,exact:0,moved:0,replayed:0,
     capacityFallbacks:0,released:false} : null;
   let coldGlobalPhase='idle';
@@ -128,7 +147,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     } else if (coldGlobalPhase==='record' && next==='verify') coldGlobalPhase=next;
     else throw Error('Unexpected cold global phase '+coldGlobalPhase+' -> '+next);
   };
-  const jitMemo=globalThis.h3PcMode ? createJitMemo({frame:frameBinding,boundary,room:split,pfn:framePfn,rebalance:split}) : null;
+  const jitMemo=globalThis.h3PcMode ? createJitMemo({frame:frameBinding,boundary,room:split,pfn:framePfn,rebalance:split,alignedOrigin}) : null;
   const rollingFlag=globalThis.h3Rolling??false;
   if (typeof rollingFlag!=='boolean' || (rollingFlag && (!enabled || globalThis.h3Diagnostic ||
       (!portable && !coldGlobalMemo && !jitMemo) || (jitMemo && !portable))))
@@ -256,6 +275,19 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     return Number(e.kwfex_abi10_cir_stage_draft(
       pc,candidate.consumed,output,candidate.cir.length))===1;
   }
+  function stageOffsets(pc,decoded,consumed,offsets,replayed=false) {
+    ++stageFixed.regions;
+    const stage=kernel().kwfex_abi10_stage_fixed_entry;
+    for (const offset of offsets.slice(1)) {
+      const status=Number(stage(pc,decoded,consumed,offset));
+      ++stageFixed.attempted;
+      if (status===1) {
+        ++stageFixed.staged;
+        if (alignedProof) { ++alignedProof.staged; if (replayed) ++alignedProof.replayStaged; }
+      } else if (status===0) { ++stageFixed.rejected; if (alignedProof) ++alignedProof.stageRejected; }
+      else throw Error('Unexpected fixed entry stage status '+status);
+    }
+  }
   const region={built:0, blocks:0, multi:0, insns:0, bytes:0, wide:0, staged:0};
   function jit(mem, pc, bytes, limit, countPtr, output, capacity, branchPage, prior, normalPfn=true) {
     if (!m.jitCalls) console.log('H3_NORMAL_HELPERS',JSON.stringify(normalOptions));
@@ -268,7 +300,11 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     const crossing=boundary && cacheable && isBoundaryJitRequest(pc,bytes,limit);
     const pfnRequest=framePfn && normalPfn && branchPage===undefined &&
       isPfnJitRequest(pc,bytes,limit,pages);
+    // A prior hit must be for this exact request. Never let a shortcut bypass
+    // the aligned-origin check; on failure perform the normal lookup instead.
+    if (prior && !alignedHit(prior,pc,bytes,limit,pages)) { ++alignedProof.priorRejected; prior=null; }
     const hit=prior ?? (cacheable && (phase==='verify' || globalThis.h3FirstUse) && jitMemo.lookup(pc,bytes,limit,pages));
+    if (hit && !alignedHit(hit,pc,bytes,limit,pages)) throw Error('Invalid aligned JIT hit');
     if (crossing && (phase==='verify' || globalThis.h3FirstUse)) {
       ++boundaryProof.lookups;
       if (hit) ++boundaryProof.hits;
@@ -279,8 +315,20 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       if (size>0) {
         replayLength=hit.consumed;
         ++jitProof.replayed;
+        if (alignedProof && hit.alignedOffsets) {
+          ++alignedProof.replayed;
+          if (hit.moved) ++alignedProof.moved;
+        }
         if (crossing) ++boundaryProof.replayed;
         if (hit.moved) ++jitProof.moved;
+        // The entry list was captured only with a compiler-certified wafex.ap
+        // result. The current lookup proved the full source and root offset.
+        // Stage only after this result was copied; the kernel revalidates it.
+        if (alignedOrigin && normalPfn && branchPage===undefined && hit.alignedOffsets) {
+          if (isPfnJitRequest(pc,bytes,limit,pages))
+            stageOffsets(pc,hit.result.telemetry.decoded,hit.consumed,hit.alignedOffsets,true);
+          else ++alignedProof.stageSkipped;
+        }
         if (pfnRequest && hit.pfnCertified) {
           pfnConsumed=hit.consumed;
           ++pfnProof.replayed;
@@ -299,12 +347,17 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       return copyResult(mem,output,capacity,countPtr,priorFixed.result);
     }
     const result=compiler.compile(pc,bytes,limit,pages,options);
+    // Control 17 certifies this compilation's aligned frame, not just its tag.
+    const alignedCertified=alignedOrigin && normalPfn && branchPage===undefined &&
+      compiler.preRAColdControl(17)===1n && compiler.preRAColdControl(10)===7n &&
+      isAlignedFrameBlock(result.block,pc);
+    const alignedOffsets=alignedCertified ? readRegionEntries(compiler) : null;
     // Only fresh, single-page normal JIT output is observed. No cache hit,
     // cold trial, or staged second page contributes a region.
     if (coverage && result.block && normalPfn && branchPage===undefined) {
       const consumed=Number(compiler.getLastDecodedBytes());
-      const offsets=readRegionEntries(compiler);
-      if (offsets.length>1 && (compiler.preRAColdControl(5)!==0n ||
+      const offsets=alignedOffsets ?? readRegionEntries(compiler);
+      if (offsets.length>1 && !alignedCertified && (compiler.preRAColdControl(5)!==0n ||
           ![1n,9n].includes(compiler.preRAColdControl(10))))
         throw Error('Unproven interior origin');
       coverage.observe(pc,bytes,offsets,consumed);
@@ -322,7 +375,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     if (branchPage!==undefined) ++m[branchPage ? 'withBranch' : 'secondPage'];
     if (cacheable) {
       let eligible=!!result.block && result.block.length<=u32(capacity) &&
-        compiler.preRAColdControl(5)===1n && compiler.getUsedBranchPage()===0n;
+        (compiler.preRAColdControl(5)===1n || alignedCertified) && compiler.getUsedBranchPage()===0n;
       const consumed=compiler.getLastDecodedBytes();
       const pfnEligible=pfnRequest && eligible &&
         result.coldDeclined===undefined && wholeBlock(result,consumed,bytes) &&
@@ -343,9 +396,13 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       if (hit) {
         if (!eligible || consumed!==hit.consumed ||
             result.telemetry.decoded!==hit.result.telemetry.decoded ||
-            !matchesJitBlock(result.block,hit.result.block,pc,hit.sourcePC,frameBinding))
+            !matchesJitBlock(result.block,hit.result.block,pc,hit.sourcePC,frameBinding,alignedOrigin))
           throw Error('Relocated JIT disagrees with fresh compilation at '+pc.toString(16));
         ++jitProof.exact;
+        if (alignedProof && hit.alignedOffsets) {
+          ++alignedProof.verified;
+          if (hit.moved) ++alignedProof.moved;
+        }
         if (crossing) ++boundaryProof.verified;
         if (hit.moved) ++jitProof.moved;
       }
@@ -366,7 +423,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       }
       if (eligible && (phase==='record' || rollingWrite)) {
         const stored=jitMemo.remember(pc,bytes,limit,pages,{
-          block:result.block,telemetry:{decoded:result.telemetry.decoded}},consumed);
+          block:result.block,telemetry:{decoded:result.telemetry.decoded}},consumed,alignedCertified,alignedOffsets);
         if (rollingWrite && stored) ++rolling.jitWrites;
         if (crossing && stored) ++boundaryProof.stored;
       }
@@ -377,24 +434,18 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     if (stageFixed && size>0 && normalPfn && branchPage===undefined &&
         pc>0n && pc<(1n<<47n) && bytes.length<=4096-Number(pc&4095n) &&
         result.coldDeclined===undefined && compiler.getUsedBranchPage()===0n &&
-        compiler.preRAColdControl(5)===0n && compiler.preRAColdControl(10)===9n) {
+        compiler.preRAColdControl(5)===0n &&
+        (alignedOrigin ? alignedCertified : compiler.preRAColdControl(10)===9n)) {
       const consumed=Number(compiler.getLastDecodedBytes()), decoded=result.telemetry?.decoded;
       if (wholeBlock(result,consumed,bytes) && Number.isSafeInteger(decoded) && decoded>0 && decoded<=limit) {
-        const offsets=readRegionEntries(compiler);
+        const offsets=alignedOffsets ?? readRegionEntries(compiler);
         if (offsets.length && (offsets[0]!==0 || offsets.some((x,i)=>
           !Number.isSafeInteger(x) || x<0 || x>=consumed || (i>0 && x<=offsets[i-1]))))
           throw Error('Invalid fixed region entries');
-        if (offsets.length>1) {
-          ++stageFixed.regions;
-          const stage=kernel().kwfex_abi10_stage_fixed_entry;
-          for (const offset of offsets.slice(1)) {
-            const status=Number(stage(pc,decoded,consumed,offset));
-            ++stageFixed.attempted;
-            if (status===1) ++stageFixed.staged;
-            else if (status===0) ++stageFixed.rejected;
-            else throw Error('Unexpected fixed entry stage status '+status);
-          }
-        }
+        if (offsets.length>1 && alignedOrigin &&
+            (!alignedReady || !isPfnJitRequest(pc,bytes,limit,pages) ||
+             offsets.some(offset=>Number(pc&4095n)+offset>=4096))) ++alignedProof.stageSkipped;
+        else if (offsets.length>1) stageOffsets(pc,decoded,consumed,offsets);
       }
     }
     if (size>0 && pfnFresh!==null) {
@@ -468,7 +519,8 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         if (globalThis.h3InheritHot && jitMemo &&
             (phase==='verify' || (phase==='record' && globalThis.h3FirstUse))) {
           const prior=jitMemo.lookup(pc,bytes,limit,pages);
-          if (prior) {
+          if (prior && !alignedHit(prior,pc,bytes,limit,pages)) ++alignedProof.priorRejected;
+          else if (prior) {
             ++jitProof.inherited;
             if (prior.moved) ++jitProof.inheritedMoved;
             return jit(mem,pc,bytes,limit,countPtr,output,capacity,undefined,prior);
@@ -587,7 +639,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
             if (!eligible || consumed!==coldGlobalHit.consumed ||
                 cold.telemetry?.decoded!==expected.telemetry.decoded ||
                 cold.rejectReason!==expected.rejectReason || cold.rejectOpName!==expected.rejectOpName ||
-                !matchesJitBlock(cold.block,expected.block,pc,coldGlobalHit.sourcePC,frameBinding))
+                !matchesJitBlock(cold.block,expected.block,pc,coldGlobalHit.sourcePC,frameBinding,alignedOrigin))
               throw Error('Cold global disagrees with fresh SB3 trial at '+pc.toString(16));
             ++coldGlobalProof.exact;
             if (coldGlobalHit.moved) ++coldGlobalProof.moved;
@@ -700,7 +752,8 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     const coldMemo=memoStats ? {...memoStats,...memoEvents,
       invalidations:memoStats.replacements} : null;
     return {mode, region:{...region}, regionCoverage:coverage ? coverage.snapshot() : null,
-      ...(stageFixed ? {stageFixed:{...stageFixed}} : {}), config, normalJit:{inlineTlb:normalOptions.inlineTlb,hoistFastMem:normalOptions.hoistFastMem},
+      ...(stageFixed ? {stageFixed:{...stageFixed}} : {}),
+      ...(alignedProof ? {alignedProof:{...alignedProof,ready:alignedReady}} : {}), config, normalJit:{inlineTlb:normalOptions.inlineTlb,hoistFastMem:normalOptions.hoistFastMem},
       calls:m.coldCalls+m.jitCalls-jitProof.replayed-m.fixedReplay, preRA, stats, linked:null, coldMemo,
       rolling:rolling ? {...rolling,phase,coldGlobalPhase} : null,
       jitProof:jitMemo ? {...jitMemo.snapshot(),...jitProof} : null,
@@ -779,6 +832,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         if (jitMemo) {
           jitMemo.clear();
           jitProof.released=true;
+          if (alignedProof) alignedProof.released=true;
           if (boundaryProof) boundaryProof.released=true;
         }
         if (portable) {

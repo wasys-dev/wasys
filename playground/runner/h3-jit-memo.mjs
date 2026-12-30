@@ -12,6 +12,7 @@ const MAX_BUCKET=64;
 const MAX_METADATA=65536;
 const NAME=[119,97,102,101,120,46,112,99]; // wafex.pc
 const FRAME_NAME=[119,97,102,101,120,46,102,112]; // wafex.fp
+const ALIGNED_NAME=[119,97,102,101,120,46,97,112]; // wafex.ap
 const encoder=new TextEncoder();
 const decoder=new TextDecoder('utf-8',{fatal:true});
 const extraFields=new Set(['coldDeclined','rejectReason','rejectOpName']);
@@ -63,8 +64,8 @@ function readULEB32(bytes,start,end) {
 // Check section boundaries, not just a byte pattern at the end of a code
 // section. The producer must supply exactly one canonical, final wafex.pc
 // custom section: 00 11 08 "wafex.pc" <little-endian u64>.
-function pcField(block,pc,frame=false) {
-  const expected=frame ? FRAME_NAME : NAME, other=frame ? NAME : FRAME_NAME;
+function pcField(block,pc,frame=false,aligned=false) {
+  const expected=aligned ? ALIGNED_NAME : frame ? FRAME_NAME : NAME;
   if (!byteView(block) || block.length<27 ||
       block[0]!==0 || block[1]!==97 || block[2]!==115 || block[3]!==109 ||
       block[4]!==1 || block[5]!==0 || block[6]!==0 || block[7]!==0) return -1;
@@ -84,7 +85,7 @@ function pcField(block,pc,frame=false) {
         return true;
       };
       // Mixed binding metadata is never a valid template.
-      if (matches(other)) return -1;
+      if ([NAME,FRAME_NAME,ALIGNED_NAME].some(name=>name!==expected && matches(name))) return -1;
       if (matches(expected)) {
         if (found!==-1 || section!==block.length-19 || end!==block.length ||
             block[section+1]!==17 || block[section+2]!==8 ||
@@ -125,11 +126,14 @@ function metadataBytes(result,limit) {
 }
 
 // Compare complete modules, including the current PC in the validated trailer.
-export function matchesJitBlock(fresh,cached,pc,sourcePC,frame) {
+export function matchesJitBlock(fresh,cached,pc,sourcePC,frame,alignedOrigin=false) {
   if (!byteView(fresh) || !byteView(cached) || fresh.length!==cached.length) return false;
   if (!frame) return sameBytes(fresh,cached);
-  return pcField(fresh,pc,true)>=0 && pcField(cached,sourcePC,true)>=0 &&
-    sameBytes(fresh,cached);
+  if (alignedOrigin && (typeof pc!=='bigint' || typeof sourcePC!=='bigint' ||
+      (pc&4095n)!==(sourcePC&4095n))) return false;
+  const valid=(pcField(fresh,pc,true)>=0 && pcField(cached,sourcePC,true)>=0) ||
+    (alignedOrigin && pcField(fresh,pc,true,true)>=0 && pcField(cached,sourcePC,true,true)>=0);
+  return valid && sameBytes(fresh,cached);
 }
 // Each memo accepts exactly one ABI. Frame blocks read the live entry RIP.
 // This describes the complete live single-page fetch, not a decoded prefix.
@@ -142,9 +146,14 @@ export function isPfnJitRequest(pc,bytes,limit,pages) {
 export function isPfnFrameBlock(block,pc) {
   return typeof pc==='bigint' && pc>0n && pc<(1n<<47n) && pcField(block,pc,true)>=0;
 }
-export function createJitMemo({frame=false,protect=false,room=false,small=false,boundary=false,pfn=false,rebalance=false}={}) {
+export function isAlignedFrameBlock(block,pc) {
+  return typeof pc==='bigint' && pc>0n && pc<(1n<<47n) && pcField(block,pc,true,true)>=0;
+}
+export function createJitMemo({frame=false,protect=false,room=false,small=false,boundary=false,pfn=false,rebalance=false,alignedOrigin=false}={}) {
   if (typeof boundary!=='boolean' || typeof pfn!=='boolean' || ((boundary || pfn) && frame!==true))
     throw new TypeError('Boundary and PFN reuse require frame binding');
+  if (typeof alignedOrigin!=='boolean' || (alignedOrigin && (!frame || boundary)))
+    throw new TypeError('Aligned origins require single-page frame binding');
   if (typeof protect!=='boolean' || typeof room!=='boolean' || typeof small!=='boolean' ||
       (room && small)) throw new TypeError('Invalid admission policy');
   // Payload/entry limits are complementary for the two separate domains.
@@ -191,11 +200,16 @@ export function createJitMemo({frame=false,protect=false,room=false,small=false,
       lru.set(demoted,true);
     }
   }
-  function find(bucket,bytes) {
-    if (bucket) for (const entry of bucket) if (sameBytes(entry.code,bytes)) return entry;
+  function find(bucket,bytes,pc) {
+    if (bucket) for (const entry of bucket) {
+      // Check the producer's offset even if the bucket key already includes it.
+      // Aligned-origin code may move between pages, never within a page.
+      if (alignedOrigin && (entry.pc&4095n)!==(pc&4095n)) continue;
+      if (sameBytes(entry.code,bytes)) return entry;
+    }
     return null;
   }
-  function remember(pc,bytes,limit,pages,result,consumed) {
+  function remember(pc,bytes,limit,pages,result,consumed,alignedCertified=false,alignedOffsets=null) {
     ++counts.remembers;
     const reject=()=>{ ++counts.rejected; return false; };
     if (!request(pc,bytes,limit,pages,boundary) || (frame && (pc<=0n || pc>=(1n<<47n))) ||
@@ -206,12 +220,19 @@ export function createJitMemo({frame=false,protect=false,room=false,small=false,
         (result.telemetry?.decoded!==1 || consumed<=4096-Number(pc&4095n) ||
          result.coldDeclined!==undefined || result.coldIR!==undefined ||
          result.needPage!==undefined || result.needBranchPage!==undefined)) return reject();
-    const bits=pcBits(pc), field=pcField(result.block,bits,frame);
+    const bits=pcBits(pc), frameField=pcField(result.block,bits,frame);
+    // wafex.ap is a distinct ABI: its trailer alone is not a compiler proof.
+    const alignedField=alignedOrigin && alignedCertified===true ? pcField(result.block,bits,true,true) : -1;
+    const field=frameField>=0 ? frameField : alignedField;
     if (field<0) return reject();
+    const offsets=alignedField>=0 ? alignedOffsets : null;
+    if (alignedField>=0 && (!Array.isArray(offsets) || offsets.length<2 || offsets.length>256 ||
+        offsets[0]!==0 || offsets.some((x,i)=>!Number.isSafeInteger(x) || x<0 || x>=consumed ||
+          Number(bits&4095n)+x>=4096 || (i>0 && x<=offsets[i-1])))) return reject();
     const meta=metadataBytes(result,limit);
     if (!meta) return reject();
     const key=bucketKey(bits,bytes,limit,pages);
-    let bucket=buckets.get(key), entry=find(bucket,bytes);
+    let bucket=buckets.get(key), entry=find(bucket,bytes,bits);
     if (entry) {
       if (entry.blocked) return reject();
       // Detect observed violations of the producer's relocation contract.
@@ -219,12 +240,14 @@ export function createJitMemo({frame=false,protect=false,room=false,small=false,
       // until eviction/clear. Metadata such as request counters may differ.
       if (entry.consumed!==consumed || entry.decoded!==result.telemetry.decoded ||
           (frame && !sameBytes(entry.meta,meta)) ||
+          (!!entry.offsets!==!!offsets) ||
+          (offsets && (entry.offsets.length!==offsets.length || entry.offsets.some((x,i)=>x!==offsets[i]))) ||
           entry.block.length!==result.block.length ||
           !sameBytes(entry.block,result.block,entry.block.length-8)) {
         detach(entry);
         held-=entry.size-entry.code.length;
         entry.size=entry.code.length;
-        entry.block=null; entry.meta=null; entry.blocked=true; entry.pfnCertified=false;
+        entry.block=null; entry.meta=null; entry.offsets=null; entry.blocked=true; entry.pfnCertified=false;
         ++blocked; ++counts.conflicts;
         touch(entry);
         return reject();
@@ -233,7 +256,7 @@ export function createJitMemo({frame=false,protect=false,room=false,small=false,
       touch(entry);
       return true;
     }
-    const size=bytes.length+result.block.length+meta.length;
+    const size=bytes.length+result.block.length+meta.length+(offsets ? offsets.length*4 : 0);
     if (size>maxBytes) return reject();
     while (lru.size+hot.size>=maxEntries || held+size>maxBytes) {
       remove((lru.size ? lru : hot).keys().next().value); ++counts.evictions;
@@ -245,14 +268,15 @@ export function createJitMemo({frame=false,protect=false,room=false,small=false,
     }
     if (!bucket) { bucket=[]; buckets.set(key,bucket); }
     entry={key,pc:bits,field,consumed,decoded:result.telemetry.decoded,size,
-      code:new Uint8Array(bytes),block:new Uint8Array(result.block),meta,blocked:false};
+      code:new Uint8Array(bytes),block:new Uint8Array(result.block),meta,
+      offsets:offsets ? Uint32Array.from(offsets) : null,blocked:false};
     bucket.push(entry); lru.set(entry,true); held+=size; ++counts.stored;
     return true;
   }
   function lookup(pc,bytes,limit,pages) {
     ++counts.lookups;
     if (request(pc,bytes,limit,pages,boundary) && (!frame || (pc>0n && pc<(1n<<47n)))) {
-      const bits=pcBits(pc), entry=find(buckets.get(bucketKey(bits,bytes,limit,pages)),bytes);
+      const bits=pcBits(pc), entry=find(buckets.get(bucketKey(bits,bytes,limit,pages)),bytes,bits);
       if (entry?.blocked) ++counts.blockedMisses;
       else if (entry) {
         const block=new Uint8Array(entry.block);
@@ -264,7 +288,10 @@ export function createJitMemo({frame=false,protect=false,room=false,small=false,
         const moved=bits!==entry.pc;
         if (moved) ++counts.moved; else ++counts.samePC;
         return {result:{block,...meta},consumed:entry.consumed,moved,
-          ...(frame ? {sourcePC:bits} : {}), ...(pfn ? {pfnCertified:entry.pfnCertified===true} : {})};
+          ...(frame ? {sourcePC:bits} : {}),
+          ...(alignedOrigin ? {alignedRequest:{pc:bits,originPC:entry.pc,bytes,limit,pages},
+            ...(entry.offsets ? {alignedOffsets:Array.from(entry.offsets)} : {})} : {}),
+          ...(pfn ? {pfnCertified:entry.pfnCertified===true} : {})};
       }
     }
     ++counts.misses;
@@ -278,7 +305,7 @@ export function createJitMemo({frame=false,protect=false,room=false,small=false,
         !isPfnFrameBlock(result?.block,pc) || result.coldDeclined!==undefined ||
         result.coldIR!==undefined || result.needPage!==undefined || result.needBranchPage!==undefined)
       return false;
-    const bits=pcBits(pc), entry=find(buckets.get(bucketKey(bits,bytes,limit,pages)),bytes);
+    const bits=pcBits(pc), entry=find(buckets.get(bucketKey(bits,bytes,limit,pages)),bytes,bits);
     if (!entry) return null;
     if (entry.blocked || entry.consumed!==consumed ||
         entry.decoded!==result.telemetry?.decoded || entry.block.length!==result.block.length ||

@@ -5,8 +5,12 @@ export async function runtimePair(profile) {
   const variant='pfn-batch-edge-online-joint-defer-hot-exact-shared-sets-rolling-prefix-32';
   const alternative=profile.startsWith('alt-');
   if (alternative) profile=profile.slice(4);
-  globalThis.h3StageFixedEntries=profile.startsWith('stage-fixed-');
-  if (globalThis.h3StageFixedEntries) profile=profile.slice(12);
+  globalThis.h3AlignedOrigin=profile.startsWith('aligned-');
+  if (globalThis.h3AlignedOrigin) profile=profile.slice(8);
+  const fixedProfile=profile.startsWith('stage-fixed-');
+  if (globalThis.h3AlignedOrigin && fixedProfile) throw Error('Mixed region binding profiles');
+  globalThis.h3StageFixedEntries=globalThis.h3AlignedOrigin || fixedProfile;
+  if (fixedProfile) profile=profile.slice(12);
   globalThis.h3RegionCoverage=profile.startsWith('coverage-');
   if (globalThis.h3RegionCoverage) profile=profile.slice(9);
   globalThis.h3CompilerAB=profile===variant;
@@ -43,6 +47,16 @@ export async function runtimePair(profile) {
   globalThis.h3Share=profile.startsWith('shared-');
   globalThis.h3FrameInstanceLimit=globalThis.h3Share ? 16384 : 8192;
   if (globalThis.h3FrameBinding) profile=profile.slice(profile.indexOf('-')+1);
+  if (globalThis.h3AlignedOrigin) {
+    if (!globalThis.h3FrameBinding || !globalThis.h3Share || globalThis.h3Fixed)
+      throw Error('Aligned origin requires shared frame binding');
+    // The combined Chrome profile names the old PFN/boundary paths. Neither
+    // understands aligned-origin receipts. Use ordinary revalidation instead.
+    globalThis.h3FramePfn=false;
+    globalThis.h3Boundary=false;
+    globalThis.h3Batch=false;
+    globalThis.h3Plain=false;
+  }
   globalThis.h3ContentSets = profile.startsWith('sets-');
   if (globalThis.h3ContentSets) profile=profile.slice(5);
   globalThis.h3Rolling = profile.startsWith('rolling-');
@@ -176,6 +190,7 @@ export async function runtimePair(profile) {
     samples.push({ stage, region:h3Snap.region, backend, calls, preRA, stats, cold, coldMemo, bridge:h3, portable,
       ...(h3Snap.regionCoverage ? {regionCoverage:h3Snap.regionCoverage} : {}),
       ...(h3Snap.stageFixed ? {stageFixed:h3Snap.stageFixed} : {}),
+      ...(h3Snap.alignedProof ? {alignedProof:h3Snap.alignedProof} : {}),
       pc:globalThis.readPcModules?.(), jitProof:h3Snap.jitProof });
     if (globalThis.h3ColdGlobal) {
       const snap = globalThis.readH3Stats();
@@ -326,7 +341,14 @@ export async function runtimePair(profile) {
     if (globalThis.h3StageFixedEntries && (!stageFixed ||
         stageFixed.attempted!==stageFixed.staged+stageFixed.rejected))
       throw Error('Invalid fixed entry staging evidence '+JSON.stringify(stageFixed));
-    return { profile:requestedProfile, samples, stock, h3:true, normalJit, regionCoverage, stageFixed,
+    const alignedProof=globalThis.h3AlignedOrigin ? globalThis.readH3Stats().alignedProof : undefined;
+    if (globalThis.h3AlignedOrigin && (!alignedProof?.ready || !alignedProof.released ||
+        alignedProof.priorRejected || !alignedProof.replayed || !alignedProof.moved ||
+        alignedProof.moved>alignedProof.replayed+alignedProof.verified ||
+        !alignedProof.replayStaged || alignedProof.replayStaged>alignedProof.staged ||
+        !stageFixed?.reused))
+      throw Error('Missing aligned origin replay or resident entry evidence '+JSON.stringify({alignedProof,stageFixed}));
+    return { profile:requestedProfile, samples, stock, h3:true, normalJit, regionCoverage, stageFixed, alignedProof,
       compiler:stock ? undefined : {variant:variantName, sha:compilerSha} };
   }
   return { createKernel, options, sample, finish, bind };

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createJitMemo,isBoundaryJitRequest,isPfnJitRequest,isPfnFrameBlock} from './h3-jit-memo.mjs';
+import {createJitMemo,matchesJitBlock,isBoundaryJitRequest,isPfnJitRequest,isPfnFrameBlock,isAlignedFrameBlock} from './h3-jit-memo.mjs';
 
 // A module-shaped fixture. No guest code is executed.
 function block(pc,extra=false) {
@@ -183,4 +183,44 @@ test('only a verified ordinary frame result can carry a PFN receipt',()=>{
   assert.equal(memo.certify(a,code,8,16,fresh,3),false);
   memo.clear();
   assert.equal(memo.lookup(b,code,8,16),null);
+});
+
+test('aligned region frames require a compiler receipt and preserve the page offset',()=>{
+  const a=0x12345n, moved=0x22345n, shifted=0x22346n;
+  const code=Uint8Array.of(1,2,3,4);
+  const aligned=pc=>{
+    const b=block(pc); b.set([97,112],17); // wafex.ap
+    return {block:b,telemetry:{decoded:2}};
+  };
+  assert.throws(()=>createJitMemo({alignedOrigin:true}),TypeError);
+  assert.throws(()=>createJitMemo({frame:true,boundary:true,alignedOrigin:true}),TypeError);
+  assert.equal(isAlignedFrameBlock(aligned(a).block,a),true);
+  assert.equal(isAlignedFrameBlock(block(a),a),false);
+  const legacy=createJitMemo({frame:true});
+  assert.equal(legacy.remember(a,code,8,16,aligned(a),2,true),false);
+  const memo=createJitMemo({frame:true,alignedOrigin:true});
+  assert.equal(memo.remember(a,code,8,16,aligned(a),2),false);
+  assert.equal(memo.remember(a,code,8,16,aligned(a),3,true),false);
+  assert.equal(memo.remember(a,code,8,16,aligned(a),3,true,[0,3]),false);
+  assert.equal(memo.remember(a,code,8,16,aligned(a),3,true,[0,2]),true);
+  const hit=memo.lookup(moved,code,8,16);
+  assert.equal(hit.moved,true);
+  assert.deepEqual(hit.result.block,aligned(moved).block);
+  assert.equal(hit.alignedRequest.originPC,a);
+  assert.deepEqual(hit.alignedOffsets,[0,2]);
+  hit.alignedOffsets[1]=1;
+  assert.deepEqual(memo.lookup(moved,code,8,16).alignedOffsets,[0,2]);
+  assert.equal(memo.lookup(shifted,code,8,16),null);
+  assert.equal(memo.lookup(moved,Uint8Array.of(1,2,3,5),8,16),null);
+  assert.equal(memo.lookup(moved,code,7,16),null);
+  assert.equal(memo.lookup(moved,code,8,17),null);
+  assert.equal(matchesJitBlock(aligned(moved).block,hit.result.block,moved,moved,true,true),true);
+  assert.equal(matchesJitBlock(aligned(moved).block,hit.result.block,moved,shifted,true,true),false);
+  const mixed=new Uint8Array(8+19+19);
+  mixed.set(block(a)); mixed.set(aligned(a).block.subarray(8),27);
+  assert.equal(memo.remember(a,code,8,16,{...aligned(a),block:mixed},3,true,[0,2]),false);
+  assert.equal(memo.remember(a,code,8,16,aligned(a),3,true,[0,1]),false);
+  assert.equal(memo.lookup(moved,code,8,16),null);
+  memo.clear();
+  assert.equal(memo.lookup(moved,code,8,16),null);
 });
