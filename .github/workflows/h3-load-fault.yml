@@ -2,7 +2,7 @@
 name: Check read translation reuse across fallback, remap and page edges
 on:
   push:
-    branches: [codex/h3-ab-pair-flags]
+    branches: [codex/h3-ab-base-once]
 permissions:
   actions: read
   contents: read
