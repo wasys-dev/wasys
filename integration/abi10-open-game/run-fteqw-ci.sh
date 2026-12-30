@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # Runs inside debian:trixie-slim (amd64) with ZERO X11 (DISPLAY unset, winewayland.drv,
-# weston --backend=headless-backend.so) + ALSA type file capture on the REAL open-source
+# weston --backend=headless-backend.so) + ALSA type file PCM capture on the REAL open-source
 # 3D game FTEQW (GPL-2.0) + LibreQuake v0.09-beta lite (BSD-3-Clause).
-# Pins match pithings/unkernel @ 242405bba3ba617b63044c03e6d7d8ce53bf82f1 test/wine/apps/fetch.sh.
+# Wave 24:
+#   1) gl_level:    vid_renderer gl -> map lq_e0m1 -> frame_a -> +forward/+right/+attack -> frame_b -> non-zero SFX -> timerefresh -> quit
+#   2) vk_level:    vid_renderer vk (Mesa lavapipe via winevulkan) -> same deterministic in-level scene + SFX -> quit
+#   3) gl_timedemo: vid_renderer gl -> timedemo demo1 (alias f_demoend quits cleanly)
 set -euo pipefail
 
 export DEBIAN_FRONTEND=noninteractive
@@ -15,7 +18,8 @@ trap 'chmod -R a+rX "$out_dir" || true' EXIT
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends \
   wine64 libasound2t64 libwayland-client0 libwayland-egl1 libxkbcommon0 libxkbregistry0 \
-  libx11-6 libxext6 libegl1 libgl1 libgl1-mesa-dri weston python3 ca-certificates file binutils > /dev/null
+  libx11-6 libxext6 libegl1 libgl1 libgl1-mesa-dri libvulkan1 mesa-vulkan-drivers \
+  weston python3 ca-certificates file binutils > /dev/null
 rm -rf /var/lib/apt/lists/*
 
 WINE_BIN=$(command -v wine64 || command -v wine || { [ -x /usr/lib/wine/wine64 ] && echo /usr/lib/wine/wine64; } || true)
@@ -27,13 +31,9 @@ echo "FTEQW_CI_WINE_VER=$WINE_VER"
 FTE_EXE="$game_dir/fteqw64.exe"
 [ -f "$FTE_EXE" ] || { echo "ERROR: missing $FTE_EXE" >&2; exit 1; }
 
-# Record PE32+ metadata, exact imported DLLs, and pak0.pak map/demo inventory.
 file "$FTE_EXE" > "$out_dir/pe-metadata.txt"
 sha256sum "$FTE_EXE" > "$out_dir/SHA256SUMS"
 objdump -p "$FTE_EXE" | awk '/DLL Name:/{print $3}' | sort -u > "$out_dir/fteqw64-dll-imports.txt"
-cat "$out_dir/pe-metadata.txt"
-echo "=== DLL IMPORTS ==="
-cat "$out_dir/fteqw64-dll-imports.txt"
 
 python3 - "$game_dir" "$out_dir/librequake-pak-inventory.json" <<'PY'
 import glob, json, os, struct, sys
@@ -43,7 +43,7 @@ paks = sorted(glob.glob(os.path.join(game_dir, "**", "*.pak"), recursive=True))
 maps, demos, pak_info = [], [], []
 for p in paks:
     sz = os.path.getsize(p)
-    entries = []
+    entries = 0
     with open(p, "rb") as fh:
         hdr = fh.read(12)
         if len(hdr) == 12 and hdr[:4] == b"PACK":
@@ -58,14 +58,10 @@ for p in paks:
                     maps.append(os.path.splitext(os.path.basename(name))[0])
                 elif name.lower().endswith(".dem"):
                     demos.append(os.path.splitext(os.path.basename(name))[0])
-                entries.append(name)
-    pak_info.append({"path": os.path.relpath(p, game_dir), "bytes": sz, "entries": len(entries)})
+                entries += 1
+    pak_info.append({"path": os.path.relpath(p, game_dir), "bytes": sz, "entries": entries})
 
-total_bytes = sum(
-    os.path.getsize(os.path.join(dp, fn))
-    for dp, _, fns in os.walk(game_dir)
-    for fn in fns
-)
+total_bytes = sum(os.path.getsize(os.path.join(dp, fn)) for dp, _, fns in os.walk(game_dir) for fn in fns)
 inv = {
     "paks": pak_info,
     "maps": sorted(set(maps)),
@@ -75,62 +71,30 @@ inv = {
 }
 with open(out_json, "w", encoding="utf-8") as fh:
     json.dump(inv, fh, indent=2)
-print("PAK_INVENTORY", json.dumps({"paks": len(pak_info), "maps": inv["maps"][:10], "demos": inv["demos"][:10], "mib": inv["totalUnpackedMiB"]}))
 PY
 
-TARGET_MAP=$(python3 -c "import json; d=json.load(open('$out_dir/librequake-pak-inventory.json')); ms=d['maps']; print('start' if 'start' in ms else (ms[0] if ms else 'e1m1'))")
-TARGET_DEM=$(python3 -c "import json; d=json.load(open('$out_dir/librequake-pak-inventory.json')); ds=d['demos']; print('demo1' if 'demo1' in ds else (ds[0] if ds else ''))")
-echo "TARGET_MAP=$TARGET_MAP TARGET_DEM=$TARGET_DEM"
-
-# Find base directory containing id1/pak0.pak.
 BASE_DIR=$(python3 -c "import glob, os; ps=sorted(glob.glob('$game_dir/**/pak0.pak', recursive=True)); print(os.path.dirname(os.path.dirname(ps[0])) if ps else '$game_dir')")
 ID1_DIR="$BASE_DIR/id1"
 [ -d "$ID1_DIR" ] || { echo "ERROR: id1 dir not found under $game_dir" >&2; exit 1; }
-echo "BASE_DIR=$BASE_DIR ID1_DIR=$ID1_DIR"
-
-# Reproducible scene script: loads map, runs timerefresh, captures screenshots, dumps console, quits cleanly.
-cat > "$ID1_DIR/ci_run.cfg" <<EOF
-vid_renderer gl
-vid_fullscreen 0
-vid_width 320
-vid_height 240
-vid_restart
-scr_screenshot_type png
-s_nosound 0
-s_volume 0.5
-volume 0.5
-map $TARGET_MAP
-wait
-wait
-wait
-wait
-wait
-wait
-wait
-wait
-wait
-wait
-screenshot ci_frame_a
-timerefresh
-wait
-wait
-screenshot ci_frame_b
-condump ci_console.log
-quit
-EOF
+TARGET_MAP=$(python3 -c "import json; ms=json.load(open('$out_dir/librequake-pak-inventory.json'))['maps']; print('lq_e0m1' if 'lq_e0m1' in ms else ('start' if 'start' in ms else ms[0]))")
+TARGET_DEM=$(python3 -c "import json; ds=json.load(open('$out_dir/librequake-pak-inventory.json'))['demos']; print('demo1' if 'demo1' in ds else (ds[0] if ds else ''))")
+echo "BASE_DIR=$BASE_DIR TARGET_MAP=$TARGET_MAP TARGET_DEM=$TARGET_DEM"
 
 export WINEARCH=win64
 export WINEPREFIX=/tmp/fteqw-wineprefix
 export WINEDLLOVERRIDES="mscoree,mshtml="
-rm -rf "$WINEPREFIX" /tmp/wl-rt "$out_dir/sfx-fteqw.raw"
+rm -rf "$WINEPREFIX" /tmp/wl-rt
 mkdir -p "$WINEPREFIX" /tmp/wl-rt
 chmod 700 /tmp/wl-rt
 
-cat > /root/.asoundrc <<EOF
+write_asoundrc() {
+  local raw_path=$1
+  rm -f "$raw_path"
+  cat > /root/.asoundrc <<EOF
 pcm.!default {
     type file
     slave.pcm "null"
-    file "$out_dir/sfx-fteqw.raw"
+    file "$raw_path"
     format "raw"
     hint {
         show on
@@ -141,6 +105,7 @@ ctl.!default {
     type null
 }
 EOF
+}
 
 WINEDEBUG=-all "$WINE_BIN" wineboot --init > /dev/null 2>&1 || true
 WINEDEBUG=-all "$WINE_BIN" reg add 'HKCU\Software\Wine\Drivers' /v Graphics /t REG_SZ /d wayland /f > /dev/null 2>&1 || true
@@ -150,153 +115,339 @@ XDG_RUNTIME_DIR=/tmp/wl-rt weston --backend=headless-backend.so --socket=kw-fteq
 WESTON_PID=$!
 for _ in $(seq 1 50); do [ -S /tmp/wl-rt/kw-fteqw-wl ] && break; sleep 0.1; done
 
-echo "=== RUNNING fteqw64.exe + LibreQuake (zero-X11 winewayland.drv + GL + ALSA) ==="
+WAIT_10="wait; wait; wait; wait; wait; wait; wait; wait; wait; wait"
+
+run_level_mode() {
+  local label=$1
+  local renderer=$2
+  local raw="$out_dir/sfx-${label}.raw"
+  local cfg="$ID1_DIR/ci_${label}.cfg"
+  local dbg="$out_dir/fteqw-${label}-debug.log"
+  local stdout_log="$out_dir/fteqw-${label}-stdout.log"
+
+  # Clear previous screenshots/dumps in game dir.
+  find "$BASE_DIR" -maxdepth 4 -type f \( -iname 'level_frame*.png' -o -iname 'ci_level_console.log' -o -iname 'ci_fteqw.log' \) -delete 2>/dev/null || true
+  write_asoundrc "$raw"
+  if [ -n "$WINESERVER" ]; then WINEPREFIX="$WINEPREFIX" "$WINESERVER" -k || true; WINEPREFIX="$WINEPREFIX" "$WINESERVER" -w || true; fi
+
+  # Use explicit chained `wait` aliases so FTEQW executes frames strictly in-level after `map`.
+  cat > "$cfg" <<EOF
+vid_renderer $renderer
+vid_fullscreen 0
+vid_width 320
+vid_height 240
+s_nosound 0
+s_khz 48
+s_volume 1.0
+volume 1.0
+alias ci_w10 "$WAIT_10"
+alias ci_done "screenshot level_frame_b; timerefresh; status; s_info; condump ci_level_console.log; quit"
+alias ci_act "screenshot level_frame_a; +forward; +right; +attack; ci_w10; ci_w10; ci_w10; -attack; -right; -forward; ci_w10; ci_done"
+alias ci_boot "ci_w10; ci_w10; ci_w10; ci_w10; ci_act"
+map $TARGET_MAP
+ci_boot
+EOF
+
+  echo "=== MODE: $label (vid_renderer=$renderer, map=$TARGET_MAP) ==="
+  set +e
+  env -u DISPLAY XDG_RUNTIME_DIR=/tmp/wl-rt WAYLAND_DISPLAY=kw-fteqw-wl \
+    LIBGL_ALWAYS_SOFTWARE=1 \
+    WINEDEBUG=+waylanddrv \
+    timeout -k 5 90 "$WINE_BIN" "$FTE_EXE" \
+      -basedir "Z:${BASE_DIR}" -window -width 320 -height 240 -nosplash \
+      +set vid_renderer "$renderer" +set s_nosound 0 +set volume 1.0 +set s_volume 1.0 \
+      +set con_logname "ci_fteqw.log" \
+      +exec "ci_${label}.cfg" \
+      > "$stdout_log" 2> "$dbg"
+  rc=$?
+  set -e
+
+  if [ -n "$WINESERVER" ]; then WINEPREFIX="$WINEPREFIX" "$WINESERVER" -k || true; WINEPREFIX="$WINEPREFIX" "$WINESERVER" -w || true; fi
+  wl_lines=$(grep -c ':waylanddrv:' "$dbg" || true)
+  rm -f "$dbg"
+  echo "$rc" > "$out_dir/rc-${label}.txt"
+  echo "$wl_lines" > "$out_dir/wl-${label}.txt"
+
+  for sn in level_frame_a.png level_frame_b.png; do
+    found=$(find "$BASE_DIR" -maxdepth 4 -type f -iname "$sn" | head -n 1 || true)
+    if [ -n "$found" ]; then cp "$found" "$out_dir/${label}_${sn}"; fi
+  done
+  con_found=$(find "$BASE_DIR" -maxdepth 4 -type f -iname 'ci_level_console.log' | head -n 1 || true)
+  [ -n "$con_found" ] && cp "$con_found" "$out_dir/${label}_console.log" || true
+  log_found=$(find "$BASE_DIR" -maxdepth 4 -type f -iname 'ci_fteqw.log' | head -n 1 || true)
+  [ -n "$log_found" ] && cp "$log_found" "$out_dir/${label}_qconsole.log" || true
+  echo "MODE_${label}_RC=$rc WAYLANDDRV_LINES=$wl_lines"
+  [ -f "$out_dir/${label}_console.log" ] && tail -n 30 "$out_dir/${label}_console.log" || true
+}
+
+run_level_mode "gl_level" "gl"
+run_level_mode "vk_level" "vk"
+
+# Mode 3: timedemo demo1 under GL (clean exit via f_demoend alias or bounded timeout).
+label="gl_timedemo"
+find "$BASE_DIR" -maxdepth 4 -type f -iname 'ci_td_console.log' -delete 2>/dev/null || true
+write_asoundrc "$out_dir/sfx-${label}.raw"
+if [ -n "$WINESERVER" ]; then WINEPREFIX="$WINEPREFIX" "$WINESERVER" -k || true; WINEPREFIX="$WINEPREFIX" "$WINESERVER" -w || true; fi
+cat > "$ID1_DIR/ci_${label}.cfg" <<EOF
+vid_renderer gl
+vid_fullscreen 0
+vid_width 320
+vid_height 240
+s_nosound 0
+volume 0.5
+alias f_demoend "condump ci_td_console.log; quit"
+timedemo $TARGET_DEM
+EOF
+echo "=== MODE: $label (timedemo $TARGET_DEM) ==="
 set +e
 env -u DISPLAY XDG_RUNTIME_DIR=/tmp/wl-rt WAYLAND_DISPLAY=kw-fteqw-wl \
   LIBGL_ALWAYS_SOFTWARE=1 \
   WINEDEBUG=+waylanddrv \
-  timeout -k 5 90 "$WINE_BIN" "$FTE_EXE" \
+  timeout -k 5 60 "$WINE_BIN" "$FTE_EXE" \
     -basedir "Z:${BASE_DIR}" -window -width 320 -height 240 -nosplash \
-    +set vid_renderer gl +set s_nosound 0 +set con_logname ci_fteqw.log \
-    +exec ci_run.cfg \
-    > "$out_dir/fteqw-stdout.log" 2> "$out_dir/fteqw-debug.log"
-rc=$?
+    +set vid_renderer gl +set s_nosound 0 +set con_logname "ci_td_qcon.log" \
+    +exec "ci_${label}.cfg" \
+    > "$out_dir/fteqw-${label}-stdout.log" 2> "$out_dir/fteqw-${label}-debug.log"
+td_rc=$?
 set -e
+if [ -n "$WINESERVER" ]; then WINEPREFIX="$WINEPREFIX" "$WINESERVER" -k || true; WINEPREFIX="$WINEPREFIX" "$WINESERVER" -w || true; fi
+td_wl=$(grep -c ':waylanddrv:' "$out_dir/fteqw-${label}-debug.log" || true)
+rm -f "$out_dir/fteqw-${label}-debug.log"
+echo "$td_rc" > "$out_dir/rc-${label}.txt"
+echo "$td_wl" > "$out_dir/wl-${label}.txt"
+td_con=$(find "$BASE_DIR" -maxdepth 4 -type f -iname 'ci_td_console.log' | head -n 1 || true)
+[ -n "$td_con" ] && cp "$td_con" "$out_dir/${label}_console.log" || true
+td_qcon=$(find "$BASE_DIR" -maxdepth 4 -type f -iname 'ci_td_qcon.log' | head -n 1 || true)
+[ -n "$td_qcon" ] && cp "$td_qcon" "$out_dir/${label}_qconsole.log" || true
+echo "MODE_${label}_RC=$td_rc WAYLANDDRV_LINES=$td_wl"
+[ -f "$out_dir/${label}_console.log" ] && tail -n 25 "$out_dir/${label}_console.log" || true
 
 kill "$WESTON_PID" 2>/dev/null || true
 wait "$WESTON_PID" 2>/dev/null || true
 if [ -n "$WINESERVER" ]; then WINEPREFIX="$WINEPREFIX" "$WINESERVER" -k || true; WINEPREFIX="$WINEPREFIX" "$WINESERVER" -w || true; fi
 
-wl_lines=$(grep -c ':waylanddrv:' "$out_dir/fteqw-debug.log" || true)
-rm -f "$out_dir/fteqw-debug.log"
-echo "FTEQW_RC=$rc WAYLANDDRV_LINES=$wl_lines"
+python3 - "$out_dir" "$WINE_VER" "$TARGET_MAP" "$TARGET_DEM" <<'PY'
+import hashlib, json, math, os, re, struct, sys, zlib
 
-# Collect any generated screenshots and console dumps.
-find "$BASE_DIR" -maxdepth 4 -type f \( -iname 'ci_frame*.png' -o -iname 'ci_frame*.tga' -o -iname 'ci_frame*.pcx' -o -iname 'ci_frame*.jpg' \) -exec cp -v {} "$out_dir"/ \; || true
-find "$BASE_DIR" -maxdepth 4 -type f \( -iname 'ci_console.log' -o -iname 'ci_fteqw.log' -o -iname 'qconsole.log' \) -exec cp -v {} "$out_dir"/ \; || true
-echo "--- stdout tail ---"
-tail -n 30 "$out_dir/fteqw-stdout.log" || true
-if [ -f "$out_dir/ci_console.log" ]; then
-  echo "--- ci_console.log tail ---"
-  tail -n 40 "$out_dir/ci_console.log" || true
-fi
+out_dir, wine_ver, target_map, target_dem = sys.argv[1:5]
 
-python3 - "$out_dir" "$rc" "$WINE_VER" "$wl_lines" "$TARGET_MAP" "$TARGET_DEM" <<'PY'
-import glob, hashlib, json, math, os, re, struct, sys
+def decode_png_rgb(path):
+    """Minimal stdlib PNG decoder returning (w, h, bytes RGB) for 8-bit RGB/RGBA."""
+    data = open(path, "rb").read()
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("not png")
+    pos = 8
+    idat = bytearray()
+    w = h = bd = ct = 0
+    while pos < len(data):
+        ln = struct.unpack_from(">I", data, pos)[0]
+        typ = data[pos+4:pos+8]
+        chunk = data[pos+8:pos+8+ln]
+        pos += 12 + ln
+        if typ == b"IHDR":
+            w, h, bd, ct = struct.unpack(">IIBB", chunk[:10])
+        elif typ == b"IDAT":
+            idat.extend(chunk)
+        elif typ == b"IEND":
+            break
+    if bd != 8 or ct not in (2, 6):
+        raise ValueError(f"unsupported png bd={bd} ct={ct}")
+    bpp = 3 if ct == 2 else 4
+    stride = w * bpp
+    raw = zlib.decompress(bytes(idat))
+    out = bytearray(h * stride)
+    def paeth(a, b, c):
+        p = a + b - c
+        pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+        return a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+    i = 0
+    for y in range(h):
+        flt = raw[i]; i += 1
+        row_off = y * stride
+        prev_off = (y - 1) * stride
+        for x in range(stride):
+            v = raw[i]; i += 1
+            a = out[row_off + x - bpp] if x >= bpp else 0
+            b = out[prev_off + x] if y > 0 else 0
+            c = out[prev_off + x - bpp] if (y > 0 and x >= bpp) else 0
+            if flt == 0: val = v
+            elif flt == 1: val = (v + a) & 0xff
+            elif flt == 2: val = (v + b) & 0xff
+            elif flt == 3: val = (v + ((a + b) >> 1)) & 0xff
+            elif flt == 4: val = (v + paeth(a, b, c)) & 0xff
+            else: raise ValueError(f"bad filter {flt}")
+            out[row_off + x] = val
+    if bpp == 3:
+        return w, h, bytes(out)
+    rgb = bytearray(w * h * 3)
+    for k in range(w * h):
+        rgb[k*3:k*3+3] = out[k*4:k*4+3]
+    return w, h, bytes(rgb)
 
-out_dir, rc, wine_ver, wl_lines, target_map, target_dem = sys.argv[1], int(sys.argv[2]), sys.argv[3], int(sys.argv[4]), sys.argv[5], sys.argv[6]
+def frame_stats(path):
+    raw = open(path, "rb").read()
+    sha = hashlib.sha256(raw).hexdigest()
+    w, h, rgb = decode_png_rgb(path)
+    npix = w * h
+    luma_sum = 0.0
+    luma_sq = 0.0
+    sample_cols = set()
+    for p in range(0, npix, max(1, npix // 2000)):
+        r, g, b = rgb[p*3], rgb[p*3+1], rgb[p*3+2]
+        sample_cols.add((r >> 2, g >> 2, b >> 2))
+    for p in range(npix):
+        y = 0.299 * rgb[p*3] + 0.587 * rgb[p*3+1] + 0.114 * rgb[p*3+2]
+        luma_sum += y
+        luma_sq += y * y
+    mean = luma_sum / npix
+    var = max(0.0, luma_sq / npix - mean * mean)
+    return {
+        "file": os.path.basename(path),
+        "bytes": len(raw),
+        "sha256": sha,
+        "width": w,
+        "height": h,
+        "meanLuma": round(mean, 2),
+        "stddevLuma": round(math.sqrt(var), 2),
+        "distinctSampleColors": len(sample_cols),
+    }, (w, h, rgb)
+
+def compare_rgb(a, b):
+    wa, ha, ra = a
+    wb, hb, rb = b
+    if (wa, ha) != (wb, hb):
+        return {"sizeMatch": False, "pctPixelsChanged": 100.0, "meanAbsRgbDelta": 255.0}
+    npix = wa * ha
+    changed = 0
+    delta_sum = 0
+    for p in range(npix):
+        dr = abs(ra[p*3] - rb[p*3])
+        dg = abs(ra[p*3+1] - rb[p*3+1])
+        db = abs(ra[p*3+2] - rb[p*3+2])
+        if dr + dg + db > 12:
+            changed += 1
+        delta_sum += (dr + dg + db)
+    return {
+        "sizeMatch": True,
+        "pctPixelsChanged": round((changed * 100.0) / npix, 2),
+        "meanAbsRgbDelta": round(delta_sum / (npix * 3.0), 2),
+    }
+
+def sfx_stats(path):
+    if not os.path.exists(path):
+        return None
+    data = open(path, "rb").read()
+    n = len(data) // 2
+    samples = struct.unpack(f"<{n}h", data[:n * 2]) if n else ()
+    nonzero = sum(1 for s in samples if s != 0)
+    rms = round(math.sqrt(sum(s * s for s in samples) / n), 2) if n else 0.0
+    return {"bytes": len(data), "samples": n, "nonzeroSamples": nonzero, "rms": rms, "sha256": hashlib.sha256(data).hexdigest()}
 
 inv = json.load(open(os.path.join(out_dir, "librequake-pak-inventory.json")))
 imports = [l.strip() for l in open(os.path.join(out_dir, "fteqw64-dll-imports.txt")) if l.strip()]
 exe_sha = open(os.path.join(out_dir, "SHA256SUMS")).read().split()[0]
 
-shots = []
-for p in sorted(glob.glob(os.path.join(out_dir, "ci_frame*.*"))):
-    raw = open(p, "rb").read()
-    # Non-trivial compressed/uncompressed check: byte entropy proxy via distinct byte values.
-    distinct_bytes = len(set(raw))
-    shots.append({
-        "file": os.path.basename(p),
-        "bytes": len(raw),
-        "distinctByteValues": distinct_bytes,
-        "sha256": hashlib.sha256(raw).hexdigest(),
-    })
+modes = {}
+for label in ("gl_level", "vk_level"):
+    rc = int(open(os.path.join(out_dir, f"rc-{label}.txt")).read().strip())
+    wl = int(open(os.path.join(out_dir, f"wl-{label}.txt")).read().strip())
+    con = ""
+    for suffix in ("_console.log", "_qconsole.log"):
+        p = os.path.join(out_dir, f"{label}{suffix}")
+        if os.path.exists(p):
+            con += "\n" + open(p, encoding="utf-8", errors="replace").read()
+    fa_p = os.path.join(out_dir, f"{label}_level_frame_a.png")
+    fb_p = os.path.join(out_dir, f"{label}_level_frame_b.png")
+    fa_info = fb_info = delta = None
+    if os.path.exists(fa_p) and os.path.exists(fb_p):
+        fa_info, rgb_a = frame_stats(fa_p)
+        fb_info, rgb_b = frame_stats(fb_p)
+        delta = compare_rgb(rgb_a, rgb_b)
+    sfx = sfx_stats(os.path.join(out_dir, f"sfx-{label}.raw"))
+    tr = re.findall(r"([0-9]+\.[0-9]+\s+seconds\s*\([0-9]+\.[0-9]+\s+fps\))", con, flags=re.I)
+    gl_r = re.findall(r"(?:GL_RENDERER|Vulkan device|Selected device|Adapter)[:=]\s*(.+)", con, flags=re.I)
+    gl_v = re.findall(r"GL_VERSION:\s*(.+)", con)
+    snd = re.findall(r"(?:Sound|ALSA|DSound|DirectSound|WASAPI|winmm)[^\n]{0,80}", con, flags=re.I)
+    modes[label] = {
+        "rc": rc,
+        "waylanddrvLines": wl,
+        "frameA": fa_info,
+        "frameB": fb_info,
+        "frameDelta": delta,
+        "sfxCapture": sfx,
+        "timerefresh": tr[:3],
+        "rendererLines": gl_r[:4],
+        "glVersion": gl_v[:2],
+        "audioLines": snd[:6],
+    }
 
-sfx_info = None
-sfx_path = os.path.join(out_dir, "sfx-fteqw.raw")
-if os.path.exists(sfx_path):
-    data = open(sfx_path, "rb").read()
-    n = len(data) // 2
-    samples = struct.unpack(f"<{n}h", data[:n * 2]) if n else ()
-    nonzero = sum(1 for s in samples if s != 0)
-    rms = round(math.sqrt(sum(s * s for s in samples) / n), 2) if n else 0.0
-    sfx_info = {"bytes": len(data), "samples": n, "nonzeroSamples": nonzero, "rms": rms, "sha256": hashlib.sha256(data).hexdigest()}
-
-con_text = ""
-for cname in ("ci_console.log", "ci_fteqw.log", "qconsole.log", "fteqw-stdout.log"):
-    cp = os.path.join(out_dir, cname)
-    if os.path.exists(cp):
-        con_text += "\n" + open(cp, encoding="utf-8", errors="replace").read()
-
-timerefresh_match = re.findall(r"([0-9]+\.[0-9]+\s+seconds\s*\([0-9]+\.[0-9]+\s+fps\))", con_text, flags=re.I)
-gl_renderer_match = re.findall(r"GL_RENDERER:\s*(.+)", con_text)
-gl_version_match = re.findall(r"GL_VERSION:\s*(.+)", con_text)
+# timedemo
+td_rc = int(open(os.path.join(out_dir, "rc-gl_timedemo.txt")).read().strip())
+td_wl = int(open(os.path.join(out_dir, "wl-gl_timedemo.txt")).read().strip())
+td_con = ""
+for suffix in ("_console.log", "_qconsole.log"):
+    p = os.path.join(out_dir, f"gl_timedemo{suffix}")
+    if os.path.exists(p):
+        td_con += "\n" + open(p, encoding="utf-8", errors="replace").read()
+td_line = re.findall(r"([0-9]+\s+frames\s+[0-9.]+\s+seconds\s+[0-9.]+\s+fps[^\n]*)", td_con, flags=re.I)
+td_sfx = sfx_stats(os.path.join(out_dir, "sfx-gl_timedemo.raw"))
+modes["gl_timedemo"] = {
+    "rc": td_rc,
+    "waylanddrvLines": td_wl,
+    "timedemoLines": td_line[:3],
+    "sfxCapture": td_sfx,
+}
 
 manifest = {
-    "schema": "kwfex-abi10-open-game-manifest/v1",
+    "schema": "kwfex-abi10-open-game-report/v2",
     "unkernelPin": "242405bba3ba617b63044c03e6d7d8ce53bf82f1",
     "abi": 10,
     "scope": "ci_host_wine64_control_only",
     "perfClaimAllowed": False,
+    "wineVersion": wine_ver,
+    "displayUnset": True,
     "game": {
         "name": "FTEQW + LibreQuake",
-        "engine": "FTEQW 2025-09-27 (c781d13)",
-        "engineLicense": "GPL-2.0-or-later",
-        "assets": "LibreQuake v0.09-beta (lite, minus music/branding)",
-        "assetsLicense": "BSD-3-Clause",
-        "proprietaryAssets": False,
-        "steamRequired": False,
-        "pins": {
-            "fteqw_win64": {
-                "file": "fteqw-win64-c781d13.zip",
-                "url": "https://github.com/fte-team/fteqw/releases/download/2025-09-27/fteqw-win64-c781d13.zip",
-                "sha256": "7da75f5f6a64ee8f988507bccb0081d58e119947b3132d583273840c19cc3fa9",
-                "exeSha256": exe_sha,
-            },
-            "fteqw_win32": {
-                "file": "fteqw-win32-c781d13.zip",
-                "url": "https://github.com/fte-team/fteqw/releases/download/2025-09-27/fteqw-win32-c781d13.zip",
-                "sha256": "f661a1960b243bfd736e862fbde5e075b4366232427be2da964762ce4625b77e",
-            },
-            "librequake_lite": {
-                "file": "librequake-0.09-beta-lite.zip",
-                "url": "https://github.com/lavenderdotpet/LibreQuake/releases/download/v0.09-beta/lite.zip",
-                "sha256": "428e736b2f01d953e09a08c60bee975bdc4a0ac2219e97fa095c8af41754da83",
-            },
-        },
+        "engine": "FTEQW 2025-09-27 (c781d13, GPL-2.0-or-later)",
+        "assets": "LibreQuake v0.09-beta (lite minus music/branding, BSD-3-Clause)",
         "targetMap": target_map,
-        "availableDemo": target_dem or None,
+        "targetDemo": target_dem,
+        "exeSha256": exe_sha,
         "inventory": inv,
         "dllImportsX64": imports,
     },
-    "unkernel242405bbCompatibility": {
-        "apis": {
-            "opengl": "vid_renderer gl (wined3d/virgl/WebGL2; ok on i686 & x86_64 per MANIFEST.md)",
-            "vulkan": "vid_renderer vk (kwvk WebGPU; ok on x86_64 & i686 per MANIFEST.md)",
-            "d3d9_dxvk_1_10_3": "vid_renderer d3d9 with kw-dxvk dxvk-1 (DXVK 1.10.3 on kwvk; ok per .agents/wine.md)",
-            "d3d11_dxvk_1_10_3": "vid_renderer d3d11 with kw-dxvk dxvk-1 (DXVK 1.10.3 FL 11_0 on kwvk; ok per .agents/wine.md)",
-        },
-        "flavourSplit": {
-            "native_x86_64": ["wow64 (new WoW64, x86 front end)", "amd64 (classic WoW64, x86 front end)", "proton-x86_64 (GE-Proton11-20 x86-64, x86 front end)"],
-            "arm64_fex_ge_proton": ["proton-arm64 (GE-Proton11-20 arm64 + FEX; arm64 Wine, FEX translates x86-64/i386 fteqw)"],
-            "wow64_32bit": ["fteqw.exe (i686) works on wow64, amd64, i386, proton-x86_64, proton-arm64"],
-        },
-        "browserRunnerCommands": {
-            "gl": f"kw-wine <flavour> fteqw64.exe -basedir . -window -width 640 -height 480 +set vid_renderer gl +map {target_map}",
-            "vk": f"kw-wine <flavour> fteqw64.exe -basedir . -window -width 640 -height 480 +set vid_renderer vk +map {target_map}",
-            "d3d9_dxvk1": f"kw-dxvk <flavour> dxvk-1 && kw-wine <flavour> fteqw64.exe -basedir . -window -width 640 -height 480 +set vid_renderer d3d9 +map {target_map}",
-            "d3d11_dxvk1": f"kw-dxvk <flavour> dxvk-1 && kw-wine <flavour> fteqw64.exe -basedir . -window -width 640 -height 480 +set vid_renderer d3d11 +map {target_map}",
-        },
+    "browserRunnerCommands": {
+        "gl": f"kw-wine <flavour> fteqw64.exe -basedir . -window -width 640 -height 480 +set vid_renderer gl +map {target_map}",
+        "vk": f"kw-wine <flavour> fteqw64.exe -basedir . -window -width 640 -height 480 +set vid_renderer vk +map {target_map}",
+        "d3d9_dxvk1": f"kw-dxvk <flavour> dxvk-1 && kw-wine <flavour> fteqw64.exe -basedir . -window -width 640 -height 480 +set vid_renderer d3d9 +map {target_map}",
+        "d3d11_dxvk1": f"kw-dxvk <flavour> dxvk-1 && kw-wine <flavour> fteqw64.exe -basedir . -window -width 640 -height 480 +set vid_renderer d3d11 +map {target_map}",
+        "timedemo": f"kw-wine <flavour> fteqw64.exe -basedir . -window -width 640 -height 480 +set vid_renderer gl +timedemo {target_dem}",
     },
-    "hostControlResults": {
-        "wineVersion": wine_ver,
-        "displayUnset": True,
-        "rc": rc,
-        "waylanddrvLines": wl_lines,
-        "screenshots": shots,
-        "timerefresh": timerefresh_match[:5],
-        "glRenderer": gl_renderer_match[:2],
-        "glVersion": gl_version_match[:2],
-        "sfxCapture": sfx_info,
-    },
+    "modes": modes,
 }
-with open(os.path.join(out_dir, "abi10-open-game-manifest.json"), "w", encoding="utf-8") as fh:
+with open(os.path.join(out_dir, "abi10-open-game-report.json"), "w", encoding="utf-8") as fh:
     json.dump(manifest, fh, indent=2)
 
-assert rc == 0, f"fteqw64 exited {rc} (expected 0)"
-assert wl_lines > 0, f"expected winewayland.drv activity, got {wl_lines}"
-assert len(shots) >= 1 and shots[0]["bytes"] > 1000 and shots[0]["distinctByteValues"] > 20, shots
-print("ABI10_OPEN_GAME_CI_PASS", json.dumps({"rc": rc, "wl": wl_lines, "shots": len(shots), "timerefresh": timerefresh_match[:1], "sfxBytes": sfx_info["bytes"] if sfx_info else 0, "sfxRms": sfx_info["rms"] if sfx_info else 0}))
+# Strict assertions on gl_level (must render non-blank, distinct in-level frames + non-zero SFX + clean exit).
+gl = modes["gl_level"]
+assert gl["rc"] == 0, gl
+assert gl["waylanddrvLines"] > 0, gl
+assert gl["frameA"] and gl["frameB"], gl
+assert gl["frameA"]["stddevLuma"] > 5.0 and gl["frameA"]["distinctSampleColors"] >= 10, gl["frameA"]
+assert gl["frameA"]["sha256"] != gl["frameB"]["sha256"], (gl["frameA"]["sha256"], gl["frameB"]["sha256"])
+assert gl["frameDelta"]["pctPixelsChanged"] >= 1.0, gl["frameDelta"]
+assert gl["sfxCapture"] and gl["sfxCapture"]["nonzeroSamples"] > 0 and gl["sfxCapture"]["rms"] > 100.0, gl["sfxCapture"]
+
+print("ABI10_OPEN_GAME_V2_SUMMARY", json.dumps({
+    "gl_delta": gl["frameDelta"],
+    "gl_sfx_rms": gl["sfxCapture"]["rms"],
+    "vk_rc": modes["vk_level"]["rc"],
+    "vk_wl": modes["vk_level"]["waylanddrvLines"],
+    "vk_delta": modes["vk_level"]["frameDelta"],
+    "vk_sfx_rms": modes["vk_level"]["sfxCapture"]["rms"] if modes["vk_level"]["sfxCapture"] else 0,
+    "td_rc": td_rc,
+    "td_lines": td_line[:1],
+}))
 PY
 
 rm -rf "$WINEPREFIX" /tmp/wl-rt /root/.asoundrc || true

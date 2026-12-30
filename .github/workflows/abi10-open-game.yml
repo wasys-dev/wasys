@@ -32,8 +32,7 @@ jobs:
           unzip -qo dl/fteqw-win64-c781d13.zip fteqw64.exe -d game
           unzip -qo dl/librequake-0.09-beta-lite.zip -x '*/music/*' '*/branding/*' -d game
           du -sh game
-          find game -maxdepth 3
-      - name: Run zero-X11 Wine64 host-control reproducible 3D scene
+      - name: Run zero-X11 Wine64 host-control in-level GL, VK & timedemo proofs
         run: |
           set -euo pipefail
           docker pull --platform linux/amd64 debian:trixie-slim
@@ -43,21 +42,20 @@ jobs:
             -v "$PWD/out/abi10-open-game:/out" \
             debian:trixie-slim \
             bash /src/run-fteqw-ci.sh /game /out
-          cat out/abi10-open-game/abi10-open-game-manifest.json >> "$GITHUB_STEP_SUMMARY"
+          cat out/abi10-open-game/abi10-open-game-report.json >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: abi10-open-game-${{ github.sha }}
           path: |
-            out/abi10-open-game/abi10-open-game-manifest.json
+            out/abi10-open-game/abi10-open-game-report.json
             out/abi10-open-game/librequake-pak-inventory.json
             out/abi10-open-game/fteqw64-dll-imports.txt
             out/abi10-open-game/pe-metadata.txt
             out/abi10-open-game/SHA256SUMS
-            out/abi10-open-game/ci_frame*.*
-            out/abi10-open-game/ci_console.log
-            out/abi10-open-game/ci_fteqw.log
-            out/abi10-open-game/fteqw-stdout.log
-            out/abi10-open-game/sfx-fteqw.raw
+            out/abi10-open-game/*level_frame*.png
+            out/abi10-open-game/*console*.log
+            out/abi10-open-game/fteqw-*-stdout.log
+            out/abi10-open-game/sfx-*.raw
           if-no-files-found: warn
           retention-days: 7
