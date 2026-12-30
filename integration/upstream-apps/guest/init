@@ -6,6 +6,14 @@ if ! mount -t proc proc /proc; then
   echo 'C3_SETUP_FAIL proc_mount'
   fail=1
 fi
+if [ ! -c /dev/console ] || [ ! -c /dev/null ]; then
+  echo 'C3_SETUP_FAIL dev_devices'
+  fail=1
+fi
+if [ ! -r /etc/mtab ] || ! cat /etc/mtab >/dev/null; then
+  echo 'C3_SETUP_FAIL mtab_after_proc_mount'
+  fail=1
+fi
 arch=$(uname -m)
 release=$(cat /etc/alpine-release 2>/dev/null)
 echo "C3_ENV arch=$arch alpine=$release"
@@ -13,19 +21,24 @@ if [ "$arch" != x86_64 ] || [ "$release" != 3.21.3 ]; then
   echo 'C3_SETUP_FAIL guest_identity'
   fail=1
 fi
+if [ "$fail" -eq 0 ]; then
+  echo 'C3_SETUP_OK dev_console=present dev_null=present mtab=readable'
+fi
 
-for phase in cold warm; do
-  if /usr/bin/python3 /opt/c3-upstream-apps/python-workload.py "$phase"; then :; else fail=1; fi
-  npm_version=$(/usr/bin/npm -v 2>&1)
-  npm_rc=$?
-  if [ "$npm_rc" -eq 0 ] && [ -n "$npm_version" ]; then
-    echo "C3_NPM_OK phase=$phase version=$npm_version"
-  else
-    echo "C3_NPM_FAIL phase=$phase rc=$npm_rc output=$npm_version"
-    fail=1
-  fi
-  if /usr/bin/node /opt/c3-upstream-apps/node-workload.mjs "$phase"; then :; else fail=1; fi
-done
+if [ "$fail" -eq 0 ]; then
+  for phase in cold warm; do
+    if /usr/bin/python3 /opt/c3-upstream-apps/python-workload.py "$phase"; then :; else fail=1; fi
+    npm_version=$(/usr/bin/npm -v 2>&1)
+    npm_rc=$?
+    if [ "$npm_rc" -eq 0 ] && [ -n "$npm_version" ]; then
+      echo "C3_NPM_OK phase=$phase version=$npm_version"
+    else
+      echo "C3_NPM_FAIL phase=$phase rc=$npm_rc output=$npm_version"
+      fail=1
+    fi
+    if /usr/bin/node /opt/c3-upstream-apps/node-workload.mjs "$phase"; then :; else fail=1; fi
+  done
+fi
 
 if [ "$fail" -eq 0 ]; then
   echo 'C3_APP_RESULT=PASS'

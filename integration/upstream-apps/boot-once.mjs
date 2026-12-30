@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {pathToFileURL} from 'node:url';
+import {hasRequiredGuestMarkers, isExactCleanHalt} from './shutdown-oracle.mjs';
 
 const [manifestPath, profileId] = process.argv.slice(2);
 assert.ok(manifestPath && profileId, 'usage: boot-once.mjs manifest.json profile-id');
@@ -42,8 +43,8 @@ const jitSummary = (jit) => jit ? {
   failed: jit.failed,
 } : null;
 
-assert.equal(exit.code, 0, `guest exit code ${exit.code}: ${exit.reason}`);
-assert.match(exit.reason, /power off/i, `guest did not power off cleanly: ${exit.reason}`);
+assert.equal(isExactCleanHalt(exit), true,
+  `guest did not halt cleanly with the upstream halt tuple: ${JSON.stringify(exit)}`);
 assert.match(serial, /^C3_ENV arch=x86_64 alpine=3\.21\.3$/m);
 assert.match(serial, /^C3_APP_RESULT=PASS$/m);
 assert.match(serial, /^C3_GUEST_POWERDOWN$/m);
@@ -64,6 +65,16 @@ for (const line of [...pythonLines, ...nodeLines]) assert.match(line, /sum=49995
 const npmVersions = npmLines.map((line) => line.match(/version=([^\s]+)/)?.[1]);
 assert.ok(npmVersions.every((version) => version && /^\d+\.\d+\.\d+/.test(version)));
 assert.equal(npmVersions[0], npmVersions[1], 'npm version changed between phases');
+const guestMarkers = {
+  identity: 'C3_ENV arch=x86_64 alpine=3.21.3',
+  python: pythonLines,
+  npm: npmLines,
+  node: nodeLines,
+  result: 'C3_APP_RESULT=PASS',
+  powerdown: 'C3_GUEST_POWERDOWN',
+};
+assert.equal(hasRequiredGuestMarkers(guestMarkers), true,
+  'guest powerdown and cold/warm Python, npm, and Node markers are required');
 
 process.stdout.write(`${JSON.stringify({
   profile: profile.id,
@@ -71,14 +82,7 @@ process.stdout.write(`${JSON.stringify({
   exit: {code: exit.code, reason: exit.reason, kind: exit.kind},
   workerMode: profile.worker ? 'upstream worker thread' : 'inline single CPU',
   guestPoweroffMarkerObserved: true,
-  guestMarkers: {
-    identity: 'C3_ENV arch=x86_64 alpine=3.21.3',
-    python: pythonLines,
-    npm: npmLines,
-    node: nodeLines,
-    result: 'C3_APP_RESULT=PASS',
-    powerdown: 'C3_GUEST_POWERDOWN',
-  },
+  guestMarkers,
   hostLog,
   upstreamStats: {
     jit: jitSummary(stats.jit),

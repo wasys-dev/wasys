@@ -1,12 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://wasys.dev/schemas/upstream-apps-run-v1.json",
-  "title": "Wasys upstream app comparison input",
+  "$id": "https://wasys.dev/schemas/upstream-apps-run-v2.json",
+  "title": "Wasys upstream app runtime manifest",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "target", "rootfs", "profiles"],
+  "required": ["schemaVersion", "mode", "target", "shutdownOracle", "rootfs", "profiles"],
   "properties": {
-    "schemaVersion": { "const": 1 },
+    "schemaVersion": { "const": 2 },
+    "mode": { "enum": ["external-coverage", "stock-comparison"] },
     "target": {
       "type": "object",
       "additionalProperties": false,
@@ -21,20 +22,92 @@
         "thunkEnabled": { "const": false }
       }
     },
-    "rootfs": { "$ref": "#/$defs/digestedFile" },
+    "shutdownOracle": {
+      "const": {
+        "exit": { "code": 0, "kind": "halt", "reason": "halt" },
+        "guestPowerdownMarker": "C3_GUEST_POWERDOWN",
+        "requiredAppPhases": ["cold", "warm"]
+      }
+    },
+    "rootfs": {
+      "allOf": [
+        { "$ref": "#/$defs/digestedFile" },
+        { "type": "object", "required": ["provenancePath", "source", "producedBy"] }
+      ]
+    },
     "profiles": {
       "type": "array",
       "minItems": 3,
-      "maxItems": 3,
-      "items": { "oneOf": [
-        { "$ref": "#/$defs/stockProfile" },
-        { "$ref": "#/$defs/upProfile" },
-        { "$ref": "#/$defs/smpProfile" }
-      ] }
+      "maxItems": 4,
+      "items": {
+        "oneOf": [
+          { "$ref": "#/$defs/stockProfile" },
+          { "$ref": "#/$defs/up64Profile" },
+          { "$ref": "#/$defs/up32Profile" },
+          { "$ref": "#/$defs/smp32Profile" }
+        ]
+      }
     }
   },
+  "allOf": [
+    {
+      "if": { "properties": { "mode": { "const": "external-coverage" } } },
+      "then": {
+        "properties": {
+          "profiles": {
+            "minItems": 3,
+            "maxItems": 3,
+            "allOf": [
+              { "contains": { "required": ["id"], "properties": { "id": { "const": "up64" } } } },
+              { "contains": { "required": ["id"], "properties": { "id": { "const": "up32" } } } },
+              { "contains": { "required": ["id"], "properties": { "id": { "const": "smp32" } } } }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "mode": { "const": "stock-comparison" } } },
+      "then": {
+        "properties": {
+          "profiles": {
+            "minItems": 4,
+            "maxItems": 4,
+            "allOf": [
+              { "contains": { "required": ["id"], "properties": { "id": { "const": "stock" } } } },
+              { "contains": { "required": ["id"], "properties": { "id": { "const": "up64" } } } },
+              { "contains": { "required": ["id"], "properties": { "id": { "const": "up32" } } } },
+              { "contains": { "required": ["id"], "properties": { "id": { "const": "smp32" } } } }
+            ]
+          }
+        }
+      }
+    }
+  ],
   "$defs": {
     "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "sha40": { "type": "string", "pattern": "^[a-f0-9]{40}$" },
+    "sourceArtifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository", "runId", "artifactId", "artifactName", "commit"],
+      "properties": {
+        "repository": { "type": "string", "minLength": 1 },
+        "runId": { "type": "string", "pattern": "^[0-9]+$" },
+        "artifactId": { "type": "string", "pattern": "^[0-9]+$" },
+        "artifactName": { "type": "string", "minLength": 1, "pattern": "^[^:]+$" },
+        "commit": { "$ref": "#/$defs/sha40" }
+      }
+    },
+    "profileSource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["archive", "kernel"],
+      "properties": {
+        "archive": { "$ref": "#/$defs/sourceArtifact" },
+        "kernel": { "$ref": "#/$defs/sourceArtifact" }
+      }
+    },
     "digestedFile": {
       "type": "object",
       "additionalProperties": false,
@@ -42,11 +115,14 @@
       "properties": {
         "path": { "type": "string", "minLength": 1 },
         "sha256": { "$ref": "#/$defs/sha256" },
-        "provenancePath": { "type": "string", "minLength": 1 }
+        "provenancePath": { "type": "string", "minLength": 1 },
+        "source": { "$ref": "#/$defs/sourceArtifact" },
+        "producedBy": { "$ref": "#/$defs/sourceArtifact" }
       }
     },
     "stockArchive": {
-      "type": "object", "additionalProperties": false,
+      "type": "object",
+      "additionalProperties": false,
       "required": ["kind", "path", "sha256"],
       "properties": {
         "kind": { "const": "stock" },
@@ -55,7 +131,8 @@
       }
     },
     "externalArchive": {
-      "type": "object", "additionalProperties": false,
+      "type": "object",
+      "additionalProperties": false,
       "required": ["kind", "path", "sha256"],
       "properties": {
         "kind": { "const": "external" },
@@ -63,77 +140,84 @@
         "sha256": { "$ref": "#/$defs/sha256" }
       }
     },
+    "archiveKind": {
+      "oneOf": [
+        { "$ref": "#/$defs/stockArchive" },
+        { "$ref": "#/$defs/externalArchive" }
+      ]
+    },
     "profileBase": {
       "type": "object",
+      "additionalProperties": false,
       "required": ["id", "label", "archive", "kernel", "cpus", "worker", "source"],
       "properties": {
-        "archive": { "$ref": "#/$defs/externalArchiveOrStock" },
+        "id": { "type": "string" },
+        "label": { "type": "string" },
+        "archive": { "$ref": "#/$defs/archiveKind" },
         "kernel": { "$ref": "#/$defs/digestedFile" },
         "cpus": { "type": "integer", "minimum": 1 },
         "worker": { "type": "boolean" },
         "source": { "$ref": "#/$defs/profileSource" }
       }
     },
-    "sourceArtifact": {
-      "type": "object", "additionalProperties": false,
-      "required": ["repository", "runId", "artifactId", "artifactName", "commit"],
-      "properties": {
-        "repository": { "type": "string", "minLength": 1 },
-        "runId": { "type": "string", "pattern": "^[0-9]+$" },
-        "artifactId": { "type": "string", "pattern": "^[0-9]+$" },
-        "artifactName": { "type": "string", "minLength": 1 },
-        "commit": { "$ref": "#/$defs/sha40" }
-      }
-    },
-    "profileSource": {
-      "type": "object", "additionalProperties": false,
-      "required": ["archive", "kernel"],
-      "properties": {
-        "archive": { "$ref": "#/$defs/sourceArtifact" },
-        "kernel": { "$ref": "#/$defs/sourceArtifact" }
-      }
-    },
-    "sha40": { "type": "string", "pattern": "^[a-f0-9]{40}$" },
-    "externalArchiveOrStock": {
-      "oneOf": [{ "$ref": "#/$defs/stockArchive" }, { "$ref": "#/$defs/externalArchive" }]
-    },
     "stockProfile": {
       "allOf": [
         { "$ref": "#/$defs/profileBase" },
-        { "type": "object", "additionalProperties": false,
-          "required": ["id", "label", "archive", "kernel", "cpus", "worker", "source"],
+        {
+          "type": "object",
           "properties": {
-        "id": { "const": "stock" }, "label": { "const": "stock upstream" },
-        "source": { "$ref": "#/$defs/profileSource" },
+            "id": { "const": "stock" },
+            "label": { "const": "stock upstream" },
             "archive": { "$ref": "#/$defs/stockArchive" },
-            "kernel": { "$ref": "#/$defs/digestedFile" }, "cpus": { "const": 1 }, "worker": { "const": false }
-          } }
+            "cpus": { "const": 1 },
+            "worker": { "const": false }
+          }
+        }
       ]
     },
-    "upProfile": {
+    "up64Profile": {
       "allOf": [
         { "$ref": "#/$defs/profileBase" },
-        { "type": "object", "additionalProperties": false,
-          "required": ["id", "label", "archive", "kernel", "cpus", "worker", "source"],
+        {
+          "type": "object",
           "properties": {
-        "id": { "const": "kwemu_up" }, "label": { "const": "KWEMU (UP)" },
-        "source": { "$ref": "#/$defs/profileSource" },
+            "id": { "const": "up64" },
+            "label": { "const": "UP64" },
             "archive": { "$ref": "#/$defs/externalArchive" },
-            "kernel": { "$ref": "#/$defs/digestedFile" }, "cpus": { "const": 1 }, "worker": { "const": false }
-          } }
+            "cpus": { "const": 1 },
+            "worker": { "const": false }
+          }
+        }
       ]
     },
-    "smpProfile": {
+    "up32Profile": {
       "allOf": [
         { "$ref": "#/$defs/profileBase" },
-        { "type": "object", "additionalProperties": false,
-          "required": ["id", "label", "archive", "kernel", "cpus", "worker", "source"],
+        {
+          "type": "object",
           "properties": {
-        "id": { "const": "kwemu_smp" }, "label": { "const": "KWEMU_SMP (atomics)" },
-        "source": { "$ref": "#/$defs/profileSource" },
+            "id": { "const": "up32" },
+            "label": { "const": "UP32" },
             "archive": { "$ref": "#/$defs/externalArchive" },
-            "kernel": { "$ref": "#/$defs/digestedFile" }, "cpus": { "const": 2 }, "worker": { "const": true }
-          } }
+            "cpus": { "const": 1 },
+            "worker": { "const": false }
+          }
+        }
+      ]
+    },
+    "smp32Profile": {
+      "allOf": [
+        { "$ref": "#/$defs/profileBase" },
+        {
+          "type": "object",
+          "properties": {
+            "id": { "const": "smp32" },
+            "label": { "const": "SMP32" },
+            "archive": { "$ref": "#/$defs/externalArchive" },
+            "cpus": { "const": 2 },
+            "worker": { "const": true }
+          }
+        }
       ]
     }
   }

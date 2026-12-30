@@ -7,12 +7,21 @@ on:
       - 'integration/upstream-apps/**'
       - '.github/workflows/upstream-apps.yml'
   workflow_dispatch:
+    inputs:
+      live_boot:
+        description: 'Boot UP64, UP32, and SMP32 using the pinned external kwfex artifacts'
+        required: true
+        default: false
+        type: boolean
 permissions:
+  actions: read
   contents: read
 jobs:
   contracts-and-rootfs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    outputs:
+      rootfs_artifact_id: ${{ steps.upload-rootfs.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -25,6 +34,8 @@ jobs:
           set -euo pipefail
           node --check integration/upstream-apps/run.mjs
           node --check integration/upstream-apps/boot-once.mjs
+          node --check integration/upstream-apps/shutdown-oracle.mjs
+          node --check integration/upstream-apps/prepare-live-manifest.mjs
           node --check integration/upstream-apps/guest/node-workload.mjs
           node --check integration/upstream-apps/guest/fixture-module.mjs
           node --test integration/upstream-apps/contracts.test.mjs | tee upstream-apps-contracts.tap
@@ -34,43 +45,137 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: wasys-dev/wasys
-          ref: 937b37fc53e4e04b2067cc8c3bf59d9ef649b366
+          ref: f95aa203c72b21c4af332d4f66c79f3ec852d3ca
           path: z3-upstream-distro
           persist-credentials: false
-      - name: Build and stage one x86-64 app rootfs
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: 18229024819
+          run-id: 52726872617
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/z3-shared-rootfs
+      - name: Overlay C3 workloads and stage the verified shared CPIO
         run: |
           set -euo pipefail
-          docker build --platform linux/amd64 \
-            --file integration/upstream-apps/Alpine.Dockerfile \
-            --tag c3-upstream-apps:ci .
-          test "$(docker image inspect --format '{{.Architecture}}' c3-upstream-apps:ci)" = amd64
-          docker image inspect --format '{{.Id}}' c3-upstream-apps:ci > "$RUNNER_TEMP/oci-image-id.txt"
-          mkdir -p "$RUNNER_TEMP/upstream-app-rootfs" "$RUNNER_TEMP/upstream-app-output"
-          container=$(docker create --platform linux/amd64 c3-upstream-apps:ci)
-          docker export "$container" | tar -xf - -C "$RUNNER_TEMP/upstream-app-rootfs"
-          docker rm "$container"
-          # Keep Alpine's /etc/mtab -> /proc/mounts resolvable during static staging.
-          mkdir -p "$RUNNER_TEMP/upstream-app-rootfs/proc"
-          chmod 0755 "$RUNNER_TEMP/upstream-app-rootfs/proc"
-          rm -f "$RUNNER_TEMP/upstream-app-rootfs/proc/mounts"
-          : > "$RUNNER_TEMP/upstream-app-rootfs/proc/mounts"
+          z3_root="$RUNNER_TEMP/z3-shared-rootfs"
+          mapfile -t base_files < <(find "$z3_root" -type f -name 'shared-alpine-3.21.3-x86_64.cpio' -print)
+          test "${#base_files[@]}" -eq 1
+          base_cpio="${base_files[0]}"
+          printf '%s  %s\n' \
+            '345cbadaaafbfd519124a804b56741316db789641fc39607a5359b3f8e9b41a8' \
+            "$base_cpio" | sha256sum --check -
+          overlay="$RUNNER_TEMP/c3-upstream-overlay"
+          output="$RUNNER_TEMP/c3-upstream-app-output"
+          mkdir -p "$overlay/opt/c3-upstream-apps" "$output"
+          cp integration/upstream-apps/guest/init "$overlay/init"
+          cp integration/upstream-apps/guest/python-workload.py "$overlay/opt/c3-upstream-apps/"
+          cp integration/upstream-apps/guest/node-workload.mjs "$overlay/opt/c3-upstream-apps/"
+          cp integration/upstream-apps/guest/fixture-module.mjs "$overlay/opt/c3-upstream-apps/"
+          chmod 0755 "$overlay/init"
           node z3-upstream-distro/integration/upstream-distro/stage-x86_64-alpine.mjs \
-            --base "$RUNNER_TEMP/upstream-app-rootfs" \
+            --base "$base_cpio" \
+            --overlay "$overlay" \
+            --add-dev-console \
+            --require /init \
+            --require /dev/console \
+            --require /dev/null \
             --require /usr/bin/python3 \
             --require /usr/bin/node \
             --require /usr/bin/npm \
+            --require /opt/c3-upstream-apps/python-workload.py \
+            --require /opt/c3-upstream-apps/node-workload.mjs \
             --require-libz \
-            --out "$RUNNER_TEMP/upstream-app-output/shared-x86_64.cpio" \
-            --provenance "$RUNNER_TEMP/upstream-app-output/rootfs.provenance.json"
-          cp "$RUNNER_TEMP/oci-image-id.txt" "$RUNNER_TEMP/upstream-app-output/oci-image-id.txt"
-          (cd "$RUNNER_TEMP/upstream-app-output" && sha256sum shared-x86_64.cpio rootfs.provenance.json oci-image-id.txt > SHA256SUMS)
-          cat "$RUNNER_TEMP/upstream-app-output/SHA256SUMS"
-      - uses: actions/upload-artifact@v4
-        if: always()
+            --out "$output/shared-x86_64.cpio" \
+            --provenance "$output/rootfs.provenance.json"
+          cat > "$output/base-artifact-source.json" <<'JSON'
+          {
+            "repository": "wasys-dev/wasys",
+            "runId": "52726872617",
+            "artifactId": "18229024819",
+            "artifactName": "upstream-alpine-3.21.3-x86_64-6db32f783a1e8d07552561ed6070f5beaea74435",
+            "commit": "f95aa203c72b21c4af332d4f66c79f3ec852d3ca",
+            "baseCpioSha256": "345cbadaaafbfd519124a804b56741316db789641fc39607a5359b3f8e9b41a8"
+          }
+          JSON
+          (cd "$output" && sha256sum shared-x86_64.cpio rootfs.provenance.json base-artifact-source.json > SHA256SUMS)
+          cat "$output/SHA256SUMS"
+      - id: upload-rootfs
+        uses: actions/upload-artifact@v4
         with:
           name: c3-upstream-apps-rootfs-${{ github.run_id }}
           path: |
             upstream-apps-contracts.tap
-            ${{ runner.temp }}/upstream-app-output/
+            ${{ runner.temp }}/c3-upstream-app-output/
+          if-no-files-found: error
+          retention-days: 7
+
+  live-boot:
+    if: github.event_name == 'workflow_dispatch' && inputs.live_boot == true
+    needs: contracts-and-rootfs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+      - name: Require the cross-repository Actions read credential
+        env:
+          KWFEX_ACTIONS_READ_TOKEN: ${{ secrets.KWFEX_ACTIONS_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KWFEX_ACTIONS_READ_TOKEN" ]; then
+            echo 'KWFEX_ACTIONS_READ_TOKEN is required for requested live boot of kwfex artifacts' >&2
+            exit 1
+          fi
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.contracts-and-rootfs.outputs.rootfs_artifact_id }}
+          run-id: ${{ github.run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/c3-rootfs-artifact
+      - uses: actions/checkout@v4
+        with:
+          repository: pithings/unkernel
+          ref: 3aa13b15fb25da369d3ce861cd1b6f6ae491624d
+          path: vendor/unkernel
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: 18229420799
+          repository: wasys-dev/kwfex
+          run-id: 52721160423
+          github-token: ${{ secrets.KWFEX_ACTIONS_READ_TOKEN }}
+          path: ${{ runner.temp }}/kwfex-linux-artifact
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: 18229050378
+          repository: wasys-dev/kwfex
+          run-id: 52721160423
+          github-token: ${{ secrets.KWFEX_ACTIONS_READ_TOKEN }}
+          path: ${{ runner.temp }}/kwfex-cpu-artifact
+      - name: Verify pinned artifacts and write external-only run manifest
+        env:
+          C3_ROOTFS_DIR: ${{ runner.temp }}/c3-rootfs-artifact
+          KWFEX_LINUX_DIR: ${{ runner.temp }}/kwfex-linux-artifact
+          KWFEX_CPU_DIR: ${{ runner.temp }}/kwfex-cpu-artifact
+          ROOTFS_ARTIFACT_ID: ${{ needs.contracts-and-rootfs.outputs.rootfs_artifact_id }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_SHA: ${{ github.sha }}
+          RUN_MANIFEST: ${{ runner.temp }}/run-manifest.json
+        run: node integration/upstream-apps/prepare-live-manifest.mjs
+      - name: Boot the real Python, Node, npm, and shutdown matrix
+        env:
+          C3_UNKERNEL_NODE_ENTRY: ${{ github.workspace }}/vendor/unkernel/js/node.ts
+          RUN_MANIFEST: ${{ runner.temp }}/run-manifest.json
+          RUN_OUTPUT: ${{ runner.temp }}/upstream-app-results
+        run: node integration/upstream-apps/run.mjs "$RUN_MANIFEST" "$RUN_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: c3-upstream-live-${{ github.run_id }}
+          path: ${{ runner.temp }}/upstream-app-results/
           if-no-files-found: warn
           retention-days: 7

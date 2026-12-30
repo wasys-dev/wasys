@@ -6,6 +6,7 @@ import {mkdir, readFile, writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {performance} from 'node:perf_hooks';
+import {hasRequiredGuestMarkers, isExactCleanHalt} from './shutdown-oracle.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const [manifestArg, outputArg] = process.argv.slice(2);
@@ -15,9 +16,19 @@ const manifestPath = path.resolve(manifestArg);
 const manifestDir = path.dirname(manifestPath);
 const outputDir = path.resolve(outputArg);
 const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
-const expectedIds = ['stock', 'kwemu_up', 'kwemu_smp'];
+const expectedIdsByMode = {
+  'external-coverage': ['up64', 'up32', 'smp32'],
+  'stock-comparison': ['stock', 'up64', 'up32', 'smp32'],
+};
+const expectedIds = expectedIdsByMode[manifest.mode];
+assert.ok(expectedIds, `unsupported manifest mode: ${manifest.mode}`);
 
-assert.equal(manifest.schemaVersion, 1);
+assert.equal(manifest.schemaVersion, 2);
+assert.deepEqual(manifest.shutdownOracle, {
+  exit: {code: 0, kind: 'halt', reason: 'halt'},
+  guestPowerdownMarker: 'C3_GUEST_POWERDOWN',
+  requiredAppPhases: ['cold', 'warm'],
+});
 assert.deepEqual(manifest.target, {
   repository: 'pithings/unkernel',
   commit: '3aa13b15fb25da369d3ce861cd1b6f6ae491624d',
@@ -27,14 +38,16 @@ assert.deepEqual(manifest.target, {
   guardEnabled: false,
   thunkEnabled: false,
 });
-assert.equal(manifest.profiles.length, 3, 'stock, KWEMU (UP), and KWEMU_SMP are required');
+assert.equal(manifest.profiles.length, expectedIds.length,
+  `profile count does not match ${manifest.mode}`);
 assert.deepEqual(manifest.profiles.map((profile) => profile.id), expectedIds,
-  'profile order must run the disabled stock baseline before external archives');
+  `profile order does not match ${manifest.mode}`);
 
 const expectedProfiles = {
   stock: {label: 'stock upstream', kind: 'stock', cpus: 1, worker: false},
-  kwemu_up: {label: 'KWEMU (UP)', kind: 'external', cpus: 1, worker: false},
-  kwemu_smp: {label: 'KWEMU_SMP (atomics)', kind: 'external', cpus: 2, worker: true},
+  up64: {label: 'UP64', kind: 'external', cpus: 1, worker: false},
+  up32: {label: 'UP32', kind: 'external', cpus: 1, worker: false},
+  smp32: {label: 'SMP32', kind: 'external', cpus: 2, worker: true},
 };
 const resolveInput = (record) => path.resolve(manifestDir, record.path);
 const digestFile = async (filename) => createHash('sha256').update(await readFile(filename)).digest('hex');
@@ -56,6 +69,8 @@ const verifySource = (source, label) => {
 };
 
 const rootfsPath = await verifyFile(manifest.rootfs, 'shared rootfs');
+verifySource(manifest.rootfs.source, 'shared rootfs');
+verifySource(manifest.rootfs.producedBy, 'shared rootfs producer');
 assert.ok(manifest.rootfs.provenancePath, 'Z3 loader/ISA provenance is required');
 const provenancePath = path.resolve(manifestDir, manifest.rootfs.provenancePath);
 const provenance = JSON.parse(await readFile(provenancePath, 'utf8'));
@@ -120,17 +135,20 @@ for (const profile of runtimeManifest.profiles) {
     row.boot = boot;
     await writeFile(path.join(outputDir, `${profile.id}.serial.log`), boot.serial);
   }
+  const exactGuestHalt = isExactCleanHalt(boot?.exit);
+  const requiredGuestMarkers = hasRequiredGuestMarkers(boot?.guestMarkers);
   row.shutdownOracle = {
     rc: status.code,
     signal: status.signal,
     upstreamExit: boot?.exit ?? null,
-    guestCleanExit: boot?.exit.code === 0 && /power off/i.test(boot.exit.reason),
+    guestCleanExit: exactGuestHalt && requiredGuestMarkers,
+    exactHaltTuple: exactGuestHalt,
+    requiredColdWarmMarkers: requiredGuestMarkers,
     externalSlotsApplicable: boot?.wasysExternalSlots?.applicable ?? null,
     naturalHostProcessExit: status.code === 0 && status.signal === null,
   };
-  row.ok = status.code === 0 && status.signal === null && boot?.exit.code === 0 &&
-    /power off/i.test(boot.exit.reason) && boot?.guestMarkers.result === 'C3_APP_RESULT=PASS' &&
-    boot?.guestMarkers.powerdown === 'C3_GUEST_POWERDOWN' &&
+  row.ok = status.code === 0 && status.signal === null && exactGuestHalt &&
+    requiredGuestMarkers &&
     boot?.wasysExternalSlots?.applicable === false;
   rows.push(row);
   process.stdout.write(`${JSON.stringify({id: row.id, label: row.label, ok: row.ok, wallMs, process: status, exit: boot?.exit ?? null})}\n`);
@@ -142,9 +160,11 @@ for (const profile of runtimeManifest.profiles) {
   }
 }
 
-const allPass = rows.length === 3 && rows.every((row) => row.ok);
+const allPass = rows.length === expectedIds.length && rows.every((row) => row.ok);
 await writeFile(path.join(outputDir, 'run-report.json'), `${JSON.stringify({
-  schemaVersion: 1,
+  schemaVersion: 2,
+  mode: runtimeManifest.mode,
+  shutdownOracle: runtimeManifest.shutdownOracle,
   allPass,
   target: runtimeManifest.target,
   rootfs: {sha256: runtimeManifest.rootfs.sha256, provenancePath: runtimeManifest.rootfs.provenancePath},
