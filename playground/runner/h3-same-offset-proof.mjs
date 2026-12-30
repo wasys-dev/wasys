@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MIT
 // CI only: build the candidate with WAFEX_H3_REGION_MEMBERS=1, then run:
-//   node runner/h3-same-offset-proof.mjs /path/to/candidate-compiler.wasm
-// A single compiled module/instance is entered at the original and a page
-// relocated origin. The host gate below models the required page-offset and
-// exact-source contract; it never calls a module for an uncertified entry.
+//   node runner/h3-resident-safety.mjs /path/to/candidate-compiler.wasm
+// One instance serves the original and page-relocated origins. The negative
+// control deliberately bypasses the gate to expose a wrong-offset dispatch.
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createSnapshotCompiler} from '../../emit-host/runtime/snapshot-compiler.mjs';
@@ -32,7 +31,8 @@ function compile(pc,bytes,multi) {
   const members=Array.from({length:count},(_,i)=>Number(compiler.preRAColdControl(13,BigInt(i))));
   assert.equal(BigInt.asUintN(64,compiler.preRAColdControl(13,BigInt(count))),0xffffffffffffffffn);
   return {block:Uint8Array.from(result.block),span,members,
-    portable:compiler.preRAColdControl(5,0n),aligned:compiler.preRAColdControl(17,0n)};
+    portable:compiler.preRAColdControl(5,0n),aligned:compiler.preRAColdControl(17,0n),
+    outcome:compiler.preRAColdControl(10,0n)};
 }
 
 function install(block,children={}) {
@@ -113,27 +113,66 @@ function bindCandidate(artifact,root,entry,bytes) {
   return (budget)=>artifact.invoke(root,delta,budget);
 }
 
-let sameInstanceRuns=0, interiorRuns=0, rejected=0;
+function checkAlignedTrailer(block,pc) {
+  const end=block.length;
+  assert(end>=27,'short module');
+  assert.deepEqual(Buffer.from(block.subarray(end-19,end-8)),
+    Buffer.from([0,17,8,...Buffer.from('wafex.ap')]),'aligned-only trailer');
+  assert.equal(new DataView(block.buffer,block.byteOffset+end-8,8).getBigUint64(0,true),pc,
+    'trailer root');
+}
+
+let sameInstanceRuns=0, interiorRuns=0, rejected=0, wrongOffsetDetected=0, legacyRejected=0;
 try {
   assert.equal(compiler.preRAColdControl(14,0n),0x524d0001n,'region members capability');
   for (const pageOffset of [0n,0x80n]) {
     const root=0x400000n+pageOffset, moved=0x630000n+pageOffset;
     assert.equal(compiler.preRAColdControl(8,1n),1n,'frame entry mode');
+    assert.equal(compiler.preRAColdControl(15,0n),0n,'fixed-region pin disabled');
     assert.equal(compiler.preRAColdControl(16,1n),1n,'same-offset page-origin mode');
     const original=compile(root,code,true);
     assert.equal(original.span,code.length,'full fixture span');
-    assert.equal(original.portable,0n,"aligned frame must never certify general relocation");
-    assert.equal(original.aligned,1n,'compiler must certify the multi-entry frame module');
+    assert.equal(original.portable,0n,'legacy unrestricted frame must not certify aligned code');
+    assert.equal(original.aligned,1n,'independent aligned frame certificate');
+    checkAlignedTrailer(original.block,root);
     assert.deepEqual(original.members,[0,Number(CONT),Number(LEAF)],'all callable entries required');
     const fresh=compile(moved,code,true);
     assert.equal(fresh.span,original.span);
-    assert.equal(fresh.portable,0n,"aligned frame must never certify general relocation");
+    assert.equal(fresh.portable,0n,'fresh aligned code must not certify legacy frame');
     assert.equal(fresh.aligned,1n,'fresh moved module must also certify');
+    checkAlignedTrailer(fresh.block,moved);
     assert.deepEqual(fresh.members,original.members,'same relative entries');
 
     // The very same run export is used for both origins and all three entries.
     const artifact={...original,root,input:Uint8Array.from(code),invoke:install(original.block)};
     const freshRun=install(fresh.block);
+
+    // Shift the entire identical source by CONT within the page. A fresh
+    // compile at that root starts at the LEA. Bypassing the host gate on the
+    // old instance instead dispatches to its continuation at the old offset.
+    const wrongRoot=moved+CONT;
+    const wrongFresh=compile(wrongRoot,code,true);
+    assert.equal(wrongFresh.portable,0n);
+    assert.equal(wrongFresh.aligned,1n);
+    checkAlignedTrailer(wrongFresh.block,wrongRoot);
+    assert.equal(wrongFresh.span,original.span);
+    assert.deepEqual(wrongFresh.members,original.members);
+    assert.equal(bindCandidate(artifact,wrongRoot,wrongRoot,code),null,'shifted root must be denied');
+    assert.equal(bindCandidate(artifact,wrongRoot,wrongRoot+LEAF,code),null,'shifted interior must be denied');
+    const rawWrong=artifact.invoke(wrongRoot,0n,64);
+    const correctWrong=install(wrongFresh.block)(wrongRoot,0n,64);
+    const oldContinuation=artifact.invoke(moved,CONT,64);
+    assert.deepEqual(rawWrong.state,oldContinuation.state,'wrong offset selects old continuation');
+    assert.equal(rawWrong.state.status,0n);
+    assert.equal(rawWrong.state.remaining,62);
+    assert.equal(rawWrong.state.regs[0],0x777en);
+    assert.equal(correctWrong.state.status,0n);
+    assert.equal(correctWrong.state.remaining,58);
+    assert.equal(correctWrong.state.regs[0],wrongRoot+17n);
+    assert.equal(correctWrong.state.pushed,wrongRoot+CONT);
+    assert.notDeepEqual(rawWrong.state,correctWrong.state,'unsafe shifted reuse must differ');
+    ++wrongOffsetDetected;
+
     assert.equal(compiler.preRAColdControl(16,0n),0n);
     assert.equal(compiler.preRAColdControl(8,0n),0n);
     for (const origin of [root,moved]) {
@@ -181,8 +220,28 @@ try {
       assert.equal(bindCandidate(artifact,badRoot,badEntry,bytes),null,'reject wrong offset/bytes');
       rejected++;
     }
+
+    // The old frame policy pins multi-entry regions to the original PC.
+    // Exercise a real interior entry on that fixed module, then show that
+    // moving the same instance to a different page is not a valid binding.
+    assert.equal(compiler.preRAColdControl(8,1n),1n);
+    assert.equal(compiler.preRAColdControl(15,1n),1n,'legacy fixed-region policy');
+    const legacy=compile(root,code,true);
+    assert.equal(legacy.portable,0n,'legacy multi-entry cannot use unrestricted frame binding');
+    assert.equal(legacy.aligned,0n,'legacy module cannot have aligned certificate');
+    assert.equal(legacy.outcome,9n,'legacy region pinned to original PC');
+    assert.deepEqual(legacy.members,original.members);
+    assert.equal(compiler.preRAColdControl(15,0n),0n);
+    assert.equal(compiler.preRAColdControl(8,0n),0n);
+    const legacyRun=install(legacy.block);
+    assert.deepEqual(legacyRun(root,LEAF,64).state,artifact.invoke(root,LEAF,64).state,
+      'legacy interior at original PC');
+    assert.throws(()=>legacyRun(moved,LEAF,64),WebAssembly.RuntimeError,
+      'legacy fixed-PC interior must reject a moved entry');
+    ++legacyRejected;
     console.log('H3_SAME_OFFSET_CASE '+json({root,moved,members:original.members,span:original.span}));
   }
-  assert(sameInstanceRuns>0 && interiorRuns>0 && rejected>0);
-  console.log('H3_SAME_OFFSET_PROOF_OK '+json({sameInstanceRuns,interiorRuns,rejected}));
+  assert(sameInstanceRuns>0 && interiorRuns>0 && rejected>0 && wrongOffsetDetected>0 && legacyRejected>0);
+  console.log('H3_RESIDENT_SAFETY_OK '+json({sameInstanceRuns,interiorRuns,rejected,
+    wrongOffsetDetected,legacyRejected}));
 } finally { compiler.close(); }
