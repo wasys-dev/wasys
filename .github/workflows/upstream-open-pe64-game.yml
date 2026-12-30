@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Build open_pe64_arcade.exe (PE32+ x86-64, <100 KiB)
+      - name: Build open_pe64_arcade.exe (<100 KiB) & external input_driver.exe (PE32+ x86-64)
         run: |
           set -euo pipefail
           bash -n integration/upstream-open-pe64-game/run-open-game-ci.sh
@@ -27,12 +27,16 @@ jobs:
             -o out/open-pe64-game/open_pe64_arcade.exe \
             integration/upstream-open-pe64-game/open_pe64_arcade.c \
             -lgdi32 -luser32 -lkernel32 -lopengl32
+          x86_64-w64-mingw32-gcc -O2 -std=c11 -Wall -Wextra -Werror -s \
+            -o out/open-pe64-game/input_driver.exe \
+            integration/upstream-open-pe64-game/input_driver.c \
+            -luser32 -lkernel32
           size=$(stat -c %s out/open-pe64-game/open_pe64_arcade.exe)
           echo "OPEN_GAME_EXE_BYTES=$size"
           test "$size" -lt 102400
-          file out/open-pe64-game/open_pe64_arcade.exe | tee out/open-pe64-game/pe-metadata.txt
-          sha256sum out/open-pe64-game/open_pe64_arcade.exe | tee out/open-pe64-game/SHA256SUMS
-      - name: Run zero-X11 Wine64 (winewayland.drv + winealsa.drv) CI control
+          file out/open-pe64-game/open_pe64_arcade.exe out/open-pe64-game/input_driver.exe | tee out/open-pe64-game/pe-metadata.txt
+          sha256sum out/open-pe64-game/open_pe64_arcade.exe out/open-pe64-game/input_driver.exe | tee out/open-pe64-game/SHA256SUMS
+      - name: Run zero-X11 Wine64 CI control (GDI scripted, OpenGL scripted, GDI interactive external)
         run: |
           set -euo pipefail
           docker pull --platform linux/amd64 debian:trixie-slim
@@ -40,7 +44,7 @@ jobs:
             -v "$PWD/integration/upstream-open-pe64-game:/src:ro" \
             -v "$PWD/out/open-pe64-game:/out" \
             debian:trixie-slim \
-            bash /src/run-open-game-ci.sh /out/open_pe64_arcade.exe /out
+            bash /src/run-open-game-ci.sh /out/open_pe64_arcade.exe /out/input_driver.exe /out
           cat out/open-pe64-game/open-game-report.json >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
@@ -48,10 +52,12 @@ jobs:
           name: open-pe64-game-${{ github.sha }}
           path: |
             out/open-pe64-game/open_pe64_arcade.exe
+            out/open-pe64-game/input_driver.exe
             out/open-pe64-game/open-game-report.json
-            out/open-pe64-game/game-wayland.log
-            out/open-pe64-game/sfx-capture.raw
+            out/open-pe64-game/game-*.log
+            out/open-pe64-game/input-driver.log
+            out/open-pe64-game/sfx-*.raw
             out/open-pe64-game/pe-metadata.txt
             out/open-pe64-game/SHA256SUMS
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 7

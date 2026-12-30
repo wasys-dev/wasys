@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 // Tiny redistributable open-source 64-bit Windows PE (PE32+) arcade game: Breakout / Paddle-Ball.
-// Zero proprietary assets, zero Steam, zero GPU feature-gating risk (32-bit DIB software framebuffer
-// + optional --renderer opengl). Audio uses dynamic winmm.dll waveOut with strict bounded
-// WHDR_DONE && !WHDR_INQUEUE completion waiting and checked waveOutUnprepareHeader / waveOutClose.
+// Zero proprietary assets, zero Steam. Default renderer is zero-GPU-risk 32-bit GDI CreateDIBSection;
+// optional --renderer opengl renders the same scene via WGL OpenGL 1.1+ with glReadPixels readback.
+// Supports --scripted-play (self-driven) and --interactive (external Win32 keyboard/mouse/ESC).
+// Audio uses dynamic winmm.dll waveOut with strict bounded WHDR_DONE && !WHDR_INQUEUE completion
+// waiting and checked waveOutUnprepareHeader / waveOutClose (never frees queued buffers).
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -29,6 +31,7 @@
 #define BALL_SIZE 6
 #define SFX_SLOTS 8
 #define SFX_FRAMES 1200
+#define MAX_RECORDED_FRAMES 128
 
 typedef UINT (WINAPI *PFN_waveOutGetNumDevs)(void);
 typedef MMRESULT (WINAPI *PFN_waveOutOpen)(LPHWAVEOUT, UINT, LPCWAVEFORMATEX, DWORD_PTR, DWORD_PTR, DWORD);
@@ -41,6 +44,7 @@ typedef const char *(__cdecl *PFN_wine_get_version)(void);
 
 typedef struct {
     HMODULE wm;
+    int winmm_loaded;
     PFN_waveOutGetNumDevs fn_num;
     PFN_waveOutOpen fn_open;
     PFN_waveOutPrepareHeader fn_prep;
@@ -67,18 +71,27 @@ typedef struct {
 
 typedef struct {
     uint32_t *pixels;
+    uint32_t gl_readback[FB_W * FB_H];
     HBITMAP dib;
     HDC mem_dc;
     HDC wnd_dc;
     HGLRC hglrc;
     int use_gl;
+    char gl_vendor[64];
+    char gl_renderer[96];
+    char gl_version[64];
     int running;
     int scripted;
+    int interactive;
+    int escaped;
     int max_frames;
     int frame_count;
     int paddle_x;
     int paddle_x_start;
+    int paddle_delta_abs;
     int key_events;
+    int mouse_events;
+    int click_events;
     int key_left;
     int key_right;
     int ball_x;
@@ -88,15 +101,28 @@ typedef struct {
     int bricks[BRICK_ROWS][BRICK_COLS];
     int bricks_hit;
     int score;
+    int last_title_score;
     int non_blank;
-    uint64_t hashes[128];
+    uint64_t hashes[MAX_RECORDED_FRAMES];
     int distinct_hashes;
-    double frame_ms[128];
+    double frame_ms[MAX_RECORDED_FRAMES];
     LARGE_INTEGER qpc_freq;
     SfxEngine sfx;
 } GameState;
 
 static GameState g_game;
+
+static void sanitize_token(const unsigned char *src, char *dst, size_t dst_sz) {
+    size_t j = 0;
+    if (!src || dst_sz == 0) return;
+    while (src[j] && j + 1 < dst_sz) {
+        unsigned char c = src[j];
+        dst[j] = (c <= ' ' || c > 126 || c == '=') ? '_' : (char)c;
+        j++;
+    }
+    dst[j] = '\0';
+    if (j == 0 && dst_sz > 1) { dst[0] = '-'; dst[1] = '\0'; }
+}
 
 static int hdr_done_dequeued(const WAVEHDR *h) {
     return (h->dwFlags & WHDR_DONE) && !(h->dwFlags & WHDR_INQUEUE);
@@ -109,6 +135,7 @@ static void sfx_init(SfxEngine *s) {
         s->last_err = (MMRESULT)GetLastError();
         return;
     }
+    s->winmm_loaded = 1;
     FARPROC fp;
     fp = GetProcAddress(s->wm, "waveOutGetNumDevs"); memcpy(&s->fn_num, &fp, sizeof(s->fn_num));
     fp = GetProcAddress(s->wm, "waveOutOpen"); memcpy(&s->fn_open, &fp, sizeof(s->fn_open));
@@ -249,6 +276,15 @@ static void sfx_shutdown(SfxEngine *s, DWORD timeout_ms) {
     }
 }
 
+static void move_paddle_to(int next_x) {
+    if (next_x < 4) next_x = 4;
+    if (next_x + PADDLE_W > FB_W - 4) next_x = FB_W - 4 - PADDLE_W;
+    int d = next_x - g_game.paddle_x;
+    if (d < 0) d = -d;
+    g_game.paddle_delta_abs += d;
+    g_game.paddle_x = next_x;
+}
+
 static void fill_rect_fb(int x0, int y0, int w, int h, uint32_t bgra) {
     int x1 = x0 + w, y1 = y0 + h;
     if (x0 < 0) x0 = 0;
@@ -261,10 +297,20 @@ static void fill_rect_fb(int x0, int y0, int w, int h, uint32_t bgra) {
     }
 }
 
-static uint64_t hash_fb(void) {
+static void gl_rect(int x0, int y0, int w, int h, uint32_t rgb) {
+    glColor3ub((GLubyte)((rgb >> 16) & 0xffu),
+               (GLubyte)((rgb >> 8) & 0xffu),
+               (GLubyte)(rgb & 0xffu));
+    glVertex2i(x0, y0);
+    glVertex2i(x0 + w, y0);
+    glVertex2i(x0 + w, y0 + h);
+    glVertex2i(x0, y0 + h);
+}
+
+static uint64_t hash_buf_rgb(const uint32_t *buf) {
     uint64_t h = 14695981039346656037ULL;
     for (int i = 0; i < FB_W * FB_H; i++) {
-        uint32_t px = g_game.pixels[i];
+        uint32_t px = buf[i];
         h ^= (px & 0xffu); h *= 1099511628211ULL;
         h ^= ((px >> 8) & 0xffu); h *= 1099511628211ULL;
         h ^= ((px >> 16) & 0xffu); h *= 1099511628211ULL;
@@ -272,11 +318,9 @@ static uint64_t hash_fb(void) {
     return h;
 }
 
-static void step_game(void) {
-    if (g_game.key_left) g_game.paddle_x -= 6;
-    if (g_game.key_right) g_game.paddle_x += 6;
-    if (g_game.paddle_x < 4) g_game.paddle_x = 4;
-    if (g_game.paddle_x + PADDLE_W > FB_W - 4) g_game.paddle_x = FB_W - 4 - PADDLE_W;
+static void step_game(HWND hwnd) {
+    if (g_game.key_left) move_paddle_to(g_game.paddle_x - 6);
+    if (g_game.key_right) move_paddle_to(g_game.paddle_x + 6);
 
     g_game.ball_x += g_game.ball_vx;
     g_game.ball_y += g_game.ball_vy;
@@ -309,6 +353,12 @@ static void step_game(void) {
                 g_game.bricks_hit++;
                 g_game.score += 10;
                 sfx_play_tone(&g_game.sfx, 55 + r * 12);
+                if (g_game.score != g_game.last_title_score) {
+                    char title[64];
+                    snprintf(title, sizeof(title), "open_pe64_arcade score=%d", g_game.score);
+                    SetWindowTextA(hwnd, title);
+                    g_game.last_title_score = g_game.score;
+                }
                 return;
             }
         }
@@ -326,32 +376,62 @@ static void render_frame(HWND hwnd) {
     QueryPerformanceCounter(&t0);
 
     const uint32_t bg = 0x00182030u;
-    fill_rect_fb(0, 0, FB_W, FB_H, bg);
-
     const uint32_t row_colors[BRICK_ROWS] = {0x00E85848u, 0x00F0B030u, 0x0048C870u};
-    for (int r = 0; r < BRICK_ROWS; r++) {
-        for (int c = 0; c < BRICK_COLS; c++) {
-            if (!g_game.bricks[r][c]) continue;
-            fill_rect_fb(BRICK_OX + c * (BRICK_W + BRICK_GAP), BRICK_OY + r * (BRICK_H + BRICK_GAP), BRICK_W, BRICK_H, row_colors[r]);
-        }
-    }
-    fill_rect_fb(g_game.paddle_x, PADDLE_Y, PADDLE_W, PADDLE_H, 0x0030C8F0u);
-    fill_rect_fb(g_game.ball_x, g_game.ball_y, BALL_SIZE, BALL_SIZE, 0x00FFF8D0u);
-
-    /* Non-blank contrast check: paddle & background differ. */
-    if (g_game.pixels[2 * FB_W + 2] != g_game.pixels[(PADDLE_Y + 2) * FB_W + (g_game.paddle_x + 4)]) {
-        g_game.non_blank = 1;
-    }
+    const uint32_t paddle_col = 0x0030C8F0u;
+    const uint32_t ball_col = 0x00FFF8D0u;
+    const uint32_t *hash_src = g_game.pixels;
 
     if (g_game.use_gl && g_game.hglrc) {
         wglMakeCurrent(g_game.wnd_dc, g_game.hglrc);
-        glClearColor(0.09f, 0.12f, 0.19f, 1.0f);
+        glViewport(0, 0, FB_W, FB_H);
+        glMatrixMode(GL_PROJECTION);
+        glLoadIdentity();
+        glOrtho(0.0, (double)FB_W, (double)FB_H, 0.0, -1.0, 1.0);
+        glMatrixMode(GL_MODELVIEW);
+        glLoadIdentity();
+        glClearColor((float)((bg >> 16) & 0xffu) / 255.0f,
+                     (float)((bg >> 8) & 0xffu) / 255.0f,
+                     (float)(bg & 0xffu) / 255.0f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
-        glRasterPos2i(-1, 1);
-        glPixelZoom(1.0f, -1.0f);
-        glDrawPixels(FB_W, FB_H, GL_BGRA_EXT, GL_UNSIGNED_BYTE, g_game.pixels);
+        glBegin(GL_QUADS);
+        for (int r = 0; r < BRICK_ROWS; r++) {
+            for (int c = 0; c < BRICK_COLS; c++) {
+                if (!g_game.bricks[r][c]) continue;
+                gl_rect(BRICK_OX + c * (BRICK_W + BRICK_GAP),
+                        BRICK_OY + r * (BRICK_H + BRICK_GAP),
+                        BRICK_W, BRICK_H, row_colors[r]);
+            }
+        }
+        gl_rect(g_game.paddle_x, PADDLE_Y, PADDLE_W, PADDLE_H, paddle_col);
+        gl_rect(g_game.ball_x, g_game.ball_y, BALL_SIZE, BALL_SIZE, ball_col);
+        glEnd();
+        glPixelStorei(GL_PACK_ALIGNMENT, 4);
+        glReadBuffer(GL_BACK);
+        glReadPixels(0, 0, FB_W, FB_H, GL_RGBA, GL_UNSIGNED_BYTE, g_game.gl_readback);
         SwapBuffers(g_game.wnd_dc);
+
+        /* glReadPixels is bottom-up: row (FB_H - 1 - y). */
+        uint32_t corner = g_game.gl_readback[(FB_H - 1 - 2) * FB_W + 2] & 0x00ffffffu;
+        uint32_t pad_px = g_game.gl_readback[(FB_H - 1 - (PADDLE_Y + 2)) * FB_W + (g_game.paddle_x + 4)] & 0x00ffffffu;
+        if (corner != pad_px) g_game.non_blank = 1;
+        hash_src = g_game.gl_readback;
     } else {
+        fill_rect_fb(0, 0, FB_W, FB_H, bg);
+        for (int r = 0; r < BRICK_ROWS; r++) {
+            for (int c = 0; c < BRICK_COLS; c++) {
+                if (!g_game.bricks[r][c]) continue;
+                fill_rect_fb(BRICK_OX + c * (BRICK_W + BRICK_GAP),
+                             BRICK_OY + r * (BRICK_H + BRICK_GAP),
+                             BRICK_W, BRICK_H, row_colors[r]);
+            }
+        }
+        fill_rect_fb(g_game.paddle_x, PADDLE_Y, PADDLE_W, PADDLE_H, paddle_col);
+        fill_rect_fb(g_game.ball_x, g_game.ball_y, BALL_SIZE, BALL_SIZE, ball_col);
+
+        if ((g_game.pixels[2 * FB_W + 2] & 0x00ffffffu) !=
+            (g_game.pixels[(PADDLE_Y + 2) * FB_W + (g_game.paddle_x + 4)] & 0x00ffffffu)) {
+            g_game.non_blank = 1;
+        }
         RECT cr;
         GetClientRect(hwnd, &cr);
         int cw = (cr.right - cr.left) > 0 ? (int)(cr.right - cr.left) : FB_W;
@@ -360,10 +440,10 @@ static void render_frame(HWND hwnd) {
     }
 
     QueryPerformanceCounter(&t1);
-    if (g_game.frame_count < 128) {
+    if (g_game.frame_count < MAX_RECORDED_FRAMES) {
         double ms = ((double)(t1.QuadPart - t0.QuadPart) * 1000.0) / (double)g_game.qpc_freq.QuadPart;
         g_game.frame_ms[g_game.frame_count] = ms;
-        uint64_t h = hash_fb();
+        uint64_t h = hash_buf_rgb(hash_src);
         int seen = 0;
         for (int i = 0; i < g_game.distinct_hashes; i++) {
             if (g_game.hashes[i] == h) { seen = 1; break; }
@@ -378,13 +458,22 @@ static int cmp_double(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
+static void handle_mouse_x(HWND hwnd, LPARAM lp) {
+    RECT cr;
+    GetClientRect(hwnd, &cr);
+    int cw = (cr.right - cr.left) > 0 ? (int)(cr.right - cr.left) : FB_W;
+    int raw_x = (int)(short)LOWORD(lp);
+    int fx = (raw_x * FB_W) / cw;
+    move_paddle_to(fx - PADDLE_W / 2);
+}
+
 static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_KEYDOWN:
         g_game.key_events++;
         if (wp == VK_LEFT || wp == 'A') g_game.key_left = 1;
         else if (wp == VK_RIGHT || wp == 'D') g_game.key_right = 1;
-        else if (wp == VK_ESCAPE) { g_game.running = 0; DestroyWindow(hwnd); }
+        else if (wp == VK_ESCAPE) { g_game.escaped = 1; g_game.running = 0; DestroyWindow(hwnd); }
         return 0;
     case WM_KEYUP:
         if (wp == VK_LEFT || wp == 'A') g_game.key_left = 0;
@@ -392,10 +481,14 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_MOUSEMOVE:
         if (!g_game.scripted) {
-            int mx = (int)(short)LOWORD(lp) - PADDLE_W / 2;
-            if (mx < 4) mx = 4;
-            if (mx + PADDLE_W > FB_W - 4) mx = FB_W - 4 - PADDLE_W;
-            g_game.paddle_x = mx;
+            g_game.mouse_events++;
+            handle_mouse_x(hwnd, lp);
+        }
+        return 0;
+    case WM_LBUTTONDOWN:
+        if (!g_game.scripted) {
+            g_game.click_events++;
+            handle_mouse_x(hwnd, lp);
         }
         return 0;
     case WM_CLOSE:
@@ -417,18 +510,35 @@ int main(int argc, char **argv) {
     int want_gl = 0;
     DWORD audio_timeout_ms = 5000;
     g_game.max_frames = 36;
+    strcpy(g_game.gl_vendor, "-");
+    strcpy(g_game.gl_renderer, "-");
+    strcpy(g_game.gl_version, "-");
 
     for (int i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "--scripted-play")) g_game.scripted = 1;
-        else if (!strcmp(argv[i], "--frames") && i + 1 < argc) g_game.max_frames = atoi(argv[++i]);
-        else if (!strcmp(argv[i], "--renderer") && i + 1 < argc) want_gl = !strcmp(argv[++i], "opengl");
-        else if (!strcmp(argv[i], "--audio-timeout-ms") && i + 1 < argc) audio_timeout_ms = (DWORD)strtoul(argv[++i], NULL, 10);
-        else if (!strcmp(argv[i], "--help")) {
-            printf("Usage: open_pe64_arcade.exe [--scripted-play] [--frames N] [--renderer gdi|opengl] [--audio-timeout-ms N]\n");
+        if (!strcmp(argv[i], "--scripted-play")) { g_game.scripted = 1; g_game.interactive = 0; }
+        else if (!strcmp(argv[i], "--interactive")) { g_game.interactive = 1; g_game.scripted = 0; }
+        else if ((!strcmp(argv[i], "--frames") || !strcmp(argv[i], "--max-frames")) && i + 1 < argc) {
+            g_game.max_frames = atoi(argv[++i]);
+        } else if (!strcmp(argv[i], "--renderer") && i + 1 < argc) {
+            const char *r = argv[++i];
+            if (!strcmp(r, "opengl")) want_gl = 1;
+            else if (!strcmp(r, "gdi") || !strcmp(r, "gdi_dib")) want_gl = 0;
+            else {
+                fprintf(stderr, "ERROR: unknown --renderer '%s' (expected gdi|opengl)\n", r);
+                return 2;
+            }
+        } else if (!strcmp(argv[i], "--audio-timeout-ms") && i + 1 < argc) {
+            audio_timeout_ms = (DWORD)strtoul(argv[++i], NULL, 10);
+        } else if (!strcmp(argv[i], "--help")) {
+            printf("Usage: open_pe64_arcade.exe [--scripted-play|--interactive] [--frames N|--max-frames N] [--renderer gdi|opengl] [--audio-timeout-ms N]\n");
             return 0;
         }
     }
-    if (g_game.max_frames < 8 || g_game.max_frames > 120) g_game.max_frames = 36;
+    if (g_game.scripted) {
+        if (g_game.max_frames < 8 || g_game.max_frames > 120) g_game.max_frames = 36;
+    } else {
+        if (g_game.max_frames < 8 || g_game.max_frames > 10000) g_game.max_frames = 300;
+    }
 
     const char *wine_ver = "native";
     HMODULE ntdll = GetModuleHandleA("ntdll.dll");
@@ -438,16 +548,17 @@ int main(int argc, char **argv) {
         memcpy(&wgv, &fp, sizeof(wgv));
         if (wgv && wgv()) wine_ver = wgv();
     }
-    printf("OPEN_GAME_INIT machine=x86_64 renderer=%s width=%d height=%d image_base=0x%llx wine_version=%s scripted=%d\n",
+    printf("OPEN_GAME_INIT machine=x86_64 renderer=%s width=%d height=%d image_base=0x%llx wine_version=%s mode=%s max_frames=%d\n",
            want_gl ? "opengl" : "gdi_dib", FB_W, FB_H,
-           (unsigned long long)(uintptr_t)GetModuleHandleA(NULL), wine_ver, g_game.scripted);
+           (unsigned long long)(uintptr_t)GetModuleHandleA(NULL), wine_ver,
+           g_game.scripted ? "scripted" : (g_game.interactive ? "interactive" : "live"),
+           g_game.max_frames);
 
     QueryPerformanceFrequency(&g_game.qpc_freq);
     for (int r = 0; r < BRICK_ROWS; r++)
         for (int c = 0; c < BRICK_COLS; c++)
             g_game.bricks[r][c] = 1;
     g_game.paddle_x = g_game.paddle_x_start = (FB_W - PADDLE_W) / 2;
-    /* Position ball right below bottom brick row heading upward so scripted play deterministically hits bricks & plays SFX! */
     g_game.ball_x = 128;
     g_game.ball_y = 92;
     g_game.ball_vx = 3;
@@ -481,24 +592,6 @@ int main(int argc, char **argv) {
     }
 
     g_game.wnd_dc = GetDC(hwnd);
-    BITMAPINFO bmi;
-    memset(&bmi, 0, sizeof(bmi));
-    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = FB_W;
-    bmi.bmiHeader.biHeight = -FB_H;
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
-    g_game.mem_dc = CreateCompatibleDC(g_game.wnd_dc);
-    g_game.dib = CreateDIBSection(g_game.wnd_dc, &bmi, DIB_RGB_COLORS, (void **)&g_game.pixels, NULL, 0);
-    if (!g_game.mem_dc || !g_game.dib || !g_game.pixels) {
-        DestroyWindow(hwnd);
-        sfx_shutdown(&g_game.sfx, audio_timeout_ms);
-        printf("OPEN_GAME_EXIT status=12 err=create_dib\n");
-        return 12;
-    }
-    SelectObject(g_game.mem_dc, g_game.dib);
-
     if (want_gl) {
         PIXELFORMATDESCRIPTOR pfd;
         memset(&pfd, 0, sizeof(pfd));
@@ -508,17 +601,56 @@ int main(int argc, char **argv) {
         pfd.iPixelType = PFD_TYPE_RGBA;
         pfd.cColorBits = 32;
         int pf = ChoosePixelFormat(g_game.wnd_dc, &pfd);
-        if (pf && SetPixelFormat(g_game.wnd_dc, pf, &pfd)) {
-            g_game.hglrc = wglCreateContext(g_game.wnd_dc);
-            if (g_game.hglrc && wglMakeCurrent(g_game.wnd_dc, g_game.hglrc)) g_game.use_gl = 1;
+        if (!pf || !SetPixelFormat(g_game.wnd_dc, pf, &pfd)) {
+            ReleaseDC(hwnd, g_game.wnd_dc);
+            DestroyWindow(hwnd);
+            UnregisterClassA(wc.lpszClassName, wc.hInstance);
+            sfx_shutdown(&g_game.sfx, audio_timeout_ms);
+            printf("OPEN_GAME_EXIT status=13 err=gl_pixel_format\n");
+            return 13;
         }
+        g_game.hglrc = wglCreateContext(g_game.wnd_dc);
+        if (!g_game.hglrc || !wglMakeCurrent(g_game.wnd_dc, g_game.hglrc)) {
+            if (g_game.hglrc) wglDeleteContext(g_game.hglrc);
+            ReleaseDC(hwnd, g_game.wnd_dc);
+            DestroyWindow(hwnd);
+            UnregisterClassA(wc.lpszClassName, wc.hInstance);
+            sfx_shutdown(&g_game.sfx, audio_timeout_ms);
+            printf("OPEN_GAME_EXIT status=14 err=wgl_create_context\n");
+            return 14;
+        }
+        g_game.use_gl = 1;
+        sanitize_token(glGetString(GL_VENDOR), g_game.gl_vendor, sizeof(g_game.gl_vendor));
+        sanitize_token(glGetString(GL_RENDERER), g_game.gl_renderer, sizeof(g_game.gl_renderer));
+        sanitize_token(glGetString(GL_VERSION), g_game.gl_version, sizeof(g_game.gl_version));
+    } else {
+        BITMAPINFO bmi;
+        memset(&bmi, 0, sizeof(bmi));
+        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth = FB_W;
+        bmi.bmiHeader.biHeight = -FB_H;
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+        g_game.mem_dc = CreateCompatibleDC(g_game.wnd_dc);
+        g_game.dib = CreateDIBSection(g_game.wnd_dc, &bmi, DIB_RGB_COLORS, (void **)&g_game.pixels, NULL, 0);
+        if (!g_game.mem_dc || !g_game.dib || !g_game.pixels) {
+            if (g_game.mem_dc) DeleteDC(g_game.mem_dc);
+            ReleaseDC(hwnd, g_game.wnd_dc);
+            DestroyWindow(hwnd);
+            UnregisterClassA(wc.lpszClassName, wc.hInstance);
+            sfx_shutdown(&g_game.sfx, audio_timeout_ms);
+            printf("OPEN_GAME_EXIT status=12 err=create_dib\n");
+            return 12;
+        }
+        SelectObject(g_game.mem_dc, g_game.dib);
     }
 
     ShowWindow(hwnd, SW_SHOW);
     UpdateWindow(hwnd);
     g_game.running = 1;
 
-    while (g_game.running && (!g_game.scripted || g_game.frame_count < g_game.max_frames)) {
+    while (g_game.running && (g_game.scripted || g_game.interactive ? g_game.frame_count < g_game.max_frames : 1)) {
         if (g_game.scripted) {
             if (g_game.frame_count == 2) PostMessageA(hwnd, WM_KEYDOWN, VK_RIGHT, 0);
             if (g_game.frame_count == 10) PostMessageA(hwnd, WM_KEYUP, VK_RIGHT, 0);
@@ -532,37 +664,42 @@ int main(int argc, char **argv) {
             DispatchMessageA(&msg);
         }
         if (!g_game.running) break;
-        step_game();
+        step_game(hwnd);
         render_frame(hwnd);
         if (!g_game.scripted) Sleep(16);
     }
 
     if (g_game.hglrc) { wglMakeCurrent(NULL, NULL); wglDeleteContext(g_game.hglrc); }
-    DeleteObject(g_game.dib);
-    DeleteDC(g_game.mem_dc);
+    if (g_game.dib) DeleteObject(g_game.dib);
+    if (g_game.mem_dc) DeleteDC(g_game.mem_dc);
     ReleaseDC(hwnd, g_game.wnd_dc);
-    DestroyWindow(hwnd);
+    if (IsWindow(hwnd)) DestroyWindow(hwnd);
     UnregisterClassA(wc.lpszClassName, wc.hInstance);
 
     sfx_shutdown(&g_game.sfx, audio_timeout_ms);
 
     int n = g_game.frame_count;
-    double first_ms = n > 0 ? g_game.frame_ms[0] : 0.0;
-    double sorted[128];
-    if (n > 0) {
-        memcpy(sorted, g_game.frame_ms, (size_t)n * sizeof(double));
-        qsort(sorted, (size_t)n, sizeof(double), cmp_double);
+    int rec_n = n < MAX_RECORDED_FRAMES ? n : MAX_RECORDED_FRAMES;
+    double first_ms = rec_n > 0 ? g_game.frame_ms[0] : 0.0;
+    double sorted[MAX_RECORDED_FRAMES];
+    if (rec_n > 0) {
+        memcpy(sorted, g_game.frame_ms, (size_t)rec_n * sizeof(double));
+        qsort(sorted, (size_t)rec_n, sizeof(double), cmp_double);
     }
-    double p50 = n > 0 ? sorted[n / 2] : 0.0;
-    double p95 = n > 0 ? sorted[(n * 95) / 100] : 0.0;
-    int paddle_moved = (g_game.paddle_x != g_game.paddle_x_start);
+    double p50 = rec_n > 0 ? sorted[rec_n / 2] : 0.0;
+    double p95 = rec_n > 0 ? sorted[(rec_n * 95) / 100] : 0.0;
+    int paddle_moved = (g_game.paddle_x != g_game.paddle_x_start || g_game.paddle_delta_abs > 0);
 
-    printf("OPEN_GAME_FRAME_STATS frames=%d first_frame_ms=%.3f p50_ms=%.3f p95_ms=%.3f distinct_frame_hashes=%d non_blank=%d\n",
-           n, first_ms, p50, p95, g_game.distinct_hashes, g_game.non_blank);
-    printf("OPEN_GAME_INPUT key_events=%d paddle_moved=%d paddle_x_start=%d paddle_x_end=%d bricks_hit=%d score_delta=%d\n",
-           g_game.key_events, paddle_moved, g_game.paddle_x_start, g_game.paddle_x, g_game.bricks_hit, g_game.score);
+    printf("OPEN_GAME_FRAME_STATS frames=%d first_frame_ms=%.3f p50_ms=%.3f p95_ms=%.3f distinct_frame_hashes=%d non_blank=%d readback=%s gl_vendor=%s gl_renderer=%s gl_version=%s\n",
+           n, first_ms, p50, p95, g_game.distinct_hashes, g_game.non_blank,
+           g_game.use_gl ? "glReadPixels" : "dib",
+           g_game.gl_vendor, g_game.gl_renderer, g_game.gl_version);
+    printf("OPEN_GAME_INPUT key_events=%d mouse_events=%d click_events=%d paddle_moved=%d paddle_x_start=%d paddle_x_end=%d paddle_delta_abs=%d bricks_hit=%d score_delta=%d escaped=%d\n",
+           g_game.key_events, g_game.mouse_events, g_game.click_events,
+           paddle_moved, g_game.paddle_x_start, g_game.paddle_x, g_game.paddle_delta_abs,
+           g_game.bricks_hit, g_game.score, g_game.escaped);
     printf("OPEN_GAME_AUDIO winmm=%d devs=%u opened=%d sfx_played=%lu accepted_frames=%lu completed_frames=%lu timed_out=%d unprepare_err=%u close_err=%u queued_leak=%d err=%u\n",
-           g_game.sfx.wm ? 1 : 0, g_game.sfx.devs, g_game.sfx.opened,
+           g_game.sfx.winmm_loaded, g_game.sfx.devs, g_game.sfx.opened,
            (unsigned long)g_game.sfx.sfx_played,
            (unsigned long)g_game.sfx.accepted_frames,
            (unsigned long)g_game.sfx.completed_frames,
@@ -570,7 +707,8 @@ int main(int argc, char **argv) {
            (unsigned)g_game.sfx.close_err, g_game.sfx.queued_leak, (unsigned)g_game.sfx.last_err);
 
     int ok = (n >= 8 && g_game.distinct_hashes >= 5 && g_game.non_blank &&
-              (!g_game.scripted || (paddle_moved && g_game.score >= 10)) &&
+              (!(g_game.scripted || g_game.interactive) || (paddle_moved && g_game.score >= 10)) &&
+              (!g_game.interactive || (g_game.key_events >= 2 && g_game.mouse_events >= 1 && g_game.click_events >= 1)) &&
               !g_game.sfx.queued_leak &&
               g_game.sfx.unprepare_err == MMSYSERR_NOERROR &&
               g_game.sfx.close_err == MMSYSERR_NOERROR &&
