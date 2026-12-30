@@ -286,7 +286,7 @@ for p in ("/tmp/openat-hits-console.log", "/tmp/openat-hits-gui.log"):
             if base in avail:
                 needed.add(avail[base])
 
-for must in ("ntdll.dll", "kernel32.dll", "kernelbase.dll", "apisetschema.dll", "rundll32.exe"):
+for must in ("ntdll.dll", "kernel32.dll", "kernelbase.dll", "apisetschema.dll", "rundll32.exe", "setupapi.dll"):
     if must in avail:
         needed.add(avail[must])
 
