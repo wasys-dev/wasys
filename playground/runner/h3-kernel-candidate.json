@@ -1,0 +1,15 @@
+{
+  "repo": "wasys-dev/kwfex",
+  "repo_id": 1513618541,
+  "workflow": ".github/workflows/hybrid.yml",
+  "branch": "codex/h3-resident-compare",
+  "event": "workflow_dispatch",
+  "run": 52686569440,
+  "head": "bfff988b5f235b793981b963566634539722c608",
+  "build": "bfff988b5f235b793981b963566634539722c608",
+  "artifact": 18215565201,
+  "prefix": "experimental-linux-cir",
+  "archive_bytes": 13422361,
+  "wasm_sha": "f802b4a2f69346e7d1ca5bf9c3ad842a27b34bf943e2bf2104348926633570b0",
+  "archive_sha": "001dcbd752ae81ca9005036a2ebe19b829e0d8575d22b0c957a46727fe378d49"
+}

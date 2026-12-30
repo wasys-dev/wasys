@@ -1,0 +1,115 @@
+# SPDX-License-Identifier: MIT
+name: Compare H3 Linux kernels with the same AP compiler in Chrome
+on:
+  push:
+    branches: [codex/h3-kernel-ab]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  python:
+    strategy:
+      fail-fast: false
+      matrix:
+        order: [forward, reverse]
+    env:
+      CPU_PROFILE: ${{ matrix.order }}
+      H3_CLI_WORKLOAD: '1'
+      H3_KERNEL_AB: '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 5ed132d0bc7537ffd02ba208b12ecad43fd84fb5
+          path: baseline
+      - uses: actions/checkout@v4
+        with:
+          repository: wasys-dev/unkernel
+          ref: 7f4086fee48cce9d730fcdefe3f01b60c1815e31
+          fetch-depth: 8
+          persist-credentials: false
+          path: sdk-source
+      - uses: actions/checkout@v4
+        with:
+          repository: wasys-dev/kwfex
+          ref: beaa568564e94edce4d2b245c21bf3c6d1c718dd
+          path: kw-host
+          persist-credentials: false
+          sparse-checkout: backends/wafex/wasm
+      - uses: actions/checkout@v4
+        with:
+          repository: wasys-dev/wafex
+          ref: a1afcf4d492c5db1e0c7b1917d917854ba6c1443
+          path: wf-host
+          submodules: false
+          persist-credentials: false
+          sparse-checkout: runtime
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '25.9.0'
+      - name: Verify Linux, compiler and embedded object digests
+        working-directory: baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN: '52188340861'
+        run: |
+          python3 integration/perf/pair-fetch.py
+          python3 integration/perf/codegen.py fetch
+      - name: Stage offline SDK pairs for the experimental Worker
+        working-directory: baseline
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-audit --no-fund
+          mkdir packed
+          while read -r arm rev; do
+            git -C ../sdk-source checkout --quiet --detach "$rev"
+            bash integration/check-packages.sh "$GITHUB_WORKSPACE/sdk-source" "$PWD/packed/$arm"
+            mkdir -p "$arm/@wasys-dev/unkernel"
+            tar -xzf packed/"$arm"/wasys-dev-unkernel-*.tgz --strip-components 1 -C "$arm/@wasys-dev/unkernel"
+          done < integration/perf/codegen-sdk.txt
+      - uses: actions/checkout@v4
+        with:
+          repository: wasys-dev/wafex
+          ref: f3835fad5d52560b25beb611fd4f17b04ee1e3d0
+          path: wf-memo
+          sparse-checkout: runtime
+          persist-credentials: false
+      - name: Build the actual playground with isolated runtime assets
+        working-directory: playground
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          MEMO_SOURCE="$GITHUB_WORKSPACE/wf-memo" OCI_RUNTIME_PAIRS=1 npm run build
+          cp ../baseline/development/upstream32.wasm dist/
+      - name: Import and bind the pinned cold IR compiler and Linux CPU
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 playground/runner/import-h3.py
+          cd playground
+          node --test runner/h3-window-storage.test.mjs runner/h3-portable-fast.test.mjs runner/h3-portable.test.mjs runner/h3-jit-memo.test.mjs
+          node runner/stage-h3.mjs
+          H3_STAGED_BRIDGE=1 node --test runner/h3-bridge-pfn.test.mjs
+          cp runner/runtime-h3.mjs dist/run/runtime-pair.mjs
+      - uses: actions/cache@v4
+        with:
+          path: playground/.oci-python
+          key: oci-python-amd64-126f2210ebec7ff8255c04c07ffe01d28b3bbce1bad53db9eb07291d26515b42
+      - name: Run the same json.tool input three times, then close Linux
+        working-directory: playground
+        run: |
+          node --test runner/h3-jit-memo.test.mjs
+          H3_ALIGNED_ORIGIN=1 OCI_RUNTIME_PAIRS=1 OCI_H3=1 node runner/exec.mjs python
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: chrome-python-kernel-ab-${{ github.run_id }}-${{ matrix.order }}
+          path: |
+            playground/python.jsonl
+            baseline/development/build.json
+            baseline/packed/*/unkernel.sha

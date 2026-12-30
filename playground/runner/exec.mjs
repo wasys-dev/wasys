@@ -69,6 +69,18 @@ if (h3AlignedOrigin) assert.ok(paired && !hosted && process.env.OCI_H3==='1' &&
   !h3RegionCoverage && !h3StageFixed,'Aligned origin requires a separate local H3 comparison');
 const h3CandidateMode=(h3AlignedOrigin ? 'alt-aligned-' : h3RegionCoverage ? 'alt-coverage-' :
   h3StageFixed ? 'alt-stage-fixed-' : 'alt-')+h3Variant;
+const h3KernelAB=process.env.H3_KERNEL_AB==='1';
+if (h3KernelAB) assert.ok(paired && !hosted && process.env.OCI_H3==='1' && h3AlignedOrigin,
+  'Kernel comparison requires the aligned H3 profile');
+const h3TrialMode=mode=>mode===h3CandidateMode || (h3KernelAB &&
+  (mode==='kernel-base-'+h3CandidateMode || mode==='kernel-alt-'+h3CandidateMode));
+const h3KernelPins=h3KernelAB
+  ? JSON.parse(await readFile('dist/h3-kernel-pins.json','utf8')) : null;
+if (h3KernelPins) {
+  assert.match(h3KernelPins.original,/^[0-9a-f]{64}$/,'Missing original kernel pin');
+  assert.match(h3KernelPins.candidate,/^[0-9a-f]{64}$/,'Missing candidate kernel pin');
+  assert.notEqual(h3KernelPins.original,h3KernelPins.candidate,'Kernel pins must differ');
+}
 const h3Pins=process.env.OCI_H3==='1' && paired
   ? JSON.parse(await readFile('dist/h3-compiler-pins.json','utf8')) : null;
 if (h3Pins) {
@@ -317,10 +329,18 @@ async function run(mode) {
       assert.equal(r.h3, true);
       assert.equal(r.code, 0, 'Linux guest exit');
       if (h3Pins && !r.stock) {
-        const variant=mode===h3Variant ? 'original' : mode===h3CandidateMode ? 'candidate' : null;
+        const variant=h3KernelAB && h3TrialMode(mode) ? 'candidate' :
+          mode===h3Variant ? 'original' : mode===h3CandidateMode ? 'candidate' : null;
         assert.ok(variant, 'Unexpected H3 compiler comparison mode');
         assert.equal(r.compiler?.variant,variant,'Worker compiler variant');
         assert.equal(r.compiler?.sha,h3Pins[variant],'Worker compiler bytes');
+        if (h3KernelAB) {
+          const arm=mode==='kernel-base-'+h3CandidateMode ? 'original' :
+            mode==='kernel-alt-'+h3CandidateMode ? 'candidate' : null;
+          assert.ok(arm,'Unexpected kernel arm');
+          assert.equal(r.kernel?.variant,arm,'Worker kernel variant');
+          assert.equal(r.kernel?.sha,h3KernelPins[arm],'Worker kernel bytes');
+        }
         assert.deepEqual(r.normalJit,{inlineTlb:true,hoistFastMem:true},'Normal JIT options');
       }
       r.hotMs = hotMs;
@@ -371,17 +391,17 @@ async function run(mode) {
           ...diff(end.stats,prev.stats,['promotedEntries','insnsExecuted','authRejects']),
         };
       });
-      if (h3RegionCoverage && mode===h3CandidateMode)
+      if (h3RegionCoverage && h3TrialMode(mode))
         assert.ok(r.regionCoverage?.clears && r.regionCoverage.valid>0 && !r.regionCoverage.invalid &&
           !r.regionCoverage.entries && !r.regionCoverage.storageBytes && !r.regionCoverage.nodes &&
           !r.regionCoverage.indexedNodes,'Incomplete region coverage cleanup');
       else assert.equal(r.regionCoverage,undefined,'Unexpected region coverage arm');
-      if (h3AlignedOrigin && mode===h3CandidateMode)
+      if (h3AlignedOrigin && h3TrialMode(mode))
         assert.ok(r.alignedProof?.ready && r.alignedProof.released && r.alignedProof.replayed>0 &&
           r.alignedProof.moved>0 && r.alignedProof.replayStaged>0 && !r.alignedProof.priorRejected,
           'Incomplete aligned origin evidence');
       else assert.equal(r.alignedProof,undefined,'Unexpected aligned origin arm');
-      if ((h3StageFixed || h3AlignedOrigin) && mode===h3CandidateMode)
+      if ((h3StageFixed || h3AlignedOrigin) && h3TrialMode(mode))
         assert.ok(r.stageFixed && r.stageFixed.attempted===r.stageFixed.staged+r.stageFixed.rejected,
           'Incomplete fixed entry staging evidence');
       else assert.equal(r.stageFixed,undefined,'Unexpected fixed entry staging arm');
@@ -389,7 +409,7 @@ async function run(mode) {
         ...(h3RegionCoverage ? {diagnostic:'region-coverage',performanceAcceptance:false} : {}),
         ...(h3AlignedOrigin ? {diagnostic:'aligned-origin',performanceAcceptance:false} :
           h3StageFixed ? {diagnostic:'stage-fixed-entries',performanceAcceptance:false} : {}),
-        shellMs,times,hotMs,delta,compiler:r.compiler,normalJit:r.normalJit,
+        shellMs,times,hotMs,delta,compiler:r.compiler,kernel:r.kernel,normalJit:r.normalJit,
         ...(r.regionCoverage ? {regionCoverageEnd:r.regionCoverage} : {}),
         ...(r.stageFixed ? {stageFixedEnd:r.stageFixed} : {}),
         ...(r.alignedProof ? {alignedProofEnd:r.alignedProof} : {}),
@@ -465,8 +485,9 @@ try {
   if (paired) {
     const failures = [];
     const linkedRuns = [];
-    const compilerEvidence=new Map();
-    const modes = process.env.OCI_H3 === '1' ? ['upstream',h3Variant,h3CandidateMode]
+    const compilerEvidence=new Map(), kernelEvidence=new Map();
+    const modes = h3KernelAB ? ['upstream','kernel-base-'+h3CandidateMode,'kernel-alt-'+h3CandidateMode]
+      : process.env.OCI_H3 === '1' ? ['upstream',h3Variant,h3CandidateMode]
       : process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'
       ? ['upstream','linked-base','linked'] : ['upstream', 'drain', 'record'];
     if (process.env.CPU_PROFILE === 'reverse') modes.reverse();
@@ -474,8 +495,16 @@ try {
       try {
         const record = await run(mode);
         if (h3Pins && mode !== 'upstream') {
-          assert.ok(record.compiler && !compilerEvidence.has(record.compiler.variant), 'Duplicate compiler result');
-          compilerEvidence.set(record.compiler.variant,record.compiler.sha);
+          if (h3KernelAB) {
+            const arm=record.kernel?.variant;
+            assert.ok(arm && !kernelEvidence.has(arm), 'Duplicate kernel result');
+            assert.equal(record.compiler?.variant,'candidate','Kernel arms must use the AP compiler');
+            assert.equal(record.compiler?.sha,h3Pins.candidate,'Kernel arms must use identical compiler bytes');
+            kernelEvidence.set(arm,record.kernel.sha);
+          } else {
+            assert.ok(record.compiler && !compilerEvidence.has(record.compiler.variant), 'Duplicate compiler result');
+            compilerEvidence.set(record.compiler.variant,record.compiler.sha);
+          }
         }
         if (record.linkedSummary) linkedRuns.push(record.linkedSummary);
       } catch (e) {
@@ -484,7 +513,12 @@ try {
       }
     }
     if (failures.length) throw new AggregateError(failures, 'Incomplete comparison');
-    if (h3Pins) {
+    if (h3KernelAB) {
+      assert.equal(kernelEvidence.size,2,'Missing kernel comparison arm');
+      assert.equal(kernelEvidence.get('original'),h3KernelPins.original);
+      assert.equal(kernelEvidence.get('candidate'),h3KernelPins.candidate);
+      assert.notEqual(kernelEvidence.get('original'),kernelEvidence.get('candidate'));
+    } else if (h3Pins) {
       assert.equal(compilerEvidence.size,2,'Missing compiler comparison arm');
       assert.equal(compilerEvidence.get('original'),h3Pins.original);
       assert.equal(compilerEvidence.get('candidate'),h3Pins.candidate);

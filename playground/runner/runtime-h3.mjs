@@ -3,6 +3,10 @@
 export async function runtimePair(profile) {
   const requestedProfile = profile;
   const variant='pfn-batch-edge-online-joint-defer-hot-exact-shared-sets-rolling-prefix-32';
+  // Both kernel arms use the identical candidate AP compiler and profile.
+  const kernelArm=profile.startsWith('kernel-base-') ? 'original' :
+    profile.startsWith('kernel-alt-') ? 'candidate' : null;
+  if (kernelArm) profile=profile.slice(kernelArm==='original' ? 12 : 11);
   const alternative=profile.startsWith('alt-');
   if (alternative) profile=profile.slice(4);
   globalThis.h3AlignedOrigin=profile.startsWith('aligned-');
@@ -19,6 +23,8 @@ export async function runtimePair(profile) {
   if (globalThis.h3StageFixedEntries && (!alternative || !globalThis.h3CompilerAB || globalThis.h3RegionCoverage))
     throw Error('Invalid fixed entry staging profile');
   if (alternative && !globalThis.h3CompilerAB) throw Error('Invalid alternate compiler profile');
+  if (kernelArm && (!alternative || !globalThis.h3AlignedOrigin || !globalThis.h3CompilerAB))
+    throw Error('Kernel comparison requires the same aligned AP compiler profile');
   globalThis.h3FramePfn=profile.startsWith('pfn-');
   if (globalThis.h3FramePfn) profile=profile.slice(4);
   globalThis.h3Batch=profile.startsWith('batch-');
@@ -96,7 +102,15 @@ export async function runtimePair(profile) {
   globalThis.h3Config = experiment ?
     Object.freeze({ coldSB: Number(experiment[1]), threshold: combined?.[2]==='proof' ? 64 : Number(heat?.[1] ?? experiment[2]), ac: 0, chainMode }) : null;
   const variantName=alternative ? 'candidate' : 'original';
-  let compilerSha=null;
+  let compilerSha=null, kernelSha=null;
+  const kernelPins=kernelArm ? await (async () => {
+    const response=await fetch('/h3-kernel-pins.json');
+    if (!response.ok) throw Error('Missing H3 kernel pins');
+    const value=await response.json();
+    if (!/^[0-9a-f]{64}$/.test(value.original) || !/^[0-9a-f]{64}$/.test(value.candidate) ||
+        value.original===value.candidate) throw Error('Invalid H3 kernel pins');
+    return value;
+  })() : null;
   const pins=stock ? null : await (async () => {
     const response=await fetch('/h3-compiler-pins.json');
     if (!response.ok) throw Error('Missing H3 compiler pins');
@@ -105,21 +119,23 @@ export async function runtimePair(profile) {
         value.original===value.candidate) throw Error('Invalid H3 compiler pins');
     return value;
   })();
-  async function load(file, expectedSha) {
+  async function load(file, expectedSha, role='compiler') {
     const response = await fetch('/' + file + '.wasm');
     if (!response.ok) throw Error('Missing ' + file);
     const bytes=await response.arrayBuffer();
     if (expectedSha) {
       const hash=await crypto.subtle.digest('SHA-256', bytes);
       const actual=Array.from(new Uint8Array(hash), b=>b.toString(16).padStart(2,'0')).join('');
-      if (actual!==expectedSha) throw Error('H3 compiler SHA-256 mismatch: '+file);
-      compilerSha=actual;
+      if (actual!==expectedSha) throw Error('H3 '+role+' SHA-256 mismatch: '+file);
+      if (role==='kernel') kernelSha=actual;
+      else compilerSha=actual;
     }
     return WebAssembly.compile(bytes);
   }
   const [{ createKernel }, kernel, compiler] = await Promise.all([
     import('/off/@wasys-dev/unkernel/dist/web.mjs'),
-    load(stock ? 'upstream32' : 'h3-kernel'),
+    kernelArm ? load(kernelArm==='candidate' ? 'h3-candidate-kernel' : 'h3-kernel',
+      kernelPins[kernelArm], 'kernel') : load(stock ? 'upstream32' : 'h3-kernel'),
     stock ? null : load(alternative ? 'h3-candidate-compiler' : 'h3-compiler', pins[variantName]),
   ]);
   if (!stock && compilerSha!==pins[variantName]) throw Error('Missing verified H3 compiler');
@@ -375,7 +391,8 @@ export async function runtimePair(profile) {
         !stageFixed?.reused))
       throw Error('Missing aligned origin replay or resident entry evidence '+JSON.stringify({alignedProof,stageFixed}));
     return { profile:requestedProfile, samples, stock, h3:true, normalJit, regionCoverage, stageFixed, alignedProof,
-      compiler:stock ? undefined : {variant:variantName, sha:compilerSha} };
+      compiler:stock ? undefined : {variant:variantName, sha:compilerSha},
+      ...(kernelArm ? {kernel:{variant:kernelArm,sha:kernelSha}} : {}) };
   }
   return { createKernel, options, sample, finish, bind };
 }

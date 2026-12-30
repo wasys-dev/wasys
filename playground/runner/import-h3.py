@@ -26,16 +26,16 @@ KERNEL = {
     "repo": "wasys-dev/kwfex",
     "repo_id": 1513618541,
     "workflow": ".github/workflows/hybrid.yml",
-    "branch": "codex/h3-resident-entry",
+    "branch": "codex/h3-ap-grant",
     "event": "workflow_dispatch",
-    "run": 52658735658,
-    "head": "bf9df5343aadae9d7ceae8f98da6e53ea47840ed",
-    "build": "bf9df5343aadae9d7ceae8f98da6e53ea47840ed",
-    "artifact": 18204150388,
+    "run": 52675335576,
+    "head": "2209869ba2098281d7971d6f2a79c99c53a5faf9",
+    "build": "2209869ba2098281d7971d6f2a79c99c53a5faf9",
+    "artifact": 18210630826,
     "prefix": "experimental-linux-cir",
-    "archive_bytes": 13420547,
-    "wasm_sha": "d5816b38aa1a8c25fd7f2dbc1a8823ebcb84397cd8b39eff2bc0628f93c2a4d8",
-    "archive_sha": "f7996a7bda4c387a59caace732ed2ca21bfaf2dc1fd95ae6a15b98050b680b84"
+    "archive_bytes": 13421177,
+    "wasm_sha": "9a9de202633b2f50e395aba7c7cf0bc120e34cfed86c819d12539650c8ed73fa",
+    "archive_sha": "e2f8954de8e2eac51cf4b94ffc6a45edd809c9b189067546d44b985e9d4c3b18"
 }
 COMPILER = {
     "repo": "wasys-dev/wafex",
@@ -147,6 +147,47 @@ def candidate_pin():
     return pin
 
 
+def kernel_candidate_pin():
+    # Separate from the compiler pin: the candidate must be a direct child
+    # of the baseline kernel revision, built by the same producer.
+    pin = json.loads(Path(__file__).with_name("h3-kernel-candidate.json").read_text())
+    if not isinstance(pin, dict):
+        raise ValueError("invalid candidate kernel pin")
+    for key in ("repo", "repo_id", "workflow", "prefix", "event"):
+        if pin.get(key) != KERNEL[key]:
+            raise ValueError(f"unexpected candidate kernel {key}")
+    for key in ("head", "build"):
+        if not isinstance(pin.get(key), str) or not re.fullmatch(r"[0-9a-f]{40}", pin[key]):
+            raise ValueError(f"invalid candidate kernel {key}")
+    for key in ("wasm_sha", "archive_sha"):
+        if not isinstance(pin.get(key), str) or not re.fullmatch(r"[0-9a-f]{64}", pin[key]):
+            raise ValueError(f"invalid candidate kernel {key}")
+    for key in ("run", "artifact", "archive_bytes"):
+        if type(pin.get(key)) is not int or pin[key] <= 0:
+            raise ValueError(f"invalid candidate kernel {key}")
+    if not (isinstance(pin.get("branch"), str) and pin["branch"]
+            and pin["head"] == pin["build"] != KERNEL["build"]
+            and pin["run"] != KERNEL["run"] and pin["artifact"] != KERNEL["artifact"]
+            and pin["wasm_sha"] != KERNEL["wasm_sha"]):
+        raise ValueError("candidate kernel must be distinct")
+    return pin
+
+
+def load_kernel(pin, parent):
+    with open_pinned(pin, parent) as bundle:
+        manifest = json.loads(member(bundle, "result/manifest.json", drain.MAX_METADATA))
+        kernel = wasm(bundle, "result/kernel32.wasm")
+    # Both kernels must use the same pinned compiler inputs at build time.
+    # The browser separately loads the same AP compiler for both arms.
+    if not (manifest.get("schema") == "track-b-abi10-formal-bundle-v1"
+            and manifest.get("kernel_cpus") == 1 and manifest.get("wafex_int_commit") == COMPILER["build"]
+            and manifest.get("compiler_wasm_sha256") == COMPILER["wasm_sha"]
+            and manifest["artifacts"]["kernel32.wasm"]["path"] == "kernel32.wasm"
+            and manifest["artifacts"]["kernel32.wasm"]["sha256"] == sha(kernel) == pin["wasm_sha"]):
+        raise ValueError("kernel manifest does not match the pinned compiler pair")
+    return kernel
+
+
 def load_compiler(pin, parent):
     with open_pinned(pin, parent) as bundle:
         compiler = wasm(bundle, "cir-compiler.wasm")
@@ -165,22 +206,22 @@ def import_h3():
     compiler_out = out / "h3-compiler.wasm"
     candidate_out = out / "h3-candidate-compiler.wasm"
     pins_out = out / "h3-compiler-pins.json"
+    kernel_candidate_out = out / "h3-candidate-kernel.wasm"
+    kernel_pins_out = out / "h3-kernel-pins.json"
     # A failed import must not leave a stale pair looking current.
-    for path in (kernel_out, compiler_out, candidate_out, pins_out):
+    for path in (kernel_out, compiler_out, candidate_out, pins_out,
+                 kernel_candidate_out, kernel_pins_out):
         path.unlink(missing_ok=True)
     if not os.environ.get("GH_TOKEN"):
         raise ValueError("GH_TOKEN is required")
     candidate_pin_data = candidate_pin()
 
-    with open_pinned(KERNEL, "5326a8499fa02597ad8758724da61ef7ffbce9f6") as bundle:
-        manifest = json.loads(member(bundle, "result/manifest.json", drain.MAX_METADATA))
-        kernel = wasm(bundle, "result/kernel32.wasm")
-    if not (manifest.get("schema") == "track-b-abi10-formal-bundle-v1"
-            and manifest.get("kernel_cpus") == 1 and manifest.get("wafex_int_commit") == COMPILER["build"]
-            and manifest.get("compiler_wasm_sha256") == COMPILER["wasm_sha"]
-            and manifest["artifacts"]["kernel32.wasm"]["path"] == "kernel32.wasm"
-            and manifest["artifacts"]["kernel32.wasm"]["sha256"] == sha(kernel) == KERNEL["wasm_sha"]):
-        raise ValueError("kernel manifest does not match the pinned compiler pair")
+    kernel = load_kernel(KERNEL, "68c72866e9d29476c851d859e8802eda93365812")
+    kernel_candidate = None
+    kernel_candidate_data = None
+    if os.environ.get("H3_KERNEL_AB") == "1":
+        kernel_candidate_data = kernel_candidate_pin()
+        kernel_candidate = load_kernel(kernel_candidate_data, KERNEL["build"])
 
     compiler = load_compiler(COMPILER, "c899e364e5cffd8345d21d785bc48e699c751f3c")
     candidate = load_compiler(candidate_pin_data, "6b23ac513b0ab55924c264c708745bef0d96d4a3")
@@ -193,6 +234,14 @@ def import_h3():
     compiler_out.write_bytes(compiler)
     candidate_out.write_bytes(candidate)
     pins_out.write_text(json.dumps(pins, sort_keys=True) + chr(10))
+    if kernel_candidate is not None:
+        kernel_candidate_out.write_bytes(kernel_candidate)
+        kernel_pins_out.write_text(json.dumps(
+            {"original": sha(kernel), "candidate": sha(kernel_candidate)}, sort_keys=True) + chr(10))
+        print(json.dumps({"kernel_run": kernel_candidate_data["run"],
+                          "kernel_build": kernel_candidate_data["build"],
+                          "original_kernel_sha256": sha(kernel),
+                          "candidate_kernel_sha256": sha(kernel_candidate)}, sort_keys=True))
     print(json.dumps({"kernel_run": KERNEL["run"], "kernel_build": KERNEL["build"],
                       "compiler_run": COMPILER["run"], "compiler_build": COMPILER["build"],
                       "candidate_run": candidate_pin_data["run"],
