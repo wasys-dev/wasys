@@ -1,7 +1,6 @@
 #version 450
 // SPDX-License-Identifier: MIT
-// Deterministic solid-color output toggled by push constant on Wayland click.
-layout(location = 0) in vec2 vUv;
+// Deterministic solid foreground color toggled by push constant on Wayland click.
 layout(location = 0) out vec4 outColor;
 
 layout(push_constant) uniform Push {

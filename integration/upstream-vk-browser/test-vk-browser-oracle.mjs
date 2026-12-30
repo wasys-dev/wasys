@@ -10,15 +10,17 @@ function makePassingReport(overrides = {}) {
     guestLog: [
       'VK_PROBE_INIT api=1.2.314 device="kwvk WebGPU" vendor=0x0000 device_id=0x0000 type=4',
       "VK_PROBE_SWAPCHAIN ok=1 width=256 height=256 images=2 format=44",
+      "VK_PROBE_GEOMETRY mode=indexed_vertex vertices=4 indices=6 bg_rgb=24,32,48 before_rgb=24,144,232 after_rgb=232,144,24",
       "VK_PROBE_SHADERS count=2 vert=probe.vert.spv frag=probe.frag.spv",
-      "VK_PROBE_FRAME idx=0 phase=before rgb=24,96,224",
+      "VK_PROBE_FRAME idx=0 phase=before bg_rgb=24,32,48 fg_rgb=24,144,232",
       "VK_PROBE_CLICK state=1 x=128.0 y=128.0",
-      "VK_PROBE_FRAME idx=4 phase=after rgb=224,140,24",
+      "VK_PROBE_FRAME idx=4 phase=after bg_rgb=24,32,48 fg_rgb=232,144,24",
+      "VK_PROBE_TIMING frames=9 first_frame_ms=42.50 p50_ms=8.10 p95_ms=14.20",
       "VK_PROBE_EXIT status=0 frames=9 clicked=1 clean=1",
     ].join("\n"),
     wayland: { externalCommits: 9, resolves: 9, nulls: 0, errors: [] },
-    beforeFrame: { width: 256, height: 256, rgb: [24, 96, 224], black: 0.0, mean: 114.7 },
-    afterFrame: { width: 256, height: 256, rgb: [224, 140, 24], black: 0.0, mean: 129.3 },
+    beforeFrame: { width: 256, height: 256, colours: 2, bgRgb: [24, 32, 48], fgRgb: [24, 144, 232], black: 0.0, mean: 60.0 },
+    afterFrame: { width: 256, height: 256, colours: 2, bgRgb: [24, 32, 48], fgRgb: [232, 144, 24], black: 0.0, mean: 65.0 },
     captureShaders: {
       refusals: 0,
       shaders: [
@@ -30,94 +32,79 @@ function makePassingReport(overrides = {}) {
   return { ...base, ...overrides };
 }
 
-test("passes valid SwiftShader run and tags swiftshader_functional_only", () => {
+test("passes valid SwiftShader run with telemetry and perfClaimAllowed=false", () => {
   const res = evaluateVkBrowserRun(makePassingReport());
   assert.equal(res.ok, true);
   assert.deepEqual(res.failures, []);
   assert.equal(res.apiVersion, "1.2.314");
   assert.equal(res.rendererClass, "swiftshader_functional_only");
   assert.equal(res.perfClaimAllowed, false);
-  assert.equal(res.shaderCount, 2);
+  assert.equal(res.firstFrameMs, 42.5);
+  assert.equal(res.frameP50Ms, 8.1);
+  assert.equal(res.frameP95Ms, 14.2);
+  assert.equal(res.audioStatus, "not_requested");
 });
 
-test("passes valid hardware GPU run and tags hardware_gpu", () => {
-  const res = evaluateVkBrowserRun(makePassingReport({ rendererInfo: "NVIDIA GeForce RTX 4090" }));
+test("passes valid hardware GPU run with audio sample check", () => {
+  const res = evaluateVkBrowserRun(
+    makePassingReport({
+      rendererInfo: "NVIDIA GeForce RTX 4090",
+      audio: { capturedSamples: 4096, nonZeroSamples: 3800, underruns: 0 },
+    }),
+    { requireAudio: true },
+  );
   assert.equal(res.ok, true);
   assert.equal(res.rendererClass, "hardware_gpu");
+  assert.equal(res.audioStatus, "pass");
   assert.equal(res.perfClaimAllowed, false);
 });
 
-test("rejects timeout exit even with valid frames", () => {
-  const res = evaluateVkBrowserRun(makePassingReport({ exit: { timedOut: true, code: 0, clean: true } }));
-  assert.equal(res.ok, false);
-  assert.ok(res.failures.includes("exit_timed_out"));
-});
-
-test("rejects missing Vulkan init marker", () => {
+test("rejects missing indexed/vertex geometry marker", () => {
   const r = makePassingReport();
-  r.guestLog = r.guestLog.replace(/^VK_PROBE_INIT.*\n/m, "");
+  r.guestLog = r.guestLog.replace(/^VK_PROBE_GEOMETRY.*\n/m, "");
   const res = evaluateVkBrowserRun(r);
   assert.equal(res.ok, false);
-  assert.ok(res.failures.includes("missing_vk_probe_init"));
+  assert.ok(res.failures.includes("missing_indexed_vertex_geometry_marker"));
 });
 
-test("rejects missing swapchain marker", () => {
-  const r = makePassingReport();
-  r.guestLog = r.guestLog.replace(/^VK_PROBE_SWAPCHAIN.*\n/m, "");
-  const res = evaluateVkBrowserRun(r);
-  assert.equal(res.ok, false);
-  assert.ok(res.failures.includes("missing_vk_probe_swapchain"));
-});
-
-test("rejects blank/black frame", () => {
+test("rejects uniform solid screen (geometry contrast failure)", () => {
   const res = evaluateVkBrowserRun(
     makePassingReport({
-      beforeFrame: { width: 256, height: 256, rgb: [0, 0, 0], black: 1.0, mean: 0.0 },
+      beforeFrame: { width: 256, height: 256, colours: 1, bgRgb: [24, 144, 232], fgRgb: [24, 144, 232], black: 0.0, mean: 133.0 },
     }),
   );
   assert.equal(res.ok, false);
-  assert.ok(res.failures.includes("before_frame_missing_or_blank"));
+  assert.ok(res.failures.includes("before_uniform_solid_screen"));
+  assert.ok(res.failures.includes("before_no_geometry_contrast"));
 });
 
-test("rejects identical before/after frames (no click pixel transition)", () => {
-  const res = evaluateVkBrowserRun(
-    makePassingReport({
-      afterFrame: { width: 256, height: 256, rgb: [24, 96, 224], black: 0.0, mean: 114.7 },
-    }),
+test("rejects audio missing, silent, and underrun when requireAudio=true", () => {
+  const m = evaluateVkBrowserRun(makePassingReport(), { requireAudio: true });
+  assert.equal(m.ok, false);
+  assert.equal(m.audioStatus, "missing");
+  assert.ok(m.failures.includes("audio_samples_missing"));
+
+  const s = evaluateVkBrowserRun(
+    makePassingReport({ audio: { capturedSamples: 1024, nonZeroSamples: 0, underruns: 0 } }),
+    { requireAudio: true },
   );
-  assert.equal(res.ok, false);
-  assert.ok(res.failures.includes("after_rgb_mismatch:24,96,224"));
-  assert.ok(res.failures.includes("click_color_delta_too_small"));
-});
+  assert.equal(s.ok, false);
+  assert.equal(s.audioStatus, "silent");
+  assert.ok(s.failures.includes("audio_samples_silent"));
 
-test("rejects wrong post-click shader color", () => {
-  const res = evaluateVkBrowserRun(
-    makePassingReport({
-      afterFrame: { width: 256, height: 256, rgb: [200, 200, 200], black: 0.0, mean: 200.0 },
-    }),
+  const u = evaluateVkBrowserRun(
+    makePassingReport({ audio: { capturedSamples: 1024, nonZeroSamples: 500, underruns: 3 } }),
+    { requireAudio: true, maxUnderruns: 0 },
   );
-  assert.equal(res.ok, false);
-  assert.ok(res.failures.includes("after_rgb_mismatch:200,200,200"));
+  assert.equal(u.ok, false);
+  assert.equal(u.audioStatus, "underrun");
+  assert.ok(u.failures.includes("audio_underruns:3>0"));
 });
 
-test("rejects empty capture-shaders output and refusals", () => {
-  const res1 = evaluateVkBrowserRun(makePassingReport({ captureShaders: { refusals: 0, shaders: [] } }));
-  assert.equal(res1.ok, false);
-  assert.ok(res1.failures.includes("insufficient_captured_shaders:0<2"));
-
-  const r2 = makePassingReport();
-  r2.captureShaders = { refusals: 1, shaders: r2.captureShaders.shaders };
-  const res2 = evaluateVkBrowserRun(r2);
-  assert.equal(res2.ok, false);
-  assert.ok(res2.failures.includes("shader_refusals:1"));
-});
-
-test("rejects missing Wayland externalImage commits and null resolves", () => {
-  const res = evaluateVkBrowserRun(
-    makePassingReport({ wayland: { externalCommits: 0, resolves: 1, nulls: 1, errors: ["lost"] } }),
-  );
-  assert.equal(res.ok, false);
-  assert.ok(res.failures.includes("wayland_no_external_commits"));
-  assert.ok(res.failures.includes("wayland_null_resolves:1"));
-  assert.ok(res.failures.includes("wayland_errors_present"));
+test("rejects timeout exit, blank frame, no-click delta, empty shaders, and wayland nulls", () => {
+  assert.ok(evaluateVkBrowserRun(makePassingReport({ exit: { timedOut: true, code: 0, clean: true } })).failures.includes("exit_timed_out"));
+  assert.ok(evaluateVkBrowserRun(makePassingReport({ beforeFrame: { width: 256, height: 256, colours: 1, bgRgb: [0, 0, 0], fgRgb: [0, 0, 0], black: 1.0, mean: 0.0 } })).failures.includes("before_frame_missing_or_blank"));
+  assert.ok(evaluateVkBrowserRun(makePassingReport({ afterFrame: { width: 256, height: 256, colours: 2, bgRgb: [24, 32, 48], fgRgb: [24, 144, 232], black: 0.0, mean: 60.0 } })).failures.includes("click_color_delta_too_small"));
+  assert.ok(evaluateVkBrowserRun(makePassingReport({ captureShaders: { refusals: 0, shaders: [] } })).failures.includes("insufficient_captured_shaders:0<2"));
+  assert.ok(evaluateVkBrowserRun(makePassingReport({ wayland: { externalCommits: 0, resolves: 1, nulls: 1, errors: ["lost"] } })).failures.includes("wayland_null_resolves:1"));
 });

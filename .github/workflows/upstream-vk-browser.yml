@@ -71,11 +71,13 @@ jobs:
           fi
           out-vk-probe/vk_wayland_probe --self-check --vert out-vk-probe/probe.vert.spv --frag out-vk-probe/probe.frag.spv
           (cd out-vk-probe && sha256sum vk_wayland_probe probe.vert.spv probe.frag.spv > SHA256SUMS && cat SHA256SUMS)
-      - name: Run non-screenshot browser oracle unit tests
+      - name: Run non-screenshot browser oracle and dual-shutdown driver unit tests
         run: |
           set -euo pipefail
           node --test integration/upstream-vk-browser/test-vk-browser-oracle.mjs
           echo "VK_BROWSER_ORACLE_TESTS=PASS"
+          node --test integration/upstream-vk-browser/test-vk-browser-driver.mjs
+          echo "VK_BROWSER_DRIVER_TESTS=PASS"
       - name: Upload vk_wayland_probe artifact
         uses: actions/upload-artifact@v4
         with:
@@ -85,5 +87,6 @@ jobs:
             out-vk-probe/probe.vert.spv
             out-vk-probe/probe.frag.spv
             out-vk-probe/SHA256SUMS
+            integration/upstream-vk-browser/FIXTURE-CONTRACT.md
           retention-days: 7
           if-no-files-found: error
