@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: MIT
+name: ABI 10 open game baseline — FTEQW + LibreQuake (Z3)
+on:
+  pull_request:
+    paths:
+      - integration/abi10-open-game/**
+      - .github/workflows/abi10-open-game.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  abi10-open-game:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch & SHA-256 verify FTEQW (GPL-2.0) + LibreQuake lite (BSD-3-Clause)
+        run: |
+          set -euo pipefail
+          bash -n integration/abi10-open-game/run-fteqw-ci.sh
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends curl unzip > /dev/null
+          mkdir -p dl game out/abi10-open-game
+          curl -fsSL -o dl/fteqw-win64-c781d13.zip \
+            https://github.com/fte-team/fteqw/releases/download/2025-09-27/fteqw-win64-c781d13.zip
+          echo "7da75f5f6a64ee8f988507bccb0081d58e119947b3132d583273840c19cc3fa9  dl/fteqw-win64-c781d13.zip" | sha256sum -c -
+          curl -fsSL -o dl/librequake-0.09-beta-lite.zip \
+            https://github.com/lavenderdotpet/LibreQuake/releases/download/v0.09-beta/lite.zip
+          echo "428e736b2f01d953e09a08c60bee975bdc4a0ac2219e97fa095c8af41754da83  dl/librequake-0.09-beta-lite.zip" | sha256sum -c -
+          unzip -qo dl/fteqw-win64-c781d13.zip fteqw64.exe -d game
+          unzip -qo dl/librequake-0.09-beta-lite.zip -x '*/music/*' '*/branding/*' -d game
+          du -sh game
+          find game -maxdepth 3
+      - name: Run zero-X11 Wine64 host-control reproducible 3D scene
+        run: |
+          set -euo pipefail
+          docker pull --platform linux/amd64 debian:trixie-slim
+          docker run --rm --platform linux/amd64 \
+            -v "$PWD/integration/abi10-open-game:/src:ro" \
+            -v "$PWD/game:/game" \
+            -v "$PWD/out/abi10-open-game:/out" \
+            debian:trixie-slim \
+            bash /src/run-fteqw-ci.sh /game /out
+          cat out/abi10-open-game/abi10-open-game-manifest.json >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: abi10-open-game-${{ github.sha }}
+          path: |
+            out/abi10-open-game/abi10-open-game-manifest.json
+            out/abi10-open-game/librequake-pak-inventory.json
+            out/abi10-open-game/fteqw64-dll-imports.txt
+            out/abi10-open-game/pe-metadata.txt
+            out/abi10-open-game/SHA256SUMS
+            out/abi10-open-game/ci_frame*.*
+            out/abi10-open-game/ci_console.log
+            out/abi10-open-game/ci_fteqw.log
+            out/abi10-open-game/fteqw-stdout.log
+            out/abi10-open-game/sfx-fteqw.raw
+          if-no-files-found: warn
+          retention-days: 7
