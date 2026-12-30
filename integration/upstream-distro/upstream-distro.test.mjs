@@ -36,6 +36,7 @@ import {
   writeReproducibleNewcCpio,
 } from "./elf-and-cpio.mjs";
 import { stageX8664Alpine } from "./stage-x86_64-alpine.mjs";
+import { evaluatePythonZlibRuns } from "./python-zlib-probe/check-python-zlib-oracle.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MANIFEST_PATH = path.join(__dirname, "manifest.json");
@@ -880,4 +881,49 @@ test("OCI layout dir and tar.gz archive stage amd64 layers with whiteouts and re
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("python zlib acceptance oracle enforces halt exit, parity, and real thunk hit deltas", () => {
+  const sampleResult = {
+    digest: "abc123",
+    split_mismatch: 0,
+    sizes: { "1": { crc32: "00000001", adler32: "00000002" } },
+  };
+  const makeLeg = (label, ok, bytes, overrides = {}) => ({
+    label,
+    exit: overrides.exit ?? { code: 0, kind: "halt", reason: "halt" },
+    stdout: [
+      "Z3_BOOT_OS=3.21.3",
+      "Z3_BOOT_ARCH=x86_64",
+      `PY_ZLIB_RESULT=${JSON.stringify(overrides.result ?? sampleResult)}`,
+      `PY_ZLIB_EXIT=${overrides.pyExit ?? 0}`,
+      `Z3_THUNK_STATS=${JSON.stringify({ thunk_ok: ok, bytes_thunked: bytes })}`,
+      "Z3_POWERDOWN=1",
+    ].join("\n"),
+    stderr: overrides.stderr ?? "reboot: Power down\nkernel exited: halt (code 0)\n",
+  });
+
+  const passing = [
+    makeLeg("stock-disabled", 0, 0),
+    makeLeg("stock-enabled", 0, 0),
+    makeLeg("thunk-disabled", 0, 0),
+    makeLeg("thunk-enabled", 12, 1376256),
+  ];
+  assert.equal(evaluatePythonZlibRuns(passing).ok, true);
+
+  // Reject non-halt exit.
+  const badExit = [...passing.slice(0, 3), makeLeg("thunk-enabled", 12, 1376256, { exit: { code: 0, kind: "exit", reason: "timeout" } })];
+  assert.equal(evaluatePythonZlibRuns(badExit).ok, false);
+
+  // Reject fallback masquerading as thunk.
+  const fakeThunk = [...passing.slice(0, 3), makeLeg("thunk-enabled", 0, 0)];
+  assert.equal(evaluatePythonZlibRuns(fakeThunk).ok, false);
+
+  // Reject checksum mismatch.
+  const badDigest = [...passing.slice(0, 3), makeLeg("thunk-enabled", 12, 1376256, { result: { ...sampleResult, digest: "deadbeef" } })];
+  assert.equal(evaluatePythonZlibRuns(badDigest).ok, false);
+
+  // Reject unexpected thunk hit when disabled or on stock.
+  const leakDisabled = [passing[0], passing[1], makeLeg("thunk-disabled", 1, 100), passing[3]];
+  assert.equal(evaluatePythonZlibRuns(leakDisabled).ok, false);
 });
