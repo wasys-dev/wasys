@@ -46,7 +46,7 @@ function h3CounterDelta(start,end) {
 function regionCoverageDelta(start,end) {
   assert.ok(start && end,'Missing region coverage snapshots');
   const keys=['observations','unavailable','valid','invalid','boundaryCandidates','prefixMisses','shortInputs',
-    'signatureConflicts','covered','samePC','otherPC','coveredBytes','samePCBytes','otherPCBytes',
+    'signatureConflicts','covered','samePC','otherPC','fullSamePC','fullOtherPC','coveredBytes','samePCBytes','otherPCBytes',
     'stored','duplicateRegions','replacements','evictions','indexEvictions'];
   const delta={};
   for (const key of keys) {

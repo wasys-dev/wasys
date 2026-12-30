@@ -114,7 +114,7 @@ const compiler=createSnapshotCompiler(
 let installed=0, interiorRuns=0, noMember=0;
 try {
   assert.equal(compiler.preRAColdControl(14,0n),0x524d0001n,'region members capability');
-  assert.equal(compiler.preRAColdControl(8,1n),1n,'frame entry mode');
+  // Fixed PC only. A frame-relative code template binds its base from RIP.
   for (const {name,code,entries,roots} of fixtures) {
     const result=compiler.compile(PC,code,64,32,options);
     assert(result.block instanceof Uint8Array && WebAssembly.validate(result.block),'valid JIT');

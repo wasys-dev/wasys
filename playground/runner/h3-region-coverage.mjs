@@ -29,7 +29,7 @@ export function createRegionCoverage() {
   const counts = {
     observations: 0, unavailable: 0, valid: 0, invalid: 0, boundaryCandidates: 0,
     prefixMisses: 0, shortInputs: 0, signatureConflicts: 0,
-    covered: 0, samePC: 0, otherPC: 0,
+    covered: 0, samePC: 0, otherPC: 0, fullSamePC: 0, fullOtherPC: 0,
     coveredBytes: 0, samePCBytes: 0, otherPCBytes: 0,
     stored: 0, duplicateRegions: 0, replacements: 0, evictions: 0,
     indexEvictions: 0, clears: 0,
@@ -102,6 +102,10 @@ export function createRegionCoverage() {
       if (conflict) ++counts.signatureConflicts;
       if (same) { ++counts.samePC; counts.samePCBytes += same; }
       if (other) { ++counts.otherPC; counts.otherPCBytes += other; }
+      // Full means the *new* request's decoded extent fits the older suffix.
+      // Neither suffix match certifies state, reachability or a reusable lease.
+      if (same >= consumed) ++counts.fullSamePC;
+      if (other >= consumed) ++counts.fullOtherPC;
       if (same || other) {
         ++counts.covered;
         counts.coveredBytes += Math.max(same, other);
