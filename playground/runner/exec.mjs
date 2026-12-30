@@ -42,6 +42,32 @@ function h3CounterDelta(start,end) {
     out['cir'+k[0].toUpperCase()+k.slice(1)]=diff(start.stats[k],end.stats[k],k);
   return out;
 }
+// Both aligned compiler arms use the same split budget and admission policy.
+// Report cumulative-work deltas and end-of-launch retained-byte gauges separately.
+function alignedCompilerCosts(samples) {
+  const cumulative=(a,b,name)=>{
+    assert.ok(Number.isSafeInteger(a) && Number.isSafeInteger(b) && a>=0 && b>=a,
+      'Invalid aligned compiler counter '+name);
+    return b-a;
+  };
+  for (const s of samples.slice(0,4)) {
+    const j=s.jitProof, c=s.fallback;
+    assert.ok(j && c && Number.isSafeInteger(j.bytes) && Number.isSafeInteger(c.bytes) &&
+      j.bytes>=0 && c.bytes>=0 && j.maxBytes===60*1024*1024 && c.maxBytes===4*1024*1024 &&
+      j.maxEntries===15360 && c.maxEntries===1024 && j.bytes<=j.maxBytes && c.bytes<=c.maxBytes &&
+      j.entries+c.entries<=16384, 'Invalid aligned compiler budget at '+s.stage);
+  }
+  return samples.slice(1,4).map((s,i)=>{
+    const p=samples[i];
+    return {stage:s.stage,
+      lowerCalls:cumulative(p.preRA.lowerCalls,s.preRA.lowerCalls,'lowerCalls'),
+      totalFrontendDecodes:cumulative(p.preRA.totalFrontendDecodes,s.preRA.totalFrontendDecodes,'totalFrontendDecodes'),
+      compiles:cumulative(p.backend.compiles,s.backend.compiles,'compiles'),
+      installed:cumulative(p.backend.installed,s.backend.installed,'installed'),
+      residentReused:cumulative(p.stageFixed.reused,s.stageFixed.reused,'residentReused'),
+      jitBytes:s.jitProof.bytes,coldBytes:s.fallback.bytes,totalBytes:s.jitProof.bytes+s.fallback.bytes};
+  });
+}
 // Cumulative diagnostic counters; storage fields are end-of-window gauges.
 function regionCoverageDelta(start,end) {
   assert.ok(start && end,'Missing region coverage snapshots');
@@ -67,6 +93,10 @@ if (h3StageFixed) assert.ok(paired && !hosted && process.env.OCI_H3==='1' && !h3
 const h3AlignedOrigin=process.env.H3_ALIGNED_ORIGIN==='1';
 if (h3AlignedOrigin) assert.ok(paired && !hosted && process.env.OCI_H3==='1' &&
   !h3RegionCoverage && !h3StageFixed,'Aligned origin requires a separate local H3 comparison');
+const h3AlignedAB=process.env.H3_ALIGNED_AB==='1';
+if (h3AlignedAB) assert.ok(h3AlignedOrigin && paired && !hosted && process.env.OCI_H3==='1',
+  'Aligned compiler comparison requires aligned origin and local H3 pairing');
+const h3OriginalAlignedMode='original-aligned-'+h3Variant;
 const h3CandidateMode=(h3AlignedOrigin ? 'alt-aligned-' : h3RegionCoverage ? 'alt-coverage-' :
   h3StageFixed ? 'alt-stage-fixed-' : 'alt-')+h3Variant;
 const h3Pins=process.env.OCI_H3==='1' && paired
@@ -317,7 +347,8 @@ async function run(mode) {
       assert.equal(r.h3, true);
       assert.equal(r.code, 0, 'Linux guest exit');
       if (h3Pins && !r.stock) {
-        const variant=mode===h3Variant ? 'original' : mode===h3CandidateMode ? 'candidate' : null;
+        const variant=mode===h3Variant || (h3AlignedAB && mode===h3OriginalAlignedMode)
+          ? 'original' : mode===h3CandidateMode ? 'candidate' : null;
         assert.ok(variant, 'Unexpected H3 compiler comparison mode');
         assert.equal(r.compiler?.variant,variant,'Worker compiler variant');
         assert.equal(r.compiler?.sha,h3Pins[variant],'Worker compiler bytes');
@@ -376,19 +407,23 @@ async function run(mode) {
           !r.regionCoverage.entries && !r.regionCoverage.storageBytes && !r.regionCoverage.nodes &&
           !r.regionCoverage.indexedNodes,'Incomplete region coverage cleanup');
       else assert.equal(r.regionCoverage,undefined,'Unexpected region coverage arm');
-      if (h3AlignedOrigin && mode===h3CandidateMode)
+      const alignedArm=h3AlignedOrigin && (mode===h3CandidateMode ||
+        (h3AlignedAB && mode===h3OriginalAlignedMode));
+      if (alignedArm)
         assert.ok(r.alignedProof?.ready && r.alignedProof.released && r.alignedProof.replayed>0 &&
           r.alignedProof.moved>0 && r.alignedProof.replayStaged>0 && !r.alignedProof.priorRejected,
           'Incomplete aligned origin evidence');
       else assert.equal(r.alignedProof,undefined,'Unexpected aligned origin arm');
-      if ((h3StageFixed || h3AlignedOrigin) && mode===h3CandidateMode)
+      if (alignedArm || (h3StageFixed && mode===h3CandidateMode))
         assert.ok(r.stageFixed && r.stageFixed.attempted===r.stageFixed.staged+r.stageFixed.rejected,
           'Incomplete fixed entry staging evidence');
       else assert.equal(r.stageFixed,undefined,'Unexpected fixed entry staging arm');
+      const alignedCosts=h3AlignedAB && alignedArm ? alignedCompilerCosts(r.samples) : undefined;
       console.log('H3_ROUND', JSON.stringify({mode,...(cliWorkload ? {workload:'json-tool'} : {}),
         ...(h3RegionCoverage ? {diagnostic:'region-coverage',performanceAcceptance:false} : {}),
         ...(h3AlignedOrigin ? {diagnostic:'aligned-origin',performanceAcceptance:false} :
           h3StageFixed ? {diagnostic:'stage-fixed-entries',performanceAcceptance:false} : {}),
+        ...(alignedCosts ? {experiment:'aligned-compiler-ab',alignedCosts} : {}),
         shellMs,times,hotMs,delta,compiler:r.compiler,normalJit:r.normalJit,
         ...(r.regionCoverage ? {regionCoverageEnd:r.regionCoverage} : {}),
         ...(r.stageFixed ? {stageFixedEnd:r.stageFixed} : {}),
@@ -466,7 +501,7 @@ try {
     const failures = [];
     const linkedRuns = [];
     const compilerEvidence=new Map();
-    const modes = process.env.OCI_H3 === '1' ? ['upstream',h3Variant,h3CandidateMode]
+    const modes = process.env.OCI_H3 === '1' ? ['upstream',h3AlignedAB ? h3OriginalAlignedMode : h3Variant,h3CandidateMode]
       : process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'
       ? ['upstream','linked-base','linked'] : ['upstream', 'drain', 'record'];
     if (process.env.CPU_PROFILE === 'reverse') modes.reverse();

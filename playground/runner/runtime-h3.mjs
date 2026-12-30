@@ -3,6 +3,10 @@
 export async function runtimePair(profile) {
   const requestedProfile = profile;
   const variant='pfn-batch-edge-online-joint-defer-hot-exact-shared-sets-rolling-prefix-32';
+  // The original compiler needs the same aligned path as the candidate.
+  // Keep its identity separate from the existing alt- compiler selector.
+  const alignedOriginal=profile.startsWith('original-aligned-');
+  if (alignedOriginal) profile='aligned-'+profile.slice('original-aligned-'.length);
   const alternative=profile.startsWith('alt-');
   if (alternative) profile=profile.slice(4);
   globalThis.h3AlignedOrigin=profile.startsWith('aligned-');
@@ -16,7 +20,9 @@ export async function runtimePair(profile) {
   globalThis.h3CompilerAB=profile===variant;
   if (globalThis.h3RegionCoverage && (!alternative || !globalThis.h3CompilerAB))
     throw Error('Invalid region coverage profile');
-  if (globalThis.h3StageFixedEntries && (!alternative || !globalThis.h3CompilerAB || globalThis.h3RegionCoverage))
+  if (alignedOriginal && (alternative || !globalThis.h3AlignedOrigin || !globalThis.h3CompilerAB))
+    throw Error('Invalid original aligned compiler profile');
+  if (globalThis.h3StageFixedEntries && ((!alternative && !alignedOriginal) || !globalThis.h3CompilerAB || globalThis.h3RegionCoverage))
     throw Error('Invalid fixed entry staging profile');
   if (alternative && !globalThis.h3CompilerAB) throw Error('Invalid alternate compiler profile');
   globalThis.h3FramePfn=profile.startsWith('pfn-');

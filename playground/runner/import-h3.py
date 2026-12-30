@@ -159,6 +159,24 @@ def load_compiler(pin, parent):
     return compiler
 
 
+# Keep the exact kernel build provenance separate from the A/B control.
+ALIGNED_CONTROL = {
+    "repo": "wasys-dev/wafex",
+    "repo_id": 1457269669,
+    "workflow": ".github/workflows/ci.yml",
+    "event": "workflow_dispatch",
+    "prefix": "experimental-cir",
+    "branch": "codex/h3-aligned-origin",
+    "head": "7636892659152ceb92e6088cb5835d260653b926",
+    "build": "7636892659152ceb92e6088cb5835d260653b926",
+    "run": 52661082598,
+    "artifact": 18203418233,
+    "archive_bytes": 1951190,
+    "archive_sha": "4adfd58a38f7f8a781dec7da905c19be5bcd383460d1118f772a9568f2efa4f9",
+    "wasm_sha": "90b5ac4d1b8a38857d602160da4adb0b1f0343011f2b83fa788d97f770202e6c"
+}
+
+
 def import_h3():
     out = Path("playground/dist")
     kernel_out = out / "h3-kernel.wasm"
@@ -182,7 +200,7 @@ def import_h3():
             and manifest["artifacts"]["kernel32.wasm"]["sha256"] == sha(kernel) == KERNEL["wasm_sha"]):
         raise ValueError("kernel manifest does not match the pinned compiler pair")
 
-    compiler = load_compiler(COMPILER, "c899e364e5cffd8345d21d785bc48e699c751f3c")
+    compiler = load_compiler(ALIGNED_CONTROL, "6b23ac513b0ab55924c264c708745bef0d96d4a3")
     candidate = load_compiler(candidate_pin_data, "6b23ac513b0ab55924c264c708745bef0d96d4a3")
     pins = {"original": sha(compiler), "candidate": sha(candidate)}
     if pins["original"] == pins["candidate"]:
@@ -194,7 +212,7 @@ def import_h3():
     candidate_out.write_bytes(candidate)
     pins_out.write_text(json.dumps(pins, sort_keys=True) + chr(10))
     print(json.dumps({"kernel_run": KERNEL["run"], "kernel_build": KERNEL["build"],
-                      "compiler_run": COMPILER["run"], "compiler_build": COMPILER["build"],
+                      "compiler_run": ALIGNED_CONTROL["run"], "compiler_build": ALIGNED_CONTROL["build"],
                       "candidate_run": candidate_pin_data["run"],
                       "candidate_build": candidate_pin_data["build"],
                       "kernel_sha256": sha(kernel), "original_compiler_sha256": pins["original"],
