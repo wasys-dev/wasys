@@ -2,7 +2,7 @@
 name: Compare H3 reuse on the Python json.tool CLI in Chrome
 on:
   push:
-    branches: [codex/h3-region-control]
+    branches: [codex/h3-single-contract]
   workflow_dispatch:
 permissions:
   contents: read
@@ -93,6 +93,7 @@ jobs:
           cd playground
           node --test runner/h3-window-storage.test.mjs runner/h3-portable-fast.test.mjs runner/h3-portable.test.mjs runner/h3-jit-memo.test.mjs
           node runner/stage-h3.mjs
+          nl -ba dist/off/@wasys-dev/unkernel/dist/trackb/snapshot-compiler.mjs | sed -n "330,354p"
           H3_STAGED_BRIDGE=1 node --test runner/h3-bridge-pfn.test.mjs
           cp runner/runtime-h3.mjs dist/run/runtime-pair.mjs
       - uses: actions/cache@v4

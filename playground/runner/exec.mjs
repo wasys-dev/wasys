@@ -354,7 +354,7 @@ try {
     const failures = [];
     const linkedRuns = [];
     const variant = 'pfn-batch-edge-online-joint-defer-hot-exact-shared-sets-rolling-prefix-32';
-    const modes = process.env.OCI_H3 === '1' ? ['upstream','single-'+variant,'short-'+variant,'inline-'+variant]
+    const modes = process.env.OCI_H3 === '1' ? ['upstream','single-'+variant,'medium-'+variant]
       : process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'
       ? ['upstream','linked-base','linked'] : ['upstream', 'drain', 'record'];
     if (process.env.CPU_PROFILE === 'reverse') modes.reverse();

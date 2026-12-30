@@ -21,7 +21,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   // One policy per worker and module memo. Keep the CIR fallback ABI unchanged.
   const normalOptions=Object.freeze({...defaultOptions,
     hoistFastMem:globalThis.h3HelperMode!=='internal',
-    inlineTlb:['single','short','inline'].includes(globalThis.h3HelperMode),
+    inlineTlb:['single','medium','inline'].includes(globalThis.h3HelperMode),
     multiblock:globalThis.h3HelperMode!=='single'});
   const enabled=requested!==null;
   if (enabled ? mode!=='hybrid' : mode!=='jit') throw Error('Invalid H3 execution mode');
@@ -239,7 +239,8 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   function jit(mem, pc, bytes, limit, countPtr, output, capacity, branchPage, prior, normalPfn=true) {
     if (!m.jitCalls) console.log('H3_NORMAL_HELPERS',JSON.stringify(normalOptions));
     ++m.jitCalls;
-    const options=branchPage===undefined ? normalOptions : {...normalOptions,multiblock:true,branchPage};
+    const options=branchPage===undefined || !normalOptions.multiblock ? normalOptions :
+      {...normalOptions,multiblock:true,branchPage};
     const pages=mem.buffer.byteLength/65536;
     // Only the single-page, fixed JIT policy is eligible. Explicitly staged
     // branch-page requests always go through the full two-page interface.
@@ -277,8 +278,11 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       replayLength=priorFixed.consumed;
       return copyResult(mem,output,capacity,countPtr,priorFixed.result);
     }
-    const compileLimit=globalThis.h3HelperMode==='short' && branchPage===undefined ?
-      Math.min(limit,16) : limit;
+    // The SDK accepts at most 32 instructions with multiblock disabled.
+    // Keep the request limit for authorization and memo keys; only bound the
+    // decoder's budget, as the kernel already permits a shorter block.
+    const compileLimit=!options.multiblock ? Math.min(limit,32) :
+      globalThis.h3HelperMode==='medium' && branchPage===undefined ? Math.min(limit,32) : limit;
     const result=compiler.compile(pc,bytes,compileLimit,pages,options);
     if (result.block) {
       ++region.built;
@@ -620,6 +624,12 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     const want=(u32(flags)&0x01000000)!==0;
     let staged=false;
     try {
+      // A single-block compiler cannot consume a branch page. Let the
+      // dispatcher retry its page-one-only path with the normal checks.
+      if (want && !normalOptions.multiblock) {
+        compiler.clearBranchPage();
+        return 0;
+      }
       if (want && p2Base!==0n && size>0) {
         if (size>4096 || (p2Base&4095n)!==0n) return 0;
         compiler.stageBranchPage(p2Base,new Uint8Array(mem.buffer,u32(p2Ptr),size).slice());
