@@ -40,16 +40,30 @@ function compile(pc,bytes,multi,branchPage) {
   return {block:Uint8Array.from(result.block),span,decoded};
 }
 
-function execute(root,children,{budget=64,revoke=''}={}) {
+function execute(root,children,{budget=64,revoke='',smcPush=false}={}) {
   const memory=new WebAssembly.Memory({initial:32,maximum:32});
   const table=new WebAssembly.Table({element:'anyfunc',initial:4});
   const view=new DataView(memory.buffer);
   const get64=p=>view.getBigUint64(Number(p),true);
   const set64=(p,v)=>view.setBigUint64(Number(p),BigInt.asUintN(64,BigInt(v)),true);
   const targets=[], accesses=[];
-  let revoked=false;
+  let revoked=false, smc=null;
   function invalidate(where) {
     if (revoke===where && !revoked) { set64(EPOCH,2n); revoked=true; }
+  }
+  function armPostStoreSmc(address) {
+    assert(!revoked && !revoke,'one revocation per execution');
+    // SnapshotFrame.h / ExternalGuestMemory.cpp: a present==2 write grant
+    // arms this non-faulting signal before the store commits. The generated
+    // store check observes it after WafexMemoryStore returns.
+    smc={accessPC:get64(FRAME+4160),completed:view.getUint32(FRAME+4168,true)};
+    view.setUint32(FRAME+1808,0,true); // flag, signal, trap number, si_code
+    view.setUint8(FRAME+1808,1);       // FaultToTopAndGeneratedException
+    view.setUint8(FRAME+1811,0x53);   // SnapshotSmcSiCode
+    view.setUint16(FRAME+1812,0x5802,true); // SnapshotSmcRedispatch
+    set64(FRAME+4144,address);        // WasmMemoryFaultAddress
+    set64(EPOCH,2n);                 // model code invalidation as well
+    revoked=true;
   }
   const runtime={
     __indirect_function_table:table,
@@ -70,7 +84,8 @@ function execute(root,children,{budget=64,revoke=''}={}) {
       assert.equal(Number(address),STACK-8);
       set64(address,value);
       accesses.push(['store',BigInt(address),BigInt(value)]);
-      invalidate('push');
+      if (smcPush) armPostStoreSmc(address);
+      else invalidate('push');
     },
     WafexMemoryLoad(address,frame,width) {
       assert.equal(Number(frame),FRAME);
@@ -102,10 +117,12 @@ function execute(root,children,{budget=64,revoke=''}={}) {
   const status=run(BigInt(FRAME));
   const remaining=view.getUint32(FRAME+4112,true);
   assert(remaining<=budget,'budget increased');
-  assert.equal(revoked,!!revoke,'requested revocation must reach its memory helper');
+  assert.equal(revoked,!!revoke || smcPush,'requested revocation must reach its memory helper');
+  if (smc) Object.assign(smc,{flag:view.getUint8(FRAME+1808),siCode:view.getUint8(FRAME+1811),
+    errCode:view.getUint16(FRAME+1812,true),address:get64(FRAME+4144)});
   return {status,rip:get64(FRAME+24),rax:get64(FRAME+32),
     rsp:get64(FRAME+32+4*8),budget:remaining,pushed:get64(STACK-8),top:get64(STACK),
-    targets,accesses,revoked};
+    targets,accesses,revoked,...(smc ? {smc} : {})};
 }
 function state({targets,...rest}) { return rest; }
 function report(label,result) {
@@ -162,6 +179,29 @@ try {
     report('H3_EXISTING_SPLIT_REVOKE_'+revoke,a);
     report('H3_EXISTING_MULTI_REVOKE_'+revoke,b);
   }
+  // Unlike the epoch-only probes above, this is the snapshot runtime's
+  // post-store SMC protocol. The return address has already been written;
+  // redispatch must resume at the callee with the stack pointer committed,
+  // without executing the callee or pushing the return address again.
+  const smcSplit=execute(caller,[leaf,cont],{smcPush:true});
+  const smcMulti=execute(multi,[],{smcPush:true});
+  report('H3_EXISTING_SPLIT_SMC_PUSH',smcSplit);
+  report('H3_EXISTING_MULTI_SMC_PUSH',smcMulti);
+  for (const result of [smcSplit,smcMulti]) {
+    assert.equal(result.smc.accessPC,PC+6n,'SMC must be armed at the CALL');
+    assert.equal(result.smc.address,BigInt(STACK-8));
+    assert.equal(result.smc.siCode,0x53);
+    assert.equal(result.smc.errCode,0x5802);
+    assert.equal(result.status,0x57465801n,'snapshot translation miss');
+    assert.equal(result.rip,PC+LEAF,'redispatch after the committed CALL');
+    assert.equal(result.rsp,BigInt(STACK-8),'committed CALL stack pointer');
+    assert.equal(result.pushed,PC+CONT,'committed return address');
+    assert.equal(result.rax,PC+6n,'no leaf instruction may execute');
+    assert.equal(result.top,SENTINEL);
+    assert.deepEqual(result.accesses,[['store',BigInt(STACK-8),PC+CONT]]);
+    assert.deepEqual(result.targets,[],'SMC must exit before resolving another block');
+  }
+  assert.equal(smcMulti.budget,smcSplit.budget,'same committed instruction boundary');
   console.log('H3_EXISTING_REGIONS_OK');
 } finally {
   compiler.close();
