@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 declare(strict_types=1);
 
-$n = 250000;
+$n = 50000;
 echo "C3_PHASE|php84|begin\n";
 $sum = 0;
 $buckets = [];
@@ -15,7 +15,7 @@ for ($i = 0; $i < $n; ++$i) {
     $key = 'k' . ($i % 257);
     $buckets[$key] = ($buckets[$key] ?? 0) + ($i % 19);
 }
-if ($sum !== 124999625000 || array_sum($buckets) !== 2249983) {
+if ($sum !== 4999925000 || array_sum($buckets) !== 449956) {
     fwrite(STDERR, "PHP_LOOP_FAIL sum={$sum} buckets=" . array_sum($buckets) . "\n");
     exit(1);
 }

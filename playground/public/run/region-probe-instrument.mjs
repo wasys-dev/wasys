@@ -73,12 +73,22 @@ function wrapMemoryLoadImports(imports, depth = 0, seen = new Set()) {
   }
 }
 
+function hasMemoryLoadImport(module) {
+  try {
+    return WebAssembly.Module.imports(module).some(({ name }) =>
+      name === 'WafexMemoryLoad' || name === 'WafexMemoryLoadVector',
+    );
+  } catch {
+    return false;
+  }
+}
+
 function installInstanceObserver() {
   const original = WebAssembly.Instance;
   try {
     WebAssembly.Instance = new Proxy(original, {
       construct(target, args) {
-        wrapMemoryLoadImports(args[1]);
+        if (hasMemoryLoadImport(args[0])) wrapMemoryLoadImports(args[1]);
         const instance = Reflect.construct(target, args, target);
         rememberInstance(instance, args[1]);
         return instance;
@@ -92,7 +102,7 @@ function installInstantiateObserver(name) {
   if (typeof original !== 'function') return;
   try {
     WebAssembly[name] = async function (...args) {
-      wrapMemoryLoadImports(args[1]);
+      if (name === 'instantiate' && hasMemoryLoadImport(args[0])) wrapMemoryLoadImports(args[1]);
       const result = await Reflect.apply(original, this, args);
       const instance = result?.instance ?? result;
       rememberInstance(instance, args[1]);
@@ -221,7 +231,6 @@ export function observeRegionProbeOutput(part) {
 
 export function wrapRegionProbeImports(imports, raw) {
   state.memory = imports.env?.memory ?? null;
-  wrapMemoryLoadImports(imports);
   for (const name of ['compile_snapshot', 'compile_snapshot_2page']) {
     const compile = raw[name];
     if (typeof compile !== 'function') continue;

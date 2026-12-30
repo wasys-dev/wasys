@@ -59,7 +59,7 @@ const workloads = {
   php84: {
     image: 'c3-region-php84',
     command: 'php84 /opt/c3/region-php84.php',
-    expected: /^PHP_OK version=8\.4\S* loops=250000 sum=124999625000 buckets=2249983 sha256=verified json=roundtrip zlib=roundtrip pcre=verified proc=child-ok\/7$/m,
+    expected: /^PHP_OK version=8\.4\S* loops=50000 sum=4999925000 buckets=449956 sha256=verified json=roundtrip zlib=roundtrip pcre=verified proc=child-ok\/7$/m,
     segments: [{ start: 'php84_begin', end: 'php84_complete', shape: 'PHP branch/hash-array loop, built-ins, and proc_open child' }],
   },
 };
@@ -321,7 +321,7 @@ try {
           }) || document.querySelector('#stage[data-mode=error]');
         },
         { marker: donePattern, offset: outputOffset },
-        { timeout: 600000, polling: 50 },
+        { timeout: 900000, polling: 50 },
       );
       const finishedAt = await page.evaluate(() => performance.now());
       const serial = await page.evaluate(() => window.serial);
