@@ -103,7 +103,7 @@ jobs:
         working-directory: playground
         run: |
           node --test runner/h3-jit-memo.test.mjs
-          OCI_RUNTIME_PAIRS=1 OCI_H3=1 node runner/exec.mjs python
+          H3_REGION_COVERAGE=1 OCI_RUNTIME_PAIRS=1 OCI_H3=1 node runner/exec.mjs python
       - uses: actions/upload-artifact@v4
         if: always()
         with:

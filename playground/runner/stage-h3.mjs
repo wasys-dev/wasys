@@ -104,6 +104,7 @@ execution=replace(execution,'export function createExecution(mode, compiler, cre
   "  if (Object.hasOwn(globalThis,'h3Config'))\n"+
   '    return createH3Execution(mode,compiler,createImports,memory,kernelExports,globalThis.h3Config);');
 await copyFile(new URL('./h3-bridge.mjs',import.meta.url),dir+'h3-bridge.mjs');
+await copyFile(new URL('./h3-region-coverage.mjs',import.meta.url),dir+'h3-region-coverage.mjs');
 await copyFile(new URL('./h3-portable.mjs',import.meta.url),dir+'h3-portable.mjs');
 await writeFile(dir+'snapshot-compiler.mjs',snapshot);
 await writeFile(dir+'execution.mjs',execution);

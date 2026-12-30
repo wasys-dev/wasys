@@ -5,7 +5,16 @@ import {readCirExecStats} from './cir-bridge.mjs';
 import {createCirMemo} from './cir-memo.mjs';
 import {createPortableCir} from './h3-portable.mjs';
 import {createFixedPcMemo} from './h3-fixed-pc.mjs';
+import {createRegionCoverage} from './h3-region-coverage.mjs';
 import {createJitMemo,matchesJitBlock,isBoundaryJitRequest,isPfnJitRequest,isPfnFrameBlock} from './h3-jit-memo.mjs';
+
+// Trial-only. Compiler results do not authorize page access or new entries.
+function readRegionEntries(compiler) {
+  if (compiler.preRAColdControl(14,0n)!==0x524d0001n) throw Error('Missing FEX region metadata');
+  const count=Number(compiler.preRAColdControl(12,0n));
+  if (!Number.isInteger(count) || count<0 || count>256) throw Error('Invalid FEX member count');
+  return Array.from({length:count},(_,i)=>Number(compiler.preRAColdControl(13,BigInt(i))));
+}
 
 const u32 = value => typeof value === 'bigint' ? Number(value) : Number(value) >>> 0;
 const asPC = value => typeof value === 'bigint' ? value : BigInt(value);
@@ -49,6 +58,10 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     throw Error('Invalid H3 warm record mode');
   const warm=warmMode ? {lookups:0,hits:0,verified:0,mismatched:0,different:0,
     bodyDifferent:0,replayed:0,stageRejected:0,released:false} : null;
+  const coverageFlag=globalThis.h3RegionCoverage??false;
+  if (typeof coverageFlag!=='boolean' || (coverageFlag && (!enabled || !globalThis.h3CompilerAB)))
+    throw Error('Region coverage requires the candidate H3 compiler');
+  const coverage=coverageFlag ? createRegionCoverage() : null;
   const fixed=globalThis.h3Fixed ? createFixedPcMemo() : null;
   const proof={verified:0, mismatched:0, different:0, bodyDifferent:0, bodyEligible:0, maskEligible:0, released:false,
     replayed:0, replayRejected:0};
@@ -276,6 +289,13 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       return copyResult(mem,output,capacity,countPtr,priorFixed.result);
     }
     const result=compiler.compile(pc,bytes,limit,pages,options);
+    // Only fresh, single-page normal JIT output is observed. No cache hit,
+    // cold trial, or staged second page contributes a region.
+    if (coverage && result.block && normalPfn && branchPage===undefined) {
+      const consumed=Number(compiler.getLastDecodedBytes());
+      const offsets=readRegionEntries(compiler);
+      coverage.observe(pc,bytes,offsets,consumed);
+    }
     if (result.block) {
       ++region.built;
       region.insns+=result.telemetry.decoded;
@@ -634,7 +654,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     const memoStats=memo ? memo.snapshot() : null;
     const coldMemo=memoStats ? {...memoStats,...memoEvents,
       invalidations:memoStats.replacements} : null;
-    return {mode, region:{...region}, config, normalJit:{inlineTlb:normalOptions.inlineTlb,hoistFastMem:normalOptions.hoistFastMem},
+    return {mode, region:{...region}, regionCoverage:coverage ? coverage.snapshot() : null, config, normalJit:{inlineTlb:normalOptions.inlineTlb,hoistFastMem:normalOptions.hoistFastMem},
       calls:m.coldCalls+m.jitCalls-jitProof.replayed-m.fixedReplay, preRA, stats, linked:null, coldMemo,
       rolling:rolling ? {...rolling,phase,coldGlobalPhase} : null,
       jitProof:jitMemo ? {...jitMemo.snapshot(),...jitProof} : null,
@@ -704,6 +724,12 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
           delete globalThis.setColdGlobalPhase;
         }
         fixed?.release();
+        if (coverage) {
+          coverage.clear();
+          const c=coverage.snapshot();
+          if (c.entries || c.storageBytes || c.nodes || c.indexedNodes)
+            throw Error('Region coverage release failed');
+        }
         if (jitMemo) {
           jitMemo.clear();
           jitProof.released=true;

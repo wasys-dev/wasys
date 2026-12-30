@@ -5,7 +5,11 @@ export async function runtimePair(profile) {
   const variant='pfn-batch-edge-online-joint-defer-hot-exact-shared-sets-rolling-prefix-32';
   const alternative=profile.startsWith('alt-');
   if (alternative) profile=profile.slice(4);
+  globalThis.h3RegionCoverage=profile.startsWith('coverage-');
+  if (globalThis.h3RegionCoverage) profile=profile.slice(9);
   globalThis.h3CompilerAB=profile===variant;
+  if (globalThis.h3RegionCoverage && (!alternative || !globalThis.h3CompilerAB))
+    throw Error('Invalid region coverage profile');
   if (alternative && !globalThis.h3CompilerAB) throw Error('Invalid alternate compiler profile');
   globalThis.h3FramePfn=profile.startsWith('pfn-');
   if (globalThis.h3FramePfn) profile=profile.slice(4);
@@ -164,8 +168,10 @@ export async function runtimePair(profile) {
     if (backend && (backend.activeSlots + backend.released !== backend.installed ||
         !backend.multiblock || backend.directMode !== 3 || backend.pollOverflows !== 0))
       throw Error('Unexpected runtime configuration or slots ' + JSON.stringify(backend));
-    samples.push({ stage, region:globalThis.readH3Stats().region, backend, calls, preRA, stats, cold, coldMemo, bridge:h3, portable,
-      pc:globalThis.readPcModules?.(), jitProof:globalThis.readH3Stats().jitProof });
+    const h3Snap=globalThis.readH3Stats();
+    samples.push({ stage, region:h3Snap.region, backend, calls, preRA, stats, cold, coldMemo, bridge:h3, portable,
+      ...(h3Snap.regionCoverage ? {regionCoverage:h3Snap.regionCoverage} : {}),
+      pc:globalThis.readPcModules?.(), jitProof:h3Snap.jitProof });
     if (globalThis.h3ColdGlobal) {
       const snap = globalThis.readH3Stats();
       Object.assign(samples.at(-1), {fallback:snap.coldGlobal, reasons:snap.reasons, early:snap.early, warm:snap.warmRecord});
@@ -306,7 +312,12 @@ export async function runtimePair(profile) {
         throw Error('Invalid execution evidence: ' + JSON.stringify(samples.at(-1)));
     }
     const normalJit=stock ? undefined : globalThis.readH3Stats().normalJit;
-    return { profile:requestedProfile, samples, stock, h3:true, normalJit,
+    const regionCoverage=globalThis.h3RegionCoverage ? globalThis.readH3Stats().regionCoverage : undefined;
+    if (globalThis.h3RegionCoverage && (!regionCoverage || !regionCoverage.clears ||
+        !regionCoverage.observations || !regionCoverage.valid || regionCoverage.invalid ||
+        regionCoverage.entries || regionCoverage.storageBytes || regionCoverage.nodes || regionCoverage.indexedNodes))
+      throw Error('Region coverage evidence or cleanup failed '+JSON.stringify(regionCoverage));
+    return { profile:requestedProfile, samples, stock, h3:true, normalJit, regionCoverage,
       compiler:stock ? undefined : {variant:variantName, sha:compilerSha} };
   }
   return { createKernel, options, sample, finish, bind };

@@ -42,8 +42,26 @@ function h3CounterDelta(start,end) {
     out['cir'+k[0].toUpperCase()+k.slice(1)]=diff(start.stats[k],end.stats[k],k);
   return out;
 }
+// Cumulative diagnostic counters; storage fields are end-of-window gauges.
+function regionCoverageDelta(start,end) {
+  assert.ok(start && end,'Missing region coverage snapshots');
+  const keys=['observations','unavailable','valid','invalid','boundaryCandidates','prefixMisses','shortInputs',
+    'signatureConflicts','covered','samePC','otherPC','coveredBytes','samePCBytes','otherPCBytes',
+    'stored','duplicateRegions','replacements','evictions','indexEvictions'];
+  const delta={};
+  for (const key of keys) {
+    assert.ok(Number.isSafeInteger(start[key]) && Number.isSafeInteger(end[key]) &&
+      end[key]>=start[key] && start[key]>=0,'Invalid region coverage counter '+key);
+    delta[key]=end[key]-start[key];
+  }
+  return {...delta,entries:end.entries,storageBytes:end.storageBytes,nodes:end.nodes,indexedNodes:end.indexedNodes};
+}
 const compareSingleStep = !hosted && process.env.COMPARE_SINGLE_STEP === '1';
 const h3Variant='pfn-batch-edge-online-joint-defer-hot-exact-shared-sets-rolling-prefix-32';
+const h3RegionCoverage=process.env.H3_REGION_COVERAGE==='1';
+if (h3RegionCoverage) assert.ok(paired && !hosted && process.env.OCI_H3==='1',
+  'Region coverage requires the local H3 compiler comparison');
+const h3CandidateMode=(h3RegionCoverage ? 'alt-coverage-' : 'alt-')+h3Variant;
 const h3Pins=process.env.OCI_H3==='1' && paired
   ? JSON.parse(await readFile('dist/h3-compiler-pins.json','utf8')) : null;
 if (h3Pins) {
@@ -292,7 +310,7 @@ async function run(mode) {
       assert.equal(r.h3, true);
       assert.equal(r.code, 0, 'Linux guest exit');
       if (h3Pins && !r.stock) {
-        const variant=mode===h3Variant ? 'original' : mode==='alt-'+h3Variant ? 'candidate' : null;
+        const variant=mode===h3Variant ? 'original' : mode===h3CandidateMode ? 'candidate' : null;
         assert.ok(variant, 'Unexpected H3 compiler comparison mode');
         assert.equal(r.compiler?.variant,variant,'Worker compiler variant');
         assert.equal(r.compiler?.sha,h3Pins[variant],'Worker compiler bytes');
@@ -305,7 +323,8 @@ async function run(mode) {
           ? {compiled:end.compiled-prev.compiled,failed:end.failed-prev.failed}
           : h3CounterDelta(prev,end)};
       });
-      r.hotDelta={mode,workload:cliWorkload ? 'json-tool' : 'python-squares',hotMs,cold:coldCounters,
+      r.hotDelta={mode,...(h3RegionCoverage ? {diagnostic:'region-coverage',performanceAcceptance:false} : {}),
+        workload:cliWorkload ? 'json-tool' : 'python-squares',hotMs,cold:coldCounters,
         hot:r.stock || cliWorkload ? null : h3CounterDelta(hotStart,hotEnd),
         guestMemoryCalls:null,
         guestMemoryCallsReason:'No per-access counter is exposed; kernelWrites counts kernel write events only',
@@ -330,6 +349,7 @@ async function run(mode) {
           ...diff(end.preRA,prev.preRA,['totalFrontendDecodes','totalRARuns','exportHits','lowerCalls']),
           ...(end.warm ? {early:end.early-prev.early,warm:diff(end.warm,prev.warm,['hits','verified','replayed','different'])} : {}),
           region:diff(end.region,prev.region,['built','blocks','multi','insns','bytes','wide','staged']),
+          ...(end.regionCoverage ? {regionCoverage:regionCoverageDelta(prev.regionCoverage,end.regionCoverage)} : {}),
           nr:end.backend.nr,
           cirEvictions:end.portable ? end.portable.evictions-prev.portable.evictions : 0,
           retireCount:end.backend.retireCount-prev.backend.retireCount,
@@ -341,8 +361,15 @@ async function run(mode) {
           ...diff(end.stats,prev.stats,['promotedEntries','insnsExecuted','authRejects']),
         };
       });
+      if (h3RegionCoverage && mode===h3CandidateMode)
+        assert.ok(r.regionCoverage?.clears && r.regionCoverage.valid>0 && !r.regionCoverage.invalid &&
+          !r.regionCoverage.entries && !r.regionCoverage.storageBytes && !r.regionCoverage.nodes &&
+          !r.regionCoverage.indexedNodes,'Incomplete region coverage cleanup');
+      else assert.equal(r.regionCoverage,undefined,'Unexpected region coverage arm');
       console.log('H3_ROUND', JSON.stringify({mode,...(cliWorkload ? {workload:'json-tool'} : {}),
+        ...(h3RegionCoverage ? {diagnostic:'region-coverage',performanceAcceptance:false} : {}),
         shellMs,times,hotMs,delta,compiler:r.compiler,normalJit:r.normalJit,
+        ...(r.regionCoverage ? {regionCoverageEnd:r.regionCoverage} : {}),
         installed:r.installed,released:r.released}));
     }
     if (paired && !r.stock && !r.h3) {
@@ -411,7 +438,7 @@ try {
     const failures = [];
     const linkedRuns = [];
     const compilerEvidence=new Map();
-    const modes = process.env.OCI_H3 === '1' ? ['upstream',h3Variant,'alt-'+h3Variant]
+    const modes = process.env.OCI_H3 === '1' ? ['upstream',h3Variant,h3CandidateMode]
       : process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'
       ? ['upstream','linked-base','linked'] : ['upstream', 'drain', 'record'];
     if (process.env.CPU_PROFILE === 'reverse') modes.reverse();
