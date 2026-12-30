@@ -48,7 +48,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   // Trace only the candidate. Probe once; older compilers never receive the
   // enable command. The compiler's 64-record buffer is reset for each sample.
   const span=spanFlag ? {supported:false,normalCompiles:0,samples:0,emptySamples:0,
-    records:0,dropped:0,shapeOverflow:0,shapes:new Map()} : null;
+    records:0,dropped:0,shapeOverflow:0,loadStops:{},shapes:new Map()} : null;
   if (span && enabled && globalThis.h3CompilerAB===true) {
     try { span.supported=compiler.preRAColdControl(27,0n)===0x48535001n; }
     catch { span.supported=false; }
@@ -70,6 +70,19 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       // or instruction bytes. A record represents a discovered load pair.
       const shape={stop:head(0),lastOp:head(1),memory:head(3),outcome:head(4),
         stream0:head(10),gates:head(13)};
+      // Word 9 of each operand records the actual HandleLoad result:
+      // not reached, invalid dest, unsupported width, unresolved address,
+      // incompatible stream, or admitted. Never export raw PCs/operands.
+      if (shape.stop===3 && shape.outcome===1) {
+        const first=head(23), second=head(37);
+        if (first>5 || second>5) throw Error('Unknown trace load state');
+        let reason='first'+first+'-second'+second;
+        if (second===4 && first===5) {
+          const same=head(24)===head(38) && head(25)===head(39) && head(26)===head(40);
+          reason+=same ? '-same-stream' : '-other-stream';
+        }
+        span.loadStops[reason]=(span.loadStops[reason]??0)+1;
+      }
       const key=[shape.stop,shape.lastOp,shape.memory,shape.outcome,shape.stream0,shape.gates].join(':');
       const cell=span.shapes.get(key);
       if (cell) ++cell.count;
@@ -91,7 +104,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     return result;
   }
   function spanSnapshot() {
-    return span ? {...span,shapes:Array.from(span.shapes.values(),s=>({...s}))} : null;
+    return span ? {...span,loadStops:{...span.loadStops},shapes:Array.from(span.shapes.values(),s=>({...s}))} : null;
   }
 
   const base=createImports(compiler, memory);
