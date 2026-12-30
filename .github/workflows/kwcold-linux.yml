@@ -76,3 +76,11 @@ jobs:
           key: ${{ steps.linker.outputs.cache-primary-key }}
       - name: Prepare the same kernel source as the public comparison
         run: bash glue/scripts/hybrid/prepare-linux.sh
+      - name: Link the decoded x86 tier with the Wafex hot-block import
+        run: bash integration/kwcold/kwcold-relink.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kwcold-linux-${{ github.sha }}
+          path: ${{ runner.temp }}/result/
+          if-no-files-found: error
+          retention-days: 7

@@ -1,0 +1,213 @@
+diff --git a/build.zig b/build.zig
+--- a/build.zig
++++ b/build.zig
+@@ -65,7 +65,11 @@
+     // optional host imports unkernel.kw_host_jit_{caps,compile,free}. wasm64
+     // only; off by default (the object then has no `unkernel` imports). The
+     // tests build a JIT-enabled harness and unit-test module regardless.
+     const jit = b.option(bool, "kwemu-jit", "kwemu: wasm JIT tier, needs the unkernel.kw_host_jit_* host imports (default: false)") orelse false;
++    const wafex_hot = b.option(bool, "kwemu-wafex-hot", "kwemu: x86 wasm hot blocks via unkernel.kw_host_wafex_hot (default: false)") orelse false;
++    const wafex_hot_threshold = b.option(u32, "kwemu-wafex-hot-threshold", "Retired instructions before a Wafex hot block is offered (default: 131072)") orelse 1 << 17;
++    if (wafex_hot and jit) @panic("kwemu-wafex-hot requires kwemu-jit=false");
++    if (wafex_hot_threshold == 0 or wafex_hot_threshold == std.math.maxInt(u32)) @panic("invalid Wafex hot threshold");
+     const jit_threshold = b.option(u32, "kwemu-jit-threshold", "kwemu: retired instructions in a block before it is compiled (default: 131072)") orelse 1 << 17;
+     const jit_grow = b.option(u32, "kwemu-jit-grow", "kwemu: exits from a region towards a compiled block before it joins the region (default: 32768 per KiB of the region's module; 0 = never)") orelse 32768;
+     const jit_chain_grow_shift = b.option(u32, "kwemu-jit-chain-grow-shift", "kwemu: exits that stay in compiled code count 2^-N towards region growth (default 0)") orelse 0;
+@@ -91,8 +95,8 @@
+     // of libkwemu and its objects, for a kernel without CONFIG_WASM_X86.
+     // The x86 harnesses need it, so install-x64 and test-x64 then fail.
+     const x86 = b.option(bool, "kwemu-x86", "kwemu: include the x86-64/i386 front end (src/x64, kw_x64_*) in libkwemu (default: true)") orelse true;
+-    const kw_opts_mod = kwOptions(b, stats, jit, jit_threshold, jit_grow, jit_chain_grow_shift, a64_ref, a64_fuzz, a64_fuzz_seed, x64_fuzz, x64_fuzz_seed, x86);
+-    const kw_opts_jit_mod = if (jit) kw_opts_mod else kwOptions(b, stats, true, jit_threshold, jit_grow, jit_chain_grow_shift, a64_ref, a64_fuzz, a64_fuzz_seed, x64_fuzz, x64_fuzz_seed, x86);
++    const kw_opts_mod = kwOptions(b, stats, jit, wafex_hot, wafex_hot_threshold, jit_threshold, jit_grow, jit_chain_grow_shift, a64_ref, a64_fuzz, a64_fuzz_seed, x64_fuzz, x64_fuzz_seed, x86);
++    const kw_opts_jit_mod = if (jit) kw_opts_mod else kwOptions(b, stats, true, false, wafex_hot_threshold, jit_threshold, jit_grow, jit_chain_grow_shift, a64_ref, a64_fuzz, a64_fuzz_seed, x64_fuzz, x64_fuzz_seed, x86);
+     // Which guest ISA a test harness drives (the library has both front ends).
+     const harness_a64 = harnessOptions(b, false);
+     const harness_x64 = harnessOptions(b, true);
+@@ -392,7 +396,7 @@
+     }
+ }
+ 
+-fn kwOptions(b: *std.Build, stats: bool, jit: bool, jit_threshold: u32, jit_grow: u32, jit_chain_grow_shift: u32, a64_ref: bool, a64_fuzz: u32, a64_fuzz_seed: u64, x64_fuzz: u32, x64_fuzz_seed: u64, x86: bool) *std.Build.Module {
++fn kwOptions(b: *std.Build, stats: bool, jit: bool, wafex_hot: bool, wafex_hot_threshold: u32, jit_threshold: u32, jit_grow: u32, jit_chain_grow_shift: u32, a64_ref: bool, a64_fuzz: u32, a64_fuzz_seed: u64, x64_fuzz: u32, x64_fuzz_seed: u64, x86: bool) *std.Build.Module {
+     const o = b.addOptions();
+     o.addOption(bool, "x86", x86);
+     o.addOption(bool, "a64_ref", a64_ref);
+@@ -401,7 +405,9 @@
+     o.addOption(u32, "x64_fuzz", x64_fuzz);
+     o.addOption(u64, "x64_fuzz_seed", x64_fuzz_seed);
+     o.addOption(bool, "stats", stats);
+     o.addOption(bool, "jit", jit);
++    o.addOption(bool, "wafex_hot", wafex_hot);
++    o.addOption(u32, "wafex_hot_threshold", wafex_hot_threshold);
+     o.addOption(u32, "jit_threshold", jit_threshold);
+     o.addOption(u32, "jit_grow", jit_grow);
+     o.addOption(u32, "jit_chain_grow_shift", jit_chain_grow_shift);
+diff --git a/src/emu/jitcore.zig b/src/emu/jitcore.zig
+--- a/src/emu/jitcore.zig
++++ b/src/emu/jitcore.zig
+@@ -69,7 +69,12 @@
+ const Cpu = kwemu.Cpu;
+ const Block = kwemu.Block;
+ 
+ pub const enabled = options.jit and builtin.cpu.arch == .wasm64;
++// Separate experiment: keep the ordinary decoder and interpreter, without
++// allocating or entering any of the JIT tier's slots.
++pub const wafex_hot_enabled = options.wafex_hot and !enabled and builtin.cpu.arch == .wasm64;
++pub const wafex_hot_threshold: u32 = options.wafex_hot_threshold;
++pub const wafex_hot_disabled = std.math.maxInt(u32);
+ 
+ /// Table slots (stub functions) owned by kwemu.
+ pub const npool = 1024;
+@@ -204,8 +209,11 @@
+     st: u32 = never,
+     /// Times `run` entered this compiled block right after compiled code
+     /// of another region left towards it (see `noteExit`).
+     hits: u32 = 0,
++} else if (wafex_hot_enabled) extern struct {
++    // Interpreter-only heat; never a compiled slot or authorization.
++    st: u32 = 0,
+ } else extern struct {};
+ 
+ /// JIT bookkeeping inside struct kw_cpu (empty without the JIT).
+ pub const State = if (enabled) extern struct {
+diff --git a/src/emu/kwemu.zig b/src/emu/kwemu.zig
+--- a/src/emu/kwemu.zig
++++ b/src/emu/kwemu.zig
+@@ -1713,14 +1713,20 @@
+         // The same pc and host decoded again (after a reset discarded its
+         // ops, or with new contents): it goes on counting towards the
+         // compile threshold.
+         const heat: u32 = if (jc.enabled and b.pc == pc and b.host == host and b.jx.st < jc.compiled) b.jx.st else jc.never;
++        // Like the JIT countdown, preserve scheduling heat across a nursery
++        // reset for the same PC/host. It never authorizes execution: decode
++        // and executable mapping validation still precede every use.
++        const wafex_heat: u32 = if (jc.wafex_hot_enabled and isX86(D) and b.pc == pc and b.host == host and
++            b.jx.st != jc.wafex_hot_disabled) b.jx.st else 0;
+         if (!isX86(D) and stats_on) a64_tier.axDecode(self, b, pc, host);
+         if (!isX86(D) and stats_on and heat == jc.never) a64_tier.axLost(self, b, false);
+         if (jc.enabled) jc.drop(self, b); // its code belongs to the old contents
+         D.decode(self, b, pc, host);
+         b.tgen = gen;
+         b.jx = if (jc.enabled) jc.newBlock(self) else .{};
+         if (jc.enabled and heat != jc.never) b.jx.st = heat;
++        if (jc.wafex_hot_enabled and isX86(D)) b.jx.st = wafex_heat;
+         if (self.markCode(isX86(D), host & ~page_mask, b.mask)) self.xsRecheck(D, b);
+         return b;
+     }
+diff --git a/src/x64/tier.zig b/src/x64/tier.zig
+--- a/src/x64/tier.zig
++++ b/src/x64/tier.zig
+@@ -351,7 +351,34 @@
+     return !epochCheck(cpu);
+ }
+ 
++// The host accepts only a proven prefix of this exact decoded byte snapshot.
++// Zero means no architectural changes; a nonzero result has committed that
++// many instructions and published the corresponding RIP in Regs.
++extern "unkernel" fn kw_host_wafex_hot(regs: usize, pc: u64, bytes: usize, len: u32, ninsn: u32, budget: u32) u32;
++
++// Admit only contiguous, single-page integer register blocks. The host must
++// independently decode the original bytes, including the terminal branch and
++// its target. This is a filter, not an authorization.
++fn wafexBytes(first: [*]const Op, ninsn: u16, pc: u64) ?u32 {
++    if (ninsn == 0 or ninsn > max_block) return null;
++    const off: usize = @intCast(pc & page_mask);
++    var len: usize = 0;
++    for (first[0..ninsn], 0..) |op, i| {
++        if (@as(usize, op.off) != off + len or op.len == 0 or op.len > 15) return null;
++        if (@as(usize, op.len) > 4096 - off - len) return null;
++        switch (op.h) {
++            .nop, .mov_rr, .mov_ri, .movzx_rr, .movsx_rr,
++            .alu_rr, .alu_ri, .test_rr, .test_ri, .shift_ri, .shift_rc,
++            .imul_rr, .imul_ri, .neg_not_r, .inc_dec_r, .cmov_rr, .setcc_r, .bit_r, .lea_m => {},
++            .jcc_exit, .jcc_side, .jmp_f => if (i + 1 != ninsn) return null,
++            else => return null,
++        }
++        len += op.len;
++    }
++    return @intCast(len);
++}
++
+ pub const StopTier = enum(u32) { none = 0, entry = 1, reference = 2, decoded = 3, compiled = 4, budget = 5 };
+ 
+ fn event(cpu: *Cpu, kind: core.Kind, access: u32, addr: u64, insn: u64) u32 {
+     cpu.ev = .{ .kind = @intFromEnum(kind), .access = access, .addr = addr, .insn = insn };
+@@ -462,8 +489,41 @@
+             continue;
+         }
+ 
++        if (jc.wafex_hot_enabled and blk.jx.st != jc.wafex_hot_disabled and
++            blk.jx.st >= jc.wafex_hot_threshold and regs.is_compat == 0 and
++            regs.interrupt_shadow == 0 and (regs.rflags & (c.TF | 0x10000)) == 0 and
++            cpu.priv.smc == 0 and (if (irq) |p| p.* == 0 else true))
++        {
++            // A change requires a fresh lookup and byte validation.
++            if (epochCheck(cpu)) continue;
++            if (wafexBytes(first_op, blk.ninsn, pc_va)) |len| {
++                const raw: [*]const u8 = @ptrCast(first_op + blk.n);
++                const n: u32 = blk.ninsn;
++                const done = kw_host_wafex_hot(@intFromPtr(regs), pc_va, @intFromPtr(raw), len, n, @intCast(@min(left, 64 * n)));
++                if (done > left or done > 64 * n or done % n != 0) @panic("invalid Wafex retired instruction count");
++                if (done != 0) {
++                    kwemu.count(cpu, "blocks", 1);
++                    kwemu.count(cpu, "block_insns", blk.ninsn);
++                    if (kwemu.stats_on) {
++                        for (first_op[0..n]) |op| cpu.priv.stats.op_hist[@intFromEnum(op.h)] += 1;
++                    }
++                    left -= done;
++                    if (irq) |p| if (p.* != 0 and regs.interrupt_shadow == 0)
++                        return stopEvent(cpu, .interrupt, .decoded, pc_va);
++                    _ = epochCheck(cpu);
++                    continue;
++                }
++                // A refusal has no effects. Retry only after more interpreted
++                // instructions, including when compilation is still pending.
++                blk.jx.st = jc.wafex_hot_threshold - @max(@as(u32, 1), jc.wafex_hot_threshold / 8);
++            } else {
++                // Unsupported shape: do not repeatedly scan it until redecoded.
++                blk.jx.st = jc.wafex_hot_disabled;
++            }
++        }
++
+         kwemu.count(cpu, "blocks", 1);
+         kwemu.count(cpu, "block_insns", blk.ninsn);
+         left -= blk.ninsn;
+         var o = first_op;
+         var cap = left;
+@@ -515,18 +575,35 @@
+                 jc.handedBack(cpu);
+                 o = first_op + code;
+                 cap = 0;
+             } else if (blk.jx.st != jc.never) {
+                 cap = @min(left, blk.jx.st);
+             }
+         }
++        if (jc.wafex_hot_enabled and blk.jx.st != jc.wafex_hot_disabled and blk.jx.st < jc.wafex_hot_threshold) {
++            // runOps can execute a hot self-loop internally. Limit its extra
++            // passes so it returns to lookup when this block becomes hot.
++            const remaining = jc.wafex_hot_threshold - blk.jx.st;
++            cap = @min(cap, @as(u64, remaining -| @as(u32, blk.ninsn)));
++        }
+ 
+         const blk_va = if ((blk.pc >> 32) == 0x8000_0000) blk.pc & 0xffff_ffff else blk.pc;
+         const raw_base: [*]const u8 = @ptrCast(first_op + blk.n);
+         const vpage = blk_va & ~page_mask;
+         const res = opexec.runOps(o, first_op, raw_base, regs, cpu, blk_va, vpage, blk.ninsn, cap);
+         const passes = cap - res.left;
+         left -= passes;
+         if (jc.enabled and passes != 0) jc.loopDone(blk, passes);
++        if (jc.wafex_hot_enabled and blk.jx.st != jc.wafex_hot_disabled) {
++            const at: usize = (@intFromPtr(res.op) - @intFromPtr(first_op)) / @sizeOf(Op);
++            const last: u64 = switch (res.next) {
++                .done => blk.ninsn,
++                .side => @intCast(at + 1),
++                .fault, .cross => @intCast(at),
++                .trap => @intCast(at + @as(usize, @intFromBool(c.retiredTrap(h)))),
++            };
++            const heat = @as(u64, blk.jx.st) +| passes +| last;
++            blk.jx.st = @intCast(@min(heat, @as(u64, jc.wafex_hot_threshold)));
++        }
+ 
+         if (res.next == .done) {
+             if (irq) |p| if (p.* != 0 and regs.interrupt_shadow == 0) return stopEvent(cpu, .interrupt, .decoded, blk_va);
