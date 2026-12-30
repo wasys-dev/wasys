@@ -18,6 +18,7 @@ const state = {
   phases: [],
   ready: null,
   maps: [],
+  syscallTraceRows: [],
   pendingOutput: '',
 };
 
@@ -84,6 +85,7 @@ function backendSnapshot() {
     const pointer = Number(item.exports.kwfex_abi10_backend_stats());
     const values = new BigUint64Array(item.memory.buffer, pointer, 32);
     return {
+      rawStatsWords: Array.from(values, (value) => value.toString()),
       dispatchRuns: Number(values[0]),
       guestBlocks: Number(values[1]),
       retiredInstructions: Number(values[2]),
@@ -178,6 +180,10 @@ function observeLine(line) {
     item.mappings.push(mapping);
     return;
   }
+  if (line.startsWith('C3_SYSCALL|')) {
+    state.syscallTraceRows.push(line);
+    return;
+  }
   const marker = /^C3_PHASE\|([a-z0-9_-]+)\|([a-z0-9_-]+)/i.exec(line);
   if (marker) {
     const phase = marker[1] + '_' + marker[2];
@@ -252,8 +258,11 @@ export function finishAppBottleneckTelemetry() {
     limitOneCompileCalls: state.limitOneCompileCalls,
     instructionLimitCounts: { ...state.instructionLimitCounts },
     maps: state.maps,
+    syscallTraceRows: state.syscallTraceRows,
     observer: { realm: 'worker', backendInstanceCount: state.instances.length },
     inputFingerprinting: false,
+    invalidationReasonCountsAvailable: false,
+    invalidationReasonEvidence: 'This observer names only aggregate invalidations at stats word 18. It retains all 32 raw stats words, but has no names or ABI documentation for invalidation-reason counters.',
     memoryFallbackCounterAvailable: false,
     memoryFallbackEvidence: 'The pinned guest ABI does not export WafexMemoryLoad slow-path counts; the helper import is not wrapped.',
     preRALowerCalls: null,

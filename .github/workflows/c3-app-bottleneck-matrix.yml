@@ -2,7 +2,7 @@
 name: C3 real-app bottleneck matrix
 on:
   push:
-    branches: [codex/c3-app-compile-storm-audit]
+    branches: [codex/c3-app-compile-storm-audit, codex/c3-invalidation-audit]
     paths:
       - .github/workflows/c3-app-bottleneck-matrix.yml
       - playground/public/run/app-bottleneck-instrument.mjs
@@ -106,7 +106,7 @@ jobs:
             (.images | keys | length) == 3 and
             all(.images[]; .compressedLayerBytes > 0 and .compressedLayerBytes < 104857600 and
               (.manifestDigest | test("^sha256:[a-f0-9]{64}$")) and (.archiveSha256 | test("^[a-f0-9]{64}$"))) and
-            (.runs | length) == 7 and
+            (.runs | length) == 9 and
             ([.runs[] | select(.workload == "php84_pcre_jit1")] | length) == 1 and
             ([.runs[] | select(.workload == "php84_pcre_jit0")] | length) == 1 and
             all(.runs[];
@@ -119,6 +119,8 @@ jobs:
               .shutdown.installed > 0 and .shutdown.installed == .shutdown.released and
               .telemetry.backendAvailable == true and .telemetry.observer.realm == "worker" and
               .telemetry.decodedCountUnavailable == 0 and .telemetry.preRALowerCalls == null and
+              .telemetry.invalidationReasonCountsAvailable == false and
+              (.telemetry.backend.rawStatsWords | length) == 32 and
               .workloadCounters.compileCalls > 0 and .workloadCounters.successfulRegions > 0 and
               .workloadCounters.uniqueCompilePcCount > 0 and
               .workloadCounters.totalFrontendDecodes > 0 and
@@ -128,6 +130,9 @@ jobs:
               .workloadCounters.backend.tailResolveCalls >= .workloadCounters.backend.tailResolveHits and
               .workloadCounters.backend.tailResolveCalls >= .workloadCounters.backend.tailResolveMisses and
               (.segments | length) > 0 and all(.segments[]; .available == true)) and
+            ([.runs[] | select(.workload == "sqlite3_syscall_trace")][0].diagnosticTrace == true) and
+            ([.runs[] | select(.workload == "gcc15_syscall_trace")][0].diagnosticTrace == true) and
+            all(.runs[] | select(.diagnosticTrace == true); (.telemetry.syscallTraceRows | length) > 0) and
             ([.runs[] | select(.workload == "php84_pcre_jit1")][0].pcreJitObserved) == "1" and
             ([.runs[] | select(.workload == "php84_pcre_jit0")][0].pcreJitObserved) == "0"
           ' app-bottleneck-results/results.json
@@ -137,7 +142,7 @@ jobs:
         run: |
           set -euo pipefail
           jq -r '.runs[] |
-            ["C3_APP_ROW", .workload, .rc, .wallMs, .pcreJitObserved, .gccVersion,
+            ["C3_APP_ROW", .workload, .diagnosticTrace, .rc, .wallMs, .pcreJitObserved, .gccVersion,
              .workloadCounters.compileCalls, .workloadCounters.successfulRegions,
              .workloadCounters.uniqueCompilePcCount, .workloadCounters.totalFrontendDecodes,
              .workloadCounters.averageDecodedInstructionsPerRegion,
@@ -151,13 +156,16 @@ jobs:
              | map(tostring) | join("|")' app-bottleneck-results/results.json
           jq -r '.runs[] | .workload as $workload | .segments[] | ["C3_APP_PHASE", $workload, .startPhase, .endPhase, .wallMs,
              .compile.compileCalls, .compile.successfulRegions, .compile.decodedX86Instructions,
-             .compile.limitOneCompileCalls, .backend.dispatcherEntries, .backend.directTailHits,
-             .backend.tailResolveMisses]
+             .compile.limitOneCompileCalls, .backend.backendCompiles, .backend.dispatcherEntries,
+             .backend.directTailHits, .backend.tailResolveHits, .backend.tailResolveMisses,
+             .backend.invalidations, .backend.evictions, .backend.guestFaultStops,
+             (.backendStatsWordDeltas | join(","))]
              | map(tostring) | join("|")' app-bottleneck-results/results.json
+          jq -r '.runs[] | .workload as $workload | .telemetry.syscallTraceRows[]? | ["C3_SYSCALL_ROW", $workload, .] | join("|")' app-bottleneck-results/results.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: c3-app-bottleneck-${{ github.run_id }}
+          name: c3-invalidation-audit-${{ github.run_id }}
           path: playground/app-bottleneck-results/
           if-no-files-found: warn
           retention-days: 14

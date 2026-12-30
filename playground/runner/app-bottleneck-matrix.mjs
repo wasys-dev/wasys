@@ -94,11 +94,48 @@ const workloads = [
     expected: /^SQLITE_OK version=\S+ rows=1000 sum=1501500 groups=17 rollback=ok integrity=ok$/m,
     additionalExpected: [
       /^SQLITE_QUERY rows=1000 sum=4504500$/m,
+      /^SQLITE_TRANSACTION rollback=ok$/m,
+      /^SQLITE_INTEGRITY result=ok$/m,
+      /^SQLITE_AGGREGATE rows=1000 sum=1501500 groups=17$/m,
       /^SQLITE_SPIN total=5000050000$/m,
     ],
     segments: [
       ['sqlite3_startup_begin', 'sqlite3_startup_complete', 'SQLite CLI startup'],
-      ['sqlite3_bulk_index_join_begin', 'sqlite3_bulk_index_join_complete', 'SQLite bulk insert, indexes and join'],
+      ['sqlite3_schema_begin', 'sqlite3_schema_complete', 'SQLite schema creation'],
+      ['sqlite3_insert_begin', 'sqlite3_insert_complete', 'SQLite recursive bulk insert'],
+      ['sqlite3_index_begin', 'sqlite3_index_complete', 'SQLite index creation'],
+      ['sqlite3_join_begin', 'sqlite3_join_complete', 'SQLite indexed join'],
+      ['sqlite3_transaction_begin', 'sqlite3_transaction_complete', 'SQLite transaction and rollback'],
+      ['sqlite3_integrity_begin', 'sqlite3_integrity_complete', 'SQLite integrity check'],
+      ['sqlite3_aggregate_begin', 'sqlite3_aggregate_complete', 'SQLite aggregate and group query'],
+      ['sqlite3_recursive_sum_begin', 'sqlite3_recursive_sum_complete', 'SQLite recursive sum'],
+      ['sqlite3_shutdown_begin', 'sqlite3_shutdown_complete', 'SQLite CLI shutdown'],
+    ],
+  },
+  {
+    name: 'sqlite3_syscall_trace',
+    image: 'c3-app-bottleneck-runtime',
+    command: "printf 'C3_PHASE|sqlite3|startup_begin\\n'; C3_SYSCALL_TRACE=1 /opt/c3/app-bottleneck-sqlite.sh",
+    expected: /^SQLITE_OK version=\S+ rows=1000 sum=1501500 groups=17 rollback=ok integrity=ok$/m,
+    additionalExpected: [
+      /^SQLITE_QUERY rows=1000 sum=4504500$/m,
+      /^SQLITE_TRANSACTION rollback=ok$/m,
+      /^SQLITE_INTEGRITY result=ok$/m,
+      /^SQLITE_AGGREGATE rows=1000 sum=1501500 groups=17$/m,
+      /^SQLITE_SPIN total=5000050000$/m,
+    ],
+    diagnosticTrace: true,
+    segments: [
+      ['sqlite3_startup_begin', 'sqlite3_startup_complete', 'SQLite CLI startup'],
+      ['sqlite3_schema_begin', 'sqlite3_schema_complete', 'SQLite schema creation'],
+      ['sqlite3_insert_begin', 'sqlite3_insert_complete', 'SQLite recursive bulk insert'],
+      ['sqlite3_index_begin', 'sqlite3_index_complete', 'SQLite index creation'],
+      ['sqlite3_join_begin', 'sqlite3_join_complete', 'SQLite indexed join'],
+      ['sqlite3_transaction_begin', 'sqlite3_transaction_complete', 'SQLite transaction and rollback'],
+      ['sqlite3_integrity_begin', 'sqlite3_integrity_complete', 'SQLite integrity check'],
+      ['sqlite3_aggregate_begin', 'sqlite3_aggregate_complete', 'SQLite aggregate and group query'],
+      ['sqlite3_recursive_sum_begin', 'sqlite3_recursive_sum_complete', 'SQLite recursive sum'],
+      ['sqlite3_shutdown_begin', 'sqlite3_shutdown_complete', 'SQLite CLI shutdown'],
     ],
   },
   {
@@ -109,6 +146,21 @@ const workloads = [
     expectedGccVersion: /^15\.2(?:\.|$)/,
     segments: [
       ['gcc15_startup_begin', 'gcc15_startup_complete', 'GCC guest startup'],
+      ['gcc15_driver_discovery_begin', 'gcc15_driver_discovery_complete', 'GCC target and driver discovery'],
+      ['gcc15_compile_begin', 'gcc15_compile_complete', 'GCC compile, assembler and linker process chain'],
+      ['gcc15_compute_begin', 'gcc15_compute_complete', 'compiled pthread, atomic, signal, mmap and SSE2 workload'],
+    ],
+  },
+  {
+    name: 'gcc15_syscall_trace',
+    image: 'c3-app-bottleneck-gcc',
+    command: "printf 'C3_PHASE|gcc15|startup_begin\\n'; C3_SYSCALL_TRACE=1 /opt/c3/app-bottleneck-gcc.sh",
+    expected: /^GCC_OK threads=40000 cas=40000 signals=1 mmap=verified qsort=5050 matrix=2080\.0$/m,
+    expectedGccVersion: /^15\.2(?:\.|$)/,
+    diagnosticTrace: true,
+    segments: [
+      ['gcc15_startup_begin', 'gcc15_startup_complete', 'GCC guest startup'],
+      ['gcc15_driver_discovery_begin', 'gcc15_driver_discovery_complete', 'GCC target and driver discovery'],
       ['gcc15_compile_begin', 'gcc15_compile_complete', 'GCC compile, assembler and linker process chain'],
       ['gcc15_compute_begin', 'gcc15_compute_complete', 'compiled pthread, atomic, signal, mmap and SSE2 workload'],
     ],
@@ -201,6 +253,13 @@ function delta(before, after, keys) {
   return Object.fromEntries(keys.map((key) => [key, after[key] - before[key]]));
 }
 
+function rawStatsDelta(before, after) {
+  const left = before?.rawStatsWords;
+  const right = after?.rawStatsWords;
+  if (!Array.isArray(left) || !Array.isArray(right) || left.length !== 32 || right.length !== 32) return null;
+  return right.map((value, index) => (BigInt(value) - BigInt(left[index])).toString());
+}
+
 function summarizeSegments(workload, telemetry) {
   const result = [];
   for (const [startName, endName, shape] of workload.segments) {
@@ -219,6 +278,7 @@ function summarizeSegments(workload, telemetry) {
     ];
     const compileDelta = delta(before, after, compileKeys);
     compileDelta.cumulativeUniqueCompilePcCount = after.uniqueCompilePcCount;
+    compileDelta.backendStatsWordDeltas = rawStatsDelta(before.backend, after.backend);
     compileDelta.averageDecodedInstructionsPerRegion = compileDelta.successfulRegions > 0
       ? compileDelta.decodedX86Instructions / compileDelta.successfulRegions
       : null;
@@ -230,6 +290,7 @@ function summarizeSegments(workload, telemetry) {
       wallMs: Math.round(after.atMs - before.atMs),
       compile: compileDelta,
       backend: delta(before.backend, after.backend, backendKeys),
+      backendStatsWordDeltas: rawStatsDelta(before.backend, after.backend),
     });
   }
   return result;
@@ -268,6 +329,7 @@ try {
     const expectedImageDigest = imageMap[workload.image].manifestDigest;
     const row = {
       workload: workload.name,
+      diagnosticTrace: workload.diagnosticTrace ?? false,
       imageRef,
       expectedImageDigest,
       resolvedImageDigest: null,
@@ -447,8 +509,11 @@ try {
       assert.equal(telemetry?.observer?.realm, 'worker', 'observer runs in the actual Wasys worker');
       assert.equal(telemetry?.inputFingerprinting, false, 'compile-byte hashing omitted');
       assert.equal(telemetry?.memoryFallbackCounterAvailable, false, 'fallback counter limitation stated');
+      assert.equal(telemetry?.invalidationReasonCountsAvailable, false, 'invalidation reason counter availability recorded');
+      assert.equal(telemetry?.backend?.rawStatsWords?.length, 32, 'full backend stats vector retained');
       assert.ok(telemetry?.phases?.length > 0, 'phase snapshots captured');
       assert.equal(telemetry?.decodedCountUnavailable, 0, 'decoded instruction counts available');
+      if (row.diagnosticTrace) assert.ok(telemetry?.syscallTraceRows?.length > 0, 'syscall traces captured');
       row.telemetry = telemetry;
       row.segments = summarizeSegments(workload, telemetry);
       row.anonymousWritableExecutableMappings = anonymousWritableExecutableMappings(telemetry.maps);
@@ -468,6 +533,7 @@ try {
           'dispatcherEntries', 'directTailHits', 'tailResolveCalls', 'tailResolveHits', 'tailResolveMisses',
           'backendCompiles', 'evictions', 'invalidations', 'guestFaultStops',
         ]),
+        backendStatsWordDeltas: rawStatsDelta(begin.backend, complete.backend),
       };
       row.workloadCounters.averageDecodedInstructionsPerRegion = row.workloadCounters.successfulRegions > 0
         ? row.workloadCounters.decodedX86Instructions / row.workloadCounters.successfulRegions
@@ -479,6 +545,7 @@ try {
       row.workloadCounters.preRALowerCallsEvidence = telemetry.preRALowerCallsEvidence;
       row.workloadCounters.moduleSlotInstalls = row.shutdown.installed;
       row.mapsObserved = telemetry.maps;
+      row.syscallTraceRows = telemetry.syscallTraceRows;
       row.slotClosure = {
         guestCleanExit: row.guestCleanExit,
         installed: row.shutdown.installed,
