@@ -88,6 +88,7 @@ test("passes valid x86_64 wow64 and arm64_fex_ge_proton manifests + dual clean c
   assert.equal(r64.dualShutdownOk, true);
   assert.equal(r64.rendererClass, "swiftshader_functional_only");
   assert.equal(r64.perfClaimAllowed, false);
+  assert.equal(r64.runs[0].cpuPath, "kwemu_x86");
 
   const mArm = makeManifest({
     guestArch: "arm64_fex_ge_proton",
@@ -213,4 +214,45 @@ test("loadAndVerifyAbi10Manifest checks SHA-256 on disk and rejects tamper", () 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("rejects FL11_0 + exit=0 alone when draws=0, pipeline refused, or cpuArtifact mismatched (#7018)", () => {
+  const zeroDraws = evaluateAbi10DxvkRun(
+    makeReport({ vk: { stats: { renderer: { errors: 0, lost: 0, pipelines: 1, draws: 0 } } } }),
+    makeManifest(),
+  );
+  assert.equal(zeroDraws.ok, false);
+  assert.ok(zeroDraws.failures.includes("missing_draws:0"));
+
+  const refusedPipe = evaluateAbi10DxvkRun(
+    makeReport({ pageLog: "[vk] kwvk: refused pipeline 42: geometry shaders are unsupported" }),
+    makeManifest(),
+  );
+  assert.equal(refusedPipe.ok, false);
+  assert.ok(refusedPipe.failures.includes("unsupported_pipeline_detected:1"));
+  assert.equal(refusedPipe.unsupportedPipelineLogs.length, 1);
+
+  const goodCpu = validateAbi10ManifestObject(makeManifest({
+    cpuArtifact: {
+      abi: 10,
+      profile: "up",
+      unkernelPin: PINNED_UNKERNEL_SHA,
+      kernel32Sha256: H,
+      kernel64Sha256: H,
+    },
+  }));
+  assert.equal(goodCpu.ok, true);
+
+  const badCpu = validateAbi10ManifestObject(makeManifest({
+    cpuArtifact: {
+      abi: 9,
+      profile: "down",
+      unkernelPin: PINNED_UNKERNEL_SHA,
+      kernel32Sha256: H,
+      kernel64Sha256: H,
+    },
+  }));
+  assert.equal(badCpu.ok, false);
+  assert.ok(badCpu.errors.some((e) => e.startsWith("cpu_artifact_abi_mismatch")));
+  assert.ok(badCpu.errors.some((e) => e.startsWith("cpu_artifact_profile_mismatch")));
 });

@@ -14,6 +14,7 @@
 //   7. Explicit rendererClass ("swiftshader_functional_only" => perfClaimAllowed: false).
 import { existsSync, readdirSync } from "node:fs";
 import {
+  CPU_PATH_MAP,
   PINNED_DXVK_VERSION,
   PINNED_UNKERNEL_ABI,
   PINNED_UNKERNEL_SHA,
@@ -23,6 +24,19 @@ import {
 export const EXPECTED_CLEAR_RGB = [32, 48, 80];
 export const REQUIRED_STAGES_ORDER = ["d3d9dxvk", "d3d11dxvk"];
 const SHADER_FAIL_RE = /^(shader-fail-\d+)\.(spv|json|wgsl)$/;
+const UNSUPPORTED_PIPELINE_RE =
+  /refused pipeline|unsupported.*shader|geometry shaders are unsupported|tessellation shaders are unsupported|missing draw|pipeline.*skipped/i;
+
+/**
+ * Extracts unsupported-pipeline / refused-pipeline / missing-draw lines from
+ * guest stderr + host page log so FL11_0 or exit=0 alone can NEVER pass (#7018).
+ */
+export function findUnsupportedPipelineLines(logText = "") {
+  return String(logText ?? "")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0 && UNSUPPORTED_PIPELINE_RE.test(l));
+}
 
 export function classifyRenderer(rendererInfo = "") {
   if (/swiftshader|llvmpipe|lavapipe|software/i.test(String(rendererInfo))) {
@@ -84,11 +98,20 @@ export function evaluateAbi10DxvkRun(report, manifest, opts = {}) {
   if (exit.code !== 0) failures.push(`exit_code_nonzero:${exit.code}`);
   if (exit.clean !== true) failures.push("exit_not_clean");
 
-  // 3. Renderer error / device lost checks (from browser-page.js vm.vk stats/status).
+  // 3. Renderer error / device lost / missing-draw / unsupported-pipeline checks (#7018).
+  // FL11_0 reporting or process exit 0 alone NEVER certifies the renderer!
   const vkLost = report?.vk?.stats?.renderer?.lost ?? 0;
   const vkErrors = report?.vk?.stats?.renderer?.errors ?? 0;
+  const vkDraws = report?.vk?.stats?.renderer?.draws;
   if (vkLost > 0) failures.push(`vk_device_lost:${vkLost}`);
   if (vkErrors > 0) failures.push(`vk_renderer_errors:${vkErrors}`);
+  if (Number.isFinite(vkDraws) && vkDraws <= 0) failures.push(`missing_draws:${vkDraws}`);
+  const unsupportedPipelineLogs = findUnsupportedPipelineLines(
+    `${report?.pageLog ?? ""}\n${report?.guestLog ?? ""}`,
+  );
+  if (unsupportedPipelineLogs.length > 0) {
+    failures.push(`unsupported_pipeline_detected:${unsupportedPipelineLogs.length}`);
+  }
 
   // 4. Refusal-only --capture-shaders (browser-page.js:17-27).
   const cs = report?.captureShaders ?? {};
@@ -163,11 +186,13 @@ export function evaluateAbi10DxvkRun(report, manifest, opts = {}) {
     failures,
     abi: report?.abi ?? null,
     guestArch: report?.guestArch ?? null,
+    cpuPath: CPU_PATH_MAP[report?.guestArch] ?? "unknown",
     dxvkVersion: report?.dxvkVersion ?? null,
     rendererClass,
     // SwiftShader is functional-only; never allow performance claims.
     perfClaimAllowed: false,
     shaderRefusals,
+    unsupportedPipelineLogs,
     stages: stageSummaries,
     firstFrameMs: report?.firstFrameMs ?? null,
     frameP50Ms: report?.frameP50Ms ?? null,

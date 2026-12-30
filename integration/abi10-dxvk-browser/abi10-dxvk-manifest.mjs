@@ -31,6 +31,22 @@ export const FLAVOUR_ARCH_MAP = {
   "proton-arm64": "arm64_fex_ge_proton",
 };
 
+export const CPU_PATH_MAP = {
+  x86_64: "kwemu_x86",
+  arm64_fex_ge_proton: "arm64_fex_ge_proton",
+};
+
+// Desktop ABI 10 CPU artifact reference (#7018, kwfex#86).
+export const DESKTOP_ABI10_CPU_REF = {
+  pr: "wasys-dev/kwfex#86",
+  sha: "7ea1185f44b91742163440ef03e5a167420c6adb",
+  runId: 52771126678,
+  artifactPrefix: "upstream-up-abi10-",
+  rootFiles: ["kernel32.wasm", "kernel64.wasm", "build.txt", "kernel.txt", "kw_emu.h"],
+  profile: "up",
+  abi: 10,
+};
+
 export const REQUIRED_ASSETS = [
   "kernel",
   "naga",
@@ -116,6 +132,29 @@ export function validateAbi10ManifestObject(raw) {
     }
   }
 
+  // 5. Optional Desktop ABI 10 CPU artifact provenance (kwfex#86 upstream-up-abi10-*).
+  if (raw.cpuArtifact !== undefined) {
+    const ca = raw.cpuArtifact;
+    if (!ca || typeof ca !== "object") {
+      errors.push("invalid_cpu_artifact");
+    } else {
+      if (ca.abi !== PINNED_UNKERNEL_ABI) {
+        errors.push(`cpu_artifact_abi_mismatch:got=${ca.abi}:want=${PINNED_UNKERNEL_ABI}`);
+      }
+      if (ca.profile !== "up") {
+        errors.push(`cpu_artifact_profile_mismatch:got=${ca.profile}:want=up`);
+      }
+      if (String(ca.unkernelPin ?? "").toLowerCase() !== PINNED_UNKERNEL_SHA) {
+        errors.push(`cpu_artifact_pin_mismatch:got=${ca.unkernelPin}`);
+      }
+      for (const w of ["kernel32Sha256", "kernel64Sha256"]) {
+        if (typeof ca[w] !== "string" || !/^[0-9a-f]{64}$/i.test(ca[w])) {
+          errors.push(`cpu_artifact_missing_${w}`);
+        }
+      }
+    }
+  }
+
   return { ok: errors.length === 0, errors };
 }
 
@@ -158,6 +197,7 @@ export function loadAndVerifyAbi10Manifest(manifestPath, baseDir = null) {
     abi: raw.abi,
     unkernelPin: raw.unkernelPin,
     guestArch: raw.guestArch,
+    cpuPath: CPU_PATH_MAP[raw.guestArch] ?? "unknown",
     flavour: raw.flavour,
     dxvkVersion: raw.dxvkVersion,
     assets: resolvedAssets,

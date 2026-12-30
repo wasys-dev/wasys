@@ -12,6 +12,17 @@ Target upstream: **`pithings/unkernel @ 242405bba3ba617b63044c03e6d7d8ce53bf82f1
   "flavour": "wow64",
   "dxvkVersion": "1.10.3",
   "dxvkSha256": "8d1a3c912761b450c879f98478ae64f6f6639e40ce6848170a0f6b8596fd53c6",
+  "cpuArtifact": {
+    "pr": "wasys-dev/kwfex#86",
+    "sha": "7ea1185f44b91742163440ef03e5a167420c6adb",
+    "runId": 52771126678,
+    "artifactPrefix": "upstream-up-abi10-",
+    "profile": "up",
+    "abi": 10,
+    "unkernelPin": "242405bba3ba617b63044c03e6d7d8ce53bf82f1",
+    "kernel32Sha256": "<64-hex>",
+    "kernel64Sha256": "<64-hex>"
+  },
   "assets": {
     "kernel":      { "path": "unkernel.wasm",   "sha256": "<64-hex>", "abi": 10 },
     "naga":        { "path": "kwvk-naga.wasm",  "sha256": "<64-hex>", "abi": 10 },
@@ -36,6 +47,7 @@ Target upstream: **`pithings/unkernel @ 242405bba3ba617b63044c03e6d7d8ce53bf82f1
 1. `d3d9dxvk` MUST run and pass **before** `d3d11dxvk`.
 2. Pixel check matches `test/wine/page-check.mjs:328-334`: corner RGB near `[32, 48, 80]`, `colours >= 16`, `offBgPixels > width*height*0.05`, `changedPixels > 1000`.
 3. Refusal-only `--capture-shaders` (`browser-page.js:17-27`): empty dir (`shaderRefusals === 0`) = PASS; any `shader-fail-N.{spv,json,wgsl}` = FAIL.
-4. `vk.stats.renderer.errors === 0`, `vk.stats.renderer.lost === 0`.
+4. `vk.stats.renderer.errors === 0`, `vk.stats.renderer.lost === 0`, `draws > 0` (when reported), and **zero** `refused pipeline` / `unsupported shader` / `missing draw` lines in host/guest logs (**`FL11_0` reporting or exit `0` alone NEVER certifies the renderer!**).
 5. **Two back-to-back clean closes** (`dualShutdownOk === true`), zero leaked processes/pages.
-6. Explicit `rendererClass`: `"swiftshader_functional_only"` (`perfClaimAllowed: false`) vs `"hardware_gpu"`.
+6. Explicit `rendererClass`: `"swiftshader_functional_only"` (`perfClaimAllowed: false`) vs `"hardware_gpu"`, plus explicit `cpuPath`: `"kwemu_x86"` vs `"arm64_fex_ge_proton"`.
+7. Desktop ABI 10 CPU artifact (`kwfex#86 @ 7ea1185f44b91742163440ef03e5a167420c6adb`, run `52771126678`, `upstream-up-abi10-<sha>`): `kernel32.wasm`, `kernel64.wasm`, `build.txt`, `kernel.txt`, `kw_emu.h`, `boot-*` logs (`profile=up`, `abi=10`, both UP widths). Upstream `browser-check.mjs` also needs matched `debian.erofs` + `wine-opt.ext4` for Wine 11/Proton + `dxvk-1`.
