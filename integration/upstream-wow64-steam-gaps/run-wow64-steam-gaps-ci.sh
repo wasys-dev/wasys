@@ -104,14 +104,14 @@ run_console_probe() {
   else
     WINEARCH=win64 WINEPREFIX="$prefix" WINEDLLOVERRIDES="mscoree,mshtml=" WINEDEBUG=-all \
       "$WINE_BIN" wineboot --init > /dev/null 2>&1
-    if [ -n "$WINESERVER" ]; then "$WINESERVER" -k || true; "$WINESERVER" -w || true; fi
+    if [ -n "$WINESERVER" ]; then WINEPREFIX="$prefix" "$WINESERVER" -k || true; WINEPREFIX="$prefix" "$WINESERVER" -w || true; fi
     WINEARCH=win64 WINEPREFIX="$prefix" WINEDLLOVERRIDES="mscoree,mshtml=" WINEDEBUG=+wow,+loaddll,+virtual,+seh \
       strace -f -qq -e "trace=${TRACE_LIST}" -o "$strace_log" \
       "$WINE_BIN" "$pe32_exe" > "$out_log" 2> "$dbg_log"
     rc=$?
   fi
   set -e
-  if [ -n "$WINESERVER" ]; then "$WINESERVER" -k || true; "$WINESERVER" -w || true; fi
+  if [ -n "$WINESERVER" ]; then WINEPREFIX="$prefix" "$WINESERVER" -k || true; WINEPREFIX="$prefix" "$WINESERVER" -w || true; fi
   echo "$rc" > "$out_dir/rc-${mode}.txt"
   grep -i -E 'wow|i386|wine32|err:|could not load|failed|seh|syswow64' "$dbg_log" 2>/dev/null | head -n 40 > "$out_dir/probe-${mode}-diag.log" || true
   grep -E 'modify_ldt|set_thread_area|get_thread_area|MAP_32BIT|ENOSYS|futex_waitv|eventfd2|seccomp|unshare|--- SIG(SEGV|ILL|BUS|ABRT)' "$strace_log" 2>/dev/null | head -n 80 > "$sys_hits" || true
@@ -136,55 +136,41 @@ run_gui_probe() {
   chmod 700 /tmp/wl-rt
   write_asoundrc "$raw"
 
-  echo "=== RUN GUI MODE: $mode (track_openat=$track_openat) ==="
-  if [ "$track_openat" = "1" ]; then
-    strace -f -qq -e trace=openat -o "$openat_log" env WINEARCH=win64 WINEPREFIX="$prefix" WINEDLLOVERRIDES="mscoree,mshtml=" WINEDEBUG=-all \
-      "$WINE_BIN" wineboot --init > /dev/null 2>&1 || true
-    # Collect exact filenames opened from i386-windows during wineboot.
-    grep 'i386-windows/' "$openat_log" > /tmp/openat-hits-boot.log || true
-    rm -f "$openat_log"
-  else
-    WINEARCH=win64 WINEPREFIX="$prefix" WINEDLLOVERRIDES="mscoree,mshtml=" WINEDEBUG=-all \
-      "$WINE_BIN" wineboot --init > /dev/null 2>&1 || true
-  fi
+  echo "=== RUN GUI MODE: $mode (track_loaddll=$track_openat) ==="
+  WINEARCH=win64 WINEPREFIX="$prefix" WINEDLLOVERRIDES="mscoree,mshtml=" WINEDEBUG=-all \
+    "$WINE_BIN" wineboot --init > /dev/null 2>&1 || true
   WINEARCH=win64 WINEPREFIX="$prefix" WINEDLLOVERRIDES="mscoree,mshtml=" WINEDEBUG=-all \
     "$WINE_BIN" reg add 'HKCU\Software\Wine\Drivers' /v Graphics /t REG_SZ /d wayland /f > /dev/null 2>&1 || true
-  if [ -n "$WINESERVER" ]; then "$WINESERVER" -k || true; "$WINESERVER" -w || true; fi
+  if [ -n "$WINESERVER" ]; then WINEPREFIX="$prefix" "$WINESERVER" -k || true; WINEPREFIX="$prefix" "$WINESERVER" -w || true; fi
 
   XDG_RUNTIME_DIR=/tmp/wl-rt weston --backend=headless-backend.so --socket=kw-wow64-wl --width=640 --height=480 > "$out_dir/weston-${mode}.log" 2>&1 &
   WESTON_PID=$!
   for _ in $(seq 1 50); do [ -S /tmp/wl-rt/kw-wow64-wl ] && break; sleep 0.1; done
 
-  local trace_expr="$TRACE_LIST"
-  [ "$track_openat" = "1" ] && trace_expr="${TRACE_LIST},openat"
-
   set +e
   if [ "$track_openat" = "1" ]; then
-    # Also run console probe once in this prefix under openat tracking for complete union allowlist.
+    # Capture +loaddll from console probe in this prefix too for union allowlist.
     env -u DISPLAY XDG_RUNTIME_DIR=/tmp/wl-rt WAYLAND_DISPLAY=kw-wow64-wl \
       WINEARCH=win64 WINEPREFIX="$prefix" WINEDLLOVERRIDES="mscoree,mshtml=" WINEDEBUG=+loaddll \
-      strace -f -qq -e trace=openat -o /tmp/openat-console.log \
       "$WINE_BIN" "$pe32_exe" > /dev/null 2> /tmp/loaddll-console.log || true
-    grep 'i386-windows/' /tmp/openat-console.log > /tmp/openat-hits-console.log || true
-    rm -f /tmp/openat-console.log /tmp/loaddll-console.log
   fi
 
   env -u DISPLAY XDG_RUNTIME_DIR=/tmp/wl-rt WAYLAND_DISPLAY=kw-wow64-wl \
     WINEARCH=win64 WINEPREFIX="$prefix" WINEDLLOVERRIDES="mscoree,mshtml=" WINEDEBUG=+waylanddrv,+loaddll \
-    strace -f -qq -e "trace=${trace_expr}" -o "$strace_log" \
+    strace -f -qq -e "trace=${TRACE_LIST}" -o "$strace_log" \
     "$WINE_BIN" "$pe32_exe" --gui > "$out_log" 2> "$dbg_log"
   rc=$?
   set -e
 
   kill "$WESTON_PID" 2>/dev/null || true
   wait "$WESTON_PID" 2>/dev/null || true
-  if [ -n "$WINESERVER" ]; then "$WINESERVER" -k || true; "$WINESERVER" -w || true; fi
+  if [ -n "$WINESERVER" ]; then WINEPREFIX="$prefix" "$WINESERVER" -k || true; WINEPREFIX="$prefix" "$WINESERVER" -w || true; fi
 
   echo "$rc" > "$out_dir/rc-${mode}.txt"
   wl_lines=$(grep -c ':waylanddrv:' "$dbg_log" || true)
   echo "$wl_lines" > "$out_dir/wl-${mode}.txt"
   if [ "$track_openat" = "1" ]; then
-    grep 'i386-windows/' "$strace_log" > /tmp/openat-hits-gui.log || true
+    cp "$dbg_log" /tmp/loaddll-gui.log || true
   fi
   grep -i -E 'wow|i386|err:|could not load|failed|seh|syswow64|build_module.*wow64' "$dbg_log" 2>/dev/null | head -n 40 > "$out_dir/probe-${mode}-diag.log" || true
   grep -E 'modify_ldt|set_thread_area|get_thread_area|MAP_32BIT|ENOSYS|futex_waitv|eventfd2|seccomp|unshare|--- SIG(SEGV|ILL|BUS|ABRT)' "$strace_log" 2>/dev/null | head -n 80 > "$sys_hits" || true
@@ -237,26 +223,28 @@ I386_UNIX_PRESENT=0
 run_console_probe "win64_pure_amd64_pe32_dlls"
 run_gui_probe "win64_gui_full" "1"
 
-# 3) Build pruned minimal i386-windows/ allowlist from exact kernel openat hits!
+# 3) Build pruned minimal i386-windows/ allowlist from exact WINEDEBUG=+loaddll module loads
+#    during console & --gui execution ONLY (NOT wineboot's full-dir copy!).
 python3 - "$WINE_ROOT/i386-windows" "$out_dir/i386-windows-minimal-allowlist.txt" <<'PY'
 import os, re, sys
 
 win_dir, out_list = sys.argv[1], sys.argv[2]
 avail = {name.lower(): name for name in os.listdir(win_dir) if os.path.isfile(os.path.join(win_dir, name))}
 needed = set()
-pat = re.compile(r'i386-windows/([^"\s]+)')
-for p in ("/tmp/openat-hits-boot.log", "/tmp/openat-hits-console.log", "/tmp/openat-hits-gui.log"):
+# Match all Loaded L"...\foo.dll" at ... lines from WINEDEBUG=+loaddll.
+pat = re.compile(r'build_module Loaded L"[^"]*\\([^"\\]+)" at ([0-9a-fA-F]+):')
+for p in ("/tmp/loaddll-console.log", "/tmp/loaddll-gui.log"):
     if not os.path.exists(p):
         continue
     for line in open(p, encoding="utf-8", errors="replace"):
-        if "ENOENT" in line:
+        m = pat.search(line)
+        if not m:
             continue
-        for m in pat.findall(line):
-            base = os.path.basename(m).lower()
-            if base in avail:
-                needed.add(avail[base])
+        mod, addr_hex = m.group(1).lower(), m.group(2)
+        # Include any module loaded below 4 GiB (PE32 WoW64 space) OR explicit system DLLs.
+        if int(addr_hex, 16) < 0x100000000 and mod in avail:
+            needed.add(avail[mod])
 
-# Always include core wow64/pe32 loader DLLs if present.
 for must in ("ntdll.dll", "kernel32.dll", "kernelbase.dll", "apisetschema.dll"):
     if must in avail:
         needed.add(avail[must])
@@ -267,7 +255,7 @@ with open(out_list, "w", encoding="utf-8") as fh:
         fh.write(f"{name} {sz}\n")
 print(f"PRUNED_ALLOWLIST_COUNT={len(needed)}")
 PY
-rm -f /tmp/openat-hits-boot.log /tmp/openat-hits-console.log /tmp/openat-hits-gui.log
+rm -f /tmp/loaddll-console.log /tmp/loaddll-gui.log
 
 # Swap full i386-windows/ aside and install ONLY the pruned allowlist!
 rm -rf /tmp/i386-windows-full-bak
