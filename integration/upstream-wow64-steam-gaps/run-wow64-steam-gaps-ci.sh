@@ -137,12 +137,26 @@ run_gui_probe() {
   write_asoundrc "$raw"
 
   echo "=== RUN GUI MODE: $mode (track_loaddll=$track_openat) ==="
-  WINEARCH=win64 WINEPREFIX="$prefix" WINEDLLOVERRIDES="mscoree,mshtml=" WINEDEBUG=-all \
-    "$WINE_BIN" wineboot --init > /dev/null 2>&1 || true
+  if [ "$mode" = "win64_gui_pruned" ]; then
+    WINEARCH=win64 WINEPREFIX="$prefix" WINEDLLOVERRIDES="mscoree,mshtml=" WINEDEBUG=+err \
+      "$WINE_BIN" wineboot --init > "$out_dir/wineboot-pruned.log" 2>&1 || true
+    syswow_n=$(ls -1 "$prefix/drive_c/windows/syswow64" 2>/dev/null | wc -l)
+    echo "PRUNED_POST_WINEBOOT_SYSWOW64_FILES=$syswow_n"
+    if [ ! -f "$prefix/drive_c/windows/syswow64/kernel32.dll" ]; then
+      echo "PRUNED_SYSWOW64_FALLBACK_COPY=1"
+      mkdir -p "$prefix/drive_c/windows/syswow64"
+      cp -a "$WINE_ROOT/i386-windows"/. "$prefix/drive_c/windows/syswow64"/
+    else
+      echo "PRUNED_SYSWOW64_FALLBACK_COPY=0"
+    fi
+  else
+    WINEARCH=win64 WINEPREFIX="$prefix" WINEDLLOVERRIDES="mscoree,mshtml=" WINEDEBUG=-all \
+      "$WINE_BIN" wineboot --init > /dev/null 2>&1 || true
+  fi
   WINEARCH=win64 WINEPREFIX="$prefix" WINEDLLOVERRIDES="mscoree,mshtml=" WINEDEBUG=-all \
     "$WINE_BIN" reg add 'HKCU\Software\Wine\Drivers' /v Graphics /t REG_SZ /d wayland /f > /dev/null 2>&1 || true
   if [ -n "$WINESERVER" ]; then WINEPREFIX="$prefix" "$WINESERVER" -k || true; WINEPREFIX="$prefix" "$WINESERVER" -w || true; fi
-  echo "SYSWOW64_KERNEL32=$( [ -f "$prefix/drive_c/windows/syswow64/kernel32.dll" ] && echo 1 || echo 0 ) SYSWOW64_NTDLL=$( [ -f "$prefix/drive_c/windows/syswow64/ntdll.dll" ] && echo 1 || echo 0 )"
+  echo "SYSWOW64_KERNEL32=$( [ -f "$prefix/drive_c/windows/syswow64/kernel32.dll" ] && echo 1 || echo 0 ) SYSWOW64_NTDLL=$( [ -f "$prefix/drive_c/windows/syswow64/ntdll.dll" ] && echo 1 || echo 0 ) SYSWOW64_TOTAL=$(ls -1 "$prefix/drive_c/windows/syswow64" 2>/dev/null | wc -l)"
 
   XDG_RUNTIME_DIR=/tmp/wl-rt weston --backend=headless-backend.so --socket=kw-wow64-wl --width=640 --height=480 > "$out_dir/weston-${mode}.log" 2>&1 &
   WESTON_PID=$!

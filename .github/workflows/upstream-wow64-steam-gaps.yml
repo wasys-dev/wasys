@@ -51,6 +51,7 @@ jobs:
             out/wow64-steam-gaps/wine64-layout.txt
             out/wow64-steam-gaps/i386-windows-extract.txt
             out/wow64-steam-gaps/i386-windows-minimal-allowlist.txt
+            out/wow64-steam-gaps/wineboot-pruned.log
             out/wow64-steam-gaps/probe-*.log
             out/wow64-steam-gaps/sfx-*.raw
             out/wow64-steam-gaps/pe-metadata.txt
