@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
-name: Check FEX region interior entry and exact budgets
+name: Check rebased regional entries against split execution
 on:
   push:
-    branches: [codex/h3-ab-fixed-members]
+    branches: [codex/h3-aligned-proof]
 permissions:
   actions: read
   contents: read
@@ -27,5 +27,5 @@ jobs:
       - run: python3 playground/runner/import-h3.py
         env:
           GH_TOKEN: ${{ github.token }}
-      - run: node runner/h3-fixed-entry.mjs dist/h3-candidate-compiler.wasm
+      - run: node runner/h3-same-offset-proof.mjs dist/h3-candidate-compiler.wasm
         working-directory: playground
