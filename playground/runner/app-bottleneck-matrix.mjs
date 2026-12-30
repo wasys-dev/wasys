@@ -715,7 +715,7 @@ try {
 }
 
 await writeFile(join(outputDir, 'results.json'), JSON.stringify(report, null, 2) + '\n');
-if (report.runs.length !== workloads.length || report.runs.some((row) =>
+if (report.runs.length !== selectedWorkloads.length || report.runs.some((row) =>
   !row.pass || !row.guestCleanExit || row.shutdown?.active !== 0 ||
   row.shutdown?.installed !== row.shutdown?.released || row.shutdown?.compilerClosed !== true))
   process.exitCode = 1;
