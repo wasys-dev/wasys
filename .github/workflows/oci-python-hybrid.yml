@@ -102,6 +102,14 @@ jobs:
         run: |
           node --test runner/h3-jit-memo.test.mjs
           OCI_RUNTIME_PAIRS=1 OCI_H3=1 node runner/exec.mjs python
+      - uses: actions/checkout@v4
+        if: success() && matrix.order == 'forward'
+        with:
+          repository: wasys-dev/wafex
+          ref: 5d23da46575daa8d1350cb2557c15120eb035750
+          persist-credentials: false
+          path: emit-host
+          sparse-checkout: runtime
       - name: Inspect exact compiler output for representative read sequences
         if: success() && matrix.order == 'forward'
         working-directory: playground

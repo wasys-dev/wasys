@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Action-only codegen witness. This runs outside the Chrome Linux timings.
-import {createSnapshotCompiler} from '../dist/off/@wasys-dev/unkernel/dist/trackb/snapshot-compiler.mjs';
+import {createSnapshotCompiler} from '../../emit-host/runtime/snapshot-compiler.mjs';
 import {readFileSync} from 'node:fs';
 import {strict as assert} from 'node:assert';
 import {createHash} from 'node:crypto';
