@@ -129,11 +129,13 @@ function metadataBytes(result,limit) {
 export function matchesJitBlock(fresh,cached,pc,sourcePC,frame,alignedOrigin=false) {
   if (!byteView(fresh) || !byteView(cached) || fresh.length!==cached.length) return false;
   if (!frame) return sameBytes(fresh,cached);
-  if (alignedOrigin && pcField(fresh,pc,true,true)>=0 &&
-      (typeof sourcePC!=='bigint' || (pc&4095n)!==(sourcePC&4095n))) return false;
-  const valid=(pcField(fresh,pc,true)>=0 && pcField(cached,sourcePC,true)>=0) ||
-    (alignedOrigin && pcField(fresh,pc,true,true)>=0 && pcField(cached,sourcePC,true,true)>=0);
-  return valid && sameBytes(fresh,cached);
+  if (alignedOrigin && pcField(fresh,pc,true,true)>=0) {
+    // ap retains its original trailer. Both trailers are validated before
+    // comparing every other byte, and the root page offset must be unchanged.
+    return typeof sourcePC==='bigint' && (pc&4095n)===(sourcePC&4095n) &&
+      pcField(cached,sourcePC,true,true)>=0 && sameBytes(fresh,cached,fresh.length-8);
+  }
+  return pcField(fresh,pc,true)>=0 && pcField(cached,sourcePC,true)>=0 && sameBytes(fresh,cached);
 }
 // Each memo accepts exactly one ABI. Frame blocks read the live entry RIP.
 // This describes the complete live single-page fetch, not a decoded prefix.
@@ -169,6 +171,10 @@ export function createJitMemo({frame=false,protect=false,room=false,small=false,
   // Keep proven hits separate from first-use blocks to avoid evicting the
   // next process's hot set before reaching it. Both queues share one budget.
   const buckets=new Map(), lru=new Map(), hot=new Map();
+  // Direct hits carry no mutable view of the cached module. Only this memo
+  // can copy or compare it, and only while the entry is still resident.
+  const directEntries=alignedOrigin ? new WeakMap() : null;
+  const setBytes=Uint8Array.prototype.set;
   let hotBytes=0;
   function detach(entry) {
     if (hot.delete(entry)) hotBytes-=entry.size;
@@ -273,29 +279,51 @@ export function createJitMemo({frame=false,protect=false,room=false,small=false,
     bucket.push(entry); lru.set(entry,true); held+=size; ++counts.stored;
     return true;
   }
-  function lookup(pc,bytes,limit,pages) {
+  function lookup(pc,bytes,limit,pages,directAligned=false) {
     ++counts.lookups;
     if (request(pc,bytes,limit,pages,boundary) && (!frame || (pc>0n && pc<(1n<<47n)))) {
       const bits=pcBits(pc), entry=find(buckets.get(bucketKey(bits,bytes,limit,pages)),bytes,bits);
       if (entry?.blocked) ++counts.blockedMisses;
       else if (entry) {
-        const block=new Uint8Array(entry.block);
-        // Tag the requested PC for installation statistics in both cases.
-        // This updates only the validated trailer; frame code reads live RIP.
-        new DataView(block.buffer).setBigUint64(entry.field,bits,true);
+        const direct=!!entry.offsets && directAligned && !!directEntries;
         const meta=JSON.parse(decoder.decode(entry.meta));
+        let block;
+        if (!direct) {
+          block=new Uint8Array(entry.block);
+          // Ordinary fp/pc keep their existing requested-PC trailer. ap keeps
+          // the compiler's original PC; its live RIP supplies the destination.
+          if (!entry.offsets) new DataView(block.buffer).setBigUint64(entry.field,bits,true);
+        }
         touch(entry,true); ++counts.hits;
         const moved=bits!==entry.pc;
         if (moved) ++counts.moved; else ++counts.samePC;
-        return {result:{block,...meta},consumed:entry.consumed,moved,
-          ...(frame ? {sourcePC:bits} : {}),
+        const hit={result:direct ? meta : {block,...meta},consumed:entry.consumed,moved,
+          ...(frame ? {sourcePC:entry.offsets ? entry.pc : bits} : {}),
           ...(entry.offsets ? {alignedRequest:{pc:bits,originPC:entry.pc,bytes,limit,pages},
             alignedOffsets:Array.from(entry.offsets)} : {}),
           ...(pfn ? {pfnCertified:entry.pfnCertified===true} : {})};
+        if (direct) { hit.blockLength=entry.block.length; directEntries.set(hit,entry); }
+        return hit;
       }
     }
     ++counts.misses;
     return null;
+  }
+  function liveAligned(hit,pc) {
+    const entry=directEntries?.get(hit), r=hit?.alignedRequest;
+    return entry && entry.offsets && entry.block && !entry.blocked &&
+      (lru.has(entry) || hot.has(entry)) && typeof pc==='bigint' && r?.pc===pc &&
+      r.originPC===entry.pc && (pc&4095n)===(entry.pc&4095n) ? entry : null;
+  }
+  function copyAligned(hit,pc,target) {
+    const entry=liveAligned(hit,pc);
+    if (!entry || !(target instanceof Uint8Array) || target.byteLength!==entry.block.length) return false;
+    setBytes.call(target,entry.block);
+    return true;
+  }
+  function matchesAligned(hit,pc,fresh) {
+    const entry=liveAligned(hit,pc);
+    return !!entry && matchesJitBlock(fresh,entry.block,pc,entry.pc,true,true);
   }
   // Called only after a fresh normal JIT result passed the compiler proof and
   // was successfully copied. true certifies a resident entry, null means no
@@ -322,5 +350,6 @@ export function createJitMemo({frame=false,protect=false,room=false,small=false,
     return {...counts,entries:lru.size+hot.size,bytes:held,blockedEntries:blocked,
       maxEntries,maxBytes,hotEntries:hot.size,hotBytes};
   }
-  return {remember,lookup,clear,snapshot,...(pfn ? {certify} : {})};
+  return {remember,lookup,clear,snapshot,...(alignedOrigin ? {copyAligned,matchesAligned} : {}),
+    ...(pfn ? {certify} : {})};
 }

@@ -249,11 +249,18 @@ export async function runtimePair(profile) {
         if (globalThis.h3AlignedOrigin) {
           const a=last.alignedFrame, before=samples.at(-1).pc?.alignedFrame;
           const counters=['hits','moved','misses','offsetRejects','installedHits','installedMoved'];
-          if (!a || !before || !a.installedHits || !a.installedMoved ||
-              counters.some(k=>a[k]!==before[k]))
-            throw Error('Missing or changed AP installation evidence '+JSON.stringify({a,before}));
-          console.log('H3_ALIGNED_HOST',JSON.stringify({mode:requestedProfile,...a,
-            samples:samples.map(({stage,pc})=>({stage,installed:pc.instances+pc.reused,...pc.alignedFrame}))}));
+          const proof=globalThis.readH3Stats().alignedProof;
+          if (!a || !before || !a.installedHits || !proof?.sourceMovedReplayed ||
+              proof.sourceMovedReplayed>proof.replayed || counters.some(k=>a[k]!==before[k]))
+            throw Error('Missing or changed AP installation evidence '+JSON.stringify({a,before,proof}));
+          // The host sees the original trailer, not the requested guest PC.
+          console.log('H3_ALIGNED_HOST',JSON.stringify({mode:requestedProfile,
+            host:{hits:a.hits,trailerMoved:a.moved,installedHits:a.installedHits,
+              installedTrailerMoved:a.installedMoved,misses:a.misses,offsetRejects:a.offsetRejects},
+            sourceMovedReplayed:proof.sourceMovedReplayed,sourceMovedVerified:proof.sourceMovedVerified,
+            samples:samples.map(({stage,pc,alignedProof})=>({stage,installed:pc.instances+pc.reused,
+              hostTrailerMoved:pc.alignedFrame.moved,installedHits:pc.alignedFrame.installedHits,
+              sourceMovedReplayed:alignedProof.sourceMovedReplayed}))}));
         }
         if (globalThis.h3Share && (last.frameRetention?.limit!==globalThis.h3FrameInstanceLimit ||
             last.frameRetention.peak>globalThis.h3FrameInstanceLimit || last.frameRetention.retained!==0 ||
@@ -291,7 +298,8 @@ export async function runtimePair(profile) {
         if (globalThis.h3InheritHot && (!memo.inheritedMoved ||
             memo.inheritedMoved>memo.inherited || memo.inherited>memo.hits))
           throw Error('No authenticated hot code inheritance '+JSON.stringify(memo));
-        if (last.retained || (globalThis.h3Share ? !last.movedReuse : last.reused))
+        if (last.retained || (globalThis.h3Share ?
+            (globalThis.h3AlignedOrigin ? !last.reused : !last.movedReuse) : last.reused))
           throw Error('Unexpected shared entry lifetime: '+JSON.stringify(last));
         if (!last.closed || last.held || last.entries || !memo.released || memo.bytes || memo.entries ||
             !memo.moved || memo.hits!==memo.exact+memo.replayed ||
@@ -360,7 +368,9 @@ export async function runtimePair(profile) {
     const alignedProof=globalThis.h3AlignedOrigin ? globalThis.readH3Stats().alignedProof : undefined;
     if (globalThis.h3AlignedOrigin && (!alignedProof?.ready || !alignedProof.released ||
         alignedProof.priorRejected || !alignedProof.replayed || !alignedProof.moved ||
-        alignedProof.moved>alignedProof.replayed+alignedProof.verified ||
+        alignedProof.moved!==alignedProof.sourceMovedReplayed+alignedProof.sourceMovedVerified ||
+        alignedProof.sourceMovedReplayed>alignedProof.replayed ||
+        alignedProof.sourceMovedVerified>alignedProof.verified ||
         !alignedProof.replayStaged || alignedProof.replayStaged>alignedProof.staged ||
         !stageFixed?.reused))
       throw Error('Missing aligned origin replay or resident entry evidence '+JSON.stringify({alignedProof,stageFixed}));

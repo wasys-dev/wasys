@@ -99,7 +99,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       !stageFixed || !globalThis.h3PcMode)))
     throw Error('Aligned origins require frame JIT and entry staging');
   const alignedProof=alignedOrigin ? {priorRejected:0,stageSkipped:0,stageRejected:0,staged:0,
-    replayStaged:0,verified:0,replayed:0,moved:0,released:false} : null;
+    replayStaged:0,verified:0,replayed:0,moved:0,sourceMovedReplayed:0,sourceMovedVerified:0,released:false} : null;
   const boundaryProof=boundary ? {lookups:0,hits:0,eligible:0,verified:0,replayed:0,
     rejected:0,stored:0,released:false} : null;
   const framePfn=globalThis.h3FramePfn??false;
@@ -272,6 +272,12 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     new DataView(mem.buffer).setUint32(u32(countPtr),result.telemetry.decoded,true);
     return result.block.byteLength;
   }
+  function copyAlignedResult(mem,output,countPtr,hit,pc) {
+    const target=new Uint8Array(mem.buffer,u32(output),hit.blockLength);
+    if (!jitMemo.copyAligned(hit,pc,target)) throw Error('Stale aligned replay');
+    new DataView(mem.buffer).setUint32(u32(countPtr),hit.result.telemetry.decoded,true);
+    return hit.blockLength;
+  }
   function stagePortable(e,candidate,pc,mem,output,capacity) {
     if (candidate.cir.length>u32(capacity) || candidate.consumed<1 || candidate.consumed>256)
       return false;
@@ -320,7 +326,9 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     // A prior hit must be for this exact request. Never let a shortcut bypass
     // the aligned-origin check; on failure perform the normal lookup instead.
     if (prior && !alignedHit(prior,pc,bytes,limit,pages)) { ++alignedProof.priorRejected; prior=null; }
-    let hit=prior ?? (cacheable && (phase==='verify' || globalThis.h3FirstUse) && jitMemo.lookup(pc,bytes,limit,pages));
+    const directAligned=alignedOrigin && normalPfn && branchPage===undefined;
+    let hit=prior ?? (cacheable && (phase==='verify' || globalThis.h3FirstUse) &&
+      jitMemo.lookup(pc,bytes,limit,pages,directAligned));
     if (hit && !alignedHit(hit,pc,bytes,limit,pages)) throw Error('Invalid aligned JIT hit');
     // A declined cold trial uses the legacy path. Do not let an ap hit bypass
     // the policy switch or poison its resident entry with an fp replacement.
@@ -333,14 +341,15 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     // Only fp may receive a PFN receipt. An authenticated ap hit still uses
     // the ordinary install path and is staged with its exact root offset.
     if (hit && globalThis.h3PcMode==='replay' && (!pfnRequest || hit.pfnCertified || hit.alignedOffsets) &&
-        hit.result.block.length<=u32(capacity)) {
-      const size=copyResult(mem,output,capacity,countPtr,hit.result);
+        (hit.blockLength ?? hit.result.block.length)<=u32(capacity)) {
+      const size=hit.blockLength!==undefined ? copyAlignedResult(mem,output,countPtr,hit,pc) :
+        copyResult(mem,output,capacity,countPtr,hit.result);
       if (size>0) {
         replayLength=hit.consumed;
         ++jitProof.replayed;
         if (alignedProof && hit.alignedOffsets) {
           ++alignedProof.replayed;
-          if (hit.moved) ++alignedProof.moved;
+          if (hit.alignedRequest.originPC!==pc) { ++alignedProof.moved; ++alignedProof.sourceMovedReplayed; }
         }
         if (crossing) ++boundaryProof.replayed;
         if (hit.moved) ++jitProof.moved;
@@ -435,12 +444,13 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       if (hit) {
         if (!eligible || consumed!==hit.consumed ||
             result.telemetry.decoded!==hit.result.telemetry.decoded ||
-            !matchesJitBlock(result.block,hit.result.block,pc,hit.sourcePC,frameBinding,alignedOrigin))
+            !(hit.blockLength!==undefined ? jitMemo.matchesAligned(hit,pc,result.block) :
+              matchesJitBlock(result.block,hit.result.block,pc,hit.sourcePC,frameBinding,alignedOrigin)))
           throw Error('Relocated JIT disagrees with fresh compilation at '+pc.toString(16));
         ++jitProof.exact;
         if (alignedProof && hit.alignedOffsets) {
           ++alignedProof.verified;
-          if (hit.moved) ++alignedProof.moved;
+          if (hit.alignedRequest.originPC!==pc) { ++alignedProof.moved; ++alignedProof.sourceMovedVerified; }
         }
         if (crossing) ++boundaryProof.verified;
         if (hit.moved) ++jitProof.moved;
@@ -557,7 +567,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         // The kernel still installs and authorizes the returned block afresh.
         if (globalThis.h3InheritHot && jitMemo &&
             (phase==='verify' || (phase==='record' && globalThis.h3FirstUse))) {
-          const prior=jitMemo.lookup(pc,bytes,limit,pages);
+          const prior=jitMemo.lookup(pc,bytes,limit,pages,alignedOrigin);
           if (prior && !alignedHit(prior,pc,bytes,limit,pages)) ++alignedProof.priorRejected;
           else if (prior) {
             ++jitProof.inherited;
