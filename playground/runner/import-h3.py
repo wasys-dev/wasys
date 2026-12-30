@@ -26,16 +26,16 @@ KERNEL = {
     "repo": "wasys-dev/kwfex",
     "repo_id": 1513618541,
     "workflow": ".github/workflows/hybrid.yml",
-    "branch": "codex/h3-resident-entry",
+    "branch": "codex/h3-warm-grants",
     "event": "workflow_dispatch",
-    "run": 52658735658,
-    "head": "bf9df5343aadae9d7ceae8f98da6e53ea47840ed",
-    "build": "bf9df5343aadae9d7ceae8f98da6e53ea47840ed",
-    "artifact": 18204150388,
+    "run": 52681935288,
+    "head": "2cd681acf973de95f630c9f8572bab1105269342",
+    "build": "2cd681acf973de95f630c9f8572bab1105269342",
+    "artifact": 18213345290,
     "prefix": "experimental-linux-cir",
-    "archive_bytes": 13420547,
-    "wasm_sha": "d5816b38aa1a8c25fd7f2dbc1a8823ebcb84397cd8b39eff2bc0628f93c2a4d8",
-    "archive_sha": "f7996a7bda4c387a59caace732ed2ca21bfaf2dc1fd95ae6a15b98050b680b84"
+    "archive_bytes": 13422363,
+    "wasm_sha": "bae3bc504fc05528b4342d8cf62e980b46866e1aa85bf889ed402a5dd733d2a4",
+    "archive_sha": "6be31322c24914dd01ea29874e7de9c69992dff8bf9bb4875f4087a3a8602e03"
 }
 COMPILER = {
     "repo": "wasys-dev/wafex",
@@ -172,7 +172,7 @@ def import_h3():
         raise ValueError("GH_TOKEN is required")
     candidate_pin_data = candidate_pin()
 
-    with open_pinned(KERNEL, "5326a8499fa02597ad8758724da61ef7ffbce9f6") as bundle:
+    with open_pinned(KERNEL, "2209869ba2098281d7971d6f2a79c99c53a5faf9") as bundle:
         manifest = json.loads(member(bundle, "result/manifest.json", drain.MAX_METADATA))
         kernel = wasm(bundle, "result/kernel32.wasm")
     if not (manifest.get("schema") == "track-b-abi10-formal-bundle-v1"
