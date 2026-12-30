@@ -37,6 +37,14 @@ jobs:
             rm -rf /var/lib/apt/lists/*
             dpkg-query -W -f='\''${Package}=${Version} (${Architecture})\n'\'' libc6 zlib1g python3 coreutils dash | sort > /out/installed-packages.txt
             cat /out/installed-packages.txt
+            # Debian slim excludes /usr/share/man and /usr/share/doc via dpkg.cfg.d/docker; remove orphaned doc/man links only.
+            for l in /etc/alternatives/*; do
+              [ -L "$l" ] || continue
+              case "$(readlink "$l")" in
+                /usr/share/man/*|/usr/share/doc/*) rm -f "$l" ;;
+              esac
+            done
+            rm -rf /usr/share/doc /usr/share/man
             tar -cf /out/debian-bookworm-amd64-python.tar \
               --exclude=./proc --exclude=./sys --exclude=./dev --exclude=./.dockerenv \
               --exclude=./out \
