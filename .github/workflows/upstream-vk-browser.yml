@@ -65,12 +65,28 @@ jobs:
           echo "$NEEDED" | grep -q 'libvulkan.so.1'
           echo "$NEEDED" | grep -q 'libwayland-client.so.0'
           echo "$NEEDED" | grep -q 'libc.so.6'
+          if echo "$NEEDED" | grep -qi 'libasound'; then
+            echo "ERROR: libasound must be dlopen'd, not DT_NEEDED" >&2
+            exit 1
+          fi
           if strings out-vk-probe/vk_wayland_probe | grep -qiE 'wafex|fexemu'; then
             echo "ERROR: forbidden wafex/fex reference" >&2
             exit 1
           fi
           out-vk-probe/vk_wayland_probe --self-check --vert out-vk-probe/probe.vert.spv --frag out-vk-probe/probe.frag.spv
+          out-vk-probe/vk_wayland_probe --audio-tone --audio-only | tee /tmp/audio_probe.log
+          grep -q 'VK_PROBE_AUDIO mode=alsa_tone opened=0 frames=0 non_zero=0 err=' /tmp/audio_probe.log
           (cd out-vk-probe && sha256sum vk_wayland_probe probe.vert.spv probe.frag.spv > SHA256SUMS && cat SHA256SUMS)
+      - name: Verify non-invasive SoundSink tap contract against unkernel@3aa13b15
+        run: |
+          set -euo pipefail
+          git init -q "$RUNNER_TEMP/unkernel-ro"
+          git -C "$RUNNER_TEMP/unkernel-ro" fetch -q --no-tags --depth=1 \
+            https://github.com/wasys-dev/unkernel.git 3aa13b15fb25da369d3ce861cd1b6f6ae491624d
+          git -C "$RUNNER_TEMP/unkernel-ro" checkout -q FETCH_HEAD -- js/core/sound.ts test/vk/x86-game-page.js
+          UNKERNEL_DIR="$RUNNER_TEMP/unkernel-ro" \
+            node --test integration/upstream-vk-browser/test-vk-sound-tap-contract.mjs
+          echo "VK_SOUND_TAP_3AA13B15_CONTRACT=PASS"
       - name: Run non-screenshot browser oracle and dual-shutdown driver unit tests
         run: |
           set -euo pipefail

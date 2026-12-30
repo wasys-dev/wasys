@@ -13,6 +13,7 @@
 #define _POSIX_C_SOURCE 200809L
 #define VK_USE_PLATFORM_WAYLAND_KHR
 
+#include <dlfcn.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,10 +26,96 @@
 #define PROBE_W 256u
 #define PROBE_H 256u
 #define MAX_TIMED_FRAMES 512u
+#define AUDIO_RATE 48000u
+#define AUDIO_CHANNELS 2u
+#define AUDIO_FRAMES 4800u
 
 static const uint8_t BG_RGB[3] = { 24u, 32u, 48u };
 static const uint8_t BEFORE_RGB[3] = { 24u, 144u, 232u };
 static const uint8_t AFTER_RGB[3] = { 232u, 144u, 24u };
+
+// Deterministic stereo S16_LE tone (non-zero triangle wave) for optional --audio-tone.
+static size_t fill_deterministic_tone(int16_t *pcm, size_t frames) {
+  size_t non_zero = 0u;
+  for (size_t i = 0u; i < frames; ++i) {
+    // 480 Hz triangle wave at 48 kHz (period = 100 samples), amplitude 8000.
+    const int phase = (int)(i % 100u);
+    const int tri = (phase < 50) ? (-8000 + phase * 320) : (8000 - (phase - 50) * 320);
+    const int16_t sample = (tri == 0) ? 160 : (int16_t)tri;
+    pcm[i * 2u] = sample;
+    pcm[i * 2u + 1u] = (int16_t)(-sample);
+    if (pcm[i * 2u] != 0) ++non_zero;
+    if (pcm[i * 2u + 1u] != 0) ++non_zero;
+  }
+  return non_zero;
+}
+
+// Runtime dlopen("libasound.so.2") so DT_NEEDED stays strictly
+// libc.so.6 libvulkan.so.1 libwayland-client.so.0 (zero hard ALSA dep).
+static int run_optional_alsa_tone(void) {
+  void *lib = dlopen("libasound.so.2", RTLD_LAZY);
+  if (lib == NULL) {
+    printf("VK_PROBE_AUDIO mode=alsa_tone opened=0 frames=0 non_zero=0 err=no_libasound\n");
+    fflush(stdout);
+    return -1;
+  }
+  typedef int (*pcm_open_fn)(void **, const char *, int, int);
+  typedef int (*pcm_set_params_fn)(void *, int, int, unsigned int, unsigned int, int, unsigned int);
+  typedef long (*pcm_writei_fn)(void *, const void *, unsigned long);
+  typedef int (*pcm_op_fn)(void *);
+
+  pcm_open_fn fn_open = (pcm_open_fn)(uintptr_t)dlsym(lib, "snd_pcm_open");
+  pcm_set_params_fn fn_set = (pcm_set_params_fn)(uintptr_t)dlsym(lib, "snd_pcm_set_params");
+  pcm_writei_fn fn_write = (pcm_writei_fn)(uintptr_t)dlsym(lib, "snd_pcm_writei");
+  pcm_op_fn fn_drain = (pcm_op_fn)(uintptr_t)dlsym(lib, "snd_pcm_drain");
+  pcm_op_fn fn_close = (pcm_op_fn)(uintptr_t)dlsym(lib, "snd_pcm_close");
+  if (!fn_open || !fn_set || !fn_write || !fn_drain || !fn_close) {
+    dlclose(lib);
+    printf("VK_PROBE_AUDIO mode=alsa_tone opened=0 frames=0 non_zero=0 err=missing_sym\n");
+    fflush(stdout);
+    return -1;
+  }
+  void *pcm_handle = NULL;
+  // SND_PCM_STREAM_PLAYBACK = 0
+  int rc = fn_open(&pcm_handle, "default", 0, 0);
+  if (rc < 0 || pcm_handle == NULL) {
+    dlclose(lib);
+    printf("VK_PROBE_AUDIO mode=alsa_tone opened=0 frames=0 non_zero=0 err=%d\n", rc);
+    fflush(stdout);
+    return rc ? rc : -1;
+  }
+  // SND_PCM_FORMAT_S16_LE = 2, SND_PCM_ACCESS_RW_INTERLEAVED = 3
+  rc = fn_set(pcm_handle, 2, 3, AUDIO_CHANNELS, AUDIO_RATE, 1, 50000u);
+  if (rc < 0) {
+    fn_close(pcm_handle);
+    dlclose(lib);
+    printf("VK_PROBE_AUDIO mode=alsa_tone opened=0 frames=0 non_zero=0 err=%d\n", rc);
+    fflush(stdout);
+    return rc;
+  }
+  int16_t *buf = (int16_t *)malloc(AUDIO_FRAMES * AUDIO_CHANNELS * sizeof(int16_t));
+  if (buf == NULL) {
+    fn_close(pcm_handle);
+    dlclose(lib);
+    printf("VK_PROBE_AUDIO mode=alsa_tone opened=0 frames=0 non_zero=0 err=oom\n");
+    fflush(stdout);
+    return -1;
+  }
+  const size_t non_zero = fill_deterministic_tone(buf, AUDIO_FRAMES);
+  const long wrote = fn_write(pcm_handle, buf, AUDIO_FRAMES);
+  free(buf);
+  (void)fn_drain(pcm_handle);
+  (void)fn_close(pcm_handle);
+  dlclose(lib);
+  if (wrote < 0) {
+    printf("VK_PROBE_AUDIO mode=alsa_tone opened=1 frames=0 non_zero=0 err=%ld\n", wrote);
+    fflush(stdout);
+    return (int)wrote;
+  }
+  printf("VK_PROBE_AUDIO mode=alsa_tone opened=1 frames=%ld non_zero=%zu err=0\n", wrote, non_zero);
+  fflush(stdout);
+  return 0;
+}
 
 struct vertex2d {
   float x;
@@ -275,10 +362,16 @@ int main(int argc, char **argv) {
   const char *frag_path = "probe.frag.spv";
   uint32_t max_frames = 300u;
   int self_check = 0;
+  int audio_tone = 0;
+  int audio_only = 0;
 
   for (int i = 1; i < argc; ++i) {
     if (strcmp(argv[i], "--self-check") == 0) {
       self_check = 1;
+    } else if (strcmp(argv[i], "--audio-tone") == 0) {
+      audio_tone = 1;
+    } else if (strcmp(argv[i], "--audio-only") == 0) {
+      audio_only = 1;
     } else if (strcmp(argv[i], "--vert") == 0 && i + 1 < argc) {
       vert_path = argv[++i];
     } else if (strcmp(argv[i], "--frag") == 0 && i + 1 < argc) {
@@ -286,6 +379,11 @@ int main(int argc, char **argv) {
     } else if (strcmp(argv[i], "--max-frames") == 0 && i + 1 < argc) {
       max_frames = (uint32_t)strtoul(argv[++i], NULL, 10);
     }
+  }
+
+  if (audio_only && audio_tone) {
+    (void)run_optional_alsa_tone();
+    return 0;
   }
 
   if (self_check) {
@@ -300,12 +398,19 @@ int main(int argc, char **argv) {
     }
     free(vb);
     free(fb);
-    printf("VK_PROBE_SELF_CHECK=PASS geometry=indexed_vertex vertices=4 indices=6 vert_bytes=%zu frag_bytes=%zu bg_rgb=%u,%u,%u before_rgb=%u,%u,%u after_rgb=%u,%u,%u\n",
+    int16_t tone_chk[AUDIO_FRAMES * AUDIO_CHANNELS];
+    const size_t tone_nz = fill_deterministic_tone(tone_chk, AUDIO_FRAMES);
+    printf("VK_PROBE_SELF_CHECK=PASS geometry=indexed_vertex vertices=4 indices=6 vert_bytes=%zu frag_bytes=%zu bg_rgb=%u,%u,%u before_rgb=%u,%u,%u after_rgb=%u,%u,%u tone_frames=%u tone_non_zero=%zu\n",
            vsz, fsz,
            (unsigned)BG_RGB[0], (unsigned)BG_RGB[1], (unsigned)BG_RGB[2],
            (unsigned)BEFORE_RGB[0], (unsigned)BEFORE_RGB[1], (unsigned)BEFORE_RGB[2],
-           (unsigned)AFTER_RGB[0], (unsigned)AFTER_RGB[1], (unsigned)AFTER_RGB[2]);
+           (unsigned)AFTER_RGB[0], (unsigned)AFTER_RGB[1], (unsigned)AFTER_RGB[2],
+           (unsigned)AUDIO_FRAMES, tone_nz);
     return 0;
+  }
+
+  if (audio_tone) {
+    (void)run_optional_alsa_tone();
   }
 
   const double start_ms = now_ms();

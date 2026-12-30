@@ -32,5 +32,6 @@ Target harness: pinned `pithings/unkernel @ 3aa13b15fb25da369d3ce861cd1b6f6ae491
 - **Wayland `externalImage`**: `externalCommits > 0`, `resolves > 0`, `nulls === 0`, `errors.length === 0`.
 - **Non-uniform geometry**: `colours >= 2`, distinct `bgRgb` vs `fgRgb` matching expected colors, AND deterministic `before -> after` transition after `--click`.
 - **Shaders**: `captureShaders.shaders.length >= 2` non-empty WGSL entries, `refusals === 0`.
-- **Audio hook (optional/required)**: coordinates with `C1` `libasound` (`capturedSamples > 0`, `nonZeroSamples > 0`, `underruns <= maxUnderruns`).
+- **Optional `--audio-tone` mode (backward compatible; `DT_NEEDED` unchanged)**: uses runtime `dlopen("libasound.so.2")` to play a deterministic 48 kHz stereo `S16_LE` triangle wave (`4800` frames / `9600` non-zero samples), emitting `VK_PROBE_AUDIO mode=alsa_tone opened=<0|1> frames=<n> non_zero=<nz> err=<e>`. Default invocation without `--audio-tone` stays 100% unchanged for `C3`.
+- **Non-invasive `sound:` tap (`vk-game-page-audio-tap.mjs`)**: injects `SoundSink` matching `unkernel @ 3aa13b15` `js/core/sound.ts` into `x86-game-page.js` `createKernel(...)` without modifying `unkernel`.
 - **Renderer labeling**: `swiftshader_functional_only` vs `hardware_gpu`; `perfClaimAllowed: false` on SwiftShader (no perf claims until real hardware A/B).
