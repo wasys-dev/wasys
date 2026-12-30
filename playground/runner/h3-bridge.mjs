@@ -98,6 +98,11 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   if (typeof alignedOrigin!=='boolean' || (alignedOrigin && (!frameBinding ||
       !stageFixed || !globalThis.h3PcMode)))
     throw Error('Aligned origins require frame JIT and entry staging');
+  const warmTargets=globalThis.h3WarmTargets ?
+    {queries:0,offered:0,consumed:0,covered:0,regions:0,retried:0} : null;
+  if (warmTargets && (!alignedOrigin || globalThis.h3PcMode!=='replay' ||
+      compiler.preRAColdControl(40,0n)!==0x574d0001n))
+    throw Error('Missing aligned warm-region producer');
   const alignedProof=alignedOrigin ? {priorRejected:0,stageSkipped:0,stageRejected:0,staged:0,
     replayStaged:0,verified:0,replayed:0,moved:0,sourceMovedReplayed:0,sourceMovedVerified:0,released:false} : null;
   const boundaryProof=boundary ? {lookups:0,hits:0,eligible:0,verified:0,replayed:0,
@@ -378,12 +383,49 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       replayLength=priorFixed.consumed;
       return copyResult(mem,output,capacity,countPtr,priorFixed.result);
     }
-    let legacy=null, result;
+    let legacy=null, result, seeds=null;
     if (alignedOrigin && (!normalPfn || branchPage!==undefined || !isPfnJitRequest(pc,bytes,limit,pages))) {
       legacy=compileLegacy(pc,bytes,limit,pages,options);
       result=legacy.result;
     } else {
-      result=compiler.compile(pc,bytes,limit,pages,options);
+      // Query only after all memo hits. These are offsets into the private
+      // snapshot, never live access to guest bytes in the compile window.
+      if (warmTargets && cacheable && !hit && limit>1) {
+        ++warmTargets.queries;
+        const packed=kernel().kwfex_abi10_warm_targets(pc);
+        if (packed!==0n) {
+          seeds=[];
+          for (let rest=packed;rest!==0n;rest>>=16n) {
+            const offset=Number(rest&65535n);
+            if (!offset || offset>=bytes.length || offset+Number(pc&4095n)>=4096 ||
+                seeds.includes(offset) || seeds.length>=4) throw Error('Invalid warm offset');
+            seeds.push(offset);
+          }
+          warmTargets.offered+=seeds.length;
+          if (compiler.preRAColdControl(41,packed)!==packed) throw Error('Warm seed handoff');
+        }
+      }
+      try {
+        result=compiler.compile(pc,bytes,limit,pages,options);
+      } finally {
+        if (seeds) compiler.preRAColdControl(41,0n);
+      }
+      if (seeds) {
+        const n=Number(compiler.preRAColdControl(42,0n));
+        if (n && n!==seeds.length) throw Error('Partial decoder seed delivery');
+        warmTargets.consumed+=n;
+        if (!n) seeds=null;
+        else if (!result.block || compiler.preRAColdControl(17)!==1n ||
+            compiler.preRAColdControl(10)!==7n || compiler.getUsedBranchPage()!==0n ||
+            result.needPage!==undefined || result.needBranchPage!==undefined ||
+            result.coldDeclined!==undefined || result.coldIR!==undefined ||
+            !isAlignedFrameBlock(result.block,pc)) {
+          // A speculative neighbour must never fault on behalf of the root.
+          ++warmTargets.retried;
+          seeds=null;
+          result=compiler.compile(pc,bytes,limit,pages,options);
+        }
+      }
       // An implicit branch-page request is never an aligned region.
       if (alignedOrigin && compiler.preRAColdControl(17)===1n &&
           (compiler.getUsedBranchPage()!==0n || compiler.preRAColdControl(10)!==7n ||
@@ -399,6 +441,11 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       compiler.preRAColdControl(17)===1n && compiler.preRAColdControl(10)===7n &&
       isAlignedFrameBlock(result.block,pc);
     const alignedOffsets=alignedCertified ? readRegionEntries(compiler) : null;
+    if (seeds && alignedOffsets) {
+      const matches=seeds.filter(offset=>alignedOffsets.includes(offset)).length;
+      warmTargets.covered+=matches;
+      if (matches) ++warmTargets.regions;
+    }
     // Only fresh, single-page normal JIT output is observed. No cache hit,
     // cold trial, or staged second page contributes a region.
     if (coverage && result.block && normalPfn && branchPage===undefined) {
@@ -809,6 +856,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       invalidations:memoStats.replacements} : null;
     return {mode, region:{...region}, regionCoverage:coverage ? coverage.snapshot() : null,
       ...(stageFixed ? {stageFixed:{...stageFixed}} : {}),
+      ...(warmTargets ? {warmTargets:{...warmTargets}} : {}),
       ...(alignedProof ? {alignedProof:{...alignedProof,ready:alignedReady}} : {}), config, normalJit:{inlineTlb:normalOptions.inlineTlb,hoistFastMem:normalOptions.hoistFastMem},
       calls:m.coldCalls+m.jitCalls-jitProof.replayed-m.fixedReplay, preRA, stats, linked:null, coldMemo,
       rolling:rolling ? {...rolling,phase,coldGlobalPhase} : null,

@@ -67,8 +67,12 @@ if (h3StageFixed) assert.ok(paired && !hosted && process.env.OCI_H3==='1' && !h3
 const h3AlignedOrigin=process.env.H3_ALIGNED_ORIGIN==='1';
 if (h3AlignedOrigin) assert.ok(paired && !hosted && process.env.OCI_H3==='1' &&
   !h3RegionCoverage && !h3StageFixed,'Aligned origin requires a separate local H3 comparison');
+const h3WarmAB=process.env.H3_WARM_AB==='1';
+if (h3WarmAB) assert.ok(h3AlignedOrigin && paired && !hosted && process.env.OCI_H3==='1',
+  'Warm targets require the local aligned AP comparison');
 const h3CandidateMode=(h3AlignedOrigin ? 'alt-aligned-' : h3RegionCoverage ? 'alt-coverage-' :
   h3StageFixed ? 'alt-stage-fixed-' : 'alt-')+h3Variant;
+const h3WarmMode='warm-targets-'+h3CandidateMode;
 const h3Pins=process.env.OCI_H3==='1' && paired
   ? JSON.parse(await readFile('dist/h3-compiler-pins.json','utf8')) : null;
 if (h3Pins) {
@@ -317,11 +321,38 @@ async function run(mode) {
       assert.equal(r.h3, true);
       assert.equal(r.code, 0, 'Linux guest exit');
       if (h3Pins && !r.stock) {
-        const variant=mode===h3Variant ? 'original' : mode===h3CandidateMode ? 'candidate' : null;
+        const variant=h3WarmAB ? (mode===h3CandidateMode || mode===h3WarmMode ? 'candidate' : null) :
+          mode===h3Variant ? 'original' : mode===h3CandidateMode ? 'candidate' : null;
         assert.ok(variant, 'Unexpected H3 compiler comparison mode');
         assert.equal(r.compiler?.variant,variant,'Worker compiler variant');
         assert.equal(r.compiler?.sha,h3Pins[variant],'Worker compiler bytes');
         assert.deepEqual(r.normalJit,{inlineTlb:true,hoistFastMem:true},'Normal JIT options');
+        if (h3WarmAB) for (const sample of r.samples) {
+          const j=sample.jitProof, c=sample.fallback;
+          assert.equal(j?.maxBytes,60*1024*1024,'AP JIT byte budget');
+          assert.equal(j?.maxEntries,15360,'AP JIT entry budget');
+          assert.equal(c?.maxBytes,4*1024*1024,'AP cold byte budget');
+          assert.equal(c?.maxEntries,1024,'AP cold entry budget');
+          assert.ok(j.bytes+c.bytes<=64*1024*1024 && j.entries+c.entries<=16384,'AP total budget');
+        }
+      }
+      if (h3WarmAB && mode===h3WarmMode) {
+        const keys=['queries','offered','consumed','covered','regions','retried'];
+        let prev;
+        for (const sample of r.samples) {
+          const w=sample.warmTargets;
+          assert.ok(w && keys.every(k=>Number.isSafeInteger(w[k]) && w[k]>=0 && (!prev || w[k]>=prev[k])),
+            'Invalid warm counters '+sample.stage);
+          prev=w;
+        }
+        assert.ok(r.warmTargets?.consumed>0 && r.warmTargets.covered>0 && r.warmTargets.regions>0 &&
+          keys.every(k=>Number.isSafeInteger(r.warmTargets[k]) && r.warmTargets[k]>=prev[k]) &&
+          r.samples[3].warmTargets.consumed>r.samples[0].warmTargets.consumed &&
+          r.samples[3].warmTargets.covered>r.samples[0].warmTargets.covered,
+          'Missing real FEX warm consumption and covered members');
+      } else {
+        assert.equal(r.warmTargets,undefined,'Unexpected warm target result');
+        assert.ok(r.samples.every(s=>s.warmTargets===undefined),'Unexpected warm target sample');
       }
       r.hotMs = hotMs;
       const coldCounters=r.samples.slice(1,4).map((end,i)=>{
@@ -376,23 +407,28 @@ async function run(mode) {
           !r.regionCoverage.entries && !r.regionCoverage.storageBytes && !r.regionCoverage.nodes &&
           !r.regionCoverage.indexedNodes,'Incomplete region coverage cleanup');
       else assert.equal(r.regionCoverage,undefined,'Unexpected region coverage arm');
-      if (h3AlignedOrigin && mode===h3CandidateMode)
+      const alignedArm=mode===h3CandidateMode || (h3WarmAB && mode===h3WarmMode);
+      if (h3AlignedOrigin && alignedArm)
         assert.ok(r.alignedProof?.ready && r.alignedProof.released && r.alignedProof.replayed>0 &&
           r.alignedProof.moved>0 && r.alignedProof.replayStaged>0 && !r.alignedProof.priorRejected,
           'Incomplete aligned origin evidence');
       else assert.equal(r.alignedProof,undefined,'Unexpected aligned origin arm');
-      if ((h3StageFixed || h3AlignedOrigin) && mode===h3CandidateMode)
+      if ((h3StageFixed || h3AlignedOrigin) && alignedArm)
         assert.ok(r.stageFixed && r.stageFixed.attempted===r.stageFixed.staged+r.stageFixed.rejected,
           'Incomplete fixed entry staging evidence');
       else assert.equal(r.stageFixed,undefined,'Unexpected fixed entry staging arm');
       console.log('H3_ROUND', JSON.stringify({mode,...(cliWorkload ? {workload:'json-tool'} : {}),
         ...(h3RegionCoverage ? {diagnostic:'region-coverage',performanceAcceptance:false} : {}),
-        ...(h3AlignedOrigin ? {diagnostic:'aligned-origin',performanceAcceptance:false} :
+        ...(h3WarmAB ? {experiment:'warm-targets'} :
+          h3AlignedOrigin ? {diagnostic:'aligned-origin',performanceAcceptance:false} :
           h3StageFixed ? {diagnostic:'stage-fixed-entries',performanceAcceptance:false} : {}),
         shellMs,times,hotMs,delta,compiler:r.compiler,normalJit:r.normalJit,
         ...(r.regionCoverage ? {regionCoverageEnd:r.regionCoverage} : {}),
         ...(r.stageFixed ? {stageFixedEnd:r.stageFixed} : {}),
         ...(r.alignedProof ? {alignedProofEnd:r.alignedProof} : {}),
+        ...(r.warmTargets ? {warmTargetsEnd:r.warmTargets,
+          warmTargetsDelta:r.samples.slice(1,4).map((s,i)=>({stage:s.stage,
+            ...Object.fromEntries(Object.keys(s.warmTargets).map(k=>[k,s.warmTargets[k]-r.samples[i].warmTargets[k]]))}))} : {}),
         installed:r.installed,released:r.released}));
       if (r.stageFixed) {
         console.log('H3_RESIDENT_CHECK', JSON.stringify(r.stageFixed));
@@ -466,7 +502,8 @@ try {
     const failures = [];
     const linkedRuns = [];
     const compilerEvidence=new Map();
-    const modes = process.env.OCI_H3 === '1' ? ['upstream',h3Variant,h3CandidateMode]
+    const modes = process.env.OCI_H3 === '1' ? (h3WarmAB ? ['upstream',h3CandidateMode,h3WarmMode] :
+      ['upstream',h3Variant,h3CandidateMode])
       : process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'
       ? ['upstream','linked-base','linked'] : ['upstream', 'drain', 'record'];
     if (process.env.CPU_PROFILE === 'reverse') modes.reverse();
@@ -474,8 +511,9 @@ try {
       try {
         const record = await run(mode);
         if (h3Pins && mode !== 'upstream') {
-          assert.ok(record.compiler && !compilerEvidence.has(record.compiler.variant), 'Duplicate compiler result');
-          compilerEvidence.set(record.compiler.variant,record.compiler.sha);
+          const evidenceKey=h3WarmAB ? mode : record.compiler?.variant;
+          assert.ok(record.compiler && !compilerEvidence.has(evidenceKey), 'Duplicate compiler result');
+          compilerEvidence.set(evidenceKey,record.compiler.sha);
         }
         if (record.linkedSummary) linkedRuns.push(record.linkedSummary);
       } catch (e) {
@@ -486,9 +524,14 @@ try {
     if (failures.length) throw new AggregateError(failures, 'Incomplete comparison');
     if (h3Pins) {
       assert.equal(compilerEvidence.size,2,'Missing compiler comparison arm');
-      assert.equal(compilerEvidence.get('original'),h3Pins.original);
-      assert.equal(compilerEvidence.get('candidate'),h3Pins.candidate);
-      assert.notEqual(compilerEvidence.get('original'),compilerEvidence.get('candidate'));
+      if (h3WarmAB) {
+        assert.equal(compilerEvidence.get(h3CandidateMode),h3Pins.candidate,'AP compiler');
+        assert.equal(compilerEvidence.get(h3WarmMode),h3Pins.candidate,'Warm AP compiler');
+      } else {
+        assert.equal(compilerEvidence.get('original'),h3Pins.original);
+        assert.equal(compilerEvidence.get('candidate'),h3Pins.candidate);
+        assert.notEqual(compilerEvidence.get('original'),compilerEvidence.get('candidate'));
+      }
     }
     if (process.env.OCI_LINKED === '1')
       console.log('LINKED_BLOCK_COMPARISON', JSON.stringify(summarizeLinkedRuns(linkedRuns)));

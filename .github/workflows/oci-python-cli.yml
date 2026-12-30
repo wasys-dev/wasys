@@ -2,7 +2,7 @@
 name: Compare H3 reuse on the Python json.tool CLI in Chrome
 on:
   push:
-    branches: [codex/h3-ap-budget]
+    branches: [codex/h3-warm-regions]
   workflow_dispatch:
 permissions:
   contents: read
@@ -103,7 +103,7 @@ jobs:
         working-directory: playground
         run: |
           node --test runner/h3-jit-memo.test.mjs
-          H3_ALIGNED_ORIGIN=1 OCI_RUNTIME_PAIRS=1 OCI_H3=1 node runner/exec.mjs python
+          H3_WARM_AB=1 H3_ALIGNED_ORIGIN=1 OCI_RUNTIME_PAIRS=1 OCI_H3=1 node runner/exec.mjs python
       - uses: actions/upload-artifact@v4
         if: always()
         with:

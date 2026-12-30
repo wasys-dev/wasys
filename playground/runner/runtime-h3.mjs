@@ -3,6 +3,8 @@
 export async function runtimePair(profile) {
   const requestedProfile = profile;
   const variant='pfn-batch-edge-online-joint-defer-hot-exact-shared-sets-rolling-prefix-32';
+  globalThis.h3WarmTargets=profile.startsWith('warm-targets-');
+  if (globalThis.h3WarmTargets) profile=profile.slice(13);
   const alternative=profile.startsWith('alt-');
   if (alternative) profile=profile.slice(4);
   globalThis.h3AlignedOrigin=profile.startsWith('aligned-');
@@ -14,6 +16,8 @@ export async function runtimePair(profile) {
   globalThis.h3RegionCoverage=profile.startsWith('coverage-');
   if (globalThis.h3RegionCoverage) profile=profile.slice(9);
   globalThis.h3CompilerAB=profile===variant;
+  if (globalThis.h3WarmTargets && (!alternative || !globalThis.h3AlignedOrigin || !globalThis.h3CompilerAB))
+    throw Error('Warm targets require the aligned AP compiler profile');
   if (globalThis.h3RegionCoverage && (!alternative || !globalThis.h3CompilerAB))
     throw Error('Invalid region coverage profile');
   if (globalThis.h3StageFixedEntries && (!alternative || !globalThis.h3CompilerAB || globalThis.h3RegionCoverage))
@@ -130,6 +134,14 @@ export async function runtimePair(profile) {
     ...(stock ? { kernel } : { wafexRuntime: { kernel, compiler, mode } }),
   };
   const samples = [];
+  const warmFields=['queries','offered','consumed','covered','regions','retried'];
+  function readWarm(stats,previous) {
+    const value=stats?.warmTargets;
+    if (!value || warmFields.some(k=>!Number.isSafeInteger(value[k]) || value[k]<0 ||
+        (previous && value[k]<previous[k])))
+      throw Error('Invalid warm target counters '+JSON.stringify({value,previous}));
+    return Object.fromEntries(warmFields.map(k=>[k,value[k]]));
+  }
   let readBackend;
   function bind(instance, memory) {
     if (stock) return;
@@ -186,6 +198,9 @@ export async function runtimePair(profile) {
         !backend.multiblock || backend.directMode !== 3 || backend.pollOverflows !== 0))
       throw Error('Unexpected runtime configuration or slots ' + JSON.stringify(backend));
     const h3Snap=globalThis.readH3Stats(), pc=globalThis.readPcModules?.();
+    const warmTargets=globalThis.h3WarmTargets ? readWarm(h3Snap,samples.at(-1)?.warmTargets) : undefined;
+    if (!globalThis.h3WarmTargets && h3Snap.warmTargets != null)
+      throw Error('Unexpected warm target counters');
     if (globalThis.h3AlignedOrigin) {
       const a=pc?.alignedFrame, prev=samples.at(-1)?.pc?.alignedFrame;
       const counters=['hits','moved','misses','offsetRejects','installedHits','installedMoved'];
@@ -195,6 +210,7 @@ export async function runtimePair(profile) {
         throw Error('Invalid AP host sample '+stage+' '+JSON.stringify({a,pc,backend}));
     }
     samples.push({ stage, region:h3Snap.region, backend, calls, preRA, stats, cold, coldMemo, bridge:h3, portable,
+      ...(warmTargets ? {warmTargets} : {}),
       ...(h3Snap.regionCoverage ? {regionCoverage:h3Snap.regionCoverage} : {}),
       ...(h3Snap.stageFixed ? {stageFixed:h3Snap.stageFixed} : {}),
       ...(h3Snap.alignedProof ? {alignedProof:h3Snap.alignedProof} : {}),
@@ -366,6 +382,13 @@ export async function runtimePair(profile) {
         stageFixed.attempted!==stageFixed.staged+stageFixed.rejected))
       throw Error('Invalid fixed entry staging evidence '+JSON.stringify(stageFixed));
     const alignedProof=globalThis.h3AlignedOrigin ? globalThis.readH3Stats().alignedProof : undefined;
+    const warmTargets=globalThis.h3WarmTargets ? readWarm(globalThis.readH3Stats(),samples.at(-1)?.warmTargets) : undefined;
+    if (globalThis.h3WarmTargets && (!warmTargets.queries || !warmTargets.offered ||
+        !warmTargets.consumed || !warmTargets.covered || !warmTargets.regions ||
+        !samples[3]?.warmTargets || !samples[0]?.warmTargets ||
+        samples[3].warmTargets.consumed<=samples[0].warmTargets.consumed ||
+        samples[3].warmTargets.covered<=samples[0].warmTargets.covered))
+      throw Error('No consumed warm targets with real region coverage '+JSON.stringify(warmTargets));
     if (globalThis.h3AlignedOrigin && (!alignedProof?.ready || !alignedProof.released ||
         alignedProof.priorRejected || !alignedProof.replayed || !alignedProof.moved ||
         alignedProof.moved!==alignedProof.sourceMovedReplayed+alignedProof.sourceMovedVerified ||
@@ -375,6 +398,7 @@ export async function runtimePair(profile) {
         !stageFixed?.reused))
       throw Error('Missing aligned origin replay or resident entry evidence '+JSON.stringify({alignedProof,stageFixed}));
     return { profile:requestedProfile, samples, stock, h3:true, normalJit, regionCoverage, stageFixed, alignedProof,
+      warmTargets,
       compiler:stock ? undefined : {variant:variantName, sha:compilerSha} };
   }
   return { createKernel, options, sample, finish, bind };
