@@ -149,9 +149,10 @@ jobs:
              (.anonymousWritableExecutableMappings | length),
              .slotClosure.installed, .slotClosure.released, .slotClosure.active, .slotClosure.compilerClosed]
              | map(tostring) | join("|")' app-bottleneck-results/results.json
-          jq -r '.runs[] | .segments[] | ["C3_APP_PHASE", input_filename, .startPhase, .endPhase, .wallMs,
+          jq -r '.runs[] | .workload as $workload | .segments[] | ["C3_APP_PHASE", $workload, .startPhase, .endPhase, .wallMs,
              .compile.compileCalls, .compile.successfulRegions, .compile.decodedX86Instructions,
-             .backend.dispatcherEntries, .backend.directTailHits, .backend.tailResolveMisses]
+             .compile.limitOneCompileCalls, .backend.dispatcherEntries, .backend.directTailHits,
+             .backend.tailResolveMisses]
              | map(tostring) | join("|")' app-bottleneck-results/results.json
       - uses: actions/upload-artifact@v4
         if: always()

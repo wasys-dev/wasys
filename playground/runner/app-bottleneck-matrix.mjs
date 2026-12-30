@@ -189,6 +189,7 @@ const report = {
   },
   observer: {
     mode: 'compile counters and unique-PC set only; no compile input hashing',
+    inputFingerprinting: false,
     memoryLoadWrapped: false,
     preRALowerCallsAvailable: false,
   },
