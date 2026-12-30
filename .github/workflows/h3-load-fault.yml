@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: MIT
+name: Check read translation reuse across fallback, remap and page edges
+on:
+  push:
+    branches: [codex/h3-ab-pair-flags]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  shapes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: wasys-dev/wafex
+          ref: 5d23da46575daa8d1350cb2557c15120eb035750
+          persist-credentials: false
+          path: emit-host
+          sparse-checkout: runtime
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '25.9.0'
+      - run: python3 playground/runner/import-h3.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: node runner/h3-load-fault.mjs
+        working-directory: playground
