@@ -1,0 +1,56 @@
+# SPDX-License-Identifier: MIT
+name: Upstream WoW64 & Steam gap audit (Z3)
+on:
+  pull_request:
+    paths:
+      - integration/upstream-wow64-steam-gaps/**
+      - .github/workflows/upstream-wow64-steam-gaps.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  wow64-steam-gaps:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build pe32_wow64_probe.exe (PE32 i386)
+        run: |
+          set -euo pipefail
+          bash -n integration/upstream-wow64-steam-gaps/run-wow64-steam-gaps-ci.sh
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends gcc-mingw-w64-i686 binutils file > /dev/null
+          mkdir -p out/wow64-steam-gaps
+          i686-w64-mingw32-gcc -O2 -std=c11 -Wall -Wextra -Werror -s \
+            -o out/wow64-steam-gaps/pe32_wow64_probe.exe \
+            integration/upstream-wow64-steam-gaps/pe32_wow64_probe.c \
+            -lkernel32
+          file out/wow64-steam-gaps/pe32_wow64_probe.exe | tee out/wow64-steam-gaps/pe-metadata.txt
+          sha256sum out/wow64-steam-gaps/pe32_wow64_probe.exe | tee out/wow64-steam-gaps/SHA256SUMS
+      - name: Run amd64-only Debian trixie wine-10.0 WoW64 & Steam gap probe
+        run: |
+          set -euo pipefail
+          docker pull --platform linux/amd64 debian:trixie-slim
+          docker run --rm --platform linux/amd64 \
+            --cap-add=SYS_PTRACE \
+            --security-opt seccomp=unconfined \
+            -v "$PWD/integration/upstream-wow64-steam-gaps:/src:ro" \
+            -v "$PWD/out/wow64-steam-gaps:/out" \
+            debian:trixie-slim \
+            bash /src/run-wow64-steam-gaps-ci.sh /out/pe32_wow64_probe.exe /out
+          cat out/wow64-steam-gaps/wow64-steam-gaps-report.json >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wow64-steam-gaps-${{ github.sha }}
+          path: |
+            out/wow64-steam-gaps/pe32_wow64_probe.exe
+            out/wow64-steam-gaps/wow64-steam-gaps-report.json
+            out/wow64-steam-gaps/wine64-layout.txt
+            out/wow64-steam-gaps/probe-*.log
+            out/wow64-steam-gaps/pe-metadata.txt
+            out/wow64-steam-gaps/SHA256SUMS
+          if-no-files-found: warn
+          retention-days: 7
