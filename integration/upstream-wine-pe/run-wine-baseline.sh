@@ -19,7 +19,11 @@ echo "PE_IMPORTS=$imports_json" | tee -a "$out/pe-metadata.txt"
 pe_sha256=$(sha256sum "$out/pe_scene_probe.exe" | awk '{print $1}')
 echo "PE_SHA256=$pe_sha256" | tee -a "$out/pe-metadata.txt"
 
-WINE_BIN=$(command -v wine64 || command -v wine)
+WINE_BIN=$(command -v wine64 || command -v wine || { [ -x /usr/lib/wine/wine64 ] && echo /usr/lib/wine/wine64; } || true)
+if [ -z "$WINE_BIN" ]; then
+  echo "ERROR: neither wine64, wine, nor /usr/lib/wine/wine64 found" >&2
+  exit 1
+fi
 WINE_VER=$("$WINE_BIN" --version)
 echo "HOST_ARCH=$(uname -m) WINE_BIN=$WINE_BIN WINE_VER=$WINE_VER"
 

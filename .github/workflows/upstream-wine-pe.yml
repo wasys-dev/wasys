@@ -30,7 +30,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
-            mingw-w64 wine64 xvfb xauth libgl1 libgl1-mesa-dri jq binutils file > /dev/null
+            mingw-w64 wine wine64 xvfb xauth libgl1 libgl1-mesa-dri libvulkan1 mesa-vulkan-drivers jq binutils file > /dev/null
       - name: Build PE32+ scene probe and execute Wine64 CI control baseline
         run: bash integration/upstream-wine-pe/run-wine-baseline.sh out/wine-pe-baseline
       - uses: actions/upload-artifact@v4
