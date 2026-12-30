@@ -191,8 +191,8 @@ export async function runtimePair(profile) {
       const counters=['hits','moved','misses','offsetRejects','installedHits','installedMoved'];
       if (!a || counters.some(k=>!Number.isSafeInteger(a[k]) || a[k]<0 || (prev && a[k]<prev[k])) ||
           a.moved>a.hits || a.installedHits>a.hits || a.installedMoved>a.moved ||
-          a.installedMoved>a.installedHits || pc.instances+pc.reused!==vm.slotStats.installed)
-        throw Error('Invalid AP host sample '+stage+' '+JSON.stringify({a,pc,slots:vm.slotStats}));
+          a.installedMoved>a.installedHits || (backend && pc.instances+pc.reused!==backend.installed))
+        throw Error('Invalid AP host sample '+stage+' '+JSON.stringify({a,pc,backend}));
     }
     samples.push({ stage, region:h3Snap.region, backend, calls, preRA, stats, cold, coldMemo, bridge:h3, portable,
       ...(h3Snap.regionCoverage ? {regionCoverage:h3Snap.regionCoverage} : {}),
