@@ -417,6 +417,16 @@ async function run(mode) {
         assert.ok(r.stageFixed && r.stageFixed.attempted===r.stageFixed.staged+r.stageFixed.rejected,
           'Incomplete fixed entry staging evidence');
       else assert.equal(r.stageFixed,undefined,'Unexpected fixed entry staging arm');
+      // These are aggregate fixed-region counters. They do not attribute a
+      // validated lookup to a particular warm target or prove guest retirement.
+      const fixedOutcome=f=>({certifiedRegions:f.installed,indexCandidates:f.hints,
+        validatedLookups:f.reused,rejectedAfterIndex:f.hints-f.reused});
+      const fixedDelta=(a,b)=>{
+        const now=fixedOutcome(a), before=fixedOutcome(b);
+        const delta=Object.fromEntries(Object.keys(now).map(k=>[k,now[k]-before[k]]));
+        assert.ok(Object.values(delta).every(n=>Number.isSafeInteger(n) && n>=0),'Invalid fixed lookup delta');
+        return delta;
+      };
       console.log('H3_ROUND', JSON.stringify({mode,...(cliWorkload ? {workload:'json-tool'} : {}),
         ...(h3RegionCoverage ? {diagnostic:'region-coverage',performanceAcceptance:false} : {}),
         ...(h3WarmAB ? {experiment:'warm-targets'} :
@@ -425,6 +435,9 @@ async function run(mode) {
         shellMs,times,hotMs,delta,compiler:r.compiler,normalJit:r.normalJit,
         ...(r.regionCoverage ? {regionCoverageEnd:r.regionCoverage} : {}),
         ...(r.stageFixed ? {stageFixedEnd:r.stageFixed} : {}),
+        ...(r.stageFixed ? {fixedOutcomeScope:'all-fixed-regions',fixedOutcomeEnd:fixedOutcome(r.stageFixed),
+          fixedOutcomeDelta:r.samples.slice(1,4).map((s,i)=>({stage:s.stage,
+            ...fixedDelta(s.stageFixed,r.samples[i].stageFixed)}))} : {}),
         ...(r.alignedProof ? {alignedProofEnd:r.alignedProof} : {}),
         ...(r.warmTargets ? {warmTargetsEnd:r.warmTargets,
           warmTargetsDelta:r.samples.slice(1,4).map((s,i)=>({stage:s.stage,

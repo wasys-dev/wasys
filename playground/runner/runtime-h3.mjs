@@ -142,6 +142,17 @@ export async function runtimePair(profile) {
       throw Error('Invalid warm target counters '+JSON.stringify({value,previous}));
     return Object.fromEntries(warmFields.map(k=>[k,value[k]]));
   }
+  function fixedSnapshot(bridge,previous) {
+    if (!bridge) throw Error('Missing fixed entry evidence');
+    const value=bridge;
+    const fields=['regions','attempted','staged','rejected','installed','hints','reused'];
+    if (fields.some(k=>!Number.isSafeInteger(value[k]) || value[k]<0 ||
+        (previous && value[k]<previous[k])) || value.attempted!==value.staged+value.rejected ||
+        value.installed>value.staged || value.reused>value.hints ||
+        (previous && value.hints-value.reused<previous.hints-previous.reused))
+      throw Error('Invalid fixed entry counters '+JSON.stringify({value,previous}));
+    return value;
+  }
   let readBackend;
   function bind(instance, memory) {
     if (stock) return;
@@ -198,6 +209,8 @@ export async function runtimePair(profile) {
         !backend.multiblock || backend.directMode !== 3 || backend.pollOverflows !== 0))
       throw Error('Unexpected runtime configuration or slots ' + JSON.stringify(backend));
     const h3Snap=globalThis.readH3Stats(), pc=globalThis.readPcModules?.();
+    const stageFixed=globalThis.h3StageFixedEntries
+      ? fixedSnapshot(h3Snap.stageFixed,samples.at(-1)?.stageFixed) : undefined;
     const warmTargets=globalThis.h3WarmTargets ? readWarm(h3Snap,samples.at(-1)?.warmTargets) : undefined;
     if (!globalThis.h3WarmTargets && h3Snap.warmTargets != null)
       throw Error('Unexpected warm target counters');
@@ -212,7 +225,7 @@ export async function runtimePair(profile) {
     samples.push({ stage, region:h3Snap.region, backend, calls, preRA, stats, cold, coldMemo, bridge:h3, portable,
       ...(warmTargets ? {warmTargets} : {}),
       ...(h3Snap.regionCoverage ? {regionCoverage:h3Snap.regionCoverage} : {}),
-      ...(h3Snap.stageFixed ? {stageFixed:h3Snap.stageFixed} : {}),
+      ...(stageFixed ? {stageFixed} : {}),
       ...(h3Snap.alignedProof ? {alignedProof:h3Snap.alignedProof} : {}),
       pc, jitProof:h3Snap.jitProof });
     if (globalThis.h3ColdGlobal) {
@@ -377,7 +390,8 @@ export async function runtimePair(profile) {
         !regionCoverage.observations || !regionCoverage.valid || regionCoverage.invalid ||
         regionCoverage.entries || regionCoverage.storageBytes || regionCoverage.nodes || regionCoverage.indexedNodes))
       throw Error('Region coverage evidence or cleanup failed '+JSON.stringify(regionCoverage));
-    const stageFixed=globalThis.h3StageFixedEntries ? globalThis.readH3Stats().stageFixed : undefined;
+    const stageFixed=globalThis.h3StageFixedEntries
+      ? fixedSnapshot(globalThis.readH3Stats().stageFixed,samples.at(-1)?.stageFixed) : undefined;
     if (globalThis.h3StageFixedEntries && (!stageFixed ||
         stageFixed.attempted!==stageFixed.staged+stageFixed.rejected))
       throw Error('Invalid fixed entry staging evidence '+JSON.stringify(stageFixed));
