@@ -50,8 +50,8 @@ export async function runtimePair(profile) {
   if (globalThis.h3AlignedOrigin) {
     if (!globalThis.h3FrameBinding || !globalThis.h3Share || globalThis.h3Fixed)
       throw Error('Aligned origin requires shared frame binding');
-    // The pinned host compares every byte including the ap trailer. A hit
-    // only reuses WebAssembly.Module, never the live instance or a binding.
+    // Plain modules still require exact bytes. Only the dedicated ap host
+    // may retain an aligned instance under its separate binding checks.
     // The bridge independently checks the source, offset and execute grant.
     if (!globalThis.h3Plain || globalThis.h3Lease)
       throw Error('Aligned exact module comparison requires no plain instance leasing');
@@ -185,12 +185,20 @@ export async function runtimePair(profile) {
     if (backend && (backend.activeSlots + backend.released !== backend.installed ||
         !backend.multiblock || backend.directMode !== 3 || backend.pollOverflows !== 0))
       throw Error('Unexpected runtime configuration or slots ' + JSON.stringify(backend));
-    const h3Snap=globalThis.readH3Stats();
+    const h3Snap=globalThis.readH3Stats(), pc=globalThis.readPcModules?.();
+    if (globalThis.h3AlignedOrigin) {
+      const a=pc?.alignedFrame, prev=samples.at(-1)?.pc?.alignedFrame;
+      const counters=['hits','moved','misses','offsetRejects','installedHits','installedMoved'];
+      if (!a || counters.some(k=>!Number.isSafeInteger(a[k]) || a[k]<0 || (prev && a[k]<prev[k])) ||
+          a.moved>a.hits || a.installedHits>a.hits || a.installedMoved>a.moved ||
+          a.installedMoved>a.installedHits || pc.instances+pc.reused!==vm.slotStats.installed)
+        throw Error('Invalid AP host sample '+stage+' '+JSON.stringify({a,pc,slots:vm.slotStats}));
+    }
     samples.push({ stage, region:h3Snap.region, backend, calls, preRA, stats, cold, coldMemo, bridge:h3, portable,
       ...(h3Snap.regionCoverage ? {regionCoverage:h3Snap.regionCoverage} : {}),
       ...(h3Snap.stageFixed ? {stageFixed:h3Snap.stageFixed} : {}),
       ...(h3Snap.alignedProof ? {alignedProof:h3Snap.alignedProof} : {}),
-      pc:globalThis.readPcModules?.(), jitProof:h3Snap.jitProof });
+      pc, jitProof:h3Snap.jitProof });
     if (globalThis.h3ColdGlobal) {
       const snap = globalThis.readH3Stats();
       Object.assign(samples.at(-1), {fallback:snap.coldGlobal, reasons:snap.reasons, early:snap.early, warm:snap.warmRecord});
@@ -238,6 +246,15 @@ export async function runtimePair(profile) {
       }
       if (globalThis.h3PcMode) {
         const last=globalThis.readPcModules(), memo=globalThis.readH3Stats().jitProof;
+        if (globalThis.h3AlignedOrigin) {
+          const a=last.alignedFrame, before=samples.at(-1).pc?.alignedFrame;
+          const counters=['hits','moved','misses','offsetRejects','installedHits','installedMoved'];
+          if (!a || !before || !a.installedHits || !a.installedMoved ||
+              counters.some(k=>a[k]!==before[k]))
+            throw Error('Missing or changed AP installation evidence '+JSON.stringify({a,before}));
+          console.log('H3_ALIGNED_HOST',JSON.stringify({mode:requestedProfile,...a,
+            samples:samples.map(({stage,pc})=>({stage,installed:pc.instances+pc.reused,...pc.alignedFrame}))}));
+        }
         if (globalThis.h3Share && (last.frameRetention?.limit!==globalThis.h3FrameInstanceLimit ||
             last.frameRetention.peak>globalThis.h3FrameInstanceLimit || last.frameRetention.retained!==0 ||
             last.frameRetention.peakModuleBytes>last.frameRetention.moduleByteLimit))

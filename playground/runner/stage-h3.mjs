@@ -114,16 +114,23 @@ await copyFile(new URL('./h3-fixed-pc.mjs',import.meta.url),dir+'h3-fixed-pc.mjs
 // shim configures the opt-in and reads diagnostics for this CI workload.
 await copyFile('../wf-host/runtime/snapshot-block.mjs',dir+'snapshot-block.mjs');
 await copyFile('../wf-host/runtime/fastmem-helpers-wasm.mjs',dir+'fastmem-helpers-wasm.mjs');
-await copyFile('../kw-host/backends/wafex/wasm/slot_host.mjs',dir+'kw-host.mjs');
+const kwHostPath='../kw-host/backends/wafex/wasm/slot_host.mjs';
+await copyFile(kwHostPath,dir+'kw-host.mjs');
 await writeFile(dir+'slot_host.mjs',`
 export * from './kw-host.mjs';
 import {createWafexHostRuntime as start} from './kw-host.mjs';
 export async function createWafexHostRuntime(kernel, options) {
-  const enabled=!!globalThis.h3PcMode;
+  const enabled=!!globalThis.h3PcMode, aligned=globalThis.h3AlignedOrigin===true;
+  if (aligned && (!enabled || !globalThis.h3FrameBinding))
+    throw Error('Aligned origin requires the certified AP host');
   const vm=await start(kernel, {...options,entryPcModules:enabled,
-    framePc:!!globalThis.h3FrameBinding,reuseInstances:!!globalThis.h3Share,plainExactModules:!!globalThis.h3Plain,plainStateless:!!globalThis.h3Lease,
+    framePc:!!globalThis.h3FrameBinding,alignedFramePc:aligned,reuseInstances:!!globalThis.h3Share,plainExactModules:!!globalThis.h3Plain,plainStateless:!!globalThis.h3Lease,
     frameInstanceLimit:globalThis.h3FrameInstanceLimit??8192});
-  if (enabled) globalThis.readPcModules=()=>vm.getHost().entryPcStats();
+  if (enabled) globalThis.readPcModules=()=>{
+    const stats=vm.getHost().entryPcStats();
+    if (aligned && !stats.alignedFrame) throw Error('Missing AP host accounting');
+    return stats;
+  };
   return vm;
 }
 `);

@@ -2,7 +2,7 @@
 name: Compare H3 reuse on the Python json.tool CLI in Chrome
 on:
   push:
-    branches: [codex/h3-ap-batch]
+    branches: [codex/h3-ap-retain]
   workflow_dispatch:
 permissions:
   contents: read
@@ -37,7 +37,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: wasys-dev/kwfex
-          ref: 83aa2b96a6cfa95953894e0d060ab6866c6e7651
+          ref: beaa568564e94edce4d2b245c21bf3c6d1c718dd
           path: kw-host
           persist-credentials: false
           sparse-checkout: backends/wafex/wasm
