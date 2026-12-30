@@ -3,7 +3,7 @@ name: Compare native kwemu, decoded-only and Wafex hot handoff in Chrome
 on:
   push:
     branches: [codex/kwcold-ab]
-    paths: ['.github/workflows/kwcold.yml', 'playground/runner/exec.mjs', 'playground/runner/runtime-h3.mjs']
+    paths: ['integration/kwcold/hot.mjs', '.github/workflows/kwcold.yml', 'playground/runner/exec.mjs', 'playground/runner/runtime-h3.mjs']
   workflow_dispatch:
 permissions:
   contents: read

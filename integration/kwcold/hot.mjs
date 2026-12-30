@@ -5,15 +5,25 @@
 // and an optional final direct branch. No FS/GS, vector, stack or data access.
 import {createSnapshotCompiler} from './snapshot-compiler.mjs';
 
-function admitted(bytes, count) {
+import {createColdLoop} from './loop.mjs';
+
+function admitted(bytes, count, pc) {
+  const end=pc+BigInt(bytes.length);
+  if (pc<0n || end>=(1n<<47n)) return false;
+  function relative(offset,width) {
+    if (offset+width!==bytes.length) return false;
+    const data=new DataView(bytes.buffer,bytes.byteOffset);
+    const target=end+BigInt(width===1 ? data.getInt8(offset) : data.getInt32(offset,true));
+    return target>=0n && target<(1n<<47n);
+  }
   let i=0;
   for (let j=0; j<count; ++j) {
     const rex=bytes[i]>=0x40 && bytes[i]<=0x4f ? bytes[i++] : 0;
     const op=bytes[i++];
     if (!rex && j===count-1) {
-      if ((op>=0x70 && op<=0x7f) || op===0xeb) return i+1===bytes.length;
-      if (op===0xe9) return i+4===bytes.length;
-      if (op===0x0f && bytes[i]>=0x80 && bytes[i]<=0x8f) return i+5===bytes.length;
+      if ((op>=0x70 && op<=0x7f) || op===0xeb) return relative(i,1);
+      if (op===0xe9) return relative(i,4);
+      if (op===0x0f && bytes[i]>=0x80 && bytes[i]<=0x8f) return relative(i+1,4);
     }
     if (op>=0xb8 && op<=0xbf) { i+=(rex&8)?8:4; continue; }
     if (![1,3,9,11,0x21,0x23,0x29,0x2b,0x31,0x33,0x39,0x3b,0x81,0x83,
@@ -51,22 +61,19 @@ function leave(frame,regs) {
   regs[17]=(regs[17]&~0x8d5n)|BigInt(f);
 }
 export function makeHot(module) {
-  let compiler, memory, frame, view;
+  let compiler, memory, frame;
   const cache=new Map();
   const stats={calls:0,declined:0,compiles:0,compiledMs:0,entries:0,insns:0,
     loops:0,reused:0,evicted:0,changed:0,closed:false};
   function lower(pc,bytes,n) {
-    // A rel32 displacement may wrap across zero (canonical either way).
-    // Defer to the CPU fault path near the upper canonical boundary.
-    if (pc+0x80001000n>=(1n<<47n)) return null;
-    if (n>32 || !admitted(bytes,n)) return null;
+    if (n>32 || !admitted(bytes,n,pc)) return null;
     const start=performance.now();
     if (!compiler) {
       compiler=createSnapshotCompiler(module,{dispatch:true,memoryProvider:'external',
         externalProfile:'general',collectMarkers:false,mem32Table32:true});
       memory=new WebAssembly.Memory({initial:2,maximum:32});
       frame=new BigUint64Array(memory.buffer,FRAME,520);
-      view=new DataView(memory.buffer,FRAME);
+
     }
     const {block,telemetry}=compiler.compile(pc,bytes,n,32);
     if (!telemetry?.postRA || telemetry.decoded!==n || compiler.getLastDecodedBytes()!==bytes.length)
@@ -80,7 +87,7 @@ export function makeHot(module) {
     const run=new WebAssembly.Instance(m,{env}).exports.run;
     stats.compiles++;
     stats.compiledMs+=performance.now()-start;
-    return run;
+    return createColdLoop(memory,run);
   }
   function hot(kernelMemory,reg,pc,ptr,len,n,budget) {
     if (stats.closed || !n || n>budget || !len || len>15*n || (pc&4095n)+BigInt(len)>4096n)
@@ -109,15 +116,7 @@ export function makeHot(module) {
     enter(frame,regs);
     // Single vCPU, no writes or other guest interactions. Return to the
     // interrupt check after at most 64 back edges, never overdraw the budget.
-    let spent=0;
-    do {
-      // Single-BB ABI counts blocks. The outer kwemu slice counts instructions.
-      view.setUint32(4112,1,true);
-      const reason=record.run(BigInt(FRAME));
-      if (reason!==0n || view.getUint32(4112,true)!==0 || view.getUint8(1808))
-        throw Error('bad hot return '+[pc,n,reason,view.getUint32(4112,true)]);
-      spent+=n;
-    } while (frame[3]===pc && spent+n<=budget && spent<64*n);
+    const spent=record.run(BigInt(FRAME),pc,Math.min(64,Math.floor(budget/n)))*n;
     leave(frame,regs);
     stats.entries++;
     stats.insns+=spent;
@@ -127,7 +126,7 @@ export function makeHot(module) {
   function close() {
     compiler?.close();
     cache.clear();
-    compiler=memory=frame=view=undefined;
+    compiler=memory=frame=undefined;
     stats.closed=true;
   }
   return {hot,close,stats};

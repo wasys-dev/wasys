@@ -5,7 +5,7 @@ import {makeHot} from '../../playground/dist/run/hot.mjs';
 const {hot,close,stats}=makeHot(new WebAssembly.Module(readFileSync('playground/dist/hot-compiler.wasm')));
 const mem=new WebAssembly.Memory({initial:1});
 const regs=new BigUint64Array(mem.buffer,0,18);
-const pc=0x401000n;
+const pc=0x7fff89d8b002n;
 const code=new Uint8Array(mem.buffer,1024,16);
 function run(hex,n,budget) {
   code.set(Buffer.from(hex,'hex'));
