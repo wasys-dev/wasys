@@ -269,9 +269,14 @@ function buildOciLayoutFiles({ architecture = "amd64", osName = "linux", layers 
 
   const layerDescs = layers.map((layerBuf) => {
     const { digest, size } = putBlob(layerBuf);
+    if (corruptLayerDigest) {
+      const tampered = Buffer.from(layerBuf);
+      tampered[0] ^= 0xff;
+      blobs.set(digest.slice(7), tampered);
+    }
     return {
       mediaType: "application/vnd.oci.image.layer.v1.tar+gzip",
-      digest: corruptLayerDigest ? `sha256:${"0".repeat(64)}` : digest,
+      digest,
       size,
     };
   });
