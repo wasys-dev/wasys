@@ -94,6 +94,8 @@ test('guest init validates dev nodes and reads mtab only after proc is mounted',
   assert.match(workflow, /--add-dev-console/);
   assert.match(workflow, /artifact-ids: 18229024819/);
   assert.match(workflow, /f95aa203c72b21c4af332d4f66c79f3ec852d3ca/);
+  assert.doesNotMatch(workflow, /--require \/dev\//);
+  assert.doesNotMatch(workflow, /--require \/opt\/c3-upstream-apps/);
 });
 
 test('upstream halt oracle accepts only the exact halt tuple', () => {
