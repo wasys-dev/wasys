@@ -141,9 +141,9 @@ s_khz 48
 s_volume 1.0
 volume 1.0
 alias ci_w10 "$WAIT_10"
-alias ci_done "screenshot level_frame_b; timerefresh; status; s_info; condump ci_level_console.log; quit"
-alias ci_act "screenshot level_frame_a; +forward; +right; +attack; ci_w10; ci_w10; ci_w10; -attack; -right; -forward; ci_w10; ci_done"
-alias ci_boot "ci_w10; ci_w10; ci_w10; ci_w10; ci_act"
+alias ci_done "screenshot level_frame_b; timerefresh; status; condump ci_level_console.log; quit"
+alias ci_act "screenshot level_frame_a; impulse 2; +forward; +right; +attack; ci_w10; ci_w10; ci_w10; -attack; -right; -forward; ci_w10; ci_done"
+alias ci_boot "ci_w10; ci_w10; ci_w10; ci_w10; ci_w10; ci_w10; ci_w10; ci_w10; ci_w10; ci_w10; ci_w10; ci_w10; ci_act"
 map $TARGET_MAP
 ci_boot
 EOF
@@ -365,8 +365,9 @@ for label in ("gl_level", "vk_level"):
         delta = compare_rgb(rgb_a, rgb_b)
     sfx = sfx_stats(os.path.join(out_dir, f"sfx-{label}.raw"))
     tr = re.findall(r"([0-9]+\.[0-9]+\s+seconds\s*\([0-9]+\.[0-9]+\s+fps\))", con, flags=re.I)
-    gl_r = re.findall(r"(?:GL_RENDERER|Vulkan device|Selected device|Adapter)[:=]\s*(.+)", con, flags=re.I)
+    gl_r = re.findall(r"(?:GL_RENDERER|Vulkan Device \(GPU0\)|Vulkan Driver Name|Vulkan Driver Info|Selected device|Adapter):\s*(.+)", con, flags=re.I)
     gl_v = re.findall(r"GL_VERSION:\s*(.+)", con)
+    vk_init = ("Vulkan renderer initialized" in con)
     snd = re.findall(r"(?:Sound|ALSA|DSound|DirectSound|WASAPI|winmm)[^\n]{0,80}", con, flags=re.I)
     modes[label] = {
         "rc": rc,
@@ -377,6 +378,7 @@ for label in ("gl_level", "vk_level"):
         "sfxCapture": sfx,
         "timerefresh": tr[:3],
         "rendererLines": gl_r[:4],
+        "vkInitialized": vk_init,
         "glVersion": gl_v[:2],
         "audioLines": snd[:6],
     }
@@ -428,25 +430,37 @@ manifest = {
 with open(os.path.join(out_dir, "abi10-open-game-report.json"), "w", encoding="utf-8") as fh:
     json.dump(manifest, fh, indent=2)
 
-# Strict assertions on gl_level (must render non-blank, distinct in-level frames + non-zero SFX + clean exit).
+# Strict assertions across gl_level, vk_level, and gl_timedemo.
 gl = modes["gl_level"]
-assert gl["rc"] == 0, gl
-assert gl["waylanddrvLines"] > 0, gl
+vk = modes["vk_level"]
+td = modes["gl_timedemo"]
+assert gl["rc"] == 0 and gl["waylanddrvLines"] > 0, gl
 assert gl["frameA"] and gl["frameB"], gl
 assert gl["frameA"]["stddevLuma"] > 5.0 and gl["frameA"]["distinctSampleColors"] >= 10, gl["frameA"]
 assert gl["frameA"]["sha256"] != gl["frameB"]["sha256"], (gl["frameA"]["sha256"], gl["frameB"]["sha256"])
 assert gl["frameDelta"]["pctPixelsChanged"] >= 1.0, gl["frameDelta"]
-assert gl["sfxCapture"] and gl["sfxCapture"]["nonzeroSamples"] > 0 and gl["sfxCapture"]["rms"] > 100.0, gl["sfxCapture"]
+
+assert vk["rc"] == 0 and vk["waylanddrvLines"] > 0 and vk["vkInitialized"], vk
+assert vk["frameA"] and vk["frameB"], vk
+assert vk["frameA"]["stddevLuma"] > 5.0 and vk["frameA"]["distinctSampleColors"] >= 10, vk["frameA"]
+assert vk["frameA"]["sha256"] != vk["frameB"]["sha256"], (vk["frameA"]["sha256"], vk["frameB"]["sha256"])
+assert vk["frameDelta"]["pctPixelsChanged"] >= 1.0, vk["frameDelta"]
+
+assert td["rc"] == 0 and td["waylanddrvLines"] > 0 and len(td["timedemoLines"]) >= 1, td
+assert td["sfxCapture"] and td["sfxCapture"]["nonzeroSamples"] > 10000 and td["sfxCapture"]["rms"] > 100.0, td["sfxCapture"]
 
 print("ABI10_OPEN_GAME_V2_SUMMARY", json.dumps({
     "gl_delta": gl["frameDelta"],
-    "gl_sfx_rms": gl["sfxCapture"]["rms"],
-    "vk_rc": modes["vk_level"]["rc"],
-    "vk_wl": modes["vk_level"]["waylanddrvLines"],
-    "vk_delta": modes["vk_level"]["frameDelta"],
-    "vk_sfx_rms": modes["vk_level"]["sfxCapture"]["rms"] if modes["vk_level"]["sfxCapture"] else 0,
-    "td_rc": td_rc,
-    "td_lines": td_line[:1],
+    "gl_sfx_rms": gl["sfxCapture"]["rms"] if gl["sfxCapture"] else 0,
+    "gl_sfx_nonzero": gl["sfxCapture"]["nonzeroSamples"] if gl["sfxCapture"] else 0,
+    "vk_init": vk["vkInitialized"],
+    "vk_delta": vk["frameDelta"],
+    "vk_sfx_rms": vk["sfxCapture"]["rms"] if vk["sfxCapture"] else 0,
+    "vk_sfx_nonzero": vk["sfxCapture"]["nonzeroSamples"] if vk["sfxCapture"] else 0,
+    "td_rc": td["rc"],
+    "td_lines": td["timedemoLines"][:1],
+    "td_sfx_rms": td["sfxCapture"]["rms"],
+    "td_sfx_nonzero": td["sfxCapture"]["nonzeroSamples"],
 }))
 PY
 
