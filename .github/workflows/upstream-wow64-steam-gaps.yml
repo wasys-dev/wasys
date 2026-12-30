@@ -29,7 +29,7 @@ jobs:
             -lkernel32
           file out/wow64-steam-gaps/pe32_wow64_probe.exe | tee out/wow64-steam-gaps/pe-metadata.txt
           sha256sum out/wow64-steam-gaps/pe32_wow64_probe.exe | tee out/wow64-steam-gaps/SHA256SUMS
-      - name: Run amd64-only Debian trixie wine-10.0 WoW64 & Steam gap probe
+      - name: Run pure-amd64 Debian trixie wine-10.0 WoW64 negative & positive tests
         run: |
           set -euo pipefail
           docker pull --platform linux/amd64 debian:trixie-slim
@@ -49,6 +49,7 @@ jobs:
             out/wow64-steam-gaps/pe32_wow64_probe.exe
             out/wow64-steam-gaps/wow64-steam-gaps-report.json
             out/wow64-steam-gaps/wine64-layout.txt
+            out/wow64-steam-gaps/i386-windows-extract.txt
             out/wow64-steam-gaps/probe-*.log
             out/wow64-steam-gaps/pe-metadata.txt
             out/wow64-steam-gaps/SHA256SUMS
