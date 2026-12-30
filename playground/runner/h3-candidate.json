@@ -4,12 +4,12 @@
   "workflow": ".github/workflows/ci.yml",
   "event": "workflow_dispatch",
   "prefix": "experimental-cir",
-  "branch": "codex/h3-pair-flags",
-  "head": "9c7cbcbb5fb09fec4f3c4fac52140ed79a2d4568",
-  "build": "9c7cbcbb5fb09fec4f3c4fac52140ed79a2d4568",
-  "run": 52647115356,
-  "artifact": 18198049657,
-  "archive_bytes": 1950889,
-  "archive_sha": "b2e08ed7416d3297d4e508e3594dbae953fbd1ecf88329d06a6f4b6da17bebf8",
-  "wasm_sha": "54570bc63d78e10719b29697fd27bcb335b67c66cdd2332c4faeeca4f394737e"
+  "branch": "codex/h3-base-once",
+  "head": "559d15d66caf5a9ba1fbb200aac04c9b7523dd74",
+  "build": "559d15d66caf5a9ba1fbb200aac04c9b7523dd74",
+  "run": 52649794579,
+  "artifact": 18200026723,
+  "archive_bytes": 1951366,
+  "archive_sha": "34960fce2387b168bea2efd8a91d62ad8a606bd5eb36862bcf6bc27845b48f66",
+  "wasm_sha": "8533bcd0a7f8ca88230b32b39f5f37af28985be6425d81d20c1b7a2b5f30b756"
 }
