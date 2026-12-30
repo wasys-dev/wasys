@@ -102,6 +102,10 @@ jobs:
         run: |
           node --test runner/h3-jit-memo.test.mjs
           OCI_RUNTIME_PAIRS=1 OCI_H3=1 node runner/exec.mjs python
+      - name: Inspect exact compiler output for representative read sequences
+        if: success() && matrix.order == 'forward'
+        working-directory: playground
+        run: node runner/h3-generated-shape.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
