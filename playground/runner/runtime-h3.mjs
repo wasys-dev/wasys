@@ -6,6 +6,7 @@ export async function runtimePair(profile) {
   const alternative=profile.startsWith('alt-');
   if (alternative) profile=profile.slice(4);
   globalThis.h3AlignedOrigin=profile.startsWith('aligned-');
+  globalThis.h3ApInteriorStore=globalThis.h3AlignedOrigin;
   if (globalThis.h3AlignedOrigin) profile=profile.slice(8);
   const fixedProfile=profile.startsWith('stage-fixed-');
   if (globalThis.h3AlignedOrigin && fixedProfile) throw Error('Mixed region binding profiles');
@@ -197,6 +198,7 @@ export async function runtimePair(profile) {
     samples.push({ stage, region:h3Snap.region, backend, calls, preRA, stats, cold, coldMemo, bridge:h3, portable,
       ...(h3Snap.regionCoverage ? {regionCoverage:h3Snap.regionCoverage} : {}),
       ...(h3Snap.stageFixed ? {stageFixed:h3Snap.stageFixed} : {}),
+      ...(h3Snap.apInteriorStore ? {apInterior:h3Snap.apInteriorStore} : {}),
       ...(h3Snap.alignedProof ? {alignedProof:h3Snap.alignedProof} : {}),
       pc, jitProof:h3Snap.jitProof });
     if (globalThis.h3ColdGlobal) {
@@ -365,6 +367,10 @@ export async function runtimePair(profile) {
     if (globalThis.h3StageFixedEntries && (!stageFixed ||
         stageFixed.attempted!==stageFixed.staged+stageFixed.rejected))
       throw Error('Invalid fixed entry staging evidence '+JSON.stringify(stageFixed));
+    if (globalThis.h3ApInteriorStore) {
+      const m=globalThis.readH3Stats().apInteriorStore;
+      if (!m?.released || !m.storedRegions || !m.fresh || m.entries || m.storageBytes) throw Error("Incomplete interior history");
+    }
     const alignedProof=globalThis.h3AlignedOrigin ? globalThis.readH3Stats().alignedProof : undefined;
     if (globalThis.h3AlignedOrigin && (!alignedProof?.ready || !alignedProof.released ||
         alignedProof.priorRejected || !alignedProof.replayed || !alignedProof.moved ||

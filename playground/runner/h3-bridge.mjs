@@ -8,6 +8,105 @@ import {createFixedPcMemo} from './h3-fixed-pc.mjs';
 import {createRegionCoverage} from './h3-region-coverage.mjs';
 import {createJitMemo,matchesJitBlock,isBoundaryJitRequest,isPfnJitRequest,isPfnFrameBlock,isAlignedFrameBlock} from './h3-jit-memo.mjs';
 
+// Diagnostic only: retained AP input suffixes are never returned or used to
+// authorize, select, or execute a translation. A bounded miss is not proof
+// that an interior entry has never occurred.
+function createApInteriorStore() {
+  const maxRegions=4096, maxEntries=32768, maxBytes=8*1024*1024, maxBucket=16;
+  const regions=new Set(), index=new Map();
+  let entries=0, storageBytes=0;
+  const counts={fresh:0,unseen:0,offsetOnly:0,sameFull:0,movedFull:0,
+    sameBytesOtherConfig:0,movedBytesOtherConfig:0,sameOverlap:0,movedOverlap:0,
+    storedRegions:0,duplicateEntries:0,evictedRegions:0,bucketEvictions:0,
+    releasedEntries:0,releasedBytes:0,released:false};
+  function remove(node) {
+    const bucket=index.get(node.slot), region=node.region;
+    bucket.delete(node);
+    if (!bucket.size) index.delete(node.slot);
+    region.nodes.delete(node);
+    --entries;
+    if (!region.nodes.size) {
+      regions.delete(region);
+      storageBytes-=region.bytes.length;
+    }
+  }
+  function evict(region) {
+    for (const node of Array.from(region.nodes)) remove(node);
+    ++counts.evictedRegions;
+  }
+  // Compare against the original authorized snapshot starting at its real
+  // interior entry. Never read past either snapshot or the original page.
+  function overlap(node,bytes) {
+    const old=node.region.bytes, n=Math.min(bytes.length,old.length-node.offset);
+    if (n<1) return 0;
+    for (let i=0;i<n;++i) if (bytes[i]!==old[node.offset+i]) return 0;
+    return n;
+  }
+  function observe(pc,bytes,limit,pages,offsets,consumed) {
+    ++counts.fresh;
+    const slot=Number(pc&4095n), bucket=index.get(slot);
+    let rank=0, same=false;
+    if (bucket) for (const node of bucket) {
+      const n=overlap(node,bytes);
+      if (!n) continue;
+      // Full means every byte of this request is covered by that same
+      // snapshot; the compiler limits and memory geometry must also match.
+      const r=n!==bytes.length ? 1 :
+        node.region.limit===limit && node.region.pages===pages ? 3 : 2;
+      const atSamePC=pc===node.region.pc+BigInt(node.offset);
+      if (r>rank || (r===rank && atSamePC)) { rank=r; same=atSamePC; }
+    }
+    if (!rank) { ++counts.unseen; if (bucket) ++counts.offsetOnly; }
+    else if (rank===3) { if (same) ++counts.sameFull; else ++counts.movedFull; }
+    else if (rank===2) { if (same) ++counts.sameBytesOtherConfig; else ++counts.movedBytesOtherConfig; }
+    else { if (same) ++counts.sameOverlap; else ++counts.movedOverlap; }
+
+    if (!Array.isArray(offsets) || offsets.length<2 || offsets.length>256 ||
+        offsets[0]!==0 || !Number.isSafeInteger(consumed) || consumed>bytes.length ||
+        offsets.some((x,i)=>!Number.isSafeInteger(x) || x<0 || x>=consumed ||
+          slot+x>=4096 || (i>0 && x<=offsets[i-1]))) return;
+    const selected=[];
+    for (const offset of offsets.slice(1)) {
+      const old=index.get(slot+offset);
+      let duplicate=false;
+      if (old) for (const node of old) {
+        const r=node.region;
+        if (r.pc+BigInt(node.offset)===pc+BigInt(offset) &&
+            r.limit===limit && r.pages===pages &&
+            r.bytes.length-node.offset===bytes.length-offset &&
+            overlap(node,bytes.subarray(offset))===bytes.length-offset) { duplicate=true; break; }
+      }
+      if (duplicate) ++counts.duplicateEntries;
+      else selected.push(offset);
+    }
+    if (!selected.length) return;
+    while (regions.size>=maxRegions || storageBytes+bytes.length>maxBytes ||
+           entries+selected.length>maxEntries) evict(regions.values().next().value);
+    const region={pc,limit,pages,bytes:new Uint8Array(bytes),nodes:new Set()};
+    regions.add(region);
+    storageBytes+=region.bytes.length;
+    for (const offset of selected) {
+      const slotKey=slot+offset;
+      let b=index.get(slotKey);
+      if (b && b.size>=maxBucket) {
+        remove(b.values().next().value);
+        ++counts.bucketEvictions;
+        b=index.get(slotKey);
+      }
+      if (!b) { b=new Set(); index.set(slotKey,b); }
+      const node={region,offset,slot:slotKey};
+      b.add(node); region.nodes.add(node); ++entries;
+    }
+    ++counts.storedRegions;
+  }
+  function snapshot() { return {...counts,regions:regions.size,entries,storageBytes,maxRegions,maxEntries,maxBytes,maxBucket}; }
+  function clear() {
+    counts.releasedEntries+=entries; counts.releasedBytes+=storageBytes;
+    index.clear(); regions.clear(); entries=0; storageBytes=0; counts.released=true;
+  }
+  return {observe,snapshot,clear};
+}
+
 // Trial-only. Compiler results do not authorize page access or new entries.
 function readRegionEntries(compiler) {
   if (compiler.preRAColdControl(14,0n)!==0x524d0001n) throw Error('Missing FEX region metadata');
@@ -108,6 +207,10 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     throw Error('Frame PFN proof requires normal frame JIT memo');
   const pfnProof=framePfn ? {fresh:0,replayed:0,moved:0,memoCertified:0,
     delivered:0,mismatch:0,rejected:0,discarded:0,released:false} : null;
+  const apInteriorFlag=globalThis.h3ApInteriorStore??false;
+  if (typeof apInteriorFlag!=='boolean' || (apInteriorFlag && !alignedOrigin))
+    throw Error('AP interior diagnostics require aligned origins');
+  const apInteriorStore=apInteriorFlag ? createApInteriorStore() : null;
   let alignedReady=false;
   function bindFrame() {
     if (frameBinding && compiler.preRAColdControl(8,1n)!==1n)
@@ -151,7 +254,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     } else if (coldGlobalPhase==='record' && next==='verify') coldGlobalPhase=next;
     else throw Error('Unexpected cold global phase '+coldGlobalPhase+' -> '+next);
   };
-  const jitMemo=globalThis.h3PcMode ? createJitMemo({frame:frameBinding,boundary,room:split,pfn:framePfn,rebalance:split,alignedOrigin}) : null;
+  const jitMemo=globalThis.h3PcMode ? createJitMemo({frame:frameBinding,boundary,storeShapeStats:!!globalThis.h3CompilerAB,room:split,pfn:framePfn,rebalance:split,alignedOrigin}) : null;
   const rollingFlag=globalThis.h3Rolling??false;
   if (typeof rollingFlag!=='boolean' || (rollingFlag && (!enabled || globalThis.h3Diagnostic ||
       (!portable && !coldGlobalMemo && !jitMemo) || (jitMemo && !portable))))
@@ -478,6 +581,15 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       }
     }
     const size=copyResult(mem,output,capacity,countPtr,result);
+    // Observe only fresh, successful ordinary JIT lowerings. AP roots
+    // contribute their certified internal entries after classification.
+    if (apInteriorStore && size>0 && normalPfn && branchPage===undefined &&
+        result.coldDeclined===undefined && isPfnJitRequest(pc,bytes,limit,pages) &&
+        (legacy?.portable ?? compiler.preRAColdControl(5))===0n && compiler.getUsedBranchPage()===0n) {
+      const consumed=Number(compiler.getLastDecodedBytes());
+      if (wholeBlock(result,consumed,bytes))
+        apInteriorStore.observe(pc,bytes,limit,pages,alignedCertified ? alignedOffsets : null,consumed);
+    }
     // Metadata is staged only after this fresh normal JIT was copied. The
     // kernel owns all later installation and execution authorization.
     if (stageFixed && size>0 && normalPfn && branchPage===undefined &&
@@ -809,6 +921,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       invalidations:memoStats.replacements} : null;
     return {mode, region:{...region}, regionCoverage:coverage ? coverage.snapshot() : null,
       ...(stageFixed ? {stageFixed:{...stageFixed}} : {}),
+      ...(apInteriorStore ? {apInteriorStore:apInteriorStore.snapshot()} : {}),
       ...(alignedProof ? {alignedProof:{...alignedProof,ready:alignedReady}} : {}), config, normalJit:{inlineTlb:normalOptions.inlineTlb,hoistFastMem:normalOptions.hoistFastMem},
       calls:m.coldCalls+m.jitCalls-jitProof.replayed-m.fixedReplay, preRA, stats, linked:null, coldMemo,
       rolling:rolling ? {...rolling,phase,coldGlobalPhase} : null,
@@ -879,6 +992,11 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
           delete globalThis.setColdGlobalPhase;
         }
         fixed?.release();
+        if (apInteriorStore) {
+          apInteriorStore.clear();
+          const a=apInteriorStore.snapshot();
+          if (a.regions || a.entries || a.storageBytes) throw Error('AP interior store release failed');
+        }
         if (coverage) {
           coverage.clear();
           const c=coverage.snapshot();

@@ -10,6 +10,8 @@ const MAX_ENTRIES=8192;
 const MAX_BYTES=32*1024*1024;
 const MAX_BUCKET=64;
 const MAX_METADATA=65536;
+// Optional store diagnostics are bounded even for a single crowded offset.
+const SHAPE_CANDIDATES=64, SHAPE_COMPARE_BYTES=65536;
 const NAME=[119,97,102,101,120,46,112,99]; // wafex.pc
 const FRAME_NAME=[119,97,102,101,120,46,102,112]; // wafex.fp
 const ALIGNED_NAME=[119,97,102,101,120,46,97,112]; // wafex.ap
@@ -151,7 +153,8 @@ export function isPfnFrameBlock(block,pc) {
 export function isAlignedFrameBlock(block,pc) {
   return typeof pc==='bigint' && pc>0n && pc<(1n<<47n) && pcField(block,pc,true,true)>=0;
 }
-export function createJitMemo({frame=false,protect=false,room=false,small=false,boundary=false,pfn=false,rebalance=false,alignedOrigin=false}={}) {
+export function createJitMemo({frame=false,protect=false,room=false,small=false,boundary=false,pfn=false,rebalance=false,alignedOrigin=false,storeShapeStats=false}={}) {
+  if (typeof storeShapeStats!=='boolean') throw new TypeError('Invalid store diagnostics option');
   if (typeof boundary!=='boolean' || typeof pfn!=='boolean' || ((boundary || pfn) && frame!==true))
     throw new TypeError('Boundary and PFN reuse require frame binding');
   if (typeof alignedOrigin!=='boolean' || (alignedOrigin && !frame))
@@ -176,6 +179,75 @@ export function createJitMemo({frame=false,protect=false,room=false,small=false,
   // can copy or compare it, and only while the entry is still resident.
   const directEntries=alignedOrigin ? new WeakMap() : null;
   const setBytes=Uint8Array.prototype.set;
+  // Diagnostic references only; never consulted for lookup or admission.
+  // One reference per resident, indexed by page offset and first byte.
+  const shapes=storeShapeStats ? new Map() : null;
+  const shapeCounts=storeShapeStats ? {stores:0,unseenOffset:0,sameBytesAndConfig:0,
+    sameBytesAndConfigOtherPC:0,sameConsumedDifferentWindow:0,
+    sameBytesDifferentConsumed:0,sameBytesDifferentConfig:0,sameConsumedDifferentConfig:0,
+    limitDiff:0,pagesDiff:0,differentPrefix:0,samePrefixDifferentBytes:0,
+    samePrefixDifferentWindow:0,truncated:0,candidates:0,comparedBytes:0} : null;
+  function indexShape(entry,limit,pages) {
+    const offset=Number(entry.pc&4095n), first=entry.code[0];
+    let byFirst=shapes.get(offset);
+    if (!byFirst) { byFirst=new Map(); shapes.set(offset,byFirst); }
+    let entries=byFirst.get(first);
+    if (!entries) { entries=new Set(); byFirst.set(first,entries); }
+    entries.add(entry);
+    entry.shapeLimit=limit; entry.shapePages=pages;
+  }
+  function unindexShape(entry) {
+    const offset=Number(entry.pc&4095n), first=entry.code[0], byFirst=shapes.get(offset);
+    const entries=byFirst?.get(first);
+    if (!entries?.delete(entry)) return;
+    if (!entries.size) byFirst.delete(first);
+    if (!byFirst.size) shapes.delete(offset);
+  }
+  // Count stores with at least one observed candidate of each shape. Categories
+  // can overlap; they are not candidate counts. Compare against the resident
+  // set before this admission evicts anything. Truncation means absence of a
+  // positive category is inconclusive, never evidence of no matching candidate.
+  function observeShape(pc,code,limit,pages,consumed) {
+    const byFirst=shapes.get(Number(pc&4095n)), entries=byFirst?.get(code[0]);
+    const seen=new Set();
+    if (!byFirst) seen.add('unseenOffset');
+    else if (!entries || byFirst.size>1) seen.add('differentPrefix');
+    if (entries) {
+      let candidates=0, budget=SHAPE_COMPARE_BYTES;
+      for (const entry of entries) {
+        const common=Math.min(code.length,entry.code.length);
+        if (candidates>=SHAPE_CANDIDATES || common>budget) { seen.add('truncated'); break; }
+        ++candidates; ++shapeCounts.candidates;
+        let n=0;
+        while (n<common && code[n]===entry.code[n]) ++n;
+        // Charge the actual comparisons, including a mismatching byte.
+        const compared=n<common ? n+1 : n;
+        budget-=compared; shapeCounts.comparedBytes+=compared;
+        if (n<Math.min(8,common)) { seen.add('differentPrefix'); continue; }
+        const full=code.length===entry.code.length && n===common;
+        const sameConsumed=consumed===entry.consumed && n>=consumed;
+        const sameConfig=limit===entry.shapeLimit && pages===entry.shapePages;
+        if (full && sameConfig) {
+          seen.add('sameBytesAndConfig');
+          if (pc!==entry.pc) seen.add('sameBytesAndConfigOtherPC');
+        }
+        if (full && !sameConfig) seen.add('sameBytesDifferentConfig');
+        if (sameConsumed && code.length!==entry.code.length) {
+          if (sameConfig) seen.add('sameConsumedDifferentWindow');
+        }
+        if (sameConsumed && !sameConfig) seen.add('sameConsumedDifferentConfig');
+        if ((full || sameConsumed) && !sameConfig) {
+          if (limit!==entry.shapeLimit) seen.add('limitDiff');
+          if (pages!==entry.shapePages) seen.add('pagesDiff');
+        }
+        if (full && consumed!==entry.consumed) seen.add('sameBytesDifferentConsumed');
+        if (n<common) seen.add('samePrefixDifferentBytes');
+        else if (code.length!==entry.code.length) seen.add('samePrefixDifferentWindow');
+      }
+    }
+    ++shapeCounts.stores;
+    for (const key of seen) ++shapeCounts[key];
+  }
   let hotBytes=0;
   function detach(entry) {
     if (hot.delete(entry)) hotBytes-=entry.size;
@@ -188,6 +260,7 @@ export function createJitMemo({frame=false,protect=false,room=false,small=false,
     bucketEvictions:0,clears:0};
   function remove(entry) {
     if (!detach(entry)) return;
+    if (shapes && !entry.blocked) unindexShape(entry);
     held-=entry.size;
     if (entry.blocked) --blocked;
     const bucket=buckets.get(entry.key);
@@ -251,6 +324,7 @@ export function createJitMemo({frame=false,protect=false,room=false,small=false,
           (offsets && (entry.offsets.length!==offsets.length || entry.offsets.some((x,i)=>x!==offsets[i]))) ||
           entry.block.length!==result.block.length ||
           !sameBytes(entry.block,result.block,entry.block.length-8)) {
+        if (shapes) unindexShape(entry);
         detach(entry);
         held-=entry.size-entry.code.length;
         entry.size=entry.code.length;
@@ -265,6 +339,7 @@ export function createJitMemo({frame=false,protect=false,room=false,small=false,
     }
     const size=bytes.length+result.block.length+meta.length+(offsets ? offsets.length*4 : 0);
     if (size>maxBytes) return reject();
+    if (shapes) observeShape(bits,bytes,limit,pages,consumed);
     while (lru.size+hot.size>=maxEntries || held+size>maxBytes) {
       remove((lru.size ? lru : hot).keys().next().value); ++counts.evictions;
     }
@@ -277,6 +352,7 @@ export function createJitMemo({frame=false,protect=false,room=false,small=false,
     entry={key,pc:bits,field,consumed,decoded:result.telemetry.decoded,size,
       code:new Uint8Array(bytes),block:new Uint8Array(result.block),meta,
       offsets:offsets ? Uint32Array.from(offsets) : null,blocked:false};
+    if (shapes) indexShape(entry,limit,pages);
     bucket.push(entry); lru.set(entry,true); held+=size; ++counts.stored;
     return true;
   }
@@ -343,13 +419,14 @@ export function createJitMemo({frame=false,protect=false,room=false,small=false,
     return true;
   }
   function clear() {
-    buckets.clear(); lru.clear(); hot.clear(); hotBytes=0; held=0; blocked=0; ++counts.clears;
+    buckets.clear(); lru.clear(); hot.clear(); shapes?.clear(); hotBytes=0; held=0; blocked=0; ++counts.clears;
   }
   function snapshot() {
     // bytes counts retained code, Wasm and encoded metadata payloads. Map and
     // object overhead is separately bounded by maxEntries and maxBucket.
     return {...counts,entries:lru.size+hot.size,bytes:held,blockedEntries:blocked,
-      maxEntries,maxBytes,hotEntries:hot.size,hotBytes};
+      maxEntries,maxBytes,hotEntries:hot.size,hotBytes,
+      ...(shapeCounts ? {storeShapes:{...shapeCounts}} : {})};
   }
   return {remember,lookup,clear,snapshot,...(alignedOrigin ? {copyAligned,matchesAligned} : {}),
     ...(pfn ? {certify} : {})};

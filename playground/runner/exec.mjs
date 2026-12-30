@@ -323,6 +323,14 @@ async function run(mode) {
         assert.equal(r.compiler?.sha,h3Pins[variant],'Worker compiler bytes');
         assert.deepEqual(r.normalJit,{inlineTlb:true,hoistFastMem:true},'Normal JIT options');
       }
+      if (!r.stock) {
+        const byCommand=r.samples.slice(1,4).map((sample,i)=>{
+          const now=sample.jitProof.storeShapes, prev=r.samples[i].jitProof.storeShapes;
+          assert.equal(now.stores,sample.jitProof.stored);
+          return Object.fromEntries(Object.keys(now).map(key=>[key,now[key]-prev[key]]));
+        });
+        console.log('H3_REGION_NEW_INPUTS',JSON.stringify({mode,byCommand}));
+      }
       r.hotMs = hotMs;
       const coldCounters=r.samples.slice(1,4).map((end,i)=>{
         const prev=r.samples[i];
