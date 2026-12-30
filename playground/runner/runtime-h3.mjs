@@ -3,7 +3,11 @@
 export async function runtimePair(profile) {
   const requestedProfile = profile;
   const variant='pfn-batch-edge-online-joint-defer-hot-exact-shared-sets-rolling-prefix-32';
+  const warmControl=profile.startsWith('warm-control-');
+  if (warmControl) profile=profile.slice(13);
   globalThis.h3WarmTargets=profile.startsWith('warm-targets-');
+  if (warmControl && globalThis.h3WarmTargets) throw Error('Mixed warm profiles');
+  globalThis.h3WarmAccounting=warmControl || globalThis.h3WarmTargets;
   if (globalThis.h3WarmTargets) profile=profile.slice(13);
   const alternative=profile.startsWith('alt-');
   if (alternative) profile=profile.slice(4);
@@ -16,7 +20,7 @@ export async function runtimePair(profile) {
   globalThis.h3RegionCoverage=profile.startsWith('coverage-');
   if (globalThis.h3RegionCoverage) profile=profile.slice(9);
   globalThis.h3CompilerAB=profile===variant;
-  if (globalThis.h3WarmTargets && (!alternative || !globalThis.h3AlignedOrigin || !globalThis.h3CompilerAB))
+  if (globalThis.h3WarmAccounting && (!alternative || !globalThis.h3AlignedOrigin || !globalThis.h3CompilerAB))
     throw Error('Warm targets require the aligned AP compiler profile');
   if (globalThis.h3RegionCoverage && (!alternative || !globalThis.h3CompilerAB))
     throw Error('Invalid region coverage profile');
@@ -134,7 +138,7 @@ export async function runtimePair(profile) {
     ...(stock ? { kernel } : { wafexRuntime: { kernel, compiler, mode } }),
   };
   const samples = [];
-  const warmFields=['queries','offered','consumed','covered','regions','retried'];
+  const warmFields=['queries','offered','consumed','covered','regions','retried','grown','published'];
   function readWarm(stats,previous) {
     const value=stats?.warmTargets;
     if (!value || warmFields.some(k=>!Number.isSafeInteger(value[k]) || value[k]<0 ||
@@ -144,14 +148,31 @@ export async function runtimePair(profile) {
   }
   function fixedSnapshot(bridge,previous) {
     if (!bridge) throw Error('Missing fixed entry evidence');
-    const value=bridge;
+    const value={...bridge,...(bridge.warm ? {warm:{...bridge.warm}} : {})};
     const fields=['regions','attempted','staged','rejected','installed','hints','reused'];
     if (fields.some(k=>!Number.isSafeInteger(value[k]) || value[k]<0 ||
         (previous && value[k]<previous[k])) || value.attempted!==value.staged+value.rejected ||
         value.installed>value.staged || value.reused>value.hints ||
         (previous && value.hints-value.reused<previous.hints-previous.reused))
       throw Error('Invalid fixed entry counters '+JSON.stringify({value,previous}));
+    if (globalThis.h3WarmAccounting) {
+      const w=value.warm, before=previous?.warm;
+      const keys=['offered','certified','reused','regions','queries'];
+      if (!w || keys.some(k=>!Number.isSafeInteger(w[k]) || w[k]<0 || (before && w[k]<before[k])) ||
+          w.certified>w.offered || w.regions>w.certified || w.regions>value.installed ||
+          w.certified>value.staged || w.reused>value.reused || (w.reused && !w.certified))
+        throw Error('Invalid warm admission counters '+JSON.stringify({w,value,previous}));
+    } else if (value.warm != null) throw Error('Unexpected warm admission counters');
     return value;
+  }
+  function checkWarmAdmission(f,targets) {
+    if (!globalThis.h3WarmAccounting) return;
+    const w=f?.warm;
+    if (!w || (globalThis.h3WarmTargets ?
+        (!targets || w.offered!==targets.offered || w.queries>targets.queries ||
+         w.certified>targets.covered || w.regions>targets.regions) :
+        Object.values(w).some(n=>n!==0)))
+      throw Error('Warm admission attribution mismatch '+JSON.stringify({w,targets}));
   }
   let readBackend;
   function bind(instance, memory) {
@@ -212,6 +233,7 @@ export async function runtimePair(profile) {
     const stageFixed=globalThis.h3StageFixedEntries
       ? fixedSnapshot(h3Snap.stageFixed,samples.at(-1)?.stageFixed) : undefined;
     const warmTargets=globalThis.h3WarmTargets ? readWarm(h3Snap,samples.at(-1)?.warmTargets) : undefined;
+    checkWarmAdmission(stageFixed,warmTargets);
     if (!globalThis.h3WarmTargets && h3Snap.warmTargets != null)
       throw Error('Unexpected warm target counters');
     if (globalThis.h3AlignedOrigin) {
@@ -397,12 +419,15 @@ export async function runtimePair(profile) {
       throw Error('Invalid fixed entry staging evidence '+JSON.stringify(stageFixed));
     const alignedProof=globalThis.h3AlignedOrigin ? globalThis.readH3Stats().alignedProof : undefined;
     const warmTargets=globalThis.h3WarmTargets ? readWarm(globalThis.readH3Stats(),samples.at(-1)?.warmTargets) : undefined;
-    if (globalThis.h3WarmTargets && (!warmTargets.queries || !warmTargets.offered ||
+    checkWarmAdmission(stageFixed,warmTargets);
+    if (globalThis.h3WarmTargets && (!warmTargets.grown || !warmTargets.published ||
+        warmTargets.published>warmTargets.grown || warmTargets.published>warmTargets.covered ||
+        !warmTargets.queries || !warmTargets.offered ||
         !warmTargets.consumed || !warmTargets.covered || !warmTargets.regions ||
         !samples[3]?.warmTargets || !samples[0]?.warmTargets ||
         samples[3].warmTargets.consumed<=samples[0].warmTargets.consumed ||
         samples[3].warmTargets.covered<=samples[0].warmTargets.covered))
-      throw Error('No consumed warm targets with real region coverage '+JSON.stringify(warmTargets));
+      throw Error('Ineffective warm targets: no consumed region coverage '+JSON.stringify({warmTargets,stageFixed}));
     if (globalThis.h3AlignedOrigin && (!alignedProof?.ready || !alignedProof.released ||
         alignedProof.priorRejected || !alignedProof.replayed || !alignedProof.moved ||
         alignedProof.moved!==alignedProof.sourceMovedReplayed+alignedProof.sourceMovedVerified ||

@@ -72,6 +72,7 @@ if (h3WarmAB) assert.ok(h3AlignedOrigin && paired && !hosted && process.env.OCI_
   'Warm targets require the local aligned AP comparison');
 const h3CandidateMode=(h3AlignedOrigin ? 'alt-aligned-' : h3RegionCoverage ? 'alt-coverage-' :
   h3StageFixed ? 'alt-stage-fixed-' : 'alt-')+h3Variant;
+const h3WarmControlMode='warm-control-'+h3CandidateMode;
 const h3WarmMode='warm-targets-'+h3CandidateMode;
 const h3Pins=process.env.OCI_H3==='1' && paired
   ? JSON.parse(await readFile('dist/h3-compiler-pins.json','utf8')) : null;
@@ -321,7 +322,7 @@ async function run(mode) {
       assert.equal(r.h3, true);
       assert.equal(r.code, 0, 'Linux guest exit');
       if (h3Pins && !r.stock) {
-        const variant=h3WarmAB ? (mode===h3CandidateMode || mode===h3WarmMode ? 'candidate' : null) :
+        const variant=h3WarmAB ? (mode===h3WarmControlMode || mode===h3WarmMode ? 'candidate' : null) :
           mode===h3Variant ? 'original' : mode===h3CandidateMode ? 'candidate' : null;
         assert.ok(variant, 'Unexpected H3 compiler comparison mode');
         assert.equal(r.compiler?.variant,variant,'Worker compiler variant');
@@ -337,7 +338,7 @@ async function run(mode) {
         }
       }
       if (h3WarmAB && mode===h3WarmMode) {
-        const keys=['queries','offered','consumed','covered','regions','retried'];
+        const keys=['queries','offered','consumed','covered','regions','retried','grown','published'];
         let prev;
         for (const sample of r.samples) {
           const w=sample.warmTargets;
@@ -407,7 +408,8 @@ async function run(mode) {
           !r.regionCoverage.entries && !r.regionCoverage.storageBytes && !r.regionCoverage.nodes &&
           !r.regionCoverage.indexedNodes,'Incomplete region coverage cleanup');
       else assert.equal(r.regionCoverage,undefined,'Unexpected region coverage arm');
-      const alignedArm=mode===h3CandidateMode || (h3WarmAB && mode===h3WarmMode);
+      const alignedArm=mode===h3CandidateMode || (h3WarmAB &&
+        (mode===h3WarmControlMode || mode===h3WarmMode));
       if (h3AlignedOrigin && alignedArm)
         assert.ok(r.alignedProof?.ready && r.alignedProof.released && r.alignedProof.replayed>0 &&
           r.alignedProof.moved>0 && r.alignedProof.replayStaged>0 && !r.alignedProof.priorRejected,
@@ -427,6 +429,22 @@ async function run(mode) {
         assert.ok(Object.values(delta).every(n=>Number.isSafeInteger(n) && n>=0),'Invalid fixed lookup delta');
         return delta;
       };
+      let warmAdmission;
+      if (h3WarmAB && alignedArm) {
+        const w=r.stageFixed.warm, keys=['offered','certified','reused','regions','queries'];
+        assert.ok(w && keys.every(k=>Number.isSafeInteger(w[k]) && w[k]>=0),'Missing warm kernel ABI');
+        if (mode===h3WarmControlMode) assert.ok(keys.every(k=>w[k]===0),'Warm control was active');
+        else assert.equal(w.offered,r.warmTargets.offered,'Warm kernel/producer offer mismatch');
+        const deltas=r.samples.slice(1,4).map((s,i)=>({stage:s.stage,
+          ...Object.fromEntries(keys.map(k=>[k,s.stageFixed.warm[k]-r.samples[i].stageFixed.warm[k]]))}));
+        assert.ok(deltas.every(d=>keys.every(k=>Number.isSafeInteger(d[k]) && d[k]>=0)),
+          'Invalid warm admission deltas');
+        const workloadHits=r.samples[3].stageFixed.warm.reused-r.samples[0].stageFixed.warm.reused;
+        warmAdmission={...w,workloadHits,delta:deltas,
+          status:mode===h3WarmControlMode ? 'disabled' : !w.reused ? 'ineffective-no-validated-warm-lookup' :
+            !workloadHits ? 'startup-only-no-workload-hit' : 'validated-workload-lookups'};
+        console.log('H3_WARM_ADMISSION',JSON.stringify({mode,...warmAdmission}));
+      }
       console.log('H3_ROUND', JSON.stringify({mode,...(cliWorkload ? {workload:'json-tool'} : {}),
         ...(h3RegionCoverage ? {diagnostic:'region-coverage',performanceAcceptance:false} : {}),
         ...(h3WarmAB ? {experiment:'warm-targets'} :
@@ -439,6 +457,8 @@ async function run(mode) {
           fixedOutcomeDelta:r.samples.slice(1,4).map((s,i)=>({stage:s.stage,
             ...fixedDelta(s.stageFixed,r.samples[i].stageFixed)}))} : {}),
         ...(r.alignedProof ? {alignedProofEnd:r.alignedProof} : {}),
+        ...(warmAdmission ? {warmAdmission,
+          ...(mode===h3WarmMode && !warmAdmission.workloadHits ? {performanceAcceptance:false} : {})} : {}),
         ...(r.warmTargets ? {warmTargetsEnd:r.warmTargets,
           warmTargetsDelta:r.samples.slice(1,4).map((s,i)=>({stage:s.stage,
             ...Object.fromEntries(Object.keys(s.warmTargets).map(k=>[k,s.warmTargets[k]-r.samples[i].warmTargets[k]]))}))} : {}),
@@ -515,7 +535,7 @@ try {
     const failures = [];
     const linkedRuns = [];
     const compilerEvidence=new Map();
-    const modes = process.env.OCI_H3 === '1' ? (h3WarmAB ? ['upstream',h3CandidateMode,h3WarmMode] :
+    const modes = process.env.OCI_H3 === '1' ? (h3WarmAB ? ['upstream',h3WarmControlMode,h3WarmMode] :
       ['upstream',h3Variant,h3CandidateMode])
       : process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'
       ? ['upstream','linked-base','linked'] : ['upstream', 'drain', 'record'];
@@ -538,7 +558,7 @@ try {
     if (h3Pins) {
       assert.equal(compilerEvidence.size,2,'Missing compiler comparison arm');
       if (h3WarmAB) {
-        assert.equal(compilerEvidence.get(h3CandidateMode),h3Pins.candidate,'AP compiler');
+        assert.equal(compilerEvidence.get(h3WarmControlMode),h3Pins.candidate,'AP compiler');
         assert.equal(compilerEvidence.get(h3WarmMode),h3Pins.candidate,'Warm AP compiler');
       } else {
         assert.equal(compilerEvidence.get('original'),h3Pins.original);

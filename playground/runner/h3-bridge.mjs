@@ -99,8 +99,11 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       !stageFixed || !globalThis.h3PcMode)))
     throw Error('Aligned origins require frame JIT and entry staging');
   const warmTargets=globalThis.h3WarmTargets ?
-    {queries:0,offered:0,consumed:0,covered:0,regions:0,retried:0} : null;
-  if (warmTargets && (!alignedOrigin || globalThis.h3PcMode!=='replay' ||
+    {queries:0,offered:0,consumed:0,covered:0,regions:0,retried:0,grown:0,published:0} : null;
+  const warmAccounting=globalThis.h3WarmAccounting??false;
+  if (typeof warmAccounting!=='boolean' || (warmAccounting && (!stageFixed || !alignedOrigin)) ||
+      (warmTargets && !warmAccounting)) throw Error('Invalid warm admission accounting');
+  if ((warmTargets || warmAccounting) && (!alignedOrigin || globalThis.h3PcMode!=='replay' ||
       compiler.preRAColdControl(40,0n)!==0x574d0001n))
     throw Error('Missing aligned warm-region producer');
   const alignedProof=alignedOrigin ? {priorRejected:0,stageSkipped:0,stageRejected:0,staged:0,
@@ -261,6 +264,9 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         if (typeof e?.['kwfex_abi10_cir_'+n]!=='function') throw Error('Missing H3 kernel export: '+n);
       if (stageFixed && typeof e.kwfex_abi10_stage_fixed_entry!=='function')
         throw Error('Missing fixed entry staging export');
+      if (warmAccounting && (typeof e.kwfex_abi10_warm_targets!=='function' ||
+          typeof e.kwfex_abi10_fixed_entry_stats!=='function'))
+        throw Error('Missing warm admission kernel exports');
       checked=true;
     }
     return e;
@@ -383,7 +389,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       replayLength=priorFixed.consumed;
       return copyResult(mem,output,capacity,countPtr,priorFixed.result);
     }
-    let legacy=null, result, seeds=null;
+    let legacy=null, result, seeds=null, extraOffset=0;
     if (alignedOrigin && (!normalPfn || branchPage!==undefined || !isPfnJitRequest(pc,bytes,limit,pages))) {
       legacy=compileLegacy(pc,bytes,limit,pages,options);
       result=legacy.result;
@@ -415,9 +421,18 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         if (n && n!==seeds.length) throw Error('Partial decoder seed delivery');
         warmTargets.consumed+=n;
         if (!n) seeds=null;
-        // This producer only splits already decoded instructions. No seed
-        // can fetch extra bytes. Single-entry or fixed-PC output is a valid
-        // ordinary compilation, not a reason to lower the same IR twice.
+        extraOffset=Number(compiler.preRAColdControl(43,0n));
+        if (extraOffset) {
+          if (!seeds?.includes(extraOffset)) throw Error('Unknown extra FEX entry');
+          ++warmTargets.grown;
+          // Never let a neighbour turn into an architecturally visible fault.
+          // Ordinary single-entry output still needs no second compilation.
+          if (!result.block || result.needPage!==undefined || result.needBranchPage!==undefined) {
+            ++warmTargets.retried;
+            extraOffset=0;
+            result=compiler.compile(pc,bytes,limit,pages,options);
+          }
+        }
       }
       // An implicit branch-page request is never an aligned region.
       if (alignedOrigin && compiler.preRAColdControl(17)===1n &&
@@ -438,6 +453,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       const matches=seeds.filter(offset=>alignedOffsets.includes(offset)).length;
       warmTargets.covered+=matches;
       if (matches) ++warmTargets.regions;
+      if (extraOffset && alignedOffsets.includes(extraOffset)) ++warmTargets.published;
     }
     // Only fresh, single-page normal JIT output is observed. No cache hit,
     // cold trial, or staged second page contributes a region.
@@ -841,6 +857,12 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       stageFixed.installed=Number(read(0));
       stageFixed.hints=Number(read(1));
       stageFixed.reused=Number(read(2));
+      if (warmAccounting) {
+        // Existing fixed-entry ABI: returned offsets, installed intersections,
+        // validated warm lookups, intersecting regions, and valid queries.
+        stageFixed.warm={offered:Number(read(3)),certified:Number(read(4)),
+          reused:Number(read(5)),regions:Number(read(6)),queries:Number(read(7))};
+      }
     }
     const stats=readCirExecStats(kernelExports(),memory());
     const preRA=compiler.getPreRAColdStats();
