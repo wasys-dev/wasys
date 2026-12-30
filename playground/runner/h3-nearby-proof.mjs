@@ -14,9 +14,9 @@ const [baseFile,trialFile]=files.length ? files :
 // A standalone RET block is conservatively treated as a loop by both
 // versions. A forward JRCXZ with two direct exits forces an acyclic CFG.
 const acyclic=process.env.ACYCLIC==='1';
-const code=Buffer.from('488b0f488b5708'+(acyclic?'e305e9f2ff1f00e9edff2000':'c3'),'hex');
+const code=Buffer.from('488b0f488b5708'+(acyclic?'e320':'c3'),'hex');
 // mov rcx,[rdi]; mov rdx,[rdi+8]; ret
-const PC=0x400000n, RETURN=0x600000n;
+const PC=0x400000n, RETURN=acyclic ? PC+9n : 0x600000n;
 const FRAME=0x1000, TAIL=0x9000, CACHE=0x10000;
 const A=0x40000, STACK=0x70000;
 const OLD=0x100000, NEXT=0x102000, SH=0x108000;
@@ -41,7 +41,7 @@ function compile(file) {
     console.log('H3_NEARBY_BUILD', JSON.stringify({acyclic,file,decoded:result.telemetry.decoded,
       blocks:result.telemetry.blocks,bytes:result.block.length,span:compiler.getLastDecodedBytes(),
       emitted:file===trialFile?Number(compiler.preRAColdControl(21,0n)):null}));
-    if (acyclic) assert.ok(result.telemetry.blocks>=2 && result.telemetry.decoded>=4,'acyclic control flow');
+    if (acyclic) assert.ok(result.telemetry.blocks>=2 && result.telemetry.decoded===3,'acyclic control flow');
     else assert.equal(result.telemetry.decoded,3,'both loads and ret must decode');
     assert.equal(compiler.getLastDecodedBytes(),code.length,'complete input span');
     assert.equal(compiler.getUsedBranchPage(),0n,'no second code page');
@@ -184,7 +184,7 @@ function expect(s,mode) {
     assert.equal(s.rcx,FIRST);
     assert.equal(s.rdx,SECOND,'second load includes both page fragments if needed');
     assert.equal(s.rsp,BigInt(acyclic ? STACK : STACK+8));
-    assert.equal(s.budget,acyclic ? 60 : 61,'charge only retired instructions');
+    assert.equal(s.budget,61,'charge only retired instructions');
   }
 }
 
