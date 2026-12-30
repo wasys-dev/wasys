@@ -2,7 +2,7 @@
 name: Check FEX region interior entry and exact budgets
 on:
   push:
-    branches: [codex/h3-ab-members]
+    branches: [codex/h3-interior-calls]
 permissions:
   actions: read
   contents: read
@@ -27,5 +27,5 @@ jobs:
       - run: python3 playground/runner/import-h3.py
         env:
           GH_TOKEN: ${{ github.token }}
-      - run: node runner/h3-interior-proof.mjs
+      - run: node runner/h3-fixed-entry.mjs dist/h3-candidate-compiler.wasm
         working-directory: playground
