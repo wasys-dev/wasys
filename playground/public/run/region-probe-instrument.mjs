@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: MIT
 // Diagnostic-only observer loaded only by the Actions probe runner.
+const observerRealm = typeof WorkerGlobalScope !== 'undefined' && globalThis instanceof WorkerGlobalScope
+  ? 'worker'
+  : 'non-worker';
 const state = {
   instances: [],
   seenInstances: new WeakSet(),
   compileCalls: 0,
-  emittedBlocks: 0,
+  compiledRegions: 0,
+  decodedInstructions: 0,
+  decodedInstructionCountsAvailable: true,
   compilePcs: new Set(),
   phasePcs: new Set(),
-  slowMemoryFallbacks: 0,
-  memoryFallbackObserverInstalled: false,
-  wrappedFallbackFunctions: new WeakSet(),
-  fallbackBySite: Object.create(null),
-  framePcReads: 0,
   symbols: Object.create(null),
   phases: [],
   pendingOutput: '',
@@ -42,53 +42,11 @@ function rememberInstance(instance, imports) {
   });
 }
 
-function wrapMemoryLoadImports(imports, depth = 0, seen = new Set()) {
-  if (!imports || typeof imports !== 'object' || depth > 6 || seen.has(imports)) return;
-  seen.add(imports);
-  state.memory ??= findMemory(imports);
-  for (const [key, value] of Object.entries(imports)) {
-    if (typeof value === 'function' && ['WafexMemoryLoad', 'WafexMemoryLoadVector'].includes(key)) {
-      if (state.wrappedFallbackFunctions.has(value)) {
-        state.memoryFallbackObserverInstalled = true;
-        continue;
-      }
-      const name = key;
-      const wrapped = function (...args) {
-        state.slowMemoryFallbacks++;
-        const site = siteForPc(accessPc(state.memory, args[1]));
-        const bucket = name === 'WafexMemoryLoadVector' ? `vector:${site}` : site;
-        state.fallbackBySite[bucket] = (state.fallbackBySite[bucket] ?? 0) + 1;
-        return Reflect.apply(value, this, args);
-      };
-      try {
-        imports[key] = wrapped;
-        if (imports[key] === wrapped) {
-          state.wrappedFallbackFunctions.add(wrapped);
-          state.memoryFallbackObserverInstalled = true;
-        }
-      } catch {}
-    } else if (value && typeof value === 'object' && !(value instanceof WebAssembly.Memory)) {
-      wrapMemoryLoadImports(value, depth + 1, seen);
-    }
-  }
-}
-
-function hasMemoryLoadImport(module) {
-  try {
-    return WebAssembly.Module.imports(module).some(({ name }) =>
-      name === 'WafexMemoryLoad' || name === 'WafexMemoryLoadVector',
-    );
-  } catch {
-    return false;
-  }
-}
-
 function installInstanceObserver() {
   const original = WebAssembly.Instance;
   try {
     WebAssembly.Instance = new Proxy(original, {
       construct(target, args) {
-        if (hasMemoryLoadImport(args[0])) wrapMemoryLoadImports(args[1]);
         const instance = Reflect.construct(target, args, target);
         rememberInstance(instance, args[1]);
         return instance;
@@ -102,7 +60,6 @@ function installInstantiateObserver(name) {
   if (typeof original !== 'function') return;
   try {
     WebAssembly[name] = async function (...args) {
-      if (name === 'instantiate' && hasMemoryLoadImport(args[0])) wrapMemoryLoadImports(args[1]);
       const result = await Reflect.apply(original, this, args);
       const instance = result?.instance ?? result;
       rememberInstance(instance, args[1]);
@@ -115,29 +72,6 @@ export function installRegionProbeObserver() {
   installInstanceObserver();
   installInstantiateObserver('instantiate');
   installInstantiateObserver('instantiateStreaming');
-}
-
-function accessPc(memory, frame) {
-  try {
-    const offset = Number(frame) + 4160;
-    if (!memory || !Number.isSafeInteger(offset) || offset < 0 || offset + 8 > memory.buffer.byteLength)
-      return null;
-    state.framePcReads++;
-    return new DataView(memory.buffer).getBigUint64(offset, true);
-  } catch {
-    return null;
-  }
-}
-
-function siteForPc(pc) {
-  if (pc === null) return 'unreadable';
-  for (const [name, start] of Object.entries(state.symbols)) {
-    if (!name.endsWith('_begin')) continue;
-    const endName = name.slice(0, -6) + '_end';
-    const end = state.symbols[endName];
-    if (end !== undefined && pc >= start && pc < end) return name.slice(0, -6);
-  }
-  return 'other';
 }
 
 function backendSnapshot() {
@@ -191,12 +125,10 @@ function snapshot(phase) {
     atMs: performance.now(),
     backend: backendSnapshot(),
     compileCalls: state.compileCalls,
-    emittedBlocks: state.emittedBlocks,
+    compiledRegions: state.compiledRegions,
+    decodedInstructions: state.decodedInstructions,
     phaseUniquePcs: [...state.phasePcs].sort(),
     uniqueCompilePcCount: state.compilePcs.size,
-    slowMemoryFallbacks: state.slowMemoryFallbacks,
-    fallbackBySite: { ...state.fallbackBySite },
-    framePcReads: state.framePcReads,
     symbols: Object.fromEntries(Object.entries(state.symbols).map(([name, value]) => [name, '0x' + value.toString(16)])),
   };
   state.phasePcs.clear();
@@ -243,7 +175,18 @@ export function wrapRegionProbeImports(imports, raw) {
         state.phasePcs.add(pc);
       } catch {}
       const result = Reflect.apply(compile, this, args);
-      if (Number(result) >= 8) state.emittedBlocks++;
+      if (Number(result) >= 8) {
+        state.compiledRegions++;
+        const countIndex = name === 'compile_snapshot_2page' ? 6 : 3;
+        try {
+          const countPointer = Number(args[countIndex]);
+          if (!state.memory || !Number.isSafeInteger(countPointer) || countPointer < 0 || countPointer + 4 > state.memory.buffer.byteLength)
+            throw new Error('decoded count pointer unavailable');
+          state.decodedInstructions += new DataView(state.memory.buffer).getUint32(countPointer, true);
+        } catch {
+          state.decodedInstructionCountsAvailable = false;
+        }
+      }
       return result;
     };
   }
@@ -256,15 +199,15 @@ export function finishRegionProbeTelemetry() {
     ready: state.ready,
     phases: state.phases,
     compileCalls: state.compileCalls,
-    emittedBlocks: state.emittedBlocks,
+    compiledRegions: state.compiledRegions,
+    decodedInstructions: state.decodedInstructions,
+    decodedInstructionCountsAvailable: state.decodedInstructionCountsAvailable,
     uniqueCompilePcs: [...state.compilePcs].sort(),
-    slowMemoryFallbacks: state.slowMemoryFallbacks,
-    memoryFallbackObserverInstalled: state.memoryFallbackObserverInstalled,
-    fallbackBySite: { ...state.fallbackBySite },
-    framePcReads: state.framePcReads,
-    loadAccessPcOffset: 4160,
+    memoryFallbackCounterAvailable: false,
+    memoryFallbackCounterEvidence: 'the current guest ABI exports backend dispatch counters but does not expose WafexMemoryLoad slow-path counts; helper import wrapping is omitted to avoid changing guest behavior',
     symbols: Object.fromEntries(Object.entries(state.symbols).map(([name, value]) => [name, '0x' + value.toString(16)])),
     observer: {
+      realm: observerRealm,
       instanceCount: state.instances.length,
       exportNames: state.instances.map((entry) => entry.exportNames),
     },

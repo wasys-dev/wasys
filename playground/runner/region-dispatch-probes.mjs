@@ -141,14 +141,6 @@ function deltaBackend(before, after) {
   return result;
 }
 
-function deltaMap(before, after) {
-  const keys = new Set([...Object.keys(before.fallbackBySite ?? {}), ...Object.keys(after.fallbackBySite ?? {})]);
-  return Object.fromEntries([...keys].sort().map((key) => [
-    key,
-    (after.fallbackBySite?.[key] ?? 0) - (before.fallbackBySite?.[key] ?? 0),
-  ]));
-}
-
 function summarizeSegments(workload, telemetry) {
   const phases = telemetry.phases ?? [];
   return workload.segments.map((segment) => {
@@ -158,38 +150,25 @@ function summarizeSegments(workload, telemetry) {
     const before = phases[startIndex];
     const after = phases[endIndex];
     assert.ok(before.backend && after.backend, 'backend stats available at phase boundaries');
-    const fallbackBySite = deltaMap(before, after);
-    const slowMemoryFallbacks = after.slowMemoryFallbacks - before.slowMemoryFallbacks;
     const segmentSummary = {
       shape: segment.shape,
       backendCounters: deltaBackend(before, after),
       compileCalls: after.compileCalls - before.compileCalls,
-      emittedBlocks: after.emittedBlocks - before.emittedBlocks,
+      compiledRegions: after.compiledRegions - before.compiledRegions,
+      decodedInstructions: after.decodedInstructions - before.decodedInstructions,
+      decodedInstructionCountsAvailable: telemetry.decodedInstructionCountsAvailable,
       uniqueCompilePcs: after.phaseUniquePcs,
       uniqueCompilePcCount: after.phaseUniquePcs.length,
-      slowMemoryFallbacks,
-      fallbackBySite,
+      slowMemoryFallbacks: null,
+      fallbackBySite: null,
+      memoryFallbacksEvidence: telemetry.memoryFallbackCounterEvidence,
       durationMs: Math.round(after.atMs - before.atMs),
       internalReads: null,
       internalReadsEvidence: 'not exported by the guest ABI for general application code',
     };
     if (workload.image === 'c3-region-probes' && workload.command.includes('dual_read_stream')) {
-      const sites = segment.start === 'dual_setup_complete'
-        ? ['same_a0', 'same_b0', 'same_a1', 'same_b1']
-        : ['split_a0', 'split_b0', 'split_a1', 'split_a1_alt', 'split_b1', 'split_b1_alt'];
-      const classifiedFallbacks = sites.reduce((sum, site) => sum + (fallbackBySite[site] ?? 0), 0);
-      const allFallbacks = Object.values(fallbackBySite).reduce((sum, value) => sum + value, 0);
-      const expectedLoads = 1200000;
-      if (classifiedFallbacks === allFallbacks) {
-        segmentSummary.internalReads = expectedLoads - classifiedFallbacks;
-        segmentSummary.internalReadsEvidence = `explicit volatile x86 load-site count (${expectedLoads}) minus load-site-classified WafexMemoryLoad fallbacks`;
-      } else {
-        segmentSummary.internalReadsEvidence = 'unclassified fallback PCs prevent exact internal-read attribution';
-      }
-      segmentSummary.explicitGuestLoads = expectedLoads;
-      assert.ok(segmentSummary.internalReads === null || segmentSummary.internalReads >= 0, 'non-negative dual-stream internal read count');
-      segmentSummary.loadSiteFallbacks = Object.fromEntries(sites.map((site) => [site, fallbackBySite[site] ?? 0]));
-      segmentSummary.framePcReads = after.framePcReads - before.framePcReads;
+      segmentSummary.explicitGuestLoads = 1200000;
+      segmentSummary.internalReadsEvidence = 'exact explicit guest load count is known from four volatile load sites × 300000 iterations; internal-vs-fallback split is unavailable because the guest ABI has no slow-path counter';
     }
     return { ...segmentSummary, startPhase: segment.start, endPhase: segment.end };
   });
@@ -355,7 +334,8 @@ try {
       assert.ok(row.wallMs > 0, 'same-run workload wall time');
       const telemetry = row.shutdown?.reuse?.telemetry;
       assert.equal(telemetry?.backendAvailable, true, 'dispatcher/tail-chain backend stats available');
-      assert.equal(telemetry?.memoryFallbackObserverInstalled, true, 'slow memory fallback observer installed');
+      assert.equal(telemetry?.memoryFallbackCounterAvailable, false, 'memory fallback counter limitation reported explicitly');
+      assert.equal(telemetry?.observer?.realm, 'worker', 'instrumentation is attached to actual worker realm');
       assert.ok(telemetry?.phases?.length > 0, 'phase telemetry captured');
       row.telemetry = telemetry;
       row.segments = summarizeSegments(workload, telemetry);

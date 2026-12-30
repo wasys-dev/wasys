@@ -152,11 +152,16 @@ jobs:
               .pass == true and .rc == 0 and .arch == "x86_64" and .wallMs > 0 and .guestCleanExit == true and
               .shutdown.compilerClosed == true and .shutdown.active == 0 and .shutdown.installed > 0 and .shutdown.installed == .shutdown.released and
               (.compilerResponses | length) > 0 and all(.compilerResponses[]; . == $compiler) and
-              (.telemetry.backendAvailable == true) and (.telemetry.memoryFallbackObserverInstalled == true) and (.segments | length) > 0 and
+              (.telemetry.backendAvailable == true) and (.telemetry.memoryFallbackCounterAvailable == false) and
+              (.telemetry.memoryFallbackCounterEvidence | type) == "string" and
+              (.telemetry.observer.realm == "worker") and (.segments | length) > 0 and
               all(.segments[]; .backendCounters.dispatcherEntries >= 0 and .backendCounters.directTailHits >= 0 and
                 .backendCounters.tailResolveHits >= 0 and .backendCounters.tailResolveMisses >= 0 and
-                .compileCalls >= 0 and .emittedBlocks >= 0 and .uniqueCompilePcCount >= 0 and .slowMemoryFallbacks >= 0)) and
-            all(.runs[] | select(.workload == "dual_read_stream") | .segments[]; .explicitGuestLoads == 1200000 and (.internalReads | type) == "number")
+                .compileCalls >= 0 and .compiledRegions >= 0 and .decodedInstructions >= 0 and
+                .decodedInstructionCountsAvailable == true and .uniqueCompilePcCount >= 0 and
+                .slowMemoryFallbacks == null and .internalReads == null and (.memoryFallbacksEvidence | type) == "string")) and
+            all(.runs[] | select(.workload == "dual_read_stream") | .segments[];
+              .explicitGuestLoads == 1200000 and .internalReads == null and (.internalReadsEvidence | type) == "string")
           ' region-dispatch-results/results.json
           echo "CI_RUN_ID=$GITHUB_RUN_ID"
           echo "CI_COMMIT=$GITHUB_SHA"
