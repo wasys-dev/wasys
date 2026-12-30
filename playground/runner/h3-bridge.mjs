@@ -243,6 +243,29 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   // promotion itself. Collisions replace the hint; no guest data is consulted.
   const threshold=globalThis.h3HelperMode==='warm2' ? 2 : globalThis.h3HelperMode==='warm4' ? 4 : 0;
   const regionSeeds=threshold ? new Array(512) : null;
+  const revisitEnabled=globalThis.h3NeighborRevisit??false;
+  if (typeof revisitEnabled!=='boolean' || (revisitEnabled && (!enabled || !threshold)))
+    throw Error('Neighbor revisit requires an H3 warm-page policy');
+  const neighborRevisit=revisitEnabled ? {candidates:0,repeats:0,bypassed:0} : null;
+  const entryHints=revisitEnabled ? new Array(4096) : null;
+  let lastHintPage=null, hintVisit=0;
+  // These are selection hints only. An exact PC and a short prefix distinguish
+  // entries; neither authorizes code nor replaces any compiler/kernel checks.
+  // Require a different observed page between visits, so a same-page loop
+  // cannot immediately promote itself. Collisions only discard evidence.
+  function observeNeighbor(pc,bytes,pages) {
+    const page=pc>>12n;
+    if (page!==lastHintPage) { lastHintPage=page; hintVisit=(hintVisit+1)>>>0; }
+    const slot=Number((pc^(pc>>12n)^(pc>>24n))&4095n);
+    const prefix=(bytes[0]|bytes[1]<<8|bytes[2]<<16|bytes[3]<<24)>>>0;
+    let row=entryHints[slot];
+    if (!row || row.pc!==pc || row.prefix!==prefix || row.length!==bytes.length || row.pages!==pages) {
+      entryHints[slot]={pc,prefix,length:bytes.length,pages,visit:hintVisit,repeated:false};
+      return false;
+    }
+    if (row.visit!==hintVisit) { row.visit=hintVisit; row.repeated=true; }
+    return row.repeated;
+  }
   function warmPage(pc,seed) {
     const page=pc>>12n, slot=Number(page & 511n);
     let row=regionSeeds[slot];
@@ -427,6 +450,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       // never consume this request; it is an ordinary single-instruction JIT.
       if (boundary && phase!=='idle' && isBoundaryJitRequest(pc,bytes,limit))
         return jit(mem,pc,bytes,limit,countPtr,output,capacity);
+      const neighborRequest=regionSeeds && limit===64 && isPfnJitRequest(pc,bytes,limit,pages);
       if (Number(e.kwfex_abi10_cir_can_attempt(pc))!==0) {
         // A previously promoted translation is a better heat hint than
         // starting a new counter at zero. Only the ordinary single-page JIT
@@ -528,10 +552,17 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         // Check all CIR and normal JIT reuse paths first. Demand-compile
         // this exact entry only, and preserve all kernel limits, authorization,
         // slot installation and retry paths. No speculative next page.
-        if (regionSeeds && phase==='verify' && !candidate && !fromMemo && !coldGlobalHit &&
-            !warmCandidate && limit===64 && isPfnJitRequest(pc,bytes,limit,pages) && warmPage(pc,false)) {
-          ++region.neighbors;
-          return jit(mem,pc,bytes,limit,countPtr,output,capacity);
+        if (neighborRequest && phase==='verify' && !candidate && !fromMemo && !coldGlobalHit &&
+            !warmCandidate && warmPage(pc,false)) {
+          const revisited=entryHints ? observeNeighbor(pc,bytes,pages) : false;
+          if (neighborRevisit) {
+            ++neighborRevisit.candidates;
+            if (revisited) ++neighborRevisit.repeats; else ++neighborRevisit.bypassed;
+          }
+          if (!neighborRevisit || revisited) {
+            ++region.neighbors;
+            return jit(mem,pc,bytes,limit,countPtr,output,capacity);
+          }
         }
         ++m.coldCalls;
         // SB3 retains the normal tail/hoist options in its single-block
@@ -634,7 +665,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         ++m.fallbacks;
       } else {
         ++m.gateRejected;
-        if (regionSeeds && limit===64 && isPfnJitRequest(pc,bytes,limit,pages)) warmPage(pc,true);
+        if (neighborRequest) warmPage(pc,true);
       }
     }
     // A rejected draft never publishes its provisional output. Recompile
@@ -671,7 +702,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     const memoStats=memo ? memo.snapshot() : null;
     const coldMemo=memoStats ? {...memoStats,...memoEvents,
       invalidations:memoStats.replacements} : null;
-    return {mode, region:{...region}, config, calls:m.coldCalls+m.jitCalls-jitProof.replayed-m.fixedReplay, preRA, stats, linked:null, coldMemo,
+    return {mode, region:{...region,candidates:0,repeats:0,bypassed:0,...neighborRevisit}, config, calls:m.coldCalls+m.jitCalls-jitProof.replayed-m.fixedReplay, preRA, stats, linked:null, coldMemo,
       rolling:rolling ? {...rolling,phase,coldGlobalPhase} : null,
       jitProof:jitMemo ? {...jitMemo.snapshot(),...jitProof} : null,
       ...(boundaryProof ? {boundary:{...boundaryProof}} : {}),
@@ -740,6 +771,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
           delete globalThis.setColdGlobalPhase;
         }
         fixed?.release();
+        if (entryHints) { entryHints.fill(undefined); lastHintPage=null; }
         if (jitMemo) {
           jitMemo.clear();
           jitProof.released=true;

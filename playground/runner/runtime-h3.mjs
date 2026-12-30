@@ -4,6 +4,7 @@ export async function runtimePair(profile) {
   const requestedProfile = profile;
   const helpers=/^(inline|warm2|warm4)-/.exec(profile);
   globalThis.h3HelperMode=helpers?.[1] ?? 'standard';
+  globalThis.h3NeighborRevisit=globalThis.h3HelperMode==='warm2';
   if (helpers) profile=profile.slice(helpers[0].length);
   globalThis.h3FramePfn=profile.startsWith('pfn-');
   if (globalThis.h3FramePfn) profile=profile.slice(4);
