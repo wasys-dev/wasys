@@ -687,6 +687,13 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   }
   function snapshot() {
     if (final) return final;
+    if (stageFixed) {
+      const read=kernelExports().kwfex_abi10_fixed_entry_stats;
+      if (typeof read!=='function') throw Error('Missing resident entry accounting');
+      stageFixed.installed=Number(read(0));
+      stageFixed.hints=Number(read(1));
+      stageFixed.reused=Number(read(2));
+    }
     const stats=readCirExecStats(kernelExports(),memory());
     const preRA=compiler.getPreRAColdStats();
     const memoStats=memo ? memo.snapshot() : null;

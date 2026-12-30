@@ -353,7 +353,7 @@ async function run(mode) {
           ...(end.warm ? {early:end.early-prev.early,warm:diff(end.warm,prev.warm,['hits','verified','replayed','different'])} : {}),
           region:diff(end.region,prev.region,['built','blocks','multi','insns','bytes','wide','staged']),
           ...(end.regionCoverage ? {regionCoverage:regionCoverageDelta(prev.regionCoverage,end.regionCoverage)} : {}),
-          ...(end.stageFixed ? {stageFixed:diff(end.stageFixed,prev.stageFixed,['regions','attempted','staged','rejected'])} : {}),
+          ...(end.stageFixed ? {stageFixed:diff(end.stageFixed,prev.stageFixed,['regions','attempted','staged','rejected','installed','hints','reused'])} : {}),
           nr:end.backend.nr,
           cirEvictions:end.portable ? end.portable.evictions-prev.portable.evictions : 0,
           retireCount:end.backend.retireCount-prev.backend.retireCount,
@@ -381,6 +381,11 @@ async function run(mode) {
         ...(r.regionCoverage ? {regionCoverageEnd:r.regionCoverage} : {}),
         ...(r.stageFixed ? {stageFixedEnd:r.stageFixed} : {}),
         installed:r.installed,released:r.released}));
+      if (r.stageFixed) {
+        console.log('H3_RESIDENT_CHECK', JSON.stringify(r.stageFixed));
+        assert.ok(r.stageFixed.installed>0 && r.stageFixed.hints>=r.stageFixed.reused && r.stageFixed.reused>0,
+          'No verified resident FEX entry reuse');
+      }
     }
     if (paired && !r.stock && !r.h3) {
       for (const key of ['emitted','calls','hits','hints','evicted']) {
