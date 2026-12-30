@@ -55,8 +55,6 @@ export async function runtimePair(profile) {
     // The bridge independently checks the source, offset and execute grant.
     if (!globalThis.h3Plain || globalThis.h3Lease)
       throw Error('Aligned exact module comparison requires no plain instance leasing');
-    // This diagnostic excludes batched rebinding until AP keys are checked there.
-    globalThis.h3Batch=false;
   }
   globalThis.h3ContentSets = profile.startsWith('sets-');
   if (globalThis.h3ContentSets) profile=profile.slice(5);
