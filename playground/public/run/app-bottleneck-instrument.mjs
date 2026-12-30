@@ -116,6 +116,7 @@ function snapshot(phase) {
     uniqueCompilePcCount: state.compilePcs.size,
     workloadUniqueCompilePcCount: state.workloadPcs.size,
     phaseUniqueCompilePcCount: state.phasePcs.size,
+    limitOneCompileCalls: state.limitOneCompileCalls,
     instructionLimitCounts: { ...state.instructionLimitCounts },
   };
   state.phasePcs.clear();

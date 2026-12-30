@@ -407,7 +407,7 @@ try {
       row.rc = /^\d+$/.test(rcText) ? Number(rcText) : null;
       row.arch = normalized.match(/^C3_ARCH=(\S+)$/m)?.[1] ?? null;
       row.outputMarker = normalized.match(workload.expected)?.[0] ?? null;
-      row.pcreJitObserved = normalized.match(/^C3_PCRE_JIT=([01])$/m)?.[1] ?? null;
+      row.pcreJitObserved = normalized.match(/^C3_PCRE_JIT[=|]([01])$/m)?.[1] ?? null;
       row.gccVersion = normalized.match(/^C3_GCC_VERSION=(\S+)$/m)?.[1] ?? null;
       row.additionalOutputMatches = (workload.additionalExpected ?? []).map((pattern) => ({
         pattern: String(pattern),
