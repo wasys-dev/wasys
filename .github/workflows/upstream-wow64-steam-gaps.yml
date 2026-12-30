@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Build pe32_wow64_probe.exe (PE32 i386)
+      - name: Build pe32_wow64_probe.exe (PE32 i386 console + --gui)
         run: |
           set -euo pipefail
           bash -n integration/upstream-wow64-steam-gaps/run-wow64-steam-gaps-ci.sh
@@ -26,10 +26,10 @@ jobs:
           i686-w64-mingw32-gcc -O2 -std=c11 -Wall -Wextra -Werror -s \
             -o out/wow64-steam-gaps/pe32_wow64_probe.exe \
             integration/upstream-wow64-steam-gaps/pe32_wow64_probe.c \
-            -lkernel32
+            -lkernel32 -luser32 -lgdi32
           file out/wow64-steam-gaps/pe32_wow64_probe.exe | tee out/wow64-steam-gaps/pe-metadata.txt
           sha256sum out/wow64-steam-gaps/pe32_wow64_probe.exe | tee out/wow64-steam-gaps/SHA256SUMS
-      - name: Run pure-amd64 Debian trixie wine-10.0 WoW64 negative & positive tests
+      - name: Run pure-amd64 Debian trixie wine-10.0 WoW64 console, GUI & pruned DLL tests
         run: |
           set -euo pipefail
           docker pull --platform linux/amd64 debian:trixie-slim
@@ -50,7 +50,9 @@ jobs:
             out/wow64-steam-gaps/wow64-steam-gaps-report.json
             out/wow64-steam-gaps/wine64-layout.txt
             out/wow64-steam-gaps/i386-windows-extract.txt
+            out/wow64-steam-gaps/i386-windows-minimal-allowlist.txt
             out/wow64-steam-gaps/probe-*.log
+            out/wow64-steam-gaps/sfx-*.raw
             out/wow64-steam-gaps/pe-metadata.txt
             out/wow64-steam-gaps/SHA256SUMS
           if-no-files-found: warn
