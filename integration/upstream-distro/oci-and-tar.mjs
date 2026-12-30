@@ -73,7 +73,7 @@ function normalizeTarPath(raw) {
   while (cleaned.startsWith("/")) cleaned = cleaned.slice(1);
   while (cleaned.endsWith("/")) cleaned = cleaned.slice(0, -1);
   if (!cleaned || cleaned === ".") return ".";
-  if (/[\\:\x00-\x1f\x7f]/.test(cleaned)) {
+  if (/[\\\x00-\x1f\x7f]/.test(cleaned)) {
     throw new Error(`Unsafe TAR path: ${JSON.stringify(raw)}`);
   }
   const parts = cleaned.split("/");

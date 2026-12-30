@@ -35,7 +35,7 @@ jobs:
             apt-get update -qq
             apt-get install -y -qq --no-install-recommends python3 zlib1g > /dev/null
             rm -rf /var/lib/apt/lists/*
-            dpkg-query -W -f="${Package}=${Version} (${Architecture})\n" libc6 zlib1g python3 coreutils dash | sort > /out/installed-packages.txt
+            dpkg-query -W -f='\''${Package}=${Version} (${Architecture})\n'\'' libc6 zlib1g python3 coreutils dash | sort > /out/installed-packages.txt
             cat /out/installed-packages.txt
             tar -cf /out/debian-bookworm-amd64-python.tar \
               --exclude=./proc --exclude=./sys --exclude=./dev --exclude=./.dockerenv \

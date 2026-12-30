@@ -64,7 +64,7 @@ export function normalizeArchivePath(raw, allowRoot = false) {
   let name = raw;
   if (name.startsWith("./")) name = name.slice(2);
   else if (name.startsWith("/")) name = name.slice(1);
-  if (!name || /[\\:\x00-\x1f\x7f]/.test(name)) {
+  if (!name || /[\\\x00-\x1f\x7f]/.test(name)) {
     throw new Error(`Unsafe archive path: ${JSON.stringify(raw)}`);
   }
   const parts = name.split("/");
