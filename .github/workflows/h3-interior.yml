@@ -2,7 +2,7 @@
 name: Check FEX region interior entry and exact budgets
 on:
   push:
-    branches: [codex/h3-interior-calls]
+    branches: [codex/h3-ab-fixed-members]
 permissions:
   actions: read
   contents: read

@@ -62,6 +62,9 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   if (typeof coverageFlag!=='boolean' || (coverageFlag && (!enabled || !globalThis.h3CompilerAB)))
     throw Error('Region coverage requires the candidate H3 compiler');
   const coverage=coverageFlag ? createRegionCoverage() : null;
+  if (coverage && compiler.preRAColdControl(15,1n)!==1n)
+    throw Error('No fixed region PC binding');
+
   const fixed=globalThis.h3Fixed ? createFixedPcMemo() : null;
   const proof={verified:0, mismatched:0, different:0, bodyDifferent:0, bodyEligible:0, maskEligible:0, released:false,
     replayed:0, replayRejected:0};
@@ -294,6 +297,9 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     if (coverage && result.block && normalPfn && branchPage===undefined) {
       const consumed=Number(compiler.getLastDecodedBytes());
       const offsets=readRegionEntries(compiler);
+      if (offsets.length>1 && (compiler.preRAColdControl(5)!==0n ||
+          ![1n,9n].includes(compiler.preRAColdControl(10))))
+        throw Error('Unproven interior origin');
       coverage.observe(pc,bytes,offsets,consumed);
     }
     if (result.block) {

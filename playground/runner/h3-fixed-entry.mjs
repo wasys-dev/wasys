@@ -104,7 +104,11 @@ function install(moduleBytes,base,children) {
 
 try {
   // A non-root entry may not be treated as the origin of a relative template.
+  assert.equal(compiler.preRAColdControl(8,1n),1n);
+  assert.equal(compiler.preRAColdControl(15,1n),1n);
   const multi=compile(PC,code,true);
+  assert.equal(multi.outcome,9n,'expected a fixed PC in the frame-enabled configuration');
+  assert.equal(compiler.preRAColdControl(15,0n),0n);
   console.log('H3_FIXED_MEMBERS',multi.span, multi.members);
   assert.equal(multi.span,code.length,'full same-page byte span required');
   assert(multi.members[0]===0 && multi.members.length>1,'no usable interior entry');
