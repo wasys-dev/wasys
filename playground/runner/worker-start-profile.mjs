@@ -10,6 +10,31 @@ import {join} from 'node:path';
 
 // Only inspect the matched generated module after sampling the pinned
 // Python image. Report a straight-line prefix, never addresses or data.
+import {createSnapshotCompiler} from '../../emit-host/runtime/snapshot-compiler.mjs';
+
+// Rebuild the sampled straight-line leaf at a neutral PC. No guest addresses
+// or raw bytes leave the runner. Compare normalized frame bodies only.
+async function reemit(input,identity) {
+  const results=[];
+  for (const file of ['h3-compiler','h3-candidate-compiler']) {
+    const module=new WebAssembly.Module(await readFile('dist/'+file+'.wasm'));
+    const compiler=createSnapshotCompiler(module,{dispatch:true,memoryProvider:'external',
+      externalProfile:'general',collectMarkers:false,mem32Table32:true});
+    try {
+      assert.equal(compiler.preRAColdControl(8,1n),1n);
+      for(const inlineTlb of [false,true]) {
+        const result=compiler.compile(0x400000n,Buffer.from(input.prefix),input.limit,4096,
+          {inlineTlb,hoistFastMem:true,multiblock:true,mem32Table32:true,tailChaining:true});
+        assert.equal(result.telemetry.decoded,input.decoded);
+        const frame=compiler.preRAColdControl(5)===1n;
+        const block=frame ? result.block.subarray(0,-19) : result.block;
+        const digest=sha(block);
+        results.push({file,inlineTlb,frame,digest,matches:identity===digest,...sampledShape(block)});
+      }
+    } finally {compiler.close();}
+  }
+  console.log('H3_REEMIT',JSON.stringify({identity,results}));
+}
 async function readStreamShape(input) {
   const dir=await mkdtemp(join(tmpdir(),'hot-stream-'));
   try {
@@ -286,6 +311,7 @@ export async function profileStartWorker(browser,round,mode) {
         const chosen=shaped.find(f=>f.bytes===1067 && f.body===793 && f.exported &&
           f.bodies[1]===115 && generated.get(f.identity)?.input);
         assert.ok(chosen,'Missing measured hot stream');
+        await reemit(generated.get(chosen.identity).input,chosen.identity);
         console.log('H3_X86_SHAPE',JSON.stringify(await readStreamShape(generated.get(chosen.identity).input)));
       }
       const histogram={};
