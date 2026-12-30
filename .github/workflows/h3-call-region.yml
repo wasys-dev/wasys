@@ -2,7 +2,7 @@
 name: Check code dependency, budget, markers and invalidation on same-page call regions
 on:
   push:
-    branches: [codex/h3-fixed-only]
+    branches: [codex/h3-current-multi]
 permissions:
   actions: read
   contents: read
@@ -27,5 +27,5 @@ jobs:
       - run: python3 playground/runner/import-h3.py
         env:
           GH_TOKEN: ${{ github.token }}
-      - run: node runner/h3-region-proof.mjs
+      - run: node runner/h3-existing-regions.mjs
         working-directory: playground
