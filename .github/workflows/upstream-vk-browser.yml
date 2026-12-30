@@ -1,0 +1,243 @@
+# SPDX-License-Identifier: MIT
+# Isolated path-scoped CI for Z2 small open Vulkan+Wayland browser probe & oracle.
+# Zero edits to Desktop workflows or 0.1.x release files.
+name: Upstream Vulkan browser probe (Z2)
+
+on:
+  pull_request:
+    paths:
+      - 'integration/upstream-vk-browser/**'
+      - '.github/workflows/upstream-vk-browser.yml'
+  push:
+    branches:
+      - codex/z2-vk-browser-probe
+    paths:
+      - 'integration/upstream-vk-browser/**'
+      - '.github/workflows/upstream-vk-browser.yml'
+  workflow_dispatch:
+    inputs:
+      bundle_run_id:
+        description: 'Optional wasys-dev/kwfex Actions run ID delivering codex/c3-vk-bundle'
+        required: false
+        type: string
+        default: ''
+      bundle_manifest_url:
+        description: 'Optional HTTPS URL to C3 vk-bundle-manifest.json tarball/archive'
+        required: false
+        type: string
+        default: ''
+      enable_sound_tap:
+        description: 'Inject non-invasive SoundSink tap overlay for x86-game-page.js'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  vk-browser-probe:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install Vulkan, Wayland, and SPIR-V toolchain
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            libvulkan-dev libwayland-dev libwayland-bin wayland-protocols \
+            glslang-tools spirv-tools binutils
+      - name: Generate xdg-shell protocol and compile/validate SPIR-V shaders
+        run: |
+          set -euo pipefail
+          mkdir -p out-vk-probe
+          XDG_XML=/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml
+          test -f "$XDG_XML"
+          wayland-scanner client-header "$XDG_XML" out-vk-probe/xdg-shell-client-protocol.h
+          wayland-scanner private-code "$XDG_XML" out-vk-probe/xdg-shell-client-protocol.c
+          glslangValidator -V integration/upstream-vk-browser/probe.vert -o out-vk-probe/probe.vert.spv
+          glslangValidator -V integration/upstream-vk-browser/probe.frag -o out-vk-probe/probe.frag.spv
+          spirv-val out-vk-probe/probe.vert.spv
+          spirv-val out-vk-probe/probe.frag.spv
+          echo "SPIRV_VALIDATED=2"
+      - name: Compile and audit x86_64 vk_wayland_probe
+        run: |
+          set -euo pipefail
+          gcc -std=c11 -O2 -Wall -Wextra -Werror -Iout-vk-probe \
+            integration/upstream-vk-browser/vk_wayland_probe.c \
+            out-vk-probe/xdg-shell-client-protocol.c \
+            -o out-vk-probe/vk_wayland_probe -lvulkan -lwayland-client
+          echo "=== readelf -h ==="
+          readelf -h out-vk-probe/vk_wayland_probe | grep -E 'Class:|Machine:|Type:'
+          readelf -h out-vk-probe/vk_wayland_probe | grep -q 'ELF64'
+          readelf -h out-vk-probe/vk_wayland_probe | grep -q 'Advanced Micro Devices X86-64'
+          echo "=== DT_NEEDED ==="
+          NEEDED="$(readelf -d out-vk-probe/vk_wayland_probe | awk '/NEEDED/{print $NF}' | tr -d '[]' | sort | tr '\n' ' ')"
+          echo "DT_NEEDED=${NEEDED}"
+          echo "$NEEDED" | grep -q 'libvulkan.so.1'
+          echo "$NEEDED" | grep -q 'libwayland-client.so.0'
+          echo "$NEEDED" | grep -q 'libc.so.6'
+          if echo "$NEEDED" | grep -qi 'libasound'; then
+            echo "ERROR: libasound must be dlopen'd, not DT_NEEDED" >&2
+            exit 1
+          fi
+          if strings out-vk-probe/vk_wayland_probe | grep -qiE 'wafex|fexemu'; then
+            echo "ERROR: forbidden wafex/fex reference" >&2
+            exit 1
+          fi
+          out-vk-probe/vk_wayland_probe --self-check --vert out-vk-probe/probe.vert.spv --frag out-vk-probe/probe.frag.spv
+          # Negative audio path: no ALSA device -> honest opened=0 err=-2 (-ENOENT)
+          mkdir -p "$RUNNER_TEMP/no-alsa-home"
+          HOME="$RUNNER_TEMP/no-alsa-home" out-vk-probe/vk_wayland_probe --audio-tone --audio-only | tee /tmp/audio_probe_neg.log
+          grep -q 'VK_PROBE_AUDIO mode=alsa_tone opened=0 frames=0 non_zero=0 err=-2' /tmp/audio_probe_neg.log
+          # Positive audio path: real libasound.so.2 dlopen -> ALSA type file -> deterministic PCM capture
+          mkdir -p "$RUNNER_TEMP/alsa-home"
+          RAW_PCM="$RUNNER_TEMP/vk_probe_capture.raw"
+          rm -f "$RAW_PCM"
+          cat > "$RUNNER_TEMP/alsa-home/.asoundrc" <<EOF
+          pcm.!default {
+              type file
+              file "${RAW_PCM}"
+              format "raw"
+              slave {
+                  pcm "null"
+              }
+          }
+          ctl.!default {
+              type null
+          }
+          EOF
+          HOME="$RUNNER_TEMP/alsa-home" out-vk-probe/vk_wayland_probe --audio-tone --audio-only | tee /tmp/audio_probe_pos.log
+          grep -q 'VK_PROBE_AUDIO mode=alsa_tone opened=1 frames=4800 non_zero=9600 err=0' /tmp/audio_probe_pos.log
+          python3 - "$RAW_PCM" <<'PY'
+          import hashlib, struct, sys
+          raw = open(sys.argv[1], "rb").read()
+          assert len(raw) == 4800 * 4, f"bad raw pcm length: {len(raw)}"
+          exp = bytearray()
+          nz = 0
+          for i in range(4800):
+              phase = i % 100
+              tri = (-8000 + phase * 320) if phase < 50 else (8000 - (phase - 50) * 320)
+              s = 160 if tri == 0 else tri
+              exp += struct.pack("<hh", s, -s)
+              nz += 2
+          got_nz = sum(1 for (v,) in struct.iter_unpack("<h", raw) if v != 0)
+          assert got_nz == 9600, f"bad non_zero count: {got_nz}"
+          got_sha = hashlib.sha256(raw).hexdigest()
+          exp_sha = hashlib.sha256(exp).hexdigest()
+          assert got_sha == exp_sha, f"pcm sha256 mismatch: got={got_sha} exp={exp_sha}"
+          print(f"VK_PROBE_AUDIO_POSITIVE_PASS=1 bytes={len(raw)} non_zero={got_nz} sha256={got_sha}")
+          PY
+          rm -f "$RAW_PCM"
+          (cd out-vk-probe && sha256sum vk_wayland_probe probe.vert.spv probe.frag.spv > SHA256SUMS && cat SHA256SUMS)
+      - name: Verify non-invasive SoundSink tap and C3 live-bundle contract against unkernel@3aa13b15
+        run: |
+          set -euo pipefail
+          git init -q "$RUNNER_TEMP/unkernel-ro"
+          git -C "$RUNNER_TEMP/unkernel-ro" fetch -q --no-tags --depth=1 \
+            https://github.com/wasys-dev/unkernel.git 3aa13b15fb25da369d3ce861cd1b6f6ae491624d
+          git -C "$RUNNER_TEMP/unkernel-ro" checkout -q FETCH_HEAD -- js/core/sound.ts test/vk/x86-game-check.mjs test/vk/x86-game-page.js
+          UNKERNEL_DIR="$RUNNER_TEMP/unkernel-ro" \
+            node --test integration/upstream-vk-browser/test-vk-sound-tap-contract.mjs
+          echo "VK_SOUND_TAP_3AA13B15_CONTRACT=PASS"
+          UNKERNEL_DIR="$RUNNER_TEMP/unkernel-ro" \
+            node --test integration/upstream-vk-browser/test-vk-shader-capture-contract.mjs
+          echo "VK_SHADER_CAPTURE_3AA13B15_CONTRACT=PASS"
+          UNKERNEL_DIR="$RUNNER_TEMP/unkernel-ro" \
+            node --test integration/upstream-vk-browser/test-vk-live-bundle.mjs
+          echo "VK_LIVE_BUNDLE_CONTRACT=PASS"
+      - name: Run non-screenshot browser oracle and dual-shutdown driver unit tests
+        run: |
+          set -euo pipefail
+          node --test integration/upstream-vk-browser/test-vk-browser-oracle.mjs
+          echo "VK_BROWSER_ORACLE_TESTS=PASS"
+          node --test integration/upstream-vk-browser/test-vk-browser-driver.mjs
+          echo "VK_BROWSER_DRIVER_TESTS=PASS"
+      - name: Upload vk_wayland_probe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vk-wayland-probe-x86_64-${{ github.sha }}
+          path: |
+            out-vk-probe/vk_wayland_probe
+            out-vk-probe/probe.vert.spv
+            out-vk-probe/probe.frag.spv
+            out-vk-probe/SHA256SUMS
+            integration/upstream-vk-browser/FIXTURE-CONTRACT.md
+          retention-days: 7
+          if-no-files-found: error
+
+  chromium-driver-self-test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install Playwright Chromium for WebGPU/WebAudio self-test
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pw"
+          npm --prefix "$RUNNER_TEMP/pw" install --no-save playwright
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Run real headless Chromium WebGPU + WebAudio + dual-shutdown self-test
+        run: |
+          set -euo pipefail
+          PW_PATH="$RUNNER_TEMP/pw/node_modules/playwright" \
+            node integration/upstream-vk-browser/chromium-self-test.mjs
+
+  live-bundle-check:
+    if: github.event_name == 'workflow_dispatch' && (inputs.bundle_run_id != '' || inputs.bundle_manifest_url != '')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check out read-only unkernel@3aa13b15
+        run: |
+          set -euo pipefail
+          git init -q "$RUNNER_TEMP/unkernel-ro"
+          git -C "$RUNNER_TEMP/unkernel-ro" fetch -q --no-tags --depth=1 \
+            https://github.com/wasys-dev/unkernel.git 3aa13b15fb25da369d3ce861cd1b6f6ae491624d
+          git -C "$RUNNER_TEMP/unkernel-ro" checkout -q FETCH_HEAD
+      - name: Fetch C3 vk-bundle artifact or manifest archive
+        env:
+          BUNDLE_RUN_ID: ${{ inputs.bundle_run_id }}
+          BUNDLE_MANIFEST_URL: ${{ inputs.bundle_manifest_url }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/c3-bundle"
+          if [ -n "$BUNDLE_RUN_ID" ]; then
+            gh run download "$BUNDLE_RUN_ID" --repo wasys-dev/kwfex --dir "$RUNNER_TEMP/c3-bundle"
+          else
+            curl -fsSL "$BUNDLE_MANIFEST_URL" -o "$RUNNER_TEMP/c3-bundle/bundle.tar.gz"
+            tar -xzf "$RUNNER_TEMP/c3-bundle/bundle.tar.gz" -C "$RUNNER_TEMP/c3-bundle"
+          fi
+          find "$RUNNER_TEMP/c3-bundle" -maxdepth 3 -name 'vk-bundle-manifest.json' -print
+      - name: Validate manifest, optional sound tap overlay, and run dual live check
+        env:
+          ENABLE_SOUND_TAP: ${{ inputs.enable_sound_tap }}
+        run: |
+          set -euo pipefail
+          MANIFEST="$(find "$RUNNER_TEMP/c3-bundle" -maxdepth 3 -name 'vk-bundle-manifest.json' | head -n1)"
+          test -n "$MANIFEST"
+          EXTRA_ARGS=""
+          if [ "$ENABLE_SOUND_TAP" = "true" ]; then
+            EXTRA_ARGS="--enable-sound-tap"
+          fi
+          node integration/upstream-vk-browser/run-vk-live-bundle.mjs \
+            --bundle-manifest "$MANIFEST" \
+            --unkernel-dir "$RUNNER_TEMP/unkernel-ro" \
+            --out-dir "$RUNNER_TEMP/live-out" \
+            --dry-run \
+            $EXTRA_ARGS
