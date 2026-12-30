@@ -2,7 +2,7 @@
 name: Inspect post-RA read addresses and span formation
 on:
   push:
-    branches: [codex/h3-read-decision]
+    branches: [codex/h3-read-acyclic]
 permissions:
   actions: read
   contents: read
@@ -28,4 +28,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
       - run: node runner/h3-nearby-trace.mjs
+        working-directory: playground
+      - run: node runner/h3-nearby-proof.mjs
+        working-directory: playground
+      - run: ACYCLIC=1 node runner/h3-nearby-proof.mjs
+        if: always()
         working-directory: playground

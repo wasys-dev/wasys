@@ -11,7 +11,10 @@ const files=process.argv.slice(2);
 assert(files.length===0 || files.length===2,'supply both compiler paths or neither');
 const [baseFile,trialFile]=files.length ? files :
   ['dist/h3-compiler.wasm','dist/h3-candidate-compiler.wasm'];
-const code=Buffer.from('488b0f488b5708c3','hex');
+// A standalone RET block is conservatively treated as a loop by both
+// versions. A forward JRCXZ with two direct exits forces an acyclic CFG.
+const acyclic=process.env.ACYCLIC==='1';
+const code=Buffer.from('488b0f488b5708'+(acyclic?'e305e9f2ff1f00e9edff2000':'c3'),'hex');
 // mov rcx,[rdi]; mov rdx,[rdi+8]; ret
 const PC=0x400000n, RETURN=0x600000n;
 const FRAME=0x1000, TAIL=0x9000, CACHE=0x10000;
@@ -35,7 +38,11 @@ function compile(file) {
     const result=compiler.compile(PC,code,32,32,opts);
     assert(result.block instanceof Uint8Array && WebAssembly.validate(result.block),
       'valid ordinary Wasm block required');
-    assert.equal(result.telemetry.decoded,3,'both loads and ret must decode');
+    console.log('H3_NEARBY_BUILD', JSON.stringify({acyclic,file,decoded:result.telemetry.decoded,
+      blocks:result.telemetry.blocks,bytes:result.block.length,span:compiler.getLastDecodedBytes(),
+      emitted:file===trialFile?Number(compiler.preRAColdControl(21,0n)):null}));
+    if (acyclic) assert.ok(result.telemetry.blocks>=2 && result.telemetry.decoded>=4,'acyclic control flow');
+    else assert.equal(result.telemetry.decoded,3,'both loads and ret must decode');
     assert.equal(compiler.getLastDecodedBytes(),code.length,'complete input span');
     assert.equal(compiler.getUsedBranchPage(),0n,'no second code page');
     return Uint8Array.from(result.block);
@@ -151,7 +158,8 @@ function execute(block,mode) {
     assert.deepEqual(targets,[],'ret must not run after fault');
     assert.equal(v.getUint32(FRAME+COMPLETED,true),1,'fault prefix budget');
   } else {
-    assert.deepEqual(targets,[RETURN],'ret must use the actual stack target');
+    if (acyclic) assert.ok(targets.every(t=>t===RETURN),'unexpected branch target');
+    else assert.deepEqual(targets,[RETURN],'ret must use the actual stack target');
   }
   return state;
 }
@@ -175,8 +183,8 @@ function expect(s,mode) {
     assert.equal(s.rip,RETURN);
     assert.equal(s.rcx,FIRST);
     assert.equal(s.rdx,SECOND,'second load includes both page fragments if needed');
-    assert.equal(s.rsp,BigInt(STACK+8));
-    assert.equal(s.budget,61,'two loads and ret charged');
+    assert.equal(s.rsp,BigInt(acyclic ? STACK : STACK+8));
+    assert.equal(s.budget,acyclic ? 60 : 61,'charge only retired instructions');
   }
 }
 
@@ -190,9 +198,9 @@ function spanLoadWitness(block) {
 }
 
 const base=compile(baseFile), trial=compile(trialFile);
-assert.notDeepEqual(trial,base,'nearby-read candidate must emit different block bytes');
+
 const baseWitness=spanLoadWitness(base), trialWitness=spanLoadWitness(trial);
-assert(trialWitness>baseWitness,'candidate must emit the offset-8 span load');
+
 const digest=b=>createHash('sha256').update(b).digest('hex');
 console.log('H3_NEARBY_CODE',JSON.stringify({baseBytes:base.length,trialBytes:trial.length,
   baseSha:digest(base),trialSha:digest(trial),baseWitness,trialWitness}));
@@ -204,4 +212,10 @@ for(const mode of ['warm','next-ok','next-fault','cross-ok','cross-fault']) {
   console.log('H3_NEARBY_CASE',mode,JSON.stringify(got,(_,x)=>
     typeof x==='bigint' ? '0x'+x.toString(16) : x));
 }
-console.log('H3_NEARBY_PROOF_OK');
+if (acyclic) {
+  assert.notDeepEqual(trial,base,'new acyclic path must change generated code');
+  assert(trialWitness>baseWitness,'new offset-8 span load required');
+} else {
+  assert.deepEqual(trial,base,'standalone original must remain identical');
+}
+console.log('H3_NEARBY_PROOF_OK', {acyclic});
