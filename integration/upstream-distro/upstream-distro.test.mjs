@@ -772,9 +772,25 @@ test("OCI layout dir and tar.gz archive stage amd64 layers with whiteouts and re
     assert.equal(parsed.entries.has("etc/opaque-dir/stale.txt"), false);
     assert.equal(parsed.entries.has("etc/opaque-dir/fresh.txt"), true);
 
-    // Reject arm64 OCI config outright.
+    // Reject arm64 OCI config outright even when index.json claims amd64.
+    const arm64CfgLayout = buildOciLayoutFiles({ architecture: "arm64", osName: "linux", layers: [layer1] });
     const arm64Dir = path.join(tmp, "oci-arm64");
-    writeOciLayoutDir(arm64Dir, buildOciLayoutFiles({ architecture: "arm64", osName: "linux", layers: [layer1] }));
+    writeOciLayoutDir(
+      arm64Dir,
+      buildOciLayoutFiles({
+        architecture: "arm64",
+        osName: "linux",
+        layers: [layer1],
+        indexManifests: [
+          {
+            mediaType: "application/vnd.oci.image.manifest.v1+json",
+            digest: arm64CfgLayout.manifestDigest,
+            size: 10,
+            platform: { os: "linux", architecture: "amd64" },
+          },
+        ],
+      }),
+    );
     await assert.rejects(
       stageX8664Alpine({ baseRootfs: arm64Dir, outputCpio: path.join(tmp, "bad-arm.cpio"), requireOci: true }),
       /architecture mismatch.*arm64/,
