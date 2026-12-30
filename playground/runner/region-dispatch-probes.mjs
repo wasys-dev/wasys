@@ -313,7 +313,13 @@ try {
       await page.keyboard.insertText(runCommand);
       await page.keyboard.press('Enter');
       await page.waitForFunction(
-        ({ marker, offset }) => window.serial.slice(offset).includes(marker) || document.querySelector('#stage[data-mode=error]'),
+        ({ marker, offset }) => {
+          const visible = window.serial.slice(offset).replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '').replaceAll('\r', '');
+          return visible.split('\n').some((line) => {
+            const candidate = line.trim();
+            return candidate.startsWith(marker) && /^\d+$/.test(candidate.slice(marker.length));
+          }) || document.querySelector('#stage[data-mode=error]');
+        },
         { marker: donePattern, offset: outputOffset },
         { timeout: 600000, polling: 50 },
       );

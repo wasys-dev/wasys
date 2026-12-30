@@ -9,6 +9,7 @@ const state = {
   phasePcs: new Set(),
   slowMemoryFallbacks: 0,
   memoryFallbackObserverInstalled: false,
+  wrappedFallbackFunctions: new WeakSet(),
   fallbackBySite: Object.create(null),
   framePcReads: 0,
   symbols: Object.create(null),
@@ -41,11 +42,43 @@ function rememberInstance(instance, imports) {
   });
 }
 
+function wrapMemoryLoadImports(imports, depth = 0, seen = new Set()) {
+  if (!imports || typeof imports !== 'object' || depth > 6 || seen.has(imports)) return;
+  seen.add(imports);
+  state.memory ??= findMemory(imports);
+  for (const [key, value] of Object.entries(imports)) {
+    if (typeof value === 'function' && ['WafexMemoryLoad', 'WafexMemoryLoadVector'].includes(key)) {
+      if (state.wrappedFallbackFunctions.has(value)) {
+        state.memoryFallbackObserverInstalled = true;
+        continue;
+      }
+      const name = key;
+      const wrapped = function (...args) {
+        state.slowMemoryFallbacks++;
+        const site = siteForPc(accessPc(state.memory, args[1]));
+        const bucket = name === 'WafexMemoryLoadVector' ? `vector:${site}` : site;
+        state.fallbackBySite[bucket] = (state.fallbackBySite[bucket] ?? 0) + 1;
+        return Reflect.apply(value, this, args);
+      };
+      try {
+        imports[key] = wrapped;
+        if (imports[key] === wrapped) {
+          state.wrappedFallbackFunctions.add(wrapped);
+          state.memoryFallbackObserverInstalled = true;
+        }
+      } catch {}
+    } else if (value && typeof value === 'object' && !(value instanceof WebAssembly.Memory)) {
+      wrapMemoryLoadImports(value, depth + 1, seen);
+    }
+  }
+}
+
 function installInstanceObserver() {
   const original = WebAssembly.Instance;
   try {
     WebAssembly.Instance = new Proxy(original, {
       construct(target, args) {
+        wrapMemoryLoadImports(args[1]);
         const instance = Reflect.construct(target, args, target);
         rememberInstance(instance, args[1]);
         return instance;
@@ -59,6 +92,7 @@ function installInstantiateObserver(name) {
   if (typeof original !== 'function') return;
   try {
     WebAssembly[name] = async function (...args) {
+      wrapMemoryLoadImports(args[1]);
       const result = await Reflect.apply(original, this, args);
       const instance = result?.instance ?? result;
       rememberInstance(instance, args[1]);
@@ -187,18 +221,7 @@ export function observeRegionProbeOutput(part) {
 
 export function wrapRegionProbeImports(imports, raw) {
   state.memory = imports.env?.memory ?? null;
-  const slowLoad = imports.env?.WafexMemoryLoad;
-  if (typeof slowLoad === 'function') {
-    try {
-      imports.env.WafexMemoryLoad = function (...args) {
-        state.slowMemoryFallbacks++;
-        const site = siteForPc(accessPc(state.memory, args[1]));
-        state.fallbackBySite[site] = (state.fallbackBySite[site] ?? 0) + 1;
-        return Reflect.apply(slowLoad, this, args);
-      };
-      state.memoryFallbackObserverInstalled = imports.env.WafexMemoryLoad !== slowLoad;
-    } catch {}
-  }
+  wrapMemoryLoadImports(imports);
   for (const name of ['compile_snapshot', 'compile_snapshot_2page']) {
     const compile = raw[name];
     if (typeof compile !== 'function') continue;
