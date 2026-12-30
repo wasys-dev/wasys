@@ -84,7 +84,7 @@ function execute(block,mode) {
     // Invalidate every old table entry and update the frame's sequence tag.
     // The old backing stays allocated and retains its old value.
     new Uint8Array(memory.buffer).fill(0,CACHE,CACHE+CACHE_HEADER+ENTRIES*ENTRY_SIZE);
-    set64(FRAME+1928,(BigInt(epoch)<<32n)|1n);
+    set64(FRAME+3264,(BigInt(epoch)<<32n)|1n);
     if(mode==='revoke-fault') mappings.delete(A);
     else mappings.set(A,NEW);
   }
@@ -102,6 +102,9 @@ function execute(block,mode) {
       targets.push(get64(FRAME+24));
       return 0n;
     },
+    WafexMemoryStore() {assert.fail("Unexpected store");},
+    WafexMemoryLoadVector() {assert.fail("Unexpected vector read");},
+    WafexMemoryStoreVector() {assert.fail("Unexpected vector store");},
     WafexMemoryLoad(address,frame,width) {
       assert.equal(Number(frame),FRAME);
       assert.equal(width,8);
@@ -141,8 +144,8 @@ function execute(block,mode) {
   set64(FRAME+32+4*8,STACK);
   set64(FRAME+32+6*8,bAddr);
   set64(FRAME+32+7*8,A);
-  set64(FRAME+1920,CACHE);
-  set64(FRAME+1928,(1n<<32n)|1n);
+  set64(FRAME+3256,CACHE);
+  set64(FRAME+3264,(1n<<32n)|1n);
   set64(FRAME+3344,TAIL);
   set64(TAIL,1n);
   v.setUint32(FRAME+4112,64,true);
