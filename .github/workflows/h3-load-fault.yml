@@ -2,7 +2,7 @@
 name: Check adjacent reads, whole-span translation and precise second faults
 on:
   push:
-    branches: [codex/h3-ab-nearby]
+    branches: [codex/h3-ab-nearby-inline]
 permissions:
   actions: read
   contents: read
