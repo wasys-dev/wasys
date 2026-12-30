@@ -51,6 +51,7 @@ jobs:
           docker rm "$container"
           # Keep Alpine's /etc/mtab -> /proc/mounts resolvable during static staging.
           mkdir -p "$RUNNER_TEMP/upstream-app-rootfs/proc"
+          rm -f "$RUNNER_TEMP/upstream-app-rootfs/proc/mounts"
           : > "$RUNNER_TEMP/upstream-app-rootfs/proc/mounts"
           node z3-upstream-distro/integration/upstream-distro/stage-x86_64-alpine.mjs \
             --base "$RUNNER_TEMP/upstream-app-rootfs" \
