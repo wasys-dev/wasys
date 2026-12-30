@@ -101,7 +101,7 @@ export async function runtimePair(profile) {
   const mode = experiment ? 'hybrid' : 'jit';
   globalThis.h3Config = experiment ?
     Object.freeze({ coldSB: Number(experiment[1]), threshold: combined?.[2]==='proof' ? 64 : Number(heat?.[1] ?? experiment[2]), ac: 0, chainMode }) : null;
-  globalThis.h3DependentReads=alternative && globalThis.h3AlignedOrigin;
+  globalThis.h3LoopReads=alternative && globalThis.h3AlignedOrigin;
   const variantName=alternative ? 'candidate' : 'original';
   let compilerSha=null;
   const pins=stock ? null : await (async () => {

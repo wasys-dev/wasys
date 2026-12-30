@@ -798,10 +798,10 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     if (stageFixed) {
       const read=kernelExports().kwfex_abi10_fixed_entry_stats;
       if (typeof read!=='function') throw Error('Missing resident entry accounting');
-      if (globalThis.h3DependentReads) {
+      if (globalThis.h3LoopReads) {
         const paths=Number(compiler.preRAColdControl(45,0n));
-        if (!Number.isSafeInteger(paths) || paths<0) throw Error('Invalid dependent path counter');
-        stageFixed.emittedDependent=paths;
+        if (!Number.isSafeInteger(paths) || paths<0) throw Error('Invalid loop translation plan counter');
+        stageFixed.emittedLoopPlans=paths;
       }
       stageFixed.installed=Number(read(0));
       stageFixed.hints=Number(read(1));
