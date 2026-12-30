@@ -33,6 +33,14 @@ async function reemit(input,identity) {
       }
     } finally {compiler.close();}
   }
+  const inspect=createSnapshotCompiler(new WebAssembly.Module(await readFile('dist/h3-candidate-compiler.wasm')),
+    {dispatch:true,memoryProvider:'external',externalProfile:'general',collectOperations:true,collectMarkers:true,mem32Table32:true});
+  try {
+    const result=inspect.compile(0x400000n+BigInt(input.offset),Buffer.from(input.prefix),input.limit,input.pages,
+      {inlineTlb:true,hoistFastMem:true,multiblock:true,mem32Table32:true,tailChaining:true});
+    assert.equal(result.telemetry.decoded,input.decoded);
+    console.log('H3_LOAD_IR',JSON.stringify({identity,operations:result.telemetry.operations}));
+  } finally {inspect.close();}
   console.log('H3_REEMIT',JSON.stringify({identity,pages:input.pages,results}));
   assert.ok(results[0].matches, 'Unmatched baseline: cannot claim hot-code equivalence');
 }
