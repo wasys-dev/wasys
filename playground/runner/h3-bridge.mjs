@@ -62,7 +62,12 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   if (typeof coverageFlag!=='boolean' || (coverageFlag && (!enabled || !globalThis.h3CompilerAB)))
     throw Error('Region coverage requires the candidate H3 compiler');
   const coverage=coverageFlag ? createRegionCoverage() : null;
-  if (coverage && compiler.preRAColdControl(15,1n)!==1n)
+  const stageFixedFlag=globalThis.h3StageFixedEntries??false;
+  if (typeof stageFixedFlag!=='boolean' || (stageFixedFlag && (!enabled || !globalThis.h3CompilerAB ||
+      typeof compiler.getUsedBranchPage!=='function' || compiler.preRAColdControl(14,0n)!==0x524d0001n)))
+    throw Error('Fixed entry staging requires the candidate H3 compiler');
+  const stageFixed=stageFixedFlag ? {regions:0,attempted:0,staged:0,rejected:0} : null;
+  if ((stageFixed || coverage) && compiler.preRAColdControl(15,1n)!==1n)
     throw Error('No fixed region PC binding');
 
   const fixed=globalThis.h3Fixed ? createFixedPcMemo() : null;
@@ -226,6 +231,8 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     if (!checked) {
       for (const n of kernelNames)
         if (typeof e?.['kwfex_abi10_cir_'+n]!=='function') throw Error('Missing H3 kernel export: '+n);
+      if (stageFixed && typeof e.kwfex_abi10_stage_fixed_entry!=='function')
+        throw Error('Missing fixed entry staging export');
       checked=true;
     }
     return e;
@@ -365,6 +372,31 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       }
     }
     const size=copyResult(mem,output,capacity,countPtr,result);
+    // Metadata is staged only after this fresh normal JIT was copied. The
+    // kernel owns all later installation and execution authorization.
+    if (stageFixed && size>0 && normalPfn && branchPage===undefined &&
+        pc>0n && pc<(1n<<47n) && bytes.length<=4096-Number(pc&4095n) &&
+        result.coldDeclined===undefined && compiler.getUsedBranchPage()===0n &&
+        compiler.preRAColdControl(5)===0n && compiler.preRAColdControl(10)===9n) {
+      const consumed=Number(compiler.getLastDecodedBytes()), decoded=result.telemetry?.decoded;
+      if (wholeBlock(result,consumed,bytes) && Number.isSafeInteger(decoded) && decoded>0 && decoded<=limit) {
+        const offsets=readRegionEntries(compiler);
+        if (offsets.length && (offsets[0]!==0 || offsets.some((x,i)=>
+          !Number.isSafeInteger(x) || x<0 || x>=consumed || (i>0 && x<=offsets[i-1]))))
+          throw Error('Invalid fixed region entries');
+        if (offsets.length>1) {
+          ++stageFixed.regions;
+          const stage=kernel().kwfex_abi10_stage_fixed_entry;
+          for (const offset of offsets.slice(1)) {
+            const status=Number(stage(pc,decoded,consumed,offset));
+            ++stageFixed.attempted;
+            if (status===1) ++stageFixed.staged;
+            else if (status===0) ++stageFixed.rejected;
+            else throw Error('Unexpected fixed entry stage status '+status);
+          }
+        }
+      }
+    }
     if (size>0 && pfnFresh!==null) {
       const certified=jitMemo.certify(pc,bytes,limit,pages,result,pfnFresh);
       if (certified===false) ++pfnProof.rejected;
@@ -660,7 +692,8 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     const memoStats=memo ? memo.snapshot() : null;
     const coldMemo=memoStats ? {...memoStats,...memoEvents,
       invalidations:memoStats.replacements} : null;
-    return {mode, region:{...region}, regionCoverage:coverage ? coverage.snapshot() : null, config, normalJit:{inlineTlb:normalOptions.inlineTlb,hoistFastMem:normalOptions.hoistFastMem},
+    return {mode, region:{...region}, regionCoverage:coverage ? coverage.snapshot() : null,
+      ...(stageFixed ? {stageFixed:{...stageFixed}} : {}), config, normalJit:{inlineTlb:normalOptions.inlineTlb,hoistFastMem:normalOptions.hoistFastMem},
       calls:m.coldCalls+m.jitCalls-jitProof.replayed-m.fixedReplay, preRA, stats, linked:null, coldMemo,
       rolling:rolling ? {...rolling,phase,coldGlobalPhase} : null,
       jitProof:jitMemo ? {...jitMemo.snapshot(),...jitProof} : null,

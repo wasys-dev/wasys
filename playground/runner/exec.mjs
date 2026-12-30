@@ -61,7 +61,10 @@ const h3Variant='pfn-batch-edge-online-joint-defer-hot-exact-shared-sets-rolling
 const h3RegionCoverage=process.env.H3_REGION_COVERAGE==='1';
 if (h3RegionCoverage) assert.ok(paired && !hosted && process.env.OCI_H3==='1',
   'Region coverage requires the local H3 compiler comparison');
-const h3CandidateMode=(h3RegionCoverage ? 'alt-coverage-' : 'alt-')+h3Variant;
+const h3StageFixed=process.env.H3_STAGE_FIXED_ENTRIES==='1';
+if (h3StageFixed) assert.ok(paired && !hosted && process.env.OCI_H3==='1' && !h3RegionCoverage,
+  'Fixed entry staging requires the local H3 comparison without region coverage');
+const h3CandidateMode=(h3RegionCoverage ? 'alt-coverage-' : h3StageFixed ? 'alt-stage-fixed-' : 'alt-')+h3Variant;
 const h3Pins=process.env.OCI_H3==='1' && paired
   ? JSON.parse(await readFile('dist/h3-compiler-pins.json','utf8')) : null;
 if (h3Pins) {
@@ -350,6 +353,7 @@ async function run(mode) {
           ...(end.warm ? {early:end.early-prev.early,warm:diff(end.warm,prev.warm,['hits','verified','replayed','different'])} : {}),
           region:diff(end.region,prev.region,['built','blocks','multi','insns','bytes','wide','staged']),
           ...(end.regionCoverage ? {regionCoverage:regionCoverageDelta(prev.regionCoverage,end.regionCoverage)} : {}),
+          ...(end.stageFixed ? {stageFixed:diff(end.stageFixed,prev.stageFixed,['regions','attempted','staged','rejected'])} : {}),
           nr:end.backend.nr,
           cirEvictions:end.portable ? end.portable.evictions-prev.portable.evictions : 0,
           retireCount:end.backend.retireCount-prev.backend.retireCount,
@@ -366,10 +370,16 @@ async function run(mode) {
           !r.regionCoverage.entries && !r.regionCoverage.storageBytes && !r.regionCoverage.nodes &&
           !r.regionCoverage.indexedNodes,'Incomplete region coverage cleanup');
       else assert.equal(r.regionCoverage,undefined,'Unexpected region coverage arm');
+      if (h3StageFixed && mode===h3CandidateMode)
+        assert.ok(r.stageFixed && r.stageFixed.attempted===r.stageFixed.staged+r.stageFixed.rejected,
+          'Incomplete fixed entry staging evidence');
+      else assert.equal(r.stageFixed,undefined,'Unexpected fixed entry staging arm');
       console.log('H3_ROUND', JSON.stringify({mode,...(cliWorkload ? {workload:'json-tool'} : {}),
         ...(h3RegionCoverage ? {diagnostic:'region-coverage',performanceAcceptance:false} : {}),
+        ...(h3StageFixed ? {diagnostic:'stage-fixed-entries',performanceAcceptance:false} : {}),
         shellMs,times,hotMs,delta,compiler:r.compiler,normalJit:r.normalJit,
         ...(r.regionCoverage ? {regionCoverageEnd:r.regionCoverage} : {}),
+        ...(r.stageFixed ? {stageFixedEnd:r.stageFixed} : {}),
         installed:r.installed,released:r.released}));
     }
     if (paired && !r.stock && !r.h3) {

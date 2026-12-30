@@ -5,11 +5,15 @@ export async function runtimePair(profile) {
   const variant='pfn-batch-edge-online-joint-defer-hot-exact-shared-sets-rolling-prefix-32';
   const alternative=profile.startsWith('alt-');
   if (alternative) profile=profile.slice(4);
+  globalThis.h3StageFixedEntries=profile.startsWith('stage-fixed-');
+  if (globalThis.h3StageFixedEntries) profile=profile.slice(12);
   globalThis.h3RegionCoverage=profile.startsWith('coverage-');
   if (globalThis.h3RegionCoverage) profile=profile.slice(9);
   globalThis.h3CompilerAB=profile===variant;
   if (globalThis.h3RegionCoverage && (!alternative || !globalThis.h3CompilerAB))
     throw Error('Invalid region coverage profile');
+  if (globalThis.h3StageFixedEntries && (!alternative || !globalThis.h3CompilerAB || globalThis.h3RegionCoverage))
+    throw Error('Invalid fixed entry staging profile');
   if (alternative && !globalThis.h3CompilerAB) throw Error('Invalid alternate compiler profile');
   globalThis.h3FramePfn=profile.startsWith('pfn-');
   if (globalThis.h3FramePfn) profile=profile.slice(4);
@@ -171,6 +175,7 @@ export async function runtimePair(profile) {
     const h3Snap=globalThis.readH3Stats();
     samples.push({ stage, region:h3Snap.region, backend, calls, preRA, stats, cold, coldMemo, bridge:h3, portable,
       ...(h3Snap.regionCoverage ? {regionCoverage:h3Snap.regionCoverage} : {}),
+      ...(h3Snap.stageFixed ? {stageFixed:h3Snap.stageFixed} : {}),
       pc:globalThis.readPcModules?.(), jitProof:h3Snap.jitProof });
     if (globalThis.h3ColdGlobal) {
       const snap = globalThis.readH3Stats();
@@ -317,7 +322,11 @@ export async function runtimePair(profile) {
         !regionCoverage.observations || !regionCoverage.valid || regionCoverage.invalid ||
         regionCoverage.entries || regionCoverage.storageBytes || regionCoverage.nodes || regionCoverage.indexedNodes))
       throw Error('Region coverage evidence or cleanup failed '+JSON.stringify(regionCoverage));
-    return { profile:requestedProfile, samples, stock, h3:true, normalJit, regionCoverage,
+    const stageFixed=globalThis.h3StageFixedEntries ? globalThis.readH3Stats().stageFixed : undefined;
+    if (globalThis.h3StageFixedEntries && (!stageFixed ||
+        stageFixed.attempted!==stageFixed.staged+stageFixed.rejected))
+      throw Error('Invalid fixed entry staging evidence '+JSON.stringify(stageFixed));
+    return { profile:requestedProfile, samples, stock, h3:true, normalJit, regionCoverage, stageFixed,
       compiler:stock ? undefined : {variant:variantName, sha:compilerSha} };
   }
   return { createKernel, options, sample, finish, bind };
