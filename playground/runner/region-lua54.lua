@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: MIT
 local n = 300000
-print("C3_PHASE|lua54|begin")
+print("C3_PHASE|lua54|startup_complete")
+print("C3_PHASE|lua54|branch_table_begin")
 local total = 0
 local buckets = {}
 for i = 1, n do
@@ -19,7 +20,9 @@ for i = 1, 251 do
 end
 assert(total == 112500450000, "branch/table total")
 assert(bucket_total == 2399993, "table checksum")
+print("C3_PHASE|lua54|branch_table_complete")
 
+print("C3_PHASE|lua54|coroutine_begin")
 local coroutine_total = 0
 local co = coroutine.create(function()
   for i = 1, 3000 do
@@ -33,6 +36,7 @@ for i = 1, 3000 do
 end
 local ok, result = coroutine.resume(co)
 assert(ok and result == 4501500, "coroutine completion")
+print("C3_PHASE|lua54|coroutine_complete")
 
 print("LUA_OK version=" .. _VERSION .. " loops=" .. n .. " sum=" .. total ..
   " table_total=" .. bucket_total .. " coroutine=" .. result)

@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
-name: C3 region dispatch attribution probes
+name: C3 PHP recompile root cause
 on:
   push:
-    branches: [codex/c3-region-dispatch-probes]
+    branches: [codex/c3-php-recompile-rootcause]
     paths:
       - .github/workflows/c3-region-dispatch-probes.yml
       - playground/public/run/region-probe-instrument.mjs
@@ -19,7 +19,7 @@ permissions:
   actions: read
   contents: read
 jobs:
-  region-dispatch:
+  php-recompile-attribution:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     defaults:
@@ -132,7 +132,7 @@ jobs:
           echo "Verified frozen Wafex source=$SOURCE run=$RUN_ID artifact=$ARTIFACT_ID compiler=$compiler_sha"
       - name: Install the exact compiler into the ephemeral preview
         run: node runner/preview.mjs "$RUNNER_TEMP/compiler.wasm"
-      - name: Run matched standalone, Lua 5.4, and PHP 8.4 workloads
+      - name: Run PHP 8.4 and Lua 5.4 phase and compile attribution twice each
         env:
           WAFEX_RUN_ID: '52600153672'
           WAFEX_SOURCE: '238650c98fd7164105713b97abe85d1e538e54f2'
@@ -148,27 +148,38 @@ jobs:
             .settings.linkedMemo == "enabled" and .settings.aslr == "unchanged" and .settings.featureOverrides == [] and
             .comparison.x86ExpRuntimeAvailable == false and
             (.images | keys | length) == 3 and all(.images[]; .compressedLayerBytes > 0 and .compressedLayerBytes < 104857600 and (.manifestDigest | test("^sha256:[a-f0-9]{64}$")) and (.archiveSha256 | test("^[a-f0-9]{64}$"))) and
-            (.runs | length) == 8 and all(.runs[];
+            (.runs | length) == 4 and
+            ([.runs[] | select(.workload == "php84")] | length) == 2 and
+            ([.runs[] | select(.workload == "lua54")] | length) == 2 and all(.runs[];
               .pass == true and .rc == 0 and .arch == "x86_64" and .wallMs > 0 and .guestCleanExit == true and
               .shutdown.compilerClosed == true and .shutdown.active == 0 and .shutdown.installed > 0 and .shutdown.installed == .shutdown.released and
               (.compilerResponses | length) > 0 and all(.compilerResponses[]; . == $compiler) and
               (.telemetry.backendAvailable == true) and (.telemetry.memoryFallbackCounterAvailable == false) and
               (.telemetry.memoryFallbackCounterEvidence | type) == "string" and
               (.telemetry.observer.realm == "worker") and (.segments | length) > 0 and
+              (.telemetry.perPc | length) > 0 and (.topRecompiledPcs | length) == 30 and
+              (.telemetry.compileArgumentMetadata.writablePageArgumentAvailable == false) and
+              ([.telemetry.perPc[].compileCalls] | add) == .telemetry.compileCalls and
+              ([.telemetry.perPc[].decodedInstructions] | add) == .telemetry.decodedInstructions and
+              .faultAttribution.totalSinceWasysReady >= 0 and .faultAttribution.coveredByNamedPhases >= 0 and
+              (.faultAttribution.totalSinceWasysReady == (.faultAttribution.coveredByNamedPhases + .faultAttribution.betweenMarkersOrOutsideNamedPhases)) and
               all(.segments[]; .backendCounters.dispatcherEntries >= 0 and .backendCounters.directTailHits >= 0 and
                 .backendCounters.tailResolveHits >= 0 and .backendCounters.tailResolveMisses >= 0 and
                 .compileCalls >= 0 and .compiledRegions >= 0 and .decodedInstructions >= 0 and
                 .decodedInstructionCountsAvailable == true and .uniqueCompilePcCount >= 0 and
                 .slowMemoryFallbacks == null and .internalReads == null and (.memoryFallbacksEvidence | type) == "string")) and
-            all(.runs[] | select(.workload == "dual_read_stream") | .segments[];
-              .explicitGuestLoads == 1200000 and .internalReads == null and (.internalReadsEvidence | type) == "string")
+            all(.runs[] | select(.workload == "php84");
+              ([.telemetry.maps[].process] | index("php84-parent")) != null and
+              ([.telemetry.maps[].process] | index("php84-child")) != null and
+              (.segments | length) == 7) and
+            all(.runs[] | select(.workload == "lua54"); (.segments | length) == 3)
           ' region-dispatch-results/results.json
           echo "CI_RUN_ID=$GITHUB_RUN_ID"
           echo "CI_COMMIT=$GITHUB_SHA"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: c3-region-dispatch-${{ github.run_id }}
+          name: c3-php-recompile-${{ github.run_id }}
           path: playground/region-dispatch-results/
           if-no-files-found: warn
           retention-days: 14

@@ -52,21 +52,30 @@ const workloads = {
   },
   lua54: {
     image: 'c3-region-lua54',
-    command: 'lua5.4 /opt/c3/region-lua54.lua',
+    command: "printf 'C3_PHASE|lua54|startup_begin\\n'; lua5.4 /opt/c3/region-lua54.lua",
     expected: /^LUA_OK version=Lua 5\.4\S* loops=300000 sum=112500450000 table_total=2399993 coroutine=4501500$/m,
-    segments: [{ start: 'lua54_begin', end: 'lua54_complete', shape: 'Lua branch/table loop and coroutine yields' }],
+    segments: [
+      { start: 'lua54_startup_begin', end: 'lua54_startup_complete', shape: 'Lua process and script startup' },
+      { start: 'lua54_branch_table_begin', end: 'lua54_branch_table_complete', shape: 'Lua branch and table workload' },
+      { start: 'lua54_coroutine_begin', end: 'lua54_coroutine_complete', shape: 'Lua coroutine create, yield, and resume workload' },
+    ],
   },
   php84: {
     image: 'c3-region-php84',
-    command: 'php84 /opt/c3/region-php84.php',
+    command: "printf 'C3_PHASE|php84|startup_begin\\n'; php84 /opt/c3/region-php84.php",
     expected: /^PHP_OK version=8\.4\S* loops=50000 sum=4999925000 buckets=449956 sha256=verified json=roundtrip zlib=roundtrip pcre=verified proc=child-ok\/7$/m,
-    segments: [{ start: 'php84_begin', end: 'php84_complete', shape: 'PHP branch/hash-array loop, built-ins, and proc_open child' }],
+    segments: [
+      { start: 'php84_startup_begin', end: 'php84_startup_complete', shape: 'PHP executable and script startup' },
+      { start: 'php84_branch_hash_begin', end: 'php84_branch_hash_complete', shape: 'PHP branch-heavy arithmetic and hash-array loop' },
+      { start: 'php84_sha256_begin', end: 'php84_sha256_complete', shape: 'PHP SHA-256 digest' },
+      { start: 'php84_json_begin', end: 'php84_json_complete', shape: 'PHP JSON encode/decode roundtrip' },
+      { start: 'php84_zlib_begin', end: 'php84_zlib_complete', shape: 'PHP zlib deflate/inflate roundtrip' },
+      { start: 'php84_pcre_begin', end: 'php84_pcre_complete', shape: 'PHP PCRE match-all workload' },
+      { start: 'php84_proc_open_begin', end: 'php84_proc_open_complete', shape: 'PHP proc_open child launch and map capture' },
+    ],
   },
 };
-const order = [
-  'branch_dense', 'dual_read_stream', 'lua54', 'php84',
-  'php84', 'lua54', 'dual_read_stream', 'branch_dense',
-];
+const order = ['php84', 'lua54', 'php84', 'lua54'];
 
 const server = (await import('../server.mjs')).serve(0, async (req, res) => {
   const url = new URL(req.url ?? '/', 'http://127.0.0.1');
@@ -172,6 +181,57 @@ function summarizeSegments(workload, telemetry) {
     }
     return { ...segmentSummary, startPhase: segment.start, endPhase: segment.end };
   });
+}
+
+function mapPc(pc, maps) {
+  let address;
+  try { address = BigInt(pc); } catch { return null; }
+  for (const processMaps of maps ?? []) {
+    for (const mapping of processMaps.mappings ?? []) {
+      try {
+        if (address < BigInt(mapping.start) || address >= BigInt(mapping.end)) continue;
+        const permissions = mapping.permissions ?? '----';
+        const path = mapping.path ?? '[anonymous]';
+        return {
+          process: processMaps.process,
+          pid: processMaps.pid,
+          start: mapping.start,
+          end: mapping.end,
+          permissions,
+          path,
+          writable: permissions[1] === 'w',
+          executable: permissions[2] === 'x',
+          mappingType: path.startsWith('/') ? 'file-backed' : 'anonymous-or-special',
+        };
+      } catch {}
+    }
+  }
+  return null;
+}
+
+function topRecompiledPcs(telemetry, count = 30) {
+  return [...(telemetry.perPc ?? [])]
+    .sort((left, right) => right.compileCalls - left.compileCalls || left.pc.localeCompare(right.pc))
+    .slice(0, count)
+    .map((pc) => ({
+      pc: pc.pc,
+      compileCalls: pc.compileCalls,
+      compiledRegions: pc.compiledRegions,
+      decodedInstructions: pc.decodedInstructions,
+      decodedSamples: pc.decodedSamples,
+      minDecodedInstructions: pc.minDecodedInstructions,
+      maxDecodedInstructions: pc.maxDecodedInstructions,
+      averageDecodedInstructions: pc.averageDecodedInstructions,
+      identicalInputRepeats: pc.identicalInputRepeats,
+      changedInputRepeats: pc.changedInputRepeats,
+      inputUnavailable: pc.inputUnavailable,
+      firstInputDigest: pc.firstInputDigest,
+      lastInputDigest: pc.lastInputDigest,
+      instructionLimits: pc.instructionLimits,
+      compileFlags: pc.compileFlags,
+      phaseCounts: pc.phaseCounts,
+      mapping: mapPc(pc.pc, telemetry.maps),
+    }));
 }
 
 try {
@@ -339,6 +399,17 @@ try {
       assert.ok(telemetry?.phases?.length > 0, 'phase telemetry captured');
       row.telemetry = telemetry;
       row.segments = summarizeSegments(workload, telemetry);
+      row.topRecompiledPcs = topRecompiledPcs(telemetry);
+      const faultBaseline = telemetry.ready?.backend?.guestFaults ?? null;
+      const faultFinal = telemetry.backend?.guestFaults ?? null;
+      const segmentedFaults = row.segments.reduce((sum, segment) => sum + segment.backendCounters.guestFaults, 0);
+      row.faultAttribution = {
+        totalSinceWasysReady: faultBaseline === null || faultFinal === null ? null : faultFinal - faultBaseline,
+        coveredByNamedPhases: segmentedFaults,
+        betweenMarkersOrOutsideNamedPhases: faultBaseline === null || faultFinal === null ? null : faultFinal - faultBaseline - segmentedFaults,
+        faultCauseAvailable: false,
+        evidence: 'backend ABI reports a guest fault-stop count but does not expose fault class or address; phase deltas are observational attribution only',
+      };
       console.log('C3_REGION_RESULT', JSON.stringify({
         workload: row.workload,
         repetition: row.repetition,
@@ -355,6 +426,8 @@ try {
           compilerClosed: row.shutdown.compilerClosed,
         },
         segments: row.segments,
+        faultAttribution: row.faultAttribution,
+        topRecompiledPcs: row.topRecompiledPcs,
       }));
       await writeFile(join(outputDir, `${workloadName}-${repetition}.log`), serial);
     } catch (error) {

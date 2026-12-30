@@ -12,12 +12,136 @@ const state = {
   decodedInstructionCountsAvailable: true,
   compilePcs: new Set(),
   phasePcs: new Set(),
+  activePhase: 'pre-ready',
+  perPc: new Map(),
+  phaseTotals: new Map(),
+  maps: [],
   symbols: Object.create(null),
   phases: [],
   pendingOutput: '',
   ready: null,
   memory: null,
 };
+
+function argNumber(value) {
+  try {
+    const number = Number(value);
+    return Number.isSafeInteger(number) ? number : null;
+  } catch {
+    return null;
+  }
+}
+
+function inputParts(name, args) {
+  try {
+    if (!state.memory) return null;
+    const buffer = state.memory.buffer;
+    const firstPointer = argNumber(args[1]);
+    const firstLength = argNumber(args[2]);
+    if (firstPointer === null || firstLength === null || firstPointer < 0 || firstLength < 0 || firstPointer + firstLength > buffer.byteLength)
+      return null;
+    const parts = [new Uint8Array(buffer, firstPointer, firstLength)];
+    if (name === 'compile_snapshot_2page') {
+      const secondPointer = argNumber(args[4]);
+      const secondLength = argNumber(args[5]);
+      if (secondPointer === null || secondLength === null || secondPointer < 0 || secondLength < 0 || secondPointer + secondLength > buffer.byteLength)
+        return null;
+      parts.push(new Uint8Array(buffer, secondPointer, secondLength));
+    }
+    return parts;
+  } catch {
+    return null;
+  }
+}
+
+function inputDigest(parts) {
+  let a = 0x811c9dc5;
+  let b = 0x9e3779b9;
+  const feed = (byte) => {
+    a = Math.imul(a ^ byte, 0x01000193) >>> 0;
+    b = (Math.imul(b ^ byte, 0x85ebca6b) + 0xc2b2ae35) >>> 0;
+  };
+  feed(parts.length & 0xff);
+  for (const part of parts) {
+    let length = part.length;
+    for (let index = 0; index < 4; index++) {
+      feed(length & 0xff);
+      length >>>= 8;
+    }
+    for (const byte of part) feed(byte);
+  }
+  return a.toString(16).padStart(8, '0') + b.toString(16).padStart(8, '0');
+}
+
+function exactPartsEqual(first, current) {
+  if (first.length !== current.length) return false;
+  for (let partIndex = 0; partIndex < first.length; partIndex++) {
+    if (first[partIndex].length !== current[partIndex].length) return false;
+    for (let byteIndex = 0; byteIndex < first[partIndex].length; byteIndex++)
+      if (first[partIndex][byteIndex] !== current[partIndex][byteIndex]) return false;
+  }
+  return true;
+}
+
+function pcRecord(pc) {
+  let record = state.perPc.get(pc);
+  if (!record) {
+    record = {
+      pc,
+      compileCalls: 0,
+      compiledRegions: 0,
+      decodedInstructions: 0,
+      decodedSamples: 0,
+      minDecodedInstructions: null,
+      maxDecodedInstructions: null,
+      compileResults: Object.create(null),
+      instructionLimits: Object.create(null),
+      compileFlags: Object.create(null),
+      identicalInputRepeats: 0,
+      changedInputRepeats: 0,
+      inputUnavailable: 0,
+      firstInputDigest: null,
+      lastInputDigest: null,
+      firstInputParts: null,
+      phaseCounts: Object.create(null),
+    };
+    state.perPc.set(pc, record);
+  }
+  return record;
+}
+
+function bump(object, key) {
+  const name = String(key);
+  object[name] = (object[name] ?? 0) + 1;
+}
+
+function phaseRecord(name) {
+  let record = state.phaseTotals.get(name);
+  if (!record) {
+    record = { phase: name, compileCalls: 0, compiledRegions: 0, decodedInstructions: 0, uniquePcs: new Set() };
+    state.phaseTotals.set(name, record);
+  }
+  return record;
+}
+
+function observeMapLine(line) {
+  try {
+    const payload = JSON.parse(line.slice('C3_MAP|'.length));
+    const mappings = [];
+    for (const raw of payload.raw ?? []) {
+      const match = /^([0-9a-f]+)-([0-9a-f]+)\s+([rwxps-]{4})\s+([0-9a-f]+)\s+\S+\s+\d+\s*(.*)$/i.exec(raw);
+      if (!match) continue;
+      mappings.push({
+        start: '0x' + match[1],
+        end: '0x' + match[2],
+        permissions: match[3],
+        offset: '0x' + match[4],
+        path: match[5].trim() || '[anonymous]',
+      });
+    }
+    state.maps.push({ process: String(payload.process ?? 'unknown'), pid: Number(payload.pid ?? 0), mappings });
+  } catch {}
+}
 
 function findMemory(value, depth = 0, seen = new Set()) {
   if (value instanceof WebAssembly.Memory) return value;
@@ -138,7 +262,14 @@ function snapshot(phase) {
 
 function observeLine(line) {
   if (line === 'WASYS_READY') {
-    if (!state.ready) state.ready = snapshot('WASYS_READY');
+    if (!state.ready) {
+      state.ready = snapshot('WASYS_READY');
+      state.activePhase = 'ready-to-workload';
+    }
+    return;
+  }
+  if (line.startsWith('C3_MAP|')) {
+    observeMapLine(line);
     return;
   }
   if (line.startsWith('C3_SYMBOLS|')) {
@@ -151,7 +282,13 @@ function observeLine(line) {
     return;
   }
   const phase = /^C3_PHASE\|([a-z0-9_-]+)\|([a-z0-9_-]+)/i.exec(line);
-  if (phase) snapshot(`${phase[1]}_${phase[2]}`);
+  if (phase) {
+    const label = `${phase[1]}_${phase[2]}`;
+    snapshot(label);
+    if (phase[2].endsWith('_begin')) state.activePhase = `${phase[1]}_${phase[2].slice(0, -6)}`;
+    else if (phase[2].endsWith('_complete')) state.activePhase = `${phase[1]}_after_${phase[2].slice(0, -9)}`;
+    else state.activePhase = label;
+  }
 }
 
 export function observeRegionProbeOutput(part) {
@@ -174,15 +311,61 @@ export function wrapRegionProbeImports(imports, raw) {
         state.compilePcs.add(pc);
         state.phasePcs.add(pc);
       } catch {}
+      const perPc = pc === undefined ? null : pcRecord(pc);
+      const activePhase = state.activePhase;
+      const phase = phaseRecord(activePhase);
+      phase.compileCalls++;
+      if (pc !== undefined) phase.uniquePcs.add(pc);
+      if (perPc) {
+        perPc.compileCalls++;
+        const phaseCount = perPc.phaseCounts[activePhase] ??= { compileCalls: 0, compiledRegions: 0, decodedInstructions: 0 };
+        phaseCount.compileCalls++;
+        const limitIndex = name === 'compile_snapshot_2page' ? 9 : 6;
+        const limit = argNumber(args[limitIndex]);
+        if (limit !== null) bump(perPc.instructionLimits, limit);
+        if (name === 'compile_snapshot_2page') {
+          const flags = argNumber(args[10]);
+          if (flags !== null) bump(perPc.compileFlags, '0x' + (flags >>> 0).toString(16));
+        }
+        const parts = inputParts(name, args);
+        if (!parts) perPc.inputUnavailable++;
+        else {
+          const digest = inputDigest(parts);
+          perPc.lastInputDigest = digest;
+          if (perPc.firstInputDigest === null) {
+            perPc.firstInputDigest = digest;
+            perPc.firstInputParts = parts.map((part) => part.slice());
+          } else if (digest === perPc.firstInputDigest && exactPartsEqual(perPc.firstInputParts, parts)) {
+            perPc.identicalInputRepeats++;
+          } else {
+            perPc.changedInputRepeats++;
+          }
+        }
+      }
       const result = Reflect.apply(compile, this, args);
+      if (perPc) bump(perPc.compileResults, Number(result));
       if (Number(result) >= 8) {
         state.compiledRegions++;
+        phase.compiledRegions++;
+        if (perPc) {
+          perPc.compiledRegions++;
+          perPc.phaseCounts[activePhase].compiledRegions++;
+        }
         const countIndex = name === 'compile_snapshot_2page' ? 6 : 3;
         try {
           const countPointer = Number(args[countIndex]);
           if (!state.memory || !Number.isSafeInteger(countPointer) || countPointer < 0 || countPointer + 4 > state.memory.buffer.byteLength)
             throw new Error('decoded count pointer unavailable');
-          state.decodedInstructions += new DataView(state.memory.buffer).getUint32(countPointer, true);
+          const decoded = new DataView(state.memory.buffer).getUint32(countPointer, true);
+          state.decodedInstructions += decoded;
+          phase.decodedInstructions += decoded;
+          if (perPc) {
+            perPc.decodedInstructions += decoded;
+            perPc.decodedSamples++;
+            perPc.minDecodedInstructions = perPc.minDecodedInstructions === null ? decoded : Math.min(perPc.minDecodedInstructions, decoded);
+            perPc.maxDecodedInstructions = perPc.maxDecodedInstructions === null ? decoded : Math.max(perPc.maxDecodedInstructions, decoded);
+            perPc.phaseCounts[activePhase].decodedInstructions += decoded;
+          }
         } catch {
           state.decodedInstructionCountsAvailable = false;
         }
@@ -193,6 +376,20 @@ export function wrapRegionProbeImports(imports, raw) {
 }
 
 export function finishRegionProbeTelemetry() {
+  const perPc = [...state.perPc.values()].map((record) => {
+    const { firstInputParts, ...publicRecord } = record;
+    return {
+      ...publicRecord,
+      averageDecodedInstructions: record.decodedSamples > 0 ? record.decodedInstructions / record.decodedSamples : null,
+    };
+  }).sort((left, right) => left.pc.localeCompare(right.pc));
+  const phaseTotals = [...state.phaseTotals.values()].map((phase) => ({
+    phase: phase.phase,
+    compileCalls: phase.compileCalls,
+    compiledRegions: phase.compiledRegions,
+    decodedInstructions: phase.decodedInstructions,
+    uniqueCompilePcCount: phase.uniquePcs.size,
+  }));
   return {
     backendAvailable: state.instances.length > 0 && backendSnapshot()?.dispatcherEntries !== undefined,
     backend: backendSnapshot(),
@@ -203,6 +400,21 @@ export function finishRegionProbeTelemetry() {
     decodedInstructions: state.decodedInstructions,
     decodedInstructionCountsAvailable: state.decodedInstructionCountsAvailable,
     uniqueCompilePcs: [...state.compilePcs].sort(),
+    perPc,
+    phaseTotals,
+    maps: state.maps,
+    inputDigestMetadata: {
+      fingerprint: 'two-lane 64-bit non-cryptographic digest over the complete compile input byte ranges',
+      stabilityClassification: 'a matching fingerprint is followed by exact byte-for-byte comparison against the first input at that PC',
+      repeatReference: 'each repeat is compared with the first observed input at the same guest PC',
+    },
+    compileArgumentMetadata: {
+      compileSnapshotInstructionLimitArgument: 6,
+      compileSnapshotFlagsArgument: null,
+      compileSnapshot2PageInstructionLimitArgument: 9,
+      compileSnapshot2PageFlagsArgument: 10,
+      writablePageArgumentAvailable: false,
+    },
     memoryFallbackCounterAvailable: false,
     memoryFallbackCounterEvidence: 'the current guest ABI exports backend dispatch counters but does not expose WafexMemoryLoad slow-path counts; helper import wrapping is omitted to avoid changing guest behavior',
     symbols: Object.fromEntries(Object.entries(state.symbols).map(([name, value]) => [name, '0x' + value.toString(16)])),
