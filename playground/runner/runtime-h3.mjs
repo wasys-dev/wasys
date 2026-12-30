@@ -372,7 +372,8 @@ export async function runtimePair(profile) {
         alignedProof.sourceMovedReplayed>alignedProof.replayed ||
         alignedProof.sourceMovedVerified>alignedProof.verified ||
         !alignedProof.replayStaged || alignedProof.replayStaged>alignedProof.staged ||
-        !stageFixed?.reused))
+        !stageFixed?.reused || !stageFixed.bulkCalls ||
+        stageFixed.bulkEntries<3*stageFixed.bulkCalls || stageFixed.bulkEntries>stageFixed.attempted))
       throw Error('Missing aligned origin replay or resident entry evidence '+JSON.stringify({alignedProof,stageFixed}));
     return { profile:requestedProfile, samples, stock, h3:true, normalJit, regionCoverage, stageFixed, alignedProof,
       compiler:stock ? undefined : {variant:variantName, sha:compilerSha} };

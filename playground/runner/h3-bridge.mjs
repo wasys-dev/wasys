@@ -66,7 +66,8 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   if (typeof stageFixedFlag!=='boolean' || (stageFixedFlag && (!enabled || !globalThis.h3CompilerAB ||
       typeof compiler.getUsedBranchPage!=='function' || compiler.preRAColdControl(14,0n)!==0x524d0001n)))
     throw Error('Fixed entry staging requires the candidate H3 compiler');
-  const stageFixed=stageFixedFlag ? {regions:0,attempted:0,staged:0,rejected:0} : null;
+  const stageFixed=stageFixedFlag ? {regions:0,attempted:0,staged:0,rejected:0,
+    ...(globalThis.h3AlignedOrigin ? {bulkCalls:0,bulkEntries:0} : {})} : null;
   // Aligned mode leaves ordinary frame templates enabled when it falls back.
   // Pinning every multi-entry result would defeat that fallback.
   if ((stageFixed || coverage) &&
@@ -242,7 +243,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     for(const row of chronological.slice(Math.max(0,first-18),first+2))
       console.error('H3_CALL '+JSON.stringify(row));
   };
-  let configured=false, checked=false, controlsReady=false, requestedPage=0n, final=null;
+  let configured=false, checked=false, controlsReady=false, bulkFixed=false, requestedPage=0n, final=null;
   const m={
     requests:0, coldCalls:0, jitCalls:0, attempts:0, staged:0, declined:0,
     fallbacks:0, gateRejected:0, stageRejected:0, tooLarge:0,
@@ -256,6 +257,8 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         if (typeof e?.['kwfex_abi10_cir_'+n]!=='function') throw Error('Missing H3 kernel export: '+n);
       if (stageFixed && typeof e.kwfex_abi10_stage_fixed_entry!=='function')
         throw Error('Missing fixed entry staging export');
+      bulkFixed=!!alignedOrigin && typeof e.kwfex_abi10_fixed_offsets_ptr==='function' &&
+        typeof e.kwfex_abi10_stage_fixed_entries==='function';
       checked=true;
     }
     return e;
@@ -300,7 +303,43 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   }
   function stageOffsets(pc,decoded,consumed,offsets,replayed=false) {
     ++stageFixed.regions;
-    const stage=kernel().kwfex_abi10_stage_fixed_entry;
+    const e=kernel();
+    if (bulkFixed && offsets.length>3) {
+      // The fixed buffer belongs to this VM. Validate the full list before
+      // publishing it; the kernel accepts either the whole batch or none.
+      const count=offsets.length-1;
+      if (!Number.isSafeInteger(count) || count<1 || count>255 || offsets[0]!==0)
+        throw Error('Invalid aligned fixed offsets');
+      for (let i=1;i<=count;++i) {
+        const x=offsets[i];
+        if (!Number.isSafeInteger(x) || x<=offsets[i-1] || x>=consumed || Number(pc&4095n)+x>=4096)
+          throw Error('Invalid aligned fixed offsets');
+      }
+      const mem=memory();
+      if (!mem) throw Error('Missing fixed offset memory');
+      const buffer=mem.buffer;
+      // The scratch pointer is a grant for this open staging operation only.
+      // Retain scalar staging for shared buffers and small member lists.
+      if (!(typeof SharedArrayBuffer!=='undefined' && buffer instanceof SharedArrayBuffer)) {
+        const raw=e.kwfex_abi10_fixed_offsets_ptr();
+        if (!Number.isInteger(raw) || raw< -0x80000000 || raw>0xffffffff)
+          throw Error('Invalid fixed offset buffer pointer');
+        const ptr=raw>>>0;
+        if (!ptr || (ptr&3)!==0 || ptr>buffer.byteLength-count*4)
+          throw Error('Fixed offset buffer outside current memory');
+        const view=new DataView(buffer,ptr,count*4);
+        for (let i=0;i<count;++i) view.setUint32(i*4,offsets[i+1],true);
+        const accepted=Number(e.kwfex_abi10_stage_fixed_entries(pc,decoded,consumed,count));
+        if (accepted!==0 && accepted!==count) throw Error('Unexpected fixed batch status '+accepted);
+        ++stageFixed.bulkCalls; stageFixed.bulkEntries+=count; stageFixed.attempted+=count;
+        if (accepted===count) {
+          stageFixed.staged+=count;
+          if (alignedProof) { alignedProof.staged+=count; if (replayed) alignedProof.replayStaged+=count; }
+        } else { stageFixed.rejected+=count; if (alignedProof) alignedProof.stageRejected+=count; }
+        return;
+      }
+    }
+    const stage=e.kwfex_abi10_stage_fixed_entry;
     for (const offset of offsets.slice(1)) {
       const status=Number(stage(pc,decoded,consumed,offset));
       ++stageFixed.attempted;
