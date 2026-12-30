@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 1,
+  "id": "wasys-upstream-distro-x86_64",
+  "targetKernel": {
+    "repository": "https://github.com/pithings/unkernel",
+    "commit": "3aa13b15fb25da369d3ce861cd1b6f6ae491624d",
+    "abi": "kw_emu.h ABI 9",
+    "config": "CONFIG_WASM_X86=y",
+    "profiles": {
+      "up": "KWEMU",
+      "smp": "KWEMU_SMP"
+    },
+    "sharedRootfs": true
+  },
+  "distro": {
+    "name": "alpine",
+    "version": "3.21.3",
+    "arch": "x86_64",
+    "packageInventoryRef": "../alpine-packages.json",
+    "keyPackages": {
+      "musl": "1.2.5-r9",
+      "busybox": "1.37.0-r12",
+      "zlib": "1.3.1-r2"
+    }
+  },
+  "loaderPolicy": {
+    "requiredArch": "x86_64",
+    "requiredElfClass": 2,
+    "requiredElfData": 1,
+    "requiredElfMachine": 62,
+    "allowedInterpreters": [
+      "/lib/ld-musl-x86_64.so.1"
+    ],
+    "defaultLibrarySearchPaths": [
+      "lib",
+      "usr/lib"
+    ],
+    "expectedLibcSoname": "libc.musl-x86_64.so.1",
+    "expectedLibzSoname": "libz.so.1",
+    "forbidArm64Substitution": true,
+    "forbidWafexOrFex": true,
+    "scanAllElfs": true,
+    "strictSymlinks": true
+  },
+  "requiredEntries": [
+    "/bin/busybox",
+    "/bin/sh"
+  ],
+  "optionalAppEntries": [
+    "/usr/bin/python3",
+    "/usr/bin/node",
+    "/usr/bin/npm"
+  ]
+}

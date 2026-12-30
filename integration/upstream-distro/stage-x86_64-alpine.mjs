@@ -1,0 +1,208 @@
+#!/usr/bin/env node
+// SPDX-License-Identifier: MIT
+import fsp from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import {
+  DEFAULT_ALLOWED_INTERPRETERS,
+  DEFAULT_LIB_SEARCH_PATHS,
+  DEFAULT_REQUIRED_ENTRIES,
+  loadArchiveOrDirectory,
+  loadDefaultManifest,
+  sha256Hex,
+  verifyX8664Archive,
+  writeReproducibleNewcCpio,
+} from "./elf-and-cpio.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_MANIFEST = path.join(__dirname, "manifest.json");
+const S_IFMT = 0o170000;
+const S_IFDIR = 0o040000;
+
+function mergeLayer(targetEntries, targetLinks, layer, { allowReplace = false, layerLabel = "overlay" } = {}) {
+  const ordered = [...layer.entries.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  for (const name of ordered) {
+    const entry = layer.entries.get(name);
+    if (name === "." && targetEntries.has(".")) continue;
+    const existing = targetEntries.get(name);
+    if (existing) {
+      const existingIsDir = (existing.mode & S_IFMT) === S_IFDIR;
+      const incomingIsDir = (entry.mode & S_IFMT) === S_IFDIR;
+      if (existingIsDir && incomingIsDir) continue;
+      if (!allowReplace) {
+        throw new Error(`Overlay collision in ${layerLabel}: /${name} already exists`);
+      }
+      targetLinks.delete(name);
+    }
+    targetEntries.set(name, entry);
+    if (layer.links.has(name)) {
+      targetLinks.set(name, layer.links.get(name));
+    }
+  }
+}
+
+export async function stageX8664Alpine({
+  baseRootfs,
+  overlays = [],
+  outputCpio,
+  outputProvenance = null,
+  manifestPath = DEFAULT_MANIFEST,
+  gzip = false,
+  requiredEntries = [],
+  requireLibz = false,
+  expectedAlpineRelease = null,
+  allowOverlayReplace = false,
+}) {
+  if (!baseRootfs || !outputCpio) {
+    throw new Error("stageX8664Alpine requires baseRootfs and outputCpio");
+  }
+
+  const manifestRaw = await fsp.readFile(manifestPath);
+  const manifest = loadDefaultManifest(manifestPath);
+  const policy = manifest.loaderPolicy ?? {};
+
+  const pkgRef = manifest.distro?.packageInventoryRef;
+  let alpinePackagesSha256 = null;
+  if (pkgRef) {
+    const pkgPath = path.resolve(path.dirname(manifestPath), pkgRef);
+    const pkgRaw = await fsp.readFile(pkgPath);
+    alpinePackagesSha256 = sha256Hex(pkgRaw);
+  }
+
+  const base = await loadArchiveOrDirectory(baseRootfs);
+  const entries = new Map(base.entries);
+  const links = new Map(base.links);
+  const overlayDigests = [];
+
+  for (const overlayPath of overlays) {
+    const layer = await loadArchiveOrDirectory(overlayPath);
+    mergeLayer(entries, links, layer, {
+      allowReplace: allowOverlayReplace,
+      layerLabel: path.basename(overlayPath),
+    });
+    overlayDigests.push({
+      path: overlayPath,
+      format: layer.format,
+      sha256: layer.sha256 ?? null,
+      entryCount: layer.entries.size,
+    });
+  }
+
+  const allRequired = [
+    ...(manifest.requiredEntries ?? DEFAULT_REQUIRED_ENTRIES),
+    ...requiredEntries,
+  ];
+  const proof = verifyX8664Archive(
+    { entries, links, format: gzip ? "newc.gz" : "newc" },
+    {
+      allowedInterpreters: policy.allowedInterpreters ?? DEFAULT_ALLOWED_INTERPRETERS,
+      defaultLibrarySearchPaths: policy.defaultLibrarySearchPaths ?? DEFAULT_LIB_SEARCH_PATHS,
+      requiredEntries: [...new Set(allRequired)],
+      expectedAlpineRelease: expectedAlpineRelease ?? manifest.distro?.version ?? null,
+      expectedLibzSoname: policy.expectedLibzSoname ?? "libz.so.1",
+      expectedLibcSoname: policy.expectedLibcSoname ?? "libc.musl-x86_64.so.1",
+      requireLibz,
+      scanAllElfs: policy.scanAllElfs ?? true,
+      strictSymlinks: policy.strictSymlinks ?? true,
+      forbidArm64Substitution: policy.forbidArm64Substitution ?? true,
+      forbidWafexOrFex: policy.forbidWafexOrFex ?? true,
+    },
+  );
+
+  if (!proof.ok) {
+    const detail = proof.errors.slice(0, 10).join("\n  - ");
+    throw new Error(`x86_64 loader/ISA proof failed (${proof.errors.length} error(s)):\n  - ${detail}`);
+  }
+
+  const archiveBytes = writeReproducibleNewcCpio(entries, { gzip });
+  const outputSha256 = sha256Hex(archiveBytes);
+
+  await fsp.mkdir(path.dirname(outputCpio), { recursive: true });
+  await fsp.writeFile(outputCpio, archiveBytes);
+
+  const provenance = {
+    schemaVersion: 1,
+    arch: "x86_64",
+    targetKernel: manifest.targetKernel,
+    distro: manifest.distro,
+    manifestSha256: sha256Hex(manifestRaw),
+    alpinePackagesSha256,
+    baseRootfs: {
+      path: baseRootfs,
+      format: base.format,
+      sha256: base.sha256 ?? null,
+      entryCount: base.entries.size,
+    },
+    overlays: overlayDigests,
+    output: {
+      path: outputCpio,
+      format: gzip ? "newc.gz" : "newc",
+      bytes: archiveBytes.length,
+      sha256: outputSha256,
+    },
+    loaderProof: proof,
+  };
+
+  if (outputProvenance) {
+    await fsp.mkdir(path.dirname(outputProvenance), { recursive: true });
+    await fsp.writeFile(outputProvenance, `${JSON.stringify(provenance, null, 2)}\n`, "utf8");
+  }
+
+  return provenance;
+}
+
+function parseArgs(argv) {
+  const opts = {
+    baseRootfs: null,
+    overlays: [],
+    outputCpio: null,
+    outputProvenance: null,
+    manifestPath: DEFAULT_MANIFEST,
+    gzip: false,
+    requiredEntries: [],
+    requireLibz: false,
+    expectedAlpineRelease: null,
+    allowOverlayReplace: false,
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--base" && i + 1 < argv.length) opts.baseRootfs = argv[++i];
+    else if (arg === "--overlay" && i + 1 < argv.length) opts.overlays.push(argv[++i]);
+    else if (arg === "--out" && i + 1 < argv.length) opts.outputCpio = argv[++i];
+    else if (arg === "--provenance" && i + 1 < argv.length) opts.outputProvenance = argv[++i];
+    else if (arg === "--manifest" && i + 1 < argv.length) opts.manifestPath = argv[++i];
+    else if (arg === "--require" && i + 1 < argv.length) opts.requiredEntries.push(argv[++i]);
+    else if (arg === "--alpine-release" && i + 1 < argv.length) opts.expectedAlpineRelease = argv[++i];
+    else if (arg === "--gzip") opts.gzip = true;
+    else if (arg === "--require-libz") opts.requireLibz = true;
+    else if (arg === "--allow-overlay-replace") opts.allowOverlayReplace = true;
+    else throw new Error(`Unknown or incomplete argument: ${arg}`);
+  }
+  if (!opts.baseRootfs || !opts.outputCpio) {
+    throw new Error(
+      "Usage: stage-x86_64-alpine.mjs --base <dir|cpio> --out <out.cpio> [--overlay <dir|cpio>] [--provenance <file.json>] [--require /path] [--require-libz] [--gzip] [--allow-overlay-replace]",
+    );
+  }
+  return opts;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  let opts;
+  try {
+    opts = parseArgs(process.argv.slice(2));
+  } catch (err) {
+    process.stderr.write(`${err.message}\n`);
+    process.exitCode = 2;
+  }
+  if (opts) {
+    stageX8664Alpine(opts).then(
+      (provenance) => {
+        process.stdout.write(`${JSON.stringify(provenance, null, 2)}\n`);
+      },
+      (err) => {
+        process.stderr.write(`${err.stack ?? err.message}\n`);
+        process.exitCode = 1;
+      },
+    );
+  }
+}
