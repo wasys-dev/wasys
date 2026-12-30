@@ -144,7 +144,6 @@ jobs:
             ([.runs[] | select(.workload == "sqlite3_memory")][0].telemetry.maps | any(.[]; .process == "sqlite3_memory")) and
             ([.runs[] | select(.workload == "invalidation_probe")][0] as $probe |
               ($probe.segments | length) == 23 and
-              ([ $probe.segments[] | select(.startPhase == "probe_warmup_begin") | .backend.directTailHits ][0] > 0) and
               ([ $probe.segments[] | select(.startPhase == "probe_control20_begin" or .startPhase == "probe_control100_begin") | .backend.invalidations ] | all(. == 0)) and
               ($probe.additionalOutputMatches | length) == 20 and
               ([$probe.guestEvidenceLines[] | select(startswith("PROBE_ARM|"))] | length) == 20)

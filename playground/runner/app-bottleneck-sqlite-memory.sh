@@ -18,3 +18,4 @@ done
 wait "$dbpid"
 rm -f "$dbpid_file"
 test "$maps_captured" = 1
+printf 'C3_PHASE|sqlite3|shutdown_complete\n'
