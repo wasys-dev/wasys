@@ -7,6 +7,7 @@ import { appendFile, readFile, writeFile, mkdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import registry from '../registry.mjs';
 import {summarizeLinkedResults, summarizeLinkedRuns} from './linked-results.mjs';
+import {createSamePageWorkload} from './h3-same-page-workload.mjs';
 
 const app = process.argv[2];
 const images = {
@@ -19,7 +20,11 @@ assert.ok(Object.hasOwn(images, app));
 const hosted = process.env.PLAYGROUND_URL;
 const paired = process.env.OCI_RUNTIME_PAIRS === '1';
 const cliWorkload = process.env.H3_CLI_WORKLOAD === '1';
+const samePageWorkload = process.env.H3_SAME_PAGE_WORKLOAD === '1';
 if (paired) assert.ok(!hosted && app === 'python');
+if (samePageWorkload) assert.ok(paired && !hosted && app==='python' &&
+  process.env.OCI_H3==='1' && !cliWorkload,'Same-page workload requires local H3 Python');
+const samePageFixtures=samePageWorkload ? createSamePageWorkload() : null;
 if (cliWorkload) assert.ok(paired && !hosted && app === 'python' && process.env.OCI_H3 === '1',
   'CLI workload requires the local H3 Python comparison');
 // POSIX shell quoting: the JSON is one single-quoted argument. The pipe
@@ -213,7 +218,6 @@ async function run(mode) {
     async function sample(stage) {
       await page.evaluate((value) => window.runtimeWorker.postMessage({ type: 'sample', value }), stage);
     }
-    if (paired) await sample('shell');
     async function send(cmd) {
       await page.locator('.xterm-helper-textarea').focus();
       await page.keyboard.insertText(cmd);
@@ -221,25 +225,106 @@ async function run(mode) {
       await page.keyboard.press('Enter');
       return t;
     }
-    const times = [];
-    for (let i = 0; i < (app === 'postgres' ? 1 : 3); i++) {
-      const task = cliWorkload ? cliTask :
-        app === 'postgres'
-          ? 'postgres --version'
-          : app === 'python'
-            ? "python3 -c 'print(sum(i*i for i in range(100000)))'"
-            : 'for j in 1 2 3 4 5 6 7 8 9 10; do /bin/true || { j=0; break; }; done; test "$j" = 10';
-      const t = await send(task + " && echo GOOD''" + i + " || echo FAIL''" + i);
-      times.push(Math.round((await marker('GOOD' + i)) - t));
-      if (cliWorkload) {
-        const lines=await page.evaluate(()=>window.serial.split('\n'));
-        assert.equal(lines.filter(line=>line===cliExpected).length,i+1,
-          'Unexpected json.tool output after launch '+i);
+    async function fixtureMarker(needle,failed,cursor) {
+      await page.waitForFunction(({needle,failed,cursor})=>{
+        const tail=window.serial.slice(cursor);
+        return tail.includes(needle) || tail.includes(failed) || document.querySelector('#stage[data-mode=error]');
+      },{needle,failed,cursor},{timeout:150000});
+      const time=await page.evaluate(({needle,failed,cursor})=>{
+        const tail=window.serial.slice(cursor), i=tail.indexOf(needle);
+        if (i<0 || tail.includes(failed)) return null;
+        return window.events.find(e=>e[0]>=cursor+i+needle.length)?.[1] ?? null;
+      },{needle,failed,cursor});
+      assert.ok(time,'Fixture failed before '+needle+': '+await page.locator('#stage').innerText());
+      return time;
+    }
+    function fixtureCheck(kind) {
+      return "printf '%s  %s\\n' '"+samePageFixtures[kind].sha256+"' \"$H3_DIR/"+kind+"\" | sha256sum -c - >/dev/null";
+    }
+    async function binding30() {
+      if (mode==='upstream') return null;
+      const workers=page.workers().filter(w=>new URL(w.url()).pathname==='/run/worker.mjs');
+      assert.equal(workers.length,1,'Expected one Linux runtime Worker');
+      const n=await workers[0].evaluate(()=>{
+        if (typeof globalThis.readH3BindingOutcome30!=='function') throw Error('Missing binding outcome counter');
+        return globalThis.readH3BindingOutcome30();
+      });
+      assert.ok(Number.isSafeInteger(n) && n>=0,'Invalid binding outcome counter');
+      return n;
+    }
+    function bindingDelta(a,b) {
+      if (a===null && b===null) return null;
+      assert.ok(Number.isSafeInteger(a) && Number.isSafeInteger(b) && b>=a,'Binding counter went backwards');
+      return b-a;
+    }
+    const samePageTimes={call:[],loop:[]}, samePageBindings={call:[],loop:[]};
+    if (samePageWorkload) {
+      const setup=['H3_DIR=$(mktemp -d) && test -n "$H3_DIR"'];
+      for (const kind of ['call','loop']) {
+        for (const chunk of samePageFixtures[kind].base64.match(/.{1,480}/g))
+          setup.push("printf %s '"+chunk+"' >> "+'"$H3_DIR/encoded"');
+        setup.push('base64 -d "$H3_DIR/encoded" > "$H3_DIR/'+kind+'" && rm "$H3_DIR/encoded"');
+        setup.push(fixtureCheck(kind));
       }
-      if (paired) await sample('python' + i);
+      setup.push('chmod 700 "$H3_DIR/call" "$H3_DIR/loop"');
+      for (const [i,line] of setup.entries()) {
+        const cursor=await page.evaluate(()=>window.serial.length);
+        await send(line+" && echo H3''READY"+i+" || echo H3''FIXTURE''FAIL");
+        await fixtureMarker('H3READY'+i,'H3FIXTUREFAIL',cursor);
+      }
+    }
+    if (paired) await sample('shell');
+    const times = [];
+    if (samePageWorkload) {
+      for (let i=0;i<3;i++) {
+        const order=((i+(process.env.CPU_PROFILE==='reverse' ? 1 : 0))&1)
+          ? ['loop','call'] : ['call','loop'];
+        for (const kind of order) {
+          const fixture=samePageFixtures[kind], upper=kind.toUpperCase();
+          const failed='H3'+upper+'FAIL', passed='H3'+upper+'PASS';
+          const cursor=await page.evaluate(()=>window.serial.length);
+          await send(fixtureCheck(kind)+' && "$H3_DIR/'+kind+'" && echo H3\'\''+upper+'\'\'PASS || echo H3\'\''+upper+'\'\'FAIL');
+          await fixtureMarker(fixture.ready.trimEnd(),failed,cursor);
+          const before=await binding30();
+          await send('1');
+          await fixtureMarker(fixture.warm.trimEnd(),failed,cursor);
+          const afterWarm=await binding30();
+          const t=await send('1');
+          const elapsed=Math.round((await fixtureMarker(fixture.done.trimEnd(),failed,cursor))-t);
+          const afterHot=await binding30();
+          await send('1');
+          await fixtureMarker(passed,failed,cursor); // only after exit status 0
+          assert.ok(elapsed>0,'Invalid fixture time');
+          samePageTimes[kind].push(elapsed);
+          samePageBindings[kind].push({warm:bindingDelta(before,afterWarm),
+            hot:bindingDelta(afterWarm,afterHot),total:bindingDelta(before,afterHot)});
+        }
+        times.push(samePageTimes.call.at(-1));
+        await sample('python'+i); // preserve existing H3 sampling sequence
+      }
+      const cursor=await page.evaluate(()=>window.serial.length);
+      await send('test -n "$H3_DIR" && rm -f "$H3_DIR/call" "$H3_DIR/loop" && rmdir "$H3_DIR" && echo H3\'\'CLEAN\'\'PASS || echo H3\'\'CLEAN\'\'FAIL');
+      await fixtureMarker('H3CLEANPASS','H3CLEANFAIL',cursor);
+    } else {
+      for (let i = 0; i < (app === 'postgres' ? 1 : 3); i++) {
+        const task = cliWorkload ? cliTask :
+          app === 'postgres'
+            ? 'postgres --version'
+            : app === 'python'
+              ? "python3 -c 'print(sum(i*i for i in range(100000)))'"
+              : 'for j in 1 2 3 4 5 6 7 8 9 10; do /bin/true || { j=0; break; }; done; test "$j" = 10';
+        const t = await send(task + " && echo GOOD''" + i + " || echo FAIL''" + i);
+        times.push(Math.round((await marker('GOOD' + i)) - t));
+        if (cliWorkload) {
+          const lines=await page.evaluate(()=>window.serial.split('\n'));
+          assert.equal(lines.filter(line=>line===cliExpected).length,i+1,
+            'Unexpected json.tool output after launch '+i);
+        }
+        if (paired) await sample('python' + i);
+      }
     }
     let hotMs, hotStart, hotEnd;
-    if (process.env.OCI_H3 === '1' && !cliWorkload) {
+    if (process.env.OCI_H3 === '1' && !cliWorkload && !samePageWorkload) {
       // The second input holds Python after HOTEND until the end snapshot.
       // Both reads occur outside the serial-timestamped interval.
       const hot = "f=lambda:sum(i*i for i in range(100000)); f(); print(\"HOT\"+\"BEGIN\",flush=True); input(); print(\"HOT\"+\"END\",sum(f() for _ in range(12)),flush=True); input()";
@@ -268,7 +353,15 @@ async function run(mode) {
     assert.match(serial, /\nx86_64\n/);
     assert.match(serial, /reboot: Power down/);
     if (app === 'postgres') assert.match(serial, /PostgreSQL\) 17\.\d+/);
-    if (app === 'python') {
+    if (samePageWorkload) {
+      const lines=serial.split('\n');
+      for (const kind of ['call','loop']) {
+        const f=samePageFixtures[kind];
+        for (const marker of [f.ready,f.warm,f.done])
+          assert.equal(lines.filter(line=>line===marker.trimEnd()).length,3,'Missing fixture output '+marker);
+      }
+    }
+    if (app === 'python' && !samePageWorkload) {
       if (cliWorkload)
         assert.equal(serial.split('\n').filter(line=>line===cliExpected).length,3,'Incomplete CLI output');
       else assert.equal(serial.match(/333328333350000/g)?.length, 3);
@@ -299,18 +392,29 @@ async function run(mode) {
         assert.deepEqual(r.normalJit,{inlineTlb:true,hoistFastMem:true},'Normal JIT options');
       }
       r.hotMs = hotMs;
-      const coldCounters=r.samples.slice(1,4).map((end,i)=>{
-        const prev=r.samples[i];
-        return {stage:end.stage,counters:r.stock
-          ? {compiled:end.compiled-prev.compiled,failed:end.failed-prev.failed}
-          : h3CounterDelta(prev,end)};
-      });
-      r.hotDelta={mode,workload:cliWorkload ? 'json-tool' : 'python-squares',hotMs,cold:coldCounters,
-        hot:r.stock || cliWorkload ? null : h3CounterDelta(hotStart,hotEnd),
-        guestMemoryCalls:null,
-        guestMemoryCallsReason:'No per-access counter is exposed; kernelWrites counts kernel write events only',
-        ...(r.stock ? {hotUnavailable:'Upstream does not expose Wafex backend counters'} : {})};
-      console.log('H3_HOT_DELTA',JSON.stringify(r.hotDelta));
+      if (samePageWorkload) {
+        const total=kind=>samePageBindings[kind].reduce((n,x)=>n+(x.total??0),0);
+        const call=total('call'), loop=total('loop');
+        const status=r.stock ? 'unavailable' : loop ? 'contaminated' : call ? 'triggered' : 'not-triggered';
+        r.samePage={warmup:samePageFixtures.warmup,iterations:samePageFixtures.iterations,
+          expected:samePageFixtures.iterations*8,times:samePageTimes,bindingOutcome30:samePageBindings,status,
+          sha256:{call:samePageFixtures.call.sha256,loop:samePageFixtures.loop.sha256}};
+        console.log('H3_SAME_PAGE_RESULT',JSON.stringify({mode,app,...r.samePage}));
+      }
+      if (!samePageWorkload) {
+        const coldCounters=r.samples.slice(1,4).map((end,i)=>{
+          const prev=r.samples[i];
+          return {stage:end.stage,counters:r.stock
+            ? {compiled:end.compiled-prev.compiled,failed:end.failed-prev.failed}
+            : h3CounterDelta(prev,end)};
+        });
+        r.hotDelta={mode,workload:cliWorkload ? 'json-tool' : 'python-squares',hotMs,cold:coldCounters,
+          hot:r.stock || cliWorkload ? null : h3CounterDelta(hotStart,hotEnd),
+          guestMemoryCalls:null,
+          guestMemoryCallsReason:'No per-access counter is exposed; kernelWrites counts kernel write events only',
+          ...(r.stock ? {hotUnavailable:'Upstream does not expose Wafex backend counters'} : {})};
+        console.log('H3_HOT_DELTA',JSON.stringify(r.hotDelta));
+      }
       const delta = r.samples.slice(1,4).map((end,i) => {
         const prev = r.samples[i];
         if (r.stock) return {compiled:end.compiled-prev.compiled};
@@ -342,7 +446,8 @@ async function run(mode) {
         };
       });
       console.log('H3_ROUND', JSON.stringify({mode,...(cliWorkload ? {workload:'json-tool'} : {}),
-        shellMs,times,hotMs,delta,compiler:r.compiler,normalJit:r.normalJit,
+        ...(samePageWorkload ? {workload:'same-page-call',samePage:r.samePage} : {}),
+        shellMs,times,hotMs,delta,binding30:r.samples[3]?.bridge?.refusal?.[30],compiler:r.compiler,normalJit:r.normalJit,
         installed:r.installed,released:r.released}));
     }
     if (paired && !r.stock && !r.h3) {

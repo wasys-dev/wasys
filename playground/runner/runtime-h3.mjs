@@ -151,6 +151,9 @@ export async function runtimePair(profile) {
     // the hot-loop handshakes. No generated memory access is instrumented.
     if (globalThis.h3CompilerAB) {
       globalThis.readH3HotBackend=()=>({backend:readBackend(),stats:globalThis.readH3Stats().stats});
+      // This is the existing count of fresh, unbound JIT results with
+      // WafexPreRAColdControl(10) == 30, not a portability certificate.
+      globalThis.readH3BindingOutcome30=()=>globalThis.readH3Stats().h3.refusal[30];
     }
   }
   function sample(vm, stage) {
@@ -188,6 +191,7 @@ export async function runtimePair(profile) {
     } else {
       await vm.close();
       delete globalThis.readH3HotBackend;
+      delete globalThis.readH3BindingOutcome30;
       const exec = vm.executionStats;
       if (globalThis.h3ColdGlobal) {
         const s=globalThis.readH3Stats();
