@@ -71,6 +71,7 @@ if (preg_match_all('/(region|probe)/', $text, $matches) !== 8192) {
     exit(5);
 }
 echo "C3_PHASE|php84|pcre_complete\n";
+emitMaps('php84-parent-after-pcre');
 
 echo "C3_PHASE|php84|proc_open_begin\n";
 $childCode = '$raw=file("/proc/self/maps", FILE_IGNORE_NEW_LINES); fwrite(STDERR, "C3_MAP|".json_encode(["process"=>"php84-child","pid"=>getmypid(),"raw"=>$raw], JSON_UNESCAPED_SLASHES)."\\n"); echo "7";';
