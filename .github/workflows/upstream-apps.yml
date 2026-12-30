@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: MIT
+name: Upstream Python and Node app contracts
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'integration/upstream-apps/**'
+      - '.github/workflows/upstream-apps.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  contracts-and-rootfs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+      - name: Check harness source syntax and contracts
+        run: |
+          set -euo pipefail
+          node --check integration/upstream-apps/run.mjs
+          node --check integration/upstream-apps/boot-once.mjs
+          node --check integration/upstream-apps/guest/node-workload.mjs
+          node --check integration/upstream-apps/guest/fixture-module.mjs
+          node --test integration/upstream-apps/contracts.test.mjs | tee upstream-apps-contracts.tap
+          python3 -m py_compile integration/upstream-apps/guest/python-workload.py
+          rm -rf integration/upstream-apps/guest/__pycache__
+          sh -n integration/upstream-apps/guest/init
+      - uses: actions/checkout@v4
+        with:
+          repository: wasys-dev/wasys
+          ref: 937b37fc53e4e04b2067cc8c3bf59d9ef649b366
+          path: z3-upstream-distro
+          persist-credentials: false
+      - name: Build and stage one x86-64 app rootfs
+        run: |
+          set -euo pipefail
+          docker build --platform linux/amd64 \
+            --file integration/upstream-apps/Alpine.Dockerfile \
+            --tag c3-upstream-apps:ci .
+          test "$(docker image inspect --format '{{.Architecture}}' c3-upstream-apps:ci)" = amd64
+          docker image inspect --format '{{.Id}}' c3-upstream-apps:ci > "$RUNNER_TEMP/oci-image-id.txt"
+          mkdir -p "$RUNNER_TEMP/upstream-app-rootfs" "$RUNNER_TEMP/upstream-app-output"
+          container=$(docker create --platform linux/amd64 c3-upstream-apps:ci)
+          docker export "$container" | tar -xf - -C "$RUNNER_TEMP/upstream-app-rootfs"
+          docker rm "$container"
+          node z3-upstream-distro/integration/upstream-distro/stage-x86_64-alpine.mjs \
+            --base "$RUNNER_TEMP/upstream-app-rootfs" \
+            --require /usr/bin/python3 \
+            --require /usr/bin/node \
+            --require /usr/bin/npm \
+            --require-libz \
+            --out "$RUNNER_TEMP/upstream-app-output/shared-x86_64.cpio" \
+            --provenance "$RUNNER_TEMP/upstream-app-output/rootfs.provenance.json"
+          cp "$RUNNER_TEMP/oci-image-id.txt" "$RUNNER_TEMP/upstream-app-output/oci-image-id.txt"
+          (cd "$RUNNER_TEMP/upstream-app-output" && sha256sum shared-x86_64.cpio rootfs.provenance.json oci-image-id.txt > SHA256SUMS)
+          cat "$RUNNER_TEMP/upstream-app-output/SHA256SUMS"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: c3-upstream-apps-rootfs-${{ github.run_id }}
+          path: |
+            upstream-apps-contracts.tap
+            ${{ runner.temp }}/upstream-app-output/
+          if-no-files-found: warn
+          retention-days: 7
