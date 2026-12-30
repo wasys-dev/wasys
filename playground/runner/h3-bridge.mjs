@@ -67,7 +67,11 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       typeof compiler.getUsedBranchPage!=='function' || compiler.preRAColdControl(14,0n)!==0x524d0001n)))
     throw Error('Fixed entry staging requires the candidate H3 compiler');
   const stageFixed=stageFixedFlag ? {regions:0,attempted:0,staged:0,rejected:0} : null;
-  if ((stageFixed || coverage) && compiler.preRAColdControl(15,1n)!==1n)
+  // Aligned mode leaves ordinary frame templates enabled when it falls back.
+  // Pinning every multi-entry result would defeat that fallback.
+  if ((stageFixed || coverage) &&
+      compiler.preRAColdControl(15,globalThis.h3AlignedOrigin ? 0n : 1n)!==
+        (globalThis.h3AlignedOrigin ? 0n : 1n))
     throw Error('No fixed region PC binding');
 
   const fixed=globalThis.h3Fixed ? createFixedPcMemo() : null;
@@ -91,9 +95,9 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       !['verify','replay'].includes(globalThis.h3PcMode))))
     throw Error('Boundary reuse requires normal frame JIT memo');
   const alignedOrigin=globalThis.h3AlignedOrigin??false;
-  if (typeof alignedOrigin!=='boolean' || (alignedOrigin && (!frameBinding || boundary ||
-      !stageFixed || !globalThis.h3PcMode || globalThis.h3FramePfn || globalThis.h3Fixed)))
-    throw Error('Aligned origins require single-page frame JIT and fixed entry staging');
+  if (typeof alignedOrigin!=='boolean' || (alignedOrigin && (!frameBinding ||
+      !stageFixed || !globalThis.h3PcMode)))
+    throw Error('Aligned origins require frame JIT and entry staging');
   const alignedProof=alignedOrigin ? {priorRejected:0,stageSkipped:0,stageRejected:0,staged:0,
     replayStaged:0,verified:0,replayed:0,moved:0,released:false} : null;
   const boundaryProof=boundary ? {lookups:0,hits:0,eligible:0,verified:0,replayed:0,
@@ -118,8 +122,8 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   // Configure the producer before any compilation, not at the next phase change.
   if (alignedOrigin) bindFrame();
   function alignedHit(hit,pc,bytes,limit,pages) {
-    if (!alignedOrigin) return true;
-    const r=hit?.alignedRequest;
+    if (!alignedOrigin || !hit?.alignedOffsets) return true;
+    const r=hit.alignedRequest;
     return !!r && r.pc===pc && r.bytes===bytes && r.limit===limit && r.pages===pages &&
       (r.originPC&4095n)===(pc&4095n);
   }
@@ -275,6 +279,19 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     return Number(e.kwfex_abi10_cir_stage_draft(
       pc,candidate.consumed,output,candidate.cir.length))===1;
   }
+  // The aligned compiler ABI is valid only for a complete, single-page
+  // normal JIT request. Disabling it temporarily also restores ordinary fp
+  // multi-entry output (control 15 remains off). Control 16 clears control 5,
+  // so retain the just-produced proofs before restoring the mode.
+  function compileLegacy(pc,bytes,limit,pages,options) {
+    if (compiler.preRAColdControl(16,0n)!==0n) throw Error('Cannot suspend aligned origin');
+    try {
+      const result=compiler.compile(pc,bytes,limit,pages,options);
+      return {result,portable:compiler.preRAColdControl(5),outcome:compiler.preRAColdControl(10)};
+    } finally {
+      if (compiler.preRAColdControl(16,1n)!==1n) throw Error('Cannot restore aligned origin');
+    }
+  }
   function stageOffsets(pc,decoded,consumed,offsets,replayed=false) {
     ++stageFixed.regions;
     const stage=kernel().kwfex_abi10_stage_fixed_entry;
@@ -303,13 +320,19 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     // A prior hit must be for this exact request. Never let a shortcut bypass
     // the aligned-origin check; on failure perform the normal lookup instead.
     if (prior && !alignedHit(prior,pc,bytes,limit,pages)) { ++alignedProof.priorRejected; prior=null; }
-    const hit=prior ?? (cacheable && (phase==='verify' || globalThis.h3FirstUse) && jitMemo.lookup(pc,bytes,limit,pages));
+    let hit=prior ?? (cacheable && (phase==='verify' || globalThis.h3FirstUse) && jitMemo.lookup(pc,bytes,limit,pages));
     if (hit && !alignedHit(hit,pc,bytes,limit,pages)) throw Error('Invalid aligned JIT hit');
+    // A declined cold trial uses the legacy path. Do not let an ap hit bypass
+    // the policy switch or poison its resident entry with an fp replacement.
+    const rejectedAligned=!!(hit && hit.alignedOffsets && !normalPfn);
+    if (rejectedAligned) hit=null;
     if (crossing && (phase==='verify' || globalThis.h3FirstUse)) {
       ++boundaryProof.lookups;
       if (hit) ++boundaryProof.hits;
     }
-    if (hit && globalThis.h3PcMode==='replay' && (!pfnRequest || hit.pfnCertified) &&
+    // Only fp may receive a PFN receipt. An authenticated ap hit still uses
+    // the ordinary install path and is staged with its exact root offset.
+    if (hit && globalThis.h3PcMode==='replay' && (!pfnRequest || hit.pfnCertified || hit.alignedOffsets) &&
         hit.result.block.length<=u32(capacity)) {
       const size=copyResult(mem,output,capacity,countPtr,hit.result);
       if (size>0) {
@@ -329,7 +352,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
             stageOffsets(pc,hit.result.telemetry.decoded,hit.consumed,hit.alignedOffsets,true);
           else ++alignedProof.stageSkipped;
         }
-        if (pfnRequest && hit.pfnCertified) {
+        if (pfnRequest && hit.pfnCertified && !hit.alignedOffsets) {
           pfnConsumed=hit.consumed;
           ++pfnProof.replayed;
           if (hit.moved) ++pfnProof.moved;
@@ -346,9 +369,24 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       replayLength=priorFixed.consumed;
       return copyResult(mem,output,capacity,countPtr,priorFixed.result);
     }
-    const result=compiler.compile(pc,bytes,limit,pages,options);
+    let legacy=null, result;
+    if (alignedOrigin && (!normalPfn || branchPage!==undefined || !isPfnJitRequest(pc,bytes,limit,pages))) {
+      legacy=compileLegacy(pc,bytes,limit,pages,options);
+      result=legacy.result;
+    } else {
+      result=compiler.compile(pc,bytes,limit,pages,options);
+      // An implicit branch-page request is never an aligned region.
+      if (alignedOrigin && compiler.preRAColdControl(17)===1n &&
+          (compiler.getUsedBranchPage()!==0n || compiler.preRAColdControl(10)!==7n ||
+           result.coldDeclined!==undefined || result.needPage!==undefined ||
+           result.needBranchPage!==undefined || result.coldIR!==undefined ||
+           !isAlignedFrameBlock(result.block,pc))) {
+        legacy=compileLegacy(pc,bytes,limit,pages,options);
+        result=legacy.result;
+      }
+    }
     // Control 17 certifies this compilation's aligned frame, not just its tag.
-    const alignedCertified=alignedOrigin && normalPfn && branchPage===undefined &&
+    const alignedCertified=alignedOrigin && !legacy && normalPfn && branchPage===undefined &&
       compiler.preRAColdControl(17)===1n && compiler.preRAColdControl(10)===7n &&
       isAlignedFrameBlock(result.block,pc);
     const alignedOffsets=alignedCertified ? readRegionEntries(compiler) : null;
@@ -357,8 +395,8 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     if (coverage && result.block && normalPfn && branchPage===undefined) {
       const consumed=Number(compiler.getLastDecodedBytes());
       const offsets=alignedOffsets ?? readRegionEntries(compiler);
-      if (offsets.length>1 && !alignedCertified && (compiler.preRAColdControl(5)!==0n ||
-          ![1n,9n].includes(compiler.preRAColdControl(10))))
+      if (offsets.length>1 && !alignedCertified && ((legacy?.portable ?? compiler.preRAColdControl(5))!==0n ||
+          ![1n,9n].includes(legacy?.outcome ?? compiler.preRAColdControl(10))))
         throw Error('Unproven interior origin');
       coverage.observe(pc,bytes,offsets,consumed);
     }
@@ -375,7 +413,8 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     if (branchPage!==undefined) ++m[branchPage ? 'withBranch' : 'secondPage'];
     if (cacheable) {
       let eligible=!!result.block && result.block.length<=u32(capacity) &&
-        (compiler.preRAColdControl(5)===1n || alignedCertified) && compiler.getUsedBranchPage()===0n;
+        ((legacy?.portable ?? compiler.preRAColdControl(5))===1n || alignedCertified) &&
+        compiler.getUsedBranchPage()===0n;
       const consumed=compiler.getLastDecodedBytes();
       const pfnEligible=pfnRequest && eligible &&
         result.coldDeclined===undefined && wholeBlock(result,consumed,bytes) &&
@@ -389,7 +428,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       }
       if (eligible) ++jitProof.eligible;
       if (!hit && !eligible && result.block) {
-        const n=Number(compiler.preRAColdControl(10));
+        const n=Number(legacy?.outcome ?? compiler.preRAColdControl(10));
         ++refusal[n>=0 && n<31 ? n : 31];
       }
       if (!hit) ++m[eligible ? 'bound' : result.block ? 'plain' : 'unavailable'];
@@ -421,7 +460,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
           throw Error('Fixed PC result disagrees with fresh JIT');
         ++m.fixedProof;
       }
-      if (eligible && (phase==='record' || rollingWrite)) {
+      if (eligible && !rejectedAligned && (!alignedOrigin || normalPfn) && (phase==='record' || rollingWrite)) {
         const stored=jitMemo.remember(pc,bytes,limit,pages,{
           block:result.block,telemetry:{decoded:result.telemetry.decoded}},consumed,alignedCertified,alignedOffsets);
         if (rollingWrite && stored) ++rolling.jitWrites;
@@ -434,7 +473,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     if (stageFixed && size>0 && normalPfn && branchPage===undefined &&
         pc>0n && pc<(1n<<47n) && bytes.length<=4096-Number(pc&4095n) &&
         result.coldDeclined===undefined && compiler.getUsedBranchPage()===0n &&
-        compiler.preRAColdControl(5)===0n &&
+        (legacy?.portable ?? compiler.preRAColdControl(5))===0n &&
         (alignedOrigin ? alignedCertified : compiler.preRAColdControl(10)===9n)) {
       const consumed=Number(compiler.getLastDecodedBytes()), decoded=result.telemetry?.decoded;
       if (wholeBlock(result,consumed,bytes) && Number.isSafeInteger(decoded) && decoded>0 && decoded<=limit) {
@@ -612,11 +651,18 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         ++m.coldCalls;
         // SB3 retains the normal tail/hoist options in its single-block
         // trial. SB2 emits a provisional unchained block and retries on decline.
-        const cold=compiler.compile(pc,bytes,Math.min(32,limit),pages,{
+        const coldOptions={
           coldTrial:true, coldProbe:false, coldReadOnly:false,
           multiblock:false, tailChaining:config.coldSB===3, hoistFastMem:config.coldSB===3,
           inlineTlb:false, mem32Table32:true,
-        });
+        };
+        let cold=compiler.compile(pc,bytes,Math.min(32,limit),pages,coldOptions);
+        // Cold fallback templates remain ordinary fp; never publish ap through
+        // the cold-global or CIR paths. The usual single-block trial needs no
+        // mode switch; recompile only if the compiler produced an ap.
+        const legacyCold=alignedOrigin && compiler.preRAColdControl(17)===1n
+          ? compileLegacy(pc,bytes,Math.min(32,limit),pages,coldOptions) : null;
+        if (legacyCold) cold=legacyCold.result;
         if (coldGlobalMemo) {
           if (coldGlobalMode==='verify' && coldGlobalPhase!=='idle') {
             const cause=cold.coldIR ? compiler.postRaReason() :
@@ -631,7 +677,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
             cold.block.length<=u32(capacity) && Number.isSafeInteger(cold.telemetry?.decoded) &&
             cold.telemetry.decoded>0 && cold.telemetry.decoded<=coldLimit && typeof cold.rejectReason==='string' &&
             typeof cold.rejectOpName==='string' && compiler.getUsedBranchPage()===0n &&
-            compiler.preRAColdControl(5)===1n;
+            (legacyCold?.portable ?? compiler.preRAColdControl(5))===1n;
           const consumed=Number(compiler.getLastDecodedBytes());
           if (eligible) ++coldGlobalProof.eligible;
           if (coldGlobalHit) {

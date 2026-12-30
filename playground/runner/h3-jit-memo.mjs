@@ -129,8 +129,8 @@ function metadataBytes(result,limit) {
 export function matchesJitBlock(fresh,cached,pc,sourcePC,frame,alignedOrigin=false) {
   if (!byteView(fresh) || !byteView(cached) || fresh.length!==cached.length) return false;
   if (!frame) return sameBytes(fresh,cached);
-  if (alignedOrigin && (typeof pc!=='bigint' || typeof sourcePC!=='bigint' ||
-      (pc&4095n)!==(sourcePC&4095n))) return false;
+  if (alignedOrigin && pcField(fresh,pc,true,true)>=0 &&
+      (typeof sourcePC!=='bigint' || (pc&4095n)!==(sourcePC&4095n))) return false;
   const valid=(pcField(fresh,pc,true)>=0 && pcField(cached,sourcePC,true)>=0) ||
     (alignedOrigin && pcField(fresh,pc,true,true)>=0 && pcField(cached,sourcePC,true,true)>=0);
   return valid && sameBytes(fresh,cached);
@@ -152,8 +152,8 @@ export function isAlignedFrameBlock(block,pc) {
 export function createJitMemo({frame=false,protect=false,room=false,small=false,boundary=false,pfn=false,rebalance=false,alignedOrigin=false}={}) {
   if (typeof boundary!=='boolean' || typeof pfn!=='boolean' || ((boundary || pfn) && frame!==true))
     throw new TypeError('Boundary and PFN reuse require frame binding');
-  if (typeof alignedOrigin!=='boolean' || (alignedOrigin && (!frame || boundary)))
-    throw new TypeError('Aligned origins require single-page frame binding');
+  if (typeof alignedOrigin!=='boolean' || (alignedOrigin && !frame))
+    throw new TypeError('Aligned origins require frame binding');
   if (typeof protect!=='boolean' || typeof room!=='boolean' || typeof small!=='boolean' ||
       (room && small)) throw new TypeError('Invalid admission policy');
   // Payload/entry limits are complementary for the two separate domains.
@@ -204,7 +204,7 @@ export function createJitMemo({frame=false,protect=false,room=false,small=false,
     if (bucket) for (const entry of bucket) {
       // Check the producer's offset even if the bucket key already includes it.
       // Aligned-origin code may move between pages, never within a page.
-      if (alignedOrigin && (entry.pc&4095n)!==(pc&4095n)) continue;
+      if (entry.offsets && (entry.pc&4095n)!==(pc&4095n)) continue;
       if (sameBytes(entry.code,bytes)) return entry;
     }
     return null;
@@ -224,7 +224,7 @@ export function createJitMemo({frame=false,protect=false,room=false,small=false,
     // wafex.ap is a distinct ABI: its trailer alone is not a compiler proof.
     const alignedField=alignedOrigin && alignedCertified===true ? pcField(result.block,bits,true,true) : -1;
     const field=frameField>=0 ? frameField : alignedField;
-    if (field<0) return reject();
+    if (field<0 || (alignedField>=0 && !isPfnJitRequest(pc,bytes,limit,pages))) return reject();
     const offsets=alignedField>=0 ? alignedOffsets : null;
     if (alignedField>=0 && (!Array.isArray(offsets) || offsets.length<2 || offsets.length>256 ||
         offsets[0]!==0 || offsets.some((x,i)=>!Number.isSafeInteger(x) || x<0 || x>=consumed ||
@@ -289,8 +289,8 @@ export function createJitMemo({frame=false,protect=false,room=false,small=false,
         if (moved) ++counts.moved; else ++counts.samePC;
         return {result:{block,...meta},consumed:entry.consumed,moved,
           ...(frame ? {sourcePC:bits} : {}),
-          ...(alignedOrigin ? {alignedRequest:{pc:bits,originPC:entry.pc,bytes,limit,pages},
-            ...(entry.offsets ? {alignedOffsets:Array.from(entry.offsets)} : {})} : {}),
+          ...(entry.offsets ? {alignedRequest:{pc:bits,originPC:entry.pc,bytes,limit,pages},
+            alignedOffsets:Array.from(entry.offsets)} : {}),
           ...(pfn ? {pfnCertified:entry.pfnCertified===true} : {})};
       }
     }
@@ -307,7 +307,7 @@ export function createJitMemo({frame=false,protect=false,room=false,small=false,
       return false;
     const bits=pcBits(pc), entry=find(buckets.get(bucketKey(bits,bytes,limit,pages)),bytes,bits);
     if (!entry) return null;
-    if (entry.blocked || entry.consumed!==consumed ||
+    if (entry.blocked || entry.offsets || entry.consumed!==consumed ||
         entry.decoded!==result.telemetry?.decoded || entry.block.length!==result.block.length ||
         !sameBytes(entry.block,result.block,entry.block.length-8)) return false;
     entry.pfnCertified=true;

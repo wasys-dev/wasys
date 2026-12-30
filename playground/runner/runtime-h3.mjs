@@ -50,12 +50,12 @@ export async function runtimePair(profile) {
   if (globalThis.h3AlignedOrigin) {
     if (!globalThis.h3FrameBinding || !globalThis.h3Share || globalThis.h3Fixed)
       throw Error('Aligned origin requires shared frame binding');
-    // The combined Chrome profile names the old PFN/boundary paths. Neither
-    // understands aligned-origin receipts. Use ordinary revalidation instead.
-    globalThis.h3FramePfn=false;
-    globalThis.h3Boundary=false;
-    globalThis.h3Batch=false;
+    // Keep normal fp PFN and boundary paths. An ap has its own
+    // offset-checked binding and never receives a PFN receipt. Plain module
+    // sharing is disabled until the host distinguishes ap from plain bytes.
     globalThis.h3Plain=false;
+    // This diagnostic excludes batched rebinding until AP keys are checked there.
+    globalThis.h3Batch=false;
   }
   globalThis.h3ContentSets = profile.startsWith('sets-');
   if (globalThis.h3ContentSets) profile=profile.slice(5);

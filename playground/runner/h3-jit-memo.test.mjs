@@ -193,12 +193,14 @@ test('aligned region frames require a compiler receipt and preserve the page off
     return {block:b,telemetry:{decoded:2}};
   };
   assert.throws(()=>createJitMemo({alignedOrigin:true}),TypeError);
-  assert.throws(()=>createJitMemo({frame:true,boundary:true,alignedOrigin:true}),TypeError);
+  const boundaryMemo=createJitMemo({frame:true,boundary:true,pfn:true,alignedOrigin:true});
+  const edge=0x12ffan, edgeCode=Uint8Array.from({length:15},(_,i)=>i+1);
+  assert.equal(boundaryMemo.remember(edge,edgeCode,1,16,aligned(edge),8,true,[0,2]),false);
   assert.equal(isAlignedFrameBlock(aligned(a).block,a),true);
   assert.equal(isAlignedFrameBlock(block(a),a),false);
   const legacy=createJitMemo({frame:true});
   assert.equal(legacy.remember(a,code,8,16,aligned(a),2,true),false);
-  const memo=createJitMemo({frame:true,alignedOrigin:true});
+  const memo=createJitMemo({frame:true,boundary:true,pfn:true,alignedOrigin:true});
   assert.equal(memo.remember(a,code,8,16,aligned(a),2),false);
   assert.equal(memo.remember(a,code,8,16,aligned(a),3,true),false);
   assert.equal(memo.remember(a,code,8,16,aligned(a),3,true,[0,3]),false);
