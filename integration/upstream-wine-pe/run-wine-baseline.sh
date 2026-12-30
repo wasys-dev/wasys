@@ -6,10 +6,30 @@ out=${1:-out/wine-pe-baseline}
 src=integration/upstream-wine-pe
 mkdir -p "$out"
 
+echo "=== Compiling SPIR-V shaders and generating pe_vk_shaders.h ==="
+glslangValidator -V -o "$out/pe_vk_probe.vert.spv" "$src/pe_vk_probe.vert"
+glslangValidator -V -o "$out/pe_vk_probe.frag.spv" "$src/pe_vk_probe.frag"
+python3 - "$out/pe_vk_probe.vert.spv" "$out/pe_vk_probe.frag.spv" "$out/pe_vk_shaders.h" <<'PY'
+import struct, sys
+vp, fp, op = sys.argv[1:4]
+def emit(name, path):
+    data = open(path, "rb").read()
+    assert len(data) % 4 == 0 and data[:4] == b"\x03\x02\x23\x07", f"bad SPIR-V: {path}"
+    words = struct.unpack(f"<{len(data)//4}I", data)
+    body = ", ".join(f"0x{w:08x}u" for w in words)
+    return f"static const uint32_t {name}[{len(words)}] = {{{body}}};\n"
+with open(op, "w", encoding="utf-8") as fh:
+    fh.write("#ifndef KWFEX_PE_VK_SHADERS_H\n#define KWFEX_PE_VK_SHADERS_H\n#include <stdint.h>\n")
+    fh.write(emit("g_pe_vk_vert_spv", vp))
+    fh.write(emit("g_pe_vk_frag_spv", fp))
+    fh.write("#endif\n")
+print("SPIRV_HEADER_OK", len(open(vp, "rb").read()), len(open(fp, "rb").read()))
+PY
+
 echo "=== Building pe_scene_probe.exe (x86_64 PE32+) ==="
-x86_64-w64-mingw32-gcc -O2 -std=c11 -Wall -Wextra -Werror -s \
+x86_64-w64-mingw32-gcc -O2 -std=c11 -Wall -Wextra -Werror -I"$out" -s \
   -o "$out/pe_scene_probe.exe" \
-  "$src/pe_scene_probe.c" \
+  "$src/pe_scene_probe.c" "$src/pe_vk_draw.c" \
   -lgdi32 -luser32 -lkernel32 -lopengl32
 
 file "$out/pe_scene_probe.exe" | tee "$out/pe-metadata.txt"
@@ -40,9 +60,13 @@ echo "=== Running headless capability & high-VA reservation probe ==="
 WINEDEBUG=-all xvfb-run -a -s "-screen 0 640x480x24" "$WINE_BIN" "$out/pe_scene_probe.exe" --headless-diag > "$out/wine-headless.log"
 cat "$out/wine-headless.log"
 
-echo "=== Running GUI scene draw + click input + clean exit probe ==="
+echo "=== Running GUI scene draw + click input + clean exit probe (OpenGL) ==="
 WINEDEBUG=-all xvfb-run -a -s "-screen 0 640x480x24" "$WINE_BIN" "$out/pe_scene_probe.exe" --gui --auto-click-ms 150 --auto-exit-ms 450 > "$out/wine-gui.log"
 cat "$out/wine-gui.log"
+
+echo "=== Running PE64 Vulkan indexed+vertex quad draw + readback probe ==="
+WINEDEBUG=-all xvfb-run -a -s "-screen 0 640x480x24" "$WINE_BIN" "$out/pe_scene_probe.exe" --renderer vulkan > "$out/wine-vk-draw.log"
+cat "$out/wine-vk-draw.log"
 
 echo "=== Capturing bounded WINEDEBUG=+virtual,+loaddll trace (separate non-timing run) ==="
 WINEDEBUG=+virtual,+loaddll xvfb-run -a -s "-screen 0 640x480x24" "$WINE_BIN" "$out/pe_scene_probe.exe" --headless-diag > /dev/null 2> "$out/winedebug-full.log" || true
@@ -56,18 +80,19 @@ rm -f "$out/winedebug-full.log"
 jq -n \
   --arg headlessLog "$out/wine-headless.log" \
   --arg guiLog "$out/wine-gui.log" \
+  --arg vkDrawLog "$out/wine-vk-draw.log" \
   --arg peSha256 "$pe_sha256" \
   --arg peMachine "IMAGE_FILE_MACHINE_AMD64" \
   --argjson peImports "$imports_json" \
   --arg hostArch "$(uname -m)" \
   --arg wineVersionBanner "$WINE_VER" \
   --argjson virtualTraceLines "${virtual_lines:-0}" \
-  '{headlessLog:$headlessLog, guiLog:$guiLog, peSha256:$peSha256, peMachine:$peMachine, peImports:$peImports, hostArch:$hostArch, wineVersionBanner:$wineVersionBanner, virtualTraceLines:$virtualTraceLines}' \
+  '{headlessLog:$headlessLog, guiLog:$guiLog, vkDrawLog:$vkDrawLog, peSha256:$peSha256, peMachine:$peMachine, peImports:$peImports, hostArch:$hostArch, wineVersionBanner:$wineVersionBanner, virtualTraceLines:$virtualTraceLines}' \
   > "$out/report-input.json"
 
 node "$src/generate-report.mjs" "$out/report-input.json" "$out/wine-pe-baseline-report.json"
 cat "$out/wine-pe-baseline-report.json" >> "$GITHUB_STEP_SUMMARY" || true
-sha256sum "$out/pe_scene_probe.exe" "$out/wine-pe-baseline-report.json" "$out/wine-headless.log" "$out/wine-gui.log" > "$out/SHA256SUMS"
+sha256sum "$out/pe_scene_probe.exe" "$out/wine-pe-baseline-report.json" "$out/wine-headless.log" "$out/wine-gui.log" "$out/wine-vk-draw.log" > "$out/SHA256SUMS"
 WINESERVER=$(command -v wineserver || { [ -x /usr/lib/wine/wineserver64 ] && echo /usr/lib/wine/wineserver64; } || true)
 if [ -n "$WINESERVER" ]; then "$WINESERVER" -k || true; "$WINESERVER" -w || true; fi
 rm -rf "$WINEPREFIX" || true

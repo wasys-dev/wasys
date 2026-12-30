@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "pe_vk_draw.h"
 
 /* Minimal Vulkan types/constants for runtime LoadLibraryA("vulkan-1.dll") probing without link dependency. */
 typedef uint32_t VkFlags;
@@ -785,16 +786,23 @@ static int run_gui(DWORD auto_click_ms, DWORD auto_exit_ms) {
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     int headless_diag = 0;
+    int renderer_vk = 0;
     DWORD auto_click_ms = 150;
     DWORD auto_exit_ms = 400;
 
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--headless-diag")) headless_diag = 1;
         else if (!strcmp(argv[i], "--gui")) headless_diag = 0;
+        else if (!strcmp(argv[i], "--renderer") && i + 1 < argc) {
+            const char *ren = argv[++i];
+            if (!strcmp(ren, "vulkan")) renderer_vk = 1;
+            else if (!strcmp(ren, "opengl")) renderer_vk = 0;
+            else { printf("WINE_PE_EXIT status=2 err=bad_renderer\n"); return 2; }
+        }
         else if (!strcmp(argv[i], "--auto-click-ms") && i + 1 < argc) auto_click_ms = (DWORD)strtoul(argv[++i], NULL, 10);
         else if (!strcmp(argv[i], "--auto-exit-ms") && i + 1 < argc) auto_exit_ms = (DWORD)strtoul(argv[++i], NULL, 10);
         else if (!strcmp(argv[i], "--help")) {
-            printf("Usage: pe_scene_probe.exe [--headless-diag | --gui] [--auto-click-ms N] [--auto-exit-ms N]\n");
+            printf("Usage: pe_scene_probe.exe [--headless-diag | --gui] [--renderer opengl|vulkan] [--auto-click-ms N] [--auto-exit-ms N]\n");
             return 0;
         }
     }
@@ -807,6 +815,12 @@ int main(int argc, char **argv) {
     if (headless_diag) {
         printf("WINE_PE_EXIT status=0 mode=headless-diag\n");
         return 0;
+    }
+
+    if (renderer_vk) {
+        int rc = run_vulkan_indexed_draw();
+        printf("WINE_PE_EXIT status=%d mode=vulkan\n", rc);
+        return rc;
     }
 
     int rc = run_gui(auto_click_ms, auto_exit_ms);

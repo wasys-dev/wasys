@@ -24,9 +24,17 @@ const GUI = [
   "WINE_PE_EXIT status=0 mode=gui",
 ].join("\n");
 
+const VK_DRAW = [
+  "WINE_PE_VK_DRAW phase=before bg_rgb=24,32,48 fg_rgb=24,144,232 tri_diff=1 vertices=4 indices=6",
+  "WINE_PE_VK_DRAW phase=after bg_rgb=24,32,48 fg_rgb=232,144,24 tri_diff=1 click_delta=1 vertices=4 indices=6",
+  "WINE_PE_VK_DRAW ok=1 readback_bytes=307200 err=0",
+  "WINE_PE_EXIT status=0 mode=vulkan",
+].join("\n");
+
 const BASE_ARGS = {
   headlessText: HEADLESS,
   guiText: GUI,
+  vkDrawText: VK_DRAW,
   peSha256: "a".repeat(64),
   peMachine: "IMAGE_FILE_MACHINE_AMD64",
   peImports: ["KERNEL32.dll", "USER32.dll", "GDI32.dll", "OPENGL32.dll"],
@@ -43,6 +51,8 @@ test("buildWinePeBaselineReport accepts clean Wine64 PE64 baseline and isolates 
   assert.equal(report.native_wine64_pe64_baseline.virtualAllocReservations.length, 4);
   assert.equal(report.native_wine64_pe64_baseline.audio.winmm, true);
   assert.equal(report.native_wine64_pe64_baseline.vulkanSmoke.deviceOk, true);
+  assert.equal(report.native_wine64_pe64_baseline.vulkanIndexedDraw.ok, true);
+  assert.equal(report.native_wine64_pe64_baseline.vulkanIndexedDraw.indices, 6);
   assert.equal(report.wow64_isolated_gaps.status, "deferred_isolated_from_pe64");
   assert.equal(report.steam_proton_isolated_gaps.status, "deferred_until_after_open_game_rendering");
 });

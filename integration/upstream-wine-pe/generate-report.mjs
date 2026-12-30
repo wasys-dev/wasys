@@ -25,6 +25,7 @@ const findAll = (text, prefix) =>
 export function buildWinePeBaselineReport({
   headlessText,
   guiText,
+  vkDrawText = null,
   peSha256,
   peMachine,
   peImports,
@@ -78,6 +79,27 @@ export function buildWinePeBaselineReport({
   }));
   assert.ok(reservations.length >= 4, "expected >= 4 VirtualAlloc reservation probes");
 
+  let vkDrawSummary = null;
+  if (vkDrawText) {
+    const vb = parseKvLine(findOne(vkDrawText, "WINE_PE_VK_DRAW phase=before "));
+    const va = parseKvLine(findOne(vkDrawText, "WINE_PE_VK_DRAW phase=after "));
+    const vo = parseKvLine(findOne(vkDrawText, "WINE_PE_VK_DRAW ok="));
+    const ve = parseKvLine(findOne(vkDrawText, "WINE_PE_EXIT "));
+    assert.equal(vo.ok, "1", `vulkan indexed draw failed: err=${vo.err}`);
+    assert.equal(vb.tri_diff, "1", "vulkan before frame must show distinct bg vs quad RGB");
+    assert.equal(va.tri_diff, "1", "vulkan after frame must show distinct bg vs quad RGB");
+    assert.equal(va.click_delta, "1", "vulkan after frame must show color delta");
+    assert.equal(ve.status, "0", `vulkan probe exited ${ve.status}`);
+    vkDrawSummary = {
+      ok: true,
+      vertices: Number(vb.vertices),
+      indices: Number(vb.indices),
+      readbackBytes: Number(vo.readback_bytes),
+      before: { bgRgb: vb.bg_rgb, fgRgb: vb.fg_rgb },
+      after: { bgRgb: va.bg_rgb, fgRgb: va.fg_rgb, clickDelta: true },
+    };
+  }
+
   return {
     schema: "kwfex-wine-pe-baseline-report/v1",
     scope: "ci_host_linux_x86_64_wine64_control_only",
@@ -125,6 +147,7 @@ export function buildWinePeBaselineReport({
             vkResult: Number(gVkSmoke.err),
           }
         : null,
+      vulkanIndexedDraw: vkDrawSummary,
       exitStatus: 0,
       headlessExitStatus: 0,
     },
@@ -182,6 +205,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const report = buildWinePeBaselineReport({
       headlessText: readFileSync(cfg.headlessLog, "utf8"),
       guiText: readFileSync(cfg.guiLog, "utf8"),
+      vkDrawText: cfg.vkDrawLog ? readFileSync(cfg.vkDrawLog, "utf8") : null,
       peSha256: cfg.peSha256,
       peMachine: cfg.peMachine,
       peImports: cfg.peImports,

@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# Runs inside debian:trixie-slim (amd64) to audit the minimal no-Steam, no-i386 Wine64 layer
-# matching C3's test/vk/x86-root.sh --wayland Debian trixie base.
+# Runs inside debian:trixie-slim (amd64) to audit:
+#   1. Stripped minimal Wine64 /usr MiB footprint WITHOUT Mesa (C3 kwvk target)
+#   2. Full driver paths + DT_NEEDED (winewayland.drv, winealsa.drv, winevulkan, wined3d, libvkd3d)
+#   3. Real ALSA virtual/file PCM capture via winmm.dll -> winealsa.drv (+ no-ALSA negative control)
+#   4. Zero-X11 winewayland.drv proof against weston --backend=headless-backend.so (DISPLAY unset!)
 set -euo pipefail
 
 export DEBIAN_FRONTEND=noninteractive
@@ -10,25 +13,32 @@ out_dir=${2:?output dir}
 mkdir -p "$out_dir"
 
 apt-get update -qq
-# Minimal no-Steam, no-i386 Wine64 + Vulkan + ALSA + Wayland client packages.
+# Stage A: minimal stripped Wine64 layer WITHOUT Mesa (mirrors C3's libvulkan_kw.so guest image).
 apt-get install -y -qq --no-install-recommends \
-  wine64 libvulkan1 mesa-vulkan-drivers libasound2t64 libwayland-client0 \
-  libx11-6 libxext6 libgl1 libgl1-mesa-dri binutils file python3 ca-certificates > /dev/null
+  wine64 libvulkan1 libasound2t64 libwayland-client0 libwayland-egl1 \
+  libxkbcommon0 libxkbregistry0 libx11-6 libxext6 libgl1 binutils file python3 ca-certificates > /dev/null
+STRIPPED_MB=$(du -sm /usr | awk '{print $1}')
+echo "TRIXIE_STRIPPED_USR_MB=$STRIPPED_MB"
+dpkg-query -W -f='${Package}=${Version} (${Architecture})\n' | sort > "$out_dir/trixie-stripped-packages.txt"
+
+# Stage B: add CI-only llvmpipe + headless weston for functional host control proofs.
+apt-get install -y -qq --no-install-recommends \
+  mesa-vulkan-drivers libgl1-mesa-dri weston > /dev/null
 rm -rf /var/lib/apt/lists/*
 
 WINE_BIN=$(command -v wine64 || command -v wine || { [ -x /usr/lib/wine/wine64 ] && echo /usr/lib/wine/wine64; } || true)
 [ -n "$WINE_BIN" ] || { echo "ERROR: wine64 binary not found" >&2; exit 1; }
 WINE_VER=$("$WINE_BIN" --version)
 DEBIAN_VER=$(cat /etc/debian_version 2>/dev/null || echo unknown)
-ROOT_MB=$(du -sm /usr | awk '{print $1}')
-echo "TRIXIE_DEBIAN_VERSION=$DEBIAN_VER WINE_VER=$WINE_VER USR_MB=$ROOT_MB"
+FULL_MB=$(du -sm /usr | awk '{print $1}')
+echo "TRIXIE_DEBIAN_VERSION=$DEBIAN_VER WINE_VER=$WINE_VER STRIPPED_MB=$STRIPPED_MB FULL_MB=$FULL_MB"
 
 dpkg-query -W -f='${Package}=${Version} (${Architecture})\n' | sort > "$out_dir/trixie-packages.txt"
 
-python3 - "$out_dir" "$WINE_VER" "$DEBIAN_VER" "$ROOT_MB" "$WINE_BIN" <<'PY'
+python3 - "$out_dir" "$WINE_VER" "$DEBIAN_VER" "$STRIPPED_MB" "$FULL_MB" "$WINE_BIN" <<'PY'
 import glob, json, os, subprocess, sys
 
-out_dir, wine_ver, deb_ver, root_mb, wine_bin = sys.argv[1:6]
+out_dir, wine_ver, deb_ver, stripped_mb, full_mb, wine_bin = sys.argv[1:7]
 
 def find_files(patterns):
     hits = set()
@@ -57,13 +67,10 @@ targets = {
     "winex11_drv": find_files(["/usr/lib/**/winex11*.so*", "/usr/lib/**/winex11.drv"]),
 }
 
-driver_details = {}
-for k, paths in targets.items():
-    driver_details[k] = {
-        "present": len(paths) > 0,
-        "paths": paths,
-        "dtNeeded": {p: dt_needed(p) for p in paths if p.endswith(".so")},
-    }
+driver_details = {
+    k: {"present": len(p) > 0, "paths": p, "dtNeeded": {x: dt_needed(x) for x in p if x.endswith(".so")}}
+    for k, p in targets.items()
+}
 
 pkg_lines = open(os.path.join(out_dir, "trixie-packages.txt"), encoding="utf-8").read().splitlines()
 wine_pkgs = [l for l in pkg_lines if any(l.startswith(pfx) for pfx in ("wine", "libwine", "libvulkan", "libasound", "libwayland", "mesa-vulkan", "libgl1"))]
@@ -73,7 +80,8 @@ with open(os.path.join(out_dir, "trixie-drivers.json"), "w", encoding="utf-8") a
         "debianVersion": deb_ver,
         "wineVersion": wine_ver,
         "wineBin": wine_bin,
-        "usrUnpackedMiB": int(root_mb),
+        "strippedUsrUnpackedMiB": int(stripped_mb),
+        "fullControlUsrUnpackedMiB": int(full_mb),
         "totalPackageCount": len(pkg_lines),
         "keyPackages": wine_pkgs,
         "drivers": driver_details,
@@ -87,57 +95,111 @@ rm -rf "$WINEPREFIX"
 mkdir -p "$WINEPREFIX"
 
 WINEDEBUG=-all "$WINE_BIN" wineboot --init > "$out_dir/trixie-wineboot.log" 2>&1 || true
+
+# Negative control: NO ~/.asoundrc -> honest devs=0 report.
+rm -f /root/.asoundrc
 WINEDEBUG=-all "$WINE_BIN" "$probe_exe" --headless-diag > "$out_dir/trixie-headless.log" 2>&1 || true
 cat "$out_dir/trixie-headless.log"
 
-WINEDEBUG=+virtual,+loaddll,+vulkan,+alsa "$WINE_BIN" "$probe_exe" --headless-diag > /dev/null 2> "$out_dir/trixie-winedebug-raw.log" || true
-raw_lines=$(wc -l < "$out_dir/trixie-winedebug-raw.log")
-virt_lines=$(grep -c ':virtual:' "$out_dir/trixie-winedebug-raw.log" || true)
-load_lines=$(grep -c ':loaddll:' "$out_dir/trixie-winedebug-raw.log" || true)
-vk_lines=$(grep -c ':vulkan:' "$out_dir/trixie-winedebug-raw.log" || true)
-alsa_lines=$(grep -c ':alsa:' "$out_dir/trixie-winedebug-raw.log" || true)
-echo "TRIXIE_WINEDEBUG raw=$raw_lines virtual=$virt_lines loaddll=$load_lines vulkan=$vk_lines alsa=$alsa_lines"
-grep -E ':(virtual|loaddll|vulkan|alsa):' "$out_dir/trixie-winedebug-raw.log" | head -n 80 > "$out_dir/trixie-winedebug-sample.txt" || true
-rm -f "$out_dir/trixie-winedebug-raw.log"
+# Positive ALSA virtual file-capture control: ~/.asoundrc routes default PCM to file (slave null).
+rm -f "$out_dir/alsa-capture.raw"
+cat > /root/.asoundrc <<EOF
+pcm.!default {
+    type file
+    slave.pcm "null"
+    file "$out_dir/alsa-capture.raw"
+    format "raw"
+    hint {
+        show on
+        description "CI file capture"
+    }
+}
+ctl.!default {
+    type null
+}
+EOF
+WINEDEBUG=-all "$WINE_BIN" "$probe_exe" --headless-diag > "$out_dir/trixie-alsa-pos.log" 2>&1 || true
+cat "$out_dir/trixie-alsa-pos.log"
 
-# Capture /proc/self/maps high-VA snapshot inside the same trixie container.
-head -n 60 /proc/self/maps > "$out_dir/trixie-proc-maps.txt" || true
+python3 - "$out_dir/alsa-capture.raw" "$out_dir/alsa-check.json" <<'PY'
+import hashlib, json, math, os, struct, sys
+path, out = sys.argv[1:3]
+if not os.path.isfile(path) or os.path.getsize(path) == 0:
+    res = {"captured": False, "bytes": 0, "rms": 0.0, "nonzeroSamples": 0, "sha256": None}
+else:
+    data = open(path, "rb").read()
+    n = len(data) // 2
+    samples = struct.unpack(f"<{n}h", data[:n*2]) if n else ()
+    nonzero = sum(1 for s in samples if s != 0)
+    rms = math.sqrt(sum(s*s for s in samples) / n) if n else 0.0
+    res = {"captured": True, "bytes": len(data), "samples": n, "nonzeroSamples": nonzero, "rms": round(rms, 2), "sha256": hashlib.sha256(data).hexdigest()}
+with open(out, "w", encoding="utf-8") as fh:
+    json.dump(res, fh, indent=2)
+print("TRIXIE_ALSA_CAPTURE", json.dumps(res))
+PY
 
-python3 - "$out_dir" "$raw_lines" "$virt_lines" "$load_lines" "$vk_lines" "$alsa_lines" <<'PY'
+# Zero-X11 winewayland.drv proof with headless weston (DISPLAY UNSET!).
+mkdir -p /tmp/wl-rt
+chmod 700 /tmp/wl-rt
+XDG_RUNTIME_DIR=/tmp/wl-rt weston --backend=headless-backend.so --socket=kw-wl-ci --width=640 --height=480 > "$out_dir/weston.log" 2>&1 &
+WESTON_PID=$!
+for _ in $(seq 1 50); do [ -S /tmp/wl-rt/kw-wl-ci ] && break; sleep 0.1; done
+
+# Enable winewayland.drv via registry knob HKCU\Software\Wine\Drivers\Graphics=wayland.
+WINEDEBUG=-all "$WINE_BIN" reg add 'HKCU\Software\Wine\Drivers' /v Graphics /t REG_SZ /d wayland /f > /dev/null 2>&1 || true
+
+env -u DISPLAY XDG_RUNTIME_DIR=/tmp/wl-rt WAYLAND_DISPLAY=kw-wl-ci \
+  WINEDEBUG=+waylanddrv,+vulkan,+alsa \
+  "$WINE_BIN" "$probe_exe" --renderer vulkan > "$out_dir/trixie-wayland-vk.log" 2> "$out_dir/trixie-wayland-debug.log" || true
+cat "$out_dir/trixie-wayland-vk.log"
+
+kill "$WESTON_PID" 2>/dev/null || true
+wait "$WESTON_PID" 2>/dev/null || true
+
+raw_lines=$(wc -l < "$out_dir/trixie-wayland-debug.log")
+wl_lines=$(grep -c ':waylanddrv:' "$out_dir/trixie-wayland-debug.log" || true)
+vk_lines=$(grep -c ':vulkan:' "$out_dir/trixie-wayland-debug.log" || true)
+alsa_lines=$(grep -c ':alsa:' "$out_dir/trixie-wayland-debug.log" || true)
+echo "TRIXIE_WAYLAND_WINEDEBUG raw=$raw_lines waylanddrv=$wl_lines vulkan=$vk_lines alsa=$alsa_lines"
+grep -E ':(waylanddrv|vulkan|alsa):' "$out_dir/trixie-wayland-debug.log" | head -n 80 > "$out_dir/trixie-winedebug-sample.txt" || true
+rm -f "$out_dir/trixie-wayland-debug.log"
+
+python3 - "$out_dir" "$raw_lines" "$wl_lines" "$vk_lines" "$alsa_lines" <<'PY'
 import json, os, sys
-out_dir, raw_l, virt_l, load_l, vk_l, alsa_l = sys.argv[1:7]
+out_dir, raw_l, wl_l, vk_l, alsa_l = sys.argv[1:6]
 drv = json.load(open(os.path.join(out_dir, "trixie-drivers.json"), encoding="utf-8"))
-headless = open(os.path.join(out_dir, "trixie-headless.log"), encoding="utf-8", errors="replace").read().splitlines()
-markers = [l for l in headless if l.startswith("WINE_PE_")]
+alsa_chk = json.load(open(os.path.join(out_dir, "alsa-check.json"), encoding="utf-8"))
+hl_neg = [l for l in open(os.path.join(out_dir, "trixie-headless.log"), encoding="utf-8", errors="replace").read().splitlines() if l.startswith("WINE_PE_")]
+hl_pos = [l for l in open(os.path.join(out_dir, "trixie-alsa-pos.log"), encoding="utf-8", errors="replace").read().splitlines() if l.startswith("WINE_PE_AUDIO")]
+wl_vk = [l for l in open(os.path.join(out_dir, "trixie-wayland-vk.log"), encoding="utf-8", errors="replace").read().splitlines() if l.startswith("WINE_PE_")]
 report = {
-    "schema": "kwfex-wine-trixie-layer-report/v1",
+    "schema": "kwfex-wine-trixie-layer-report/v2",
     "scope": "ci_debian_trixie_wine64_control_only",
     "perfClaimAllowed": False,
     "steamRequired": False,
     "i386Excluded": True,
+    "waylandRegistryKnob": "HKCU\\Software\\Wine\\Drivers\\Graphics=wayland",
     **drv,
-    "winedebugTrace": {
-        "channels": "+virtual,+loaddll,+vulkan,+alsa",
-        "rawLines": int(raw_l),
-        "virtualLines": int(virt_l),
-        "loaddllLines": int(load_l),
-        "vulkanLines": int(vk_l),
-        "alsaLines": int(alsa_l),
+    "alsaNoDeviceNegativeControl": hl_neg,
+    "alsaVirtualFilePositiveControl": {"markers": hl_pos, "capture": alsa_chk},
+    "waylandZeroX11VulkanDraw": {
+        "displayUnset": True,
+        "compositor": "weston --backend=headless-backend.so",
+        "markers": wl_vk,
+        "winedebugTrace": {"channels": "+waylanddrv,+vulkan,+alsa", "rawLines": int(raw_l), "waylanddrvLines": int(wl_l), "vulkanLines": int(vk_l), "alsaLines": int(alsa_l)},
     },
-    "headlessMarkers": markers,
 }
 with open(os.path.join(out_dir, "wine-trixie-layer-report.json"), "w", encoding="utf-8") as fh:
     json.dump(report, fh, indent=2)
 print("TRIXIE_LAYER_REPORT_PASS",
       f"wine={drv['wineVersion']}",
-      f"usr_mib={drv['usrUnpackedMiB']}",
+      f"stripped_mib={drv['strippedUsrUnpackedMiB']}",
+      f"full_mib={drv['fullControlUsrUnpackedMiB']}",
       f"wayland_drv={int(drv['drivers']['winewayland_drv']['present'])}",
-      f"alsa_drv={int(drv['drivers']['winealsa_drv']['present'])}",
-      f"winevulkan={int(drv['drivers']['winevulkan']['present'])}",
-      f"libvkd3d={int(drv['drivers']['libvkd3d']['present'])}",
-      f"debug_raw={raw_l}")
+      f"alsa_captured={int(alsa_chk['captured'])}",
+      f"waylanddrv_lines={wl_l}")
 PY
 
 WINESERVER=$(command -v wineserver || { [ -x /usr/lib/wine/wineserver64 ] && echo /usr/lib/wine/wineserver64; } || true)
 if [ -n "$WINESERVER" ]; then "$WINESERVER" -k || true; "$WINESERVER" -w || true; fi
-rm -rf "$WINEPREFIX" || true
+rm -rf "$WINEPREFIX" /tmp/wl-rt /root/.asoundrc || true
