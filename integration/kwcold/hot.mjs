@@ -101,7 +101,8 @@ export function makeHot(module) {
     // interrupt check after at most 64 back edges, never overdraw the budget.
     let spent=0;
     do {
-      view.setUint32(4112,n,true);
+      // Single-BB ABI counts blocks. The outer kwemu slice counts instructions.
+      view.setUint32(4112,1,true);
       const reason=record.run(BigInt(FRAME));
       if (reason!==0n || view.getUint32(4112,true)!==0 || view.getUint8(1808))
         throw Error('bad hot return '+[pc,n,reason,view.getUint32(4112,true)]);
