@@ -322,9 +322,12 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       // Retain scalar staging for shared buffers and small member lists.
       if (!(typeof SharedArrayBuffer!=='undefined' && buffer instanceof SharedArrayBuffer)) {
         const raw=e.kwfex_abi10_fixed_offsets_ptr();
-        if (!Number.isInteger(raw) || raw< -0x80000000 || raw>0xffffffff)
-          throw Error('Invalid fixed offset buffer pointer');
-        const ptr=raw>>>0;
+        // Memory lowering may preserve the wasm64 uintptr_t export ABI.
+        // Check the full i64 before converting it to a memory32 index.
+        if (typeof raw==='bigint' ? raw<0n || raw>0xffffffffn :
+            !Number.isInteger(raw) || raw< -0x80000000 || raw>0xffffffff)
+          throw Error('Invalid fixed offset buffer pointer '+String(raw));
+        const ptr=Number(raw)>>>0;
         if (!ptr || (ptr&3)!==0 || ptr>buffer.byteLength-count*4)
           throw Error('Fixed offset buffer outside current memory');
         const view=new DataView(buffer,ptr,count*4);
