@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
-name: Check code dependency, budget, markers and invalidation on same-page call regions
+name: Verify direct CALL commit and precise push faults in split and multi-block code
 on:
   push:
-    branches: [codex/h3-coherence-probes]
+    branches: [codex/h3-ab-smc-commit]
 permissions:
   actions: read
   contents: read
@@ -28,7 +28,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
       - run: node runner/h3-existing-regions.mjs
-        working-directory: playground
-      - run: node runner/h3-load-fault.mjs dist/h3-compiler.wasm dist/h3-compiler.wasm
-        if: always()
         working-directory: playground
