@@ -142,6 +142,7 @@ run_gui_probe() {
   WINEARCH=win64 WINEPREFIX="$prefix" WINEDLLOVERRIDES="mscoree,mshtml=" WINEDEBUG=-all \
     "$WINE_BIN" reg add 'HKCU\Software\Wine\Drivers' /v Graphics /t REG_SZ /d wayland /f > /dev/null 2>&1 || true
   if [ -n "$WINESERVER" ]; then WINEPREFIX="$prefix" "$WINESERVER" -k || true; WINEPREFIX="$prefix" "$WINESERVER" -w || true; fi
+  echo "SYSWOW64_KERNEL32=$( [ -f "$prefix/drive_c/windows/syswow64/kernel32.dll" ] && echo 1 || echo 0 ) SYSWOW64_NTDLL=$( [ -f "$prefix/drive_c/windows/syswow64/ntdll.dll" ] && echo 1 || echo 0 )"
 
   XDG_RUNTIME_DIR=/tmp/wl-rt weston --backend=headless-backend.so --socket=kw-wow64-wl --width=640 --height=480 > "$out_dir/weston-${mode}.log" 2>&1 &
   WESTON_PID=$!
@@ -149,15 +150,23 @@ run_gui_probe() {
 
   set +e
   if [ "$track_openat" = "1" ]; then
-    # Capture +loaddll from console probe in this prefix too for union allowlist.
+    # Capture +loaddll AND openat (NOT during wineboot!) from console probe for union allowlist.
     env -u DISPLAY XDG_RUNTIME_DIR=/tmp/wl-rt WAYLAND_DISPLAY=kw-wow64-wl \
       WINEARCH=win64 WINEPREFIX="$prefix" WINEDLLOVERRIDES="mscoree,mshtml=" WINEDEBUG=+loaddll \
+      strace -f -qq -e trace=openat -o /tmp/openat-console.log \
       "$WINE_BIN" "$pe32_exe" > /dev/null 2> /tmp/loaddll-console.log || true
+    grep 'i386-windows/' /tmp/openat-console.log > /tmp/openat-hits-console.log || true
+    rm -f /tmp/openat-console.log
   fi
 
+  local trace_expr="$TRACE_LIST"
+  [ "$track_openat" = "1" ] && trace_expr="${TRACE_LIST},openat"
+  local dbg_ch="+waylanddrv,+loaddll"
+  [ "$mode" = "win64_gui_pruned" ] && dbg_ch="+waylanddrv,+loaddll,+module"
+
   env -u DISPLAY XDG_RUNTIME_DIR=/tmp/wl-rt WAYLAND_DISPLAY=kw-wow64-wl \
-    WINEARCH=win64 WINEPREFIX="$prefix" WINEDLLOVERRIDES="mscoree,mshtml=" WINEDEBUG=+waylanddrv,+loaddll \
-    strace -f -qq -e "trace=${TRACE_LIST}" -o "$strace_log" \
+    WINEARCH=win64 WINEPREFIX="$prefix" WINEDLLOVERRIDES="mscoree,mshtml=" WINEDEBUG="$dbg_ch" \
+    strace -f -qq -e "trace=${trace_expr}" -o "$strace_log" \
     "$WINE_BIN" "$pe32_exe" --gui > "$out_log" 2> "$dbg_log"
   rc=$?
   set -e
@@ -171,8 +180,9 @@ run_gui_probe() {
   echo "$wl_lines" > "$out_dir/wl-${mode}.txt"
   if [ "$track_openat" = "1" ]; then
     cp "$dbg_log" /tmp/loaddll-gui.log || true
+    grep 'i386-windows/' "$strace_log" > /tmp/openat-hits-gui.log || true
   fi
-  grep -i -E 'wow|i386|err:|could not load|failed|seh|syswow64|build_module.*wow64' "$dbg_log" 2>/dev/null | head -n 40 > "$out_dir/probe-${mode}-diag.log" || true
+  grep -i -E 'wow|i386|err:|could not load|failed|import_dll|not found|c0000135|syswow64|build_module.*wow64' "$dbg_log" 2>/dev/null | head -n 60 > "$out_dir/probe-${mode}-diag.log" || true
   grep -E 'modify_ldt|set_thread_area|get_thread_area|MAP_32BIT|ENOSYS|futex_waitv|eventfd2|seccomp|unshare|--- SIG(SEGV|ILL|BUS|ABRT)' "$strace_log" 2>/dev/null | head -n 80 > "$sys_hits" || true
   cat "$out_log" || true
   echo "MODE_${mode}_RC=$rc WAYLANDDRV_LINES=$wl_lines"
@@ -224,30 +234,100 @@ run_console_probe "win64_pure_amd64_pe32_dlls"
 run_gui_probe "win64_gui_full" "1"
 
 # 3) Build pruned minimal i386-windows/ allowlist from exact WINEDEBUG=+loaddll module loads
-#    during console & --gui execution ONLY (NOT wineboot's full-dir copy!).
+#    UNION openat hits on i386-windows/ during console & --gui execution (NOT wineboot's copy!)
+#    PLUS recursive PE32 import-table closure inside i386-windows/!
 python3 - "$WINE_ROOT/i386-windows" "$out_dir/i386-windows-minimal-allowlist.txt" <<'PY'
-import os, re, sys
+import os, re, struct, sys
 
 win_dir, out_list = sys.argv[1], sys.argv[2]
 avail = {name.lower(): name for name in os.listdir(win_dir) if os.path.isfile(os.path.join(win_dir, name))}
 needed = set()
-# Match all Loaded L"...\foo.dll" at ... lines from WINEDEBUG=+loaddll.
-pat = re.compile(r'build_module Loaded L"[^"]*\\([^"\\]+)" at ([0-9a-fA-F]+):')
+
+pat_load = re.compile(r'build_module Loaded L"[^"]*\\([^"\\]+)" at ([0-9a-fA-F]+):')
 for p in ("/tmp/loaddll-console.log", "/tmp/loaddll-gui.log"):
     if not os.path.exists(p):
         continue
     for line in open(p, encoding="utf-8", errors="replace"):
-        m = pat.search(line)
+        m = pat_load.search(line)
         if not m:
             continue
         mod, addr_hex = m.group(1).lower(), m.group(2)
-        # Include any module loaded below 4 GiB (PE32 WoW64 space) OR explicit system DLLs.
         if int(addr_hex, 16) < 0x100000000 and mod in avail:
             needed.add(avail[mod])
+
+pat_open = re.compile(r'i386-windows/([^"\s]+)')
+for p in ("/tmp/openat-hits-console.log", "/tmp/openat-hits-gui.log"):
+    if not os.path.exists(p):
+        continue
+    for line in open(p, encoding="utf-8", errors="replace"):
+        if "ENOENT" in line:
+            continue
+        for m in pat_open.findall(line):
+            base = os.path.basename(m).lower()
+            if base in avail:
+                needed.add(avail[base])
 
 for must in ("ntdll.dll", "kernel32.dll", "kernelbase.dll", "apisetschema.dll"):
     if must in avail:
         needed.add(avail[must])
+
+def pe32_imports(path):
+    """Parse static PE32 import DLL names (zero external deps)."""
+    try:
+        data = open(path, "rb").read()
+        if len(data) < 0x100 or data[:2] != b"MZ":
+            return []
+        pe_off = struct.unpack_from("<I", data, 0x3c)[0]
+        if data[pe_off:pe_off+4] != b"PE\0\0":
+            return []
+        n_sec = struct.unpack_from("<H", data, pe_off + 6)[0]
+        opt_sz = struct.unpack_from("<H", data, pe_off + 20)[0]
+        opt_off = pe_off + 24
+        magic = struct.unpack_from("<H", data, opt_off)[0]
+        if magic != 0x10b:  # PE32
+            return []
+        imp_rva, imp_sz = struct.unpack_from("<II", data, opt_off + 96 + 8)
+        if not imp_rva:
+            return []
+        secs = []
+        sec_off = opt_off + opt_sz
+        for i in range(n_sec):
+            vsz, va, rsz, rptr = struct.unpack_from("<IIII", data, sec_off + i * 40 + 8)
+            secs.append((va, max(vsz, rsz), rptr))
+        def rva_to_off(rva):
+            for va, span, rptr in secs:
+                if va <= rva < va + span:
+                    return rptr + (rva - va)
+            return None
+        off = rva_to_off(imp_rva)
+        if off is None:
+            return []
+        names = []
+        while off + 20 <= len(data):
+            ilt, ts, fwd, name_rva, iat = struct.unpack_from("<IIIII", data, off)
+            if not (ilt or ts or fwd or name_rva or iat):
+                break
+            noff = rva_to_off(name_rva)
+            if noff is not None:
+                end = data.find(b"\0", noff)
+                if end != -1:
+                    names.append(data[noff:end].decode("ascii", errors="ignore").lower())
+            off += 20
+        return names
+    except Exception:
+        return []
+
+# Compute transitive PE32 import closure inside i386-windows/.
+queue = list(needed)
+seen = set(n.lower() for n in needed)
+while queue:
+    cur = queue.pop()
+    for dep in pe32_imports(os.path.join(win_dir, cur)):
+        if dep in avail and dep not in seen:
+            seen.add(dep)
+            real = avail[dep]
+            needed.add(real)
+            queue.append(real)
 
 with open(out_list, "w", encoding="utf-8") as fh:
     for name in sorted(needed):
@@ -255,7 +335,7 @@ with open(out_list, "w", encoding="utf-8") as fh:
         fh.write(f"{name} {sz}\n")
 print(f"PRUNED_ALLOWLIST_COUNT={len(needed)}")
 PY
-rm -f /tmp/loaddll-console.log /tmp/loaddll-gui.log
+rm -f /tmp/loaddll-console.log /tmp/loaddll-gui.log /tmp/openat-hits-console.log /tmp/openat-hits-gui.log
 
 # Swap full i386-windows/ aside and install ONLY the pruned allowlist!
 rm -rf /tmp/i386-windows-full-bak
