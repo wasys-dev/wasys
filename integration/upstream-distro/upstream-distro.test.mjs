@@ -36,6 +36,7 @@ import {
   writeReproducibleNewcCpio,
 } from "./elf-and-cpio.mjs";
 import { stageX8664Alpine } from "./stage-x86_64-alpine.mjs";
+import { extractTarLayerInto, parsePaxRecords } from "./oci-and-tar.mjs";
 import { evaluatePythonZlibRuns } from "./python-zlib-probe/check-python-zlib-oracle.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -248,7 +249,7 @@ function makeTar(records) {
   for (const rec of records) {
     const data = Buffer.isBuffer(rec.data) ? rec.data : Buffer.from(rec.data ?? "");
     const typeFlag = rec.typeFlag ?? "0";
-    const size = typeFlag === "0" ? data.length : 0;
+    const size = typeFlag === "0" || typeFlag === "x" || typeFlag === "L" || typeFlag === "K" ? data.length : 0;
     chunks.push(makeTarHeader(rec.name, size, { typeFlag, mode: rec.mode ?? (typeFlag === "5" ? 0o755 : 0o644), linkName: rec.linkName ?? "" }));
     if (size > 0) {
       chunks.push(data);
@@ -999,4 +1000,52 @@ test("glibc multiarch merged-/usr layout, ld.so.conf.d, and libz exports verify 
   assert.deepEqual(report.ldSoConfSearchPaths, ["opt/custom-lib"]);
   assert.deepEqual(report.interpreters, ["/lib64/ld-linux-x86-64.so.2"]);
   assert.deepEqual(report.libz.verifiedSymbols, DEFAULT_REQUIRED_LIBZ_SYMBOLS);
+});
+
+test("parsePaxRecords counts raw UTF-8 bytes and rejects malformed records", () => {
+  const paxRecord = (key, value) => {
+    const body = Buffer.from(` ${key}=${value}\n`, "utf8");
+    let total = body.length + String(body.length).length;
+    while (String(total).length + body.length !== total) {
+      total = String(total).length + body.length;
+    }
+    return Buffer.concat([Buffer.from(String(total), "ascii"), body]);
+  };
+
+  const longDir = `usr/share/${"a".repeat(95)}`;
+  const longPath = `${longDir}/日本語-©-🚀.txt`;
+  const longLink = `../${"b".repeat(100)}/日本語-link`;
+  const blob = Buffer.concat([
+    paxRecord("comment", "© 2026 日本語 🚀"),
+    paxRecord("path", longPath),
+    paxRecord("linkpath", longLink),
+    paxRecord("size", "4"),
+    Buffer.concat([Buffer.from("24 SCHILY.xattr.cap=", "ascii"), Buffer.from([0x01, 0x00, 0xff]), Buffer.from("\n", "ascii")]),
+  ]);
+
+  const parsed = parsePaxRecords(blob);
+  assert.equal(parsed.comment, "© 2026 日本語 🚀");
+  assert.equal(parsed.path, longPath);
+  assert.equal(parsed.linkpath, longLink);
+  assert.equal(parsed.size, "4");
+  assert.equal(typeof parsed["SCHILY.xattr.cap"], "string");
+
+  // Also test real TAR extraction with multi-byte UTF-8 PAX path > 100 bytes.
+  const paxBuf = Buffer.concat([paxRecord("path", longPath)]);
+  const tarBuf = makeTar([
+    { name: "PaxHeader/item", typeFlag: "x", data: paxBuf, size: paxBuf.length },
+    { name: "fallback", typeFlag: "0", data: Buffer.from("ok\n", "utf8"), mode: 0o644 },
+  ]);
+  const tarEntries = new Map();
+  const tarLinks = new Map();
+  extractTarLayerInto(tarBuf, tarEntries, tarLinks);
+  assert.equal(tarEntries.get(longPath)?.data.toString("utf8"), "ok\n");
+
+  // Negative malformed cases.
+  assert.throws(() => parsePaxRecords(Buffer.from("0 path=a\n", "utf8")), /length/);
+  assert.throws(() => parsePaxRecords(Buffer.from("-5 path=a\n", "utf8")), /length/);
+  assert.throws(() => parsePaxRecords(Buffer.from("abc path=a\n", "utf8")), /length/);
+  assert.throws(() => parsePaxRecords(Buffer.from("99 path=a\n", "utf8")), /length/);
+  assert.throws(() => parsePaxRecords(Buffer.from("10 path=ab", "utf8")), /trailing newline/);
+  assert.throws(() => parsePaxRecords(Buffer.from("nospace", "utf8")), /space delimiter/);
 });

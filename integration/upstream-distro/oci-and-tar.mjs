@@ -45,23 +45,39 @@ function isZeroBlock(buf, offset) {
   return true;
 }
 
-function parsePaxRecords(data) {
+export function parsePaxRecords(data) {
+  const bytes = Buffer.isBuffer(data) ? data : Buffer.from(data);
   const out = {};
-  const text = utf8.decode(data);
   let pos = 0;
-  while (pos < text.length) {
-    const sp = text.indexOf(" ", pos);
-    if (sp < 0) break;
-    const len = Number.parseInt(text.slice(pos, sp), 10);
-    if (!Number.isSafeInteger(len) || len <= 0 || pos + len > text.length) {
+  while (pos < bytes.length) {
+    const sp = bytes.indexOf(0x20, pos);
+    if (sp < 0) {
+      throw new Error("Invalid PAX extended header: missing space delimiter");
+    }
+    const lenStr = bytes.subarray(pos, sp).toString("ascii");
+    if (!/^[0-9]+$/.test(lenStr)) {
+      throw new Error(`Invalid PAX extended header length: ${JSON.stringify(lenStr)}`);
+    }
+    const len = Number.parseInt(lenStr, 10);
+    if (!Number.isSafeInteger(len) || len <= sp - pos + 2 || pos + len > bytes.length) {
       throw new Error("Invalid PAX extended header length");
     }
-    const record = text.slice(sp + 1, pos + len).replace(/\n$/, "");
-    const eq = record.indexOf("=");
-    if (eq > 0) {
-      out[record.slice(0, eq)] = record.slice(eq + 1);
+    const end = pos + len;
+    if (bytes[end - 1] !== 0x0a) {
+      throw new Error("Invalid PAX extended header: missing trailing newline");
     }
-    pos += len;
+    const recordBytes = bytes.subarray(sp + 1, end - 1);
+    const eq = recordBytes.indexOf(0x3d);
+    if (eq > 0) {
+      const key = utf8.decode(recordBytes.subarray(0, eq));
+      const valBytes = recordBytes.subarray(eq + 1);
+      if (key === "path" || key === "linkpath" || key === "size") {
+        out[key] = utf8.decode(valBytes);
+      } else {
+        out[key] = valBytes.toString("utf8");
+      }
+    }
+    pos = end;
   }
   return out;
 }
