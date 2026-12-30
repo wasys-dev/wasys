@@ -415,16 +415,9 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         if (n && n!==seeds.length) throw Error('Partial decoder seed delivery');
         warmTargets.consumed+=n;
         if (!n) seeds=null;
-        else if (!result.block || compiler.preRAColdControl(17)!==1n ||
-            compiler.preRAColdControl(10)!==7n || compiler.getUsedBranchPage()!==0n ||
-            result.needPage!==undefined || result.needBranchPage!==undefined ||
-            result.coldDeclined!==undefined || result.coldIR!==undefined ||
-            !isAlignedFrameBlock(result.block,pc)) {
-          // A speculative neighbour must never fault on behalf of the root.
-          ++warmTargets.retried;
-          seeds=null;
-          result=compiler.compile(pc,bytes,limit,pages,options);
-        }
+        // This producer only splits already decoded instructions. No seed
+        // can fetch extra bytes. Single-entry or fixed-PC output is a valid
+        // ordinary compilation, not a reason to lower the same IR twice.
       }
       // An implicit branch-page request is never an aligned region.
       if (alignedOrigin && compiler.preRAColdControl(17)===1n &&
