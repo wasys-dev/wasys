@@ -320,8 +320,9 @@ try {
       const finishedAt = await page.evaluate(() => performance.now());
       const serial = await page.evaluate(() => window.serial);
       const normalized = serial.replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '').replaceAll('\r', '');
-      const rcMatch = normalized.slice(outputOffset).match(new RegExp(donePattern.replaceAll(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(\\d+)'));
-      row.rc = rcMatch ? Number(rcMatch[1]) : null;
+      const doneLine = normalized.split('\n').map((line) => line.trim()).find((line) => line.startsWith(donePattern));
+      const rcText = doneLine?.slice(donePattern.length) ?? '';
+      row.rc = /^\d+$/.test(rcText) ? Number(rcText) : null;
       row.arch = normalized.match(/^C3_ARCH=(\S+)$/m)?.[1] ?? null;
       row.outputMarker = normalized.match(workload.expected)?.[0] ?? null;
       row.wallMs = Math.round(finishedAt - startedAt);
@@ -344,7 +345,7 @@ try {
       assert.ok(row.shutdown?.installed > 0, 'slot installations observed');
       assert.equal(row.shutdown?.installed, row.shutdown?.released, 'balanced slot releases');
       assert.equal(row.shutdown?.id, row.resolvedImageDigest, 'shutdown image identity');
-      assert.equal(row.pass, true, `${workloadName} exact output and exit`);
+      assert.ok(row.pass, `${workloadName} exact output and exit: rc=${row.rc} arch=${row.arch} output=${row.outputMarker}`);
       assert.ok(row.wallMs > 0, 'same-run workload wall time');
       const telemetry = row.shutdown?.reuse?.telemetry;
       assert.equal(telemetry?.backendAvailable, true, 'dispatcher/tail-chain backend stats available');
@@ -352,7 +353,23 @@ try {
       assert.ok(telemetry?.phases?.length > 0, 'phase telemetry captured');
       row.telemetry = telemetry;
       row.segments = summarizeSegments(workload, telemetry);
-      console.log('C3_REGION_RESULT', JSON.stringify({ ...row, telemetry: undefined }));
+      console.log('C3_REGION_RESULT', JSON.stringify({
+        workload: row.workload,
+        repetition: row.repetition,
+        rc: row.rc,
+        arch: row.arch,
+        outputMarker: row.outputMarker,
+        wallMs: row.wallMs,
+        imageDigest: row.resolvedImageDigest,
+        closure: {
+          guestCleanExit: row.guestCleanExit,
+          installed: row.shutdown.installed,
+          released: row.shutdown.released,
+          active: row.shutdown.active,
+          compilerClosed: row.shutdown.compilerClosed,
+        },
+        segments: row.segments,
+      }));
       await writeFile(join(outputDir, `${workloadName}-${repetition}.log`), serial);
     } catch (error) {
       row.error = String(error?.message ?? error).slice(0, 800);

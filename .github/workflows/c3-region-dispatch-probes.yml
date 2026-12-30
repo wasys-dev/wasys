@@ -93,7 +93,7 @@ jobs:
             test "$layer_bytes" -gt 0
             test "$layer_bytes" -lt 104857600
             image_archive_sha=$(sha256sum "$image_tar" | cut -d' ' -f1)
-            cp "$image_tar" "region-dispatch-results/oci/$image_ref"
+            cp "$image_tar" "region-dispatch-results/oci/c3-region-$name.oci.tar"
             image_map=$(jq -cn --argjson old "$image_map" --arg name "c3-region-$name" --arg dir "$image_dir" --arg manifest "$image_manifest" --arg archive "$image_archive_sha" --argjson layers "$layer_bytes" '$old + {($name): {dir: $dir, manifestDigest: $manifest, archiveSha256: $archive, compressedLayerBytes: $layers}}')
             echo "Built $image_ref manifest=$image_manifest compressed_layers=$layer_bytes archive_sha256=$image_archive_sha"
           done
