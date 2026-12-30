@@ -138,7 +138,7 @@ const report = {
 };
 
 function deltaBackend(before, after) {
-  const keys = ['dispatchRuns', 'guestBlocks', 'retiredInstructions', 'guestFaults', 'guestSyscalls', 'unsupportedExits', 'dispatcherEntries', 'directTailHits', 'tailResolveCalls', 'tailResolveHits', 'tailResolveMisses', 'jitHits', 'jitMisses', 'jitCompiles'];
+  const keys = ['dispatchRuns', 'guestBlocks', 'retiredInstructions', 'guestFaults', 'guestSyscalls', 'unsupportedExits', 'dispatcherEntries', 'directTailHits', 'tailResolveCalls', 'tailResolveHits', 'tailResolveMisses', 'jitHits', 'jitMisses', 'jitCompiles', 'evictions', 'invalidations'];
   const result = Object.fromEntries(keys.map((key) => [key, after.backend[key] - before.backend[key]]));
   result.cirChain = before.backend.chain && after.backend.chain
     ? {

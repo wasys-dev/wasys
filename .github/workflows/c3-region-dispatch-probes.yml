@@ -185,14 +185,19 @@ jobs:
               ["C3_PHASE_REPORT", $run.workload, $run.repetition, .startPhase, .endPhase, .durationMs,
                .compileCalls, .compiledRegions, .decodedInstructions, .uniqueCompilePcCount,
                .backendCounters.dispatcherEntries, .backendCounters.directTailHits,
-               .backendCounters.tailResolveMisses, .backendCounters.guestFaults] | map(tostring) | join("|")),
+               .backendCounters.tailResolveMisses, .backendCounters.jitHits, .backendCounters.jitMisses,
+               .backendCounters.jitCompiles, .backendCounters.evictions, .backendCounters.invalidations,
+               .backendCounters.guestFaults] | map(tostring) | join("|")),
             ($run.topRecompiledPcs[] |
               ["C3_PC_REPORT", $run.workload, $run.repetition, .pc, .compileCalls, .compiledRegions,
                .averageDecodedInstructions, .minDecodedInstructions, .maxDecodedInstructions,
                .identicalInputRepeats, .changedInputRepeats, .inputUnavailable,
-               (.instructionLimits | tojson), (.compileFlags | tojson),
+                (.instructionLimits | tojson), (.compileFlags | tojson),
                (.mapping.process // "unmapped"), (.mapping.permissions // "-"), (.mapping.path // "unmapped")]
                | map(tostring) | join("|")),
+            ($run.telemetry.maps[] as $processMap | $processMap.mappings[] |
+              ["C3_MAP_REPORT", $run.workload, $run.repetition, $processMap.process, $processMap.pid,
+               .start, .end, .permissions, .offset, .path] | map(tostring) | join("|")),
             (["C3_FAULT_REPORT", $run.workload, $run.repetition,
               $run.faultAttribution.totalSinceWasysReady, $run.faultAttribution.coveredByNamedPhases,
               $run.faultAttribution.betweenMarkersOrOutsideNamedPhases] | map(tostring) | join("|"))
