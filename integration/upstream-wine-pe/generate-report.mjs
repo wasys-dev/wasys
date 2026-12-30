@@ -45,6 +45,10 @@ export function buildWinePeBaselineReport({
   const gInit = parseKvLine(findOne(guiText, "WINE_PE_INIT "));
   const gVa = parseKvLine(findOne(guiText, "WINE_PE_VA_LIMITS "));
   const gCaps = parseKvLine(findOne(guiText, "WINE_PE_CAPS "));
+  const gVkSmokeLine = guiText.split("\n").map((l) => l.replaceAll("\r", "")).find((l) => l.startsWith("WINE_PE_VK_SMOKE "));
+  const gVkSmoke = gVkSmokeLine ? parseKvLine(gVkSmokeLine) : null;
+  const gAudioLine = guiText.split("\n").map((l) => l.replaceAll("\r", "")).find((l) => l.startsWith("WINE_PE_AUDIO "));
+  const gAudio = gAudioLine ? parseKvLine(gAudioLine) : null;
   const gBefore = parseKvLine(findOne(guiText, "WINE_PE_DRAW phase=before "));
   const gAfter = parseKvLine(findOne(guiText, "WINE_PE_DRAW phase=after "));
   const gInput = parseKvLine(findOne(guiText, "WINE_PE_INPUT "));
@@ -103,6 +107,24 @@ export function buildWinePeBaselineReport({
       drawBefore: { bgRgb: gBefore.bg_rgb, fgRgb: gBefore.fg_rgb, triDiff: true },
       input: gInput,
       drawAfter: { bgRgb: gAfter.bg_rgb, fgRgb: gAfter.fg_rgb, triDiff: true, clickDelta: true },
+      audio: gAudio
+        ? {
+            winmm: gAudio.winmm === "1",
+            devices: Number(gAudio.devs),
+            opened: gAudio.opened === "1",
+            writtenFrames: Number(gAudio.written_frames),
+            mmError: Number(gAudio.err),
+          }
+        : null,
+      vulkanSmoke: gVkSmoke
+        ? {
+            instanceVersion: gVkSmoke.inst_ver,
+            deviceOk: gVkSmoke.dev_ok === "1",
+            bufferOk: gVkSmoke.buf_ok === "1",
+            waitIdleOk: gVkSmoke.wait_ok === "1",
+            vkResult: Number(gVkSmoke.err),
+          }
+        : null,
       exitStatus: 0,
       headlessExitStatus: 0,
     },

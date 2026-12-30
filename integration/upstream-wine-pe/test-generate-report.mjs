@@ -15,7 +15,9 @@ const HEADLESS = [
 ].join("\n");
 
 const GUI = [
-  HEADLESS.replace("WINE_PE_EXIT status=0 mode=headless-diag", "WINE_PE_GL ok=1 renderer=llvmpipe version=4.5"),
+  HEADLESS.replace("WINE_PE_EXIT status=0 mode=headless-diag", "WINE_PE_VK_SMOKE inst_ver=1.4.318 dev_ok=1 buf_ok=1 wait_ok=1 err=0"),
+  "WINE_PE_AUDIO winmm=1 devs=0 opened=0 written_frames=0 err=0",
+  "WINE_PE_GL ok=1 renderer=llvmpipe version=4.5",
   "WINE_PE_DRAW phase=before renderer=opengl bg_rgb=24,96,224 fg_rgb=240,240,240 tri_diff=1",
   "WINE_PE_INPUT kind=lbutton x=160 y=120 state=1",
   "WINE_PE_DRAW phase=after renderer=opengl bg_rgb=224,140,24 fg_rgb=24,48,160 tri_diff=1 click_delta=1",
@@ -39,6 +41,8 @@ test("buildWinePeBaselineReport accepts clean Wine64 PE64 baseline and isolates 
   assert.equal(report.perfClaimAllowed, false);
   assert.equal(report.graphics_capabilities_and_faults.spoofed, false);
   assert.equal(report.native_wine64_pe64_baseline.virtualAllocReservations.length, 4);
+  assert.equal(report.native_wine64_pe64_baseline.audio.winmm, true);
+  assert.equal(report.native_wine64_pe64_baseline.vulkanSmoke.deviceOk, true);
   assert.equal(report.wow64_isolated_gaps.status, "deferred_isolated_from_pe64");
   assert.equal(report.steam_proton_isolated_gaps.status, "deferred_until_after_open_game_rendering");
 });

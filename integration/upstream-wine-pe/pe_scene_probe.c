@@ -5,6 +5,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <mmsystem.h>
 #include <GL/gl.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -23,6 +24,7 @@ typedef void (*PFN_vkVoidFunction)(void);
 #define VK_STRUCTURE_TYPE_APPLICATION_INFO 0
 #define VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO 1
 #define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 1000059000
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES 51
 #define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES 53
 #define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES 1000044000
 #define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES 1000314000
@@ -126,6 +128,58 @@ typedef struct {
 typedef struct {
     int sType;
     void *pNext;
+    VkBool32 samplerMirrorClampToEdge;
+    VkBool32 drawIndirectCount;
+    VkBool32 storageBuffer8BitAccess;
+    VkBool32 uniformAndStorageBuffer8BitAccess;
+    VkBool32 storagePushConstant8;
+    VkBool32 shaderBufferInt64Atomics;
+    VkBool32 shaderSharedInt64Atomics;
+    VkBool32 shaderFloat16;
+    VkBool32 shaderInt8;
+    VkBool32 descriptorIndexing;
+    VkBool32 shaderInputAttachmentArrayDynamicIndexing;
+    VkBool32 shaderUniformTexelBufferArrayDynamicIndexing;
+    VkBool32 shaderStorageTexelBufferArrayDynamicIndexing;
+    VkBool32 shaderUniformBufferArrayNonUniformIndexing;
+    VkBool32 shaderSampledImageArrayNonUniformIndexing;
+    VkBool32 shaderStorageBufferArrayNonUniformIndexing;
+    VkBool32 shaderStorageImageArrayNonUniformIndexing;
+    VkBool32 shaderInputAttachmentArrayNonUniformIndexing;
+    VkBool32 shaderUniformTexelBufferArrayNonUniformIndexing;
+    VkBool32 shaderStorageTexelBufferArrayNonUniformIndexing;
+    VkBool32 descriptorBindingUniformBufferUpdateAfterBind;
+    VkBool32 descriptorBindingSampledImageUpdateAfterBind;
+    VkBool32 descriptorBindingStorageImageUpdateAfterBind;
+    VkBool32 descriptorBindingStorageBufferUpdateAfterBind;
+    VkBool32 descriptorBindingUniformTexelBufferUpdateAfterBind;
+    VkBool32 descriptorBindingStorageTexelBufferUpdateAfterBind;
+    VkBool32 descriptorBindingUpdateUnusedWhilePending;
+    VkBool32 descriptorBindingPartiallyBound;
+    VkBool32 descriptorBindingVariableDescriptorCount;
+    VkBool32 runtimeDescriptorArray;
+    VkBool32 samplerFilterMinmax;
+    VkBool32 scalarBlockLayout;
+    VkBool32 imagelessFramebuffer;
+    VkBool32 uniformBufferStandardLayout;
+    VkBool32 shaderSubgroupExtendedTypes;
+    VkBool32 separateDepthStencilLayouts;
+    VkBool32 hostQueryReset;
+    VkBool32 timelineSemaphore;
+    VkBool32 bufferDeviceAddress;
+    VkBool32 bufferDeviceAddressCaptureReplay;
+    VkBool32 bufferDeviceAddressMultiDevice;
+    VkBool32 vulkanMemoryModel;
+    VkBool32 vulkanMemoryModelDeviceScope;
+    VkBool32 vulkanMemoryModelAvailabilityVisibilityChains;
+    VkBool32 shaderOutputViewportIndex;
+    VkBool32 shaderOutputLayer;
+    VkBool32 subgroupBroadcastDynamicId;
+} MiniVkVulkan12Features;
+
+typedef struct {
+    int sType;
+    void *pNext;
     VkBool32 robustImageAccess;
     VkBool32 inlineUniformBlock;
     VkBool32 descriptorBindingInlineUniformBlockUpdateAfterBind;
@@ -156,13 +210,57 @@ typedef struct {
 } MiniVkSync2Feat;
 
 typedef PFN_vkVoidFunction (*PFN_vkGetInstanceProcAddr)(VkInstance, const char *);
+typedef VkResult (*PFN_vkEnumerateInstanceVersion)(uint32_t *);
 typedef VkResult (*PFN_vkCreateInstance)(const MiniVkInstanceCreateInfo *, const void *, VkInstance *);
 typedef void (*PFN_vkDestroyInstance)(VkInstance, const void *);
 typedef VkResult (*PFN_vkEnumeratePhysicalDevices)(VkInstance, uint32_t *, VkPhysicalDevice *);
 typedef void (*PFN_vkGetPhysicalDeviceProperties)(VkPhysicalDevice, MiniVkPhysProps *);
 typedef void (*PFN_vkGetPhysicalDeviceFeatures)(VkPhysicalDevice, MiniVkFeatures *);
 typedef void (*PFN_vkGetPhysicalDeviceFeatures2)(VkPhysicalDevice, MiniVkFeatures2 *);
+typedef void *VkDevice;
+typedef uint64_t VkBuffer;
+typedef struct {
+    int sType;
+    const void *pNext;
+    VkFlags flags;
+    uint32_t queueFamilyIndex;
+    uint32_t queueCount;
+    const float *pQueuePriorities;
+} MiniVkDevQueueInfo;
+typedef struct {
+    int sType;
+    const void *pNext;
+    VkFlags flags;
+    uint32_t queueCreateInfoCount;
+    const MiniVkDevQueueInfo *pQueueCreateInfos;
+    uint32_t enabledLayerCount;
+    const char *const *ppEnabledLayerNames;
+    uint32_t enabledExtensionCount;
+    const char *const *ppEnabledExtensionNames;
+    const MiniVkFeatures *pEnabledFeatures;
+} MiniVkDevCreateInfo;
+typedef struct {
+    int sType;
+    const void *pNext;
+    VkFlags flags;
+    uint64_t size;
+    VkFlags usage;
+    int sharingMode;
+    uint32_t queueFamilyIndexCount;
+    const uint32_t *pQueueFamilyIndices;
+} MiniVkBufCreateInfo;
+typedef VkResult (*PFN_vkCreateDevice)(VkPhysicalDevice, const MiniVkDevCreateInfo *, const void *, VkDevice *);
+typedef void (*PFN_vkDestroyDevice)(VkDevice, const void *);
+typedef VkResult (*PFN_vkDeviceWaitIdle)(VkDevice);
+typedef VkResult (*PFN_vkCreateBuffer)(VkDevice, const MiniVkBufCreateInfo *, const void *, VkBuffer *);
+typedef void (*PFN_vkDestroyBuffer)(VkDevice, VkBuffer, const void *);
 typedef const char *(__cdecl *PFN_wine_get_version)(void);
+typedef UINT (WINAPI *PFN_waveOutGetNumDevs)(void);
+typedef MMRESULT (WINAPI *PFN_waveOutOpen)(LPHWAVEOUT, UINT, LPCWAVEFORMATEX, DWORD_PTR, DWORD_PTR, DWORD);
+typedef MMRESULT (WINAPI *PFN_waveOutPrepareHeader)(HWAVEOUT, LPWAVEHDR, UINT);
+typedef MMRESULT (WINAPI *PFN_waveOutWrite)(HWAVEOUT, LPWAVEHDR, UINT);
+typedef MMRESULT (WINAPI *PFN_waveOutUnprepareHeader)(HWAVEOUT, LPWAVEHDR, UINT);
+typedef MMRESULT (WINAPI *PFN_waveOutClose)(HWAVEOUT);
 
 typedef struct {
     int state;
@@ -244,8 +342,11 @@ static void probe_caps(void) {
     HMODULE gl = LoadLibraryA("opengl32.dll");
     HMODULE vk = LoadLibraryA("vulkan-1.dll");
     int vk_devices = 0;
+    uint32_t inst_maj = 0, inst_min = 0, inst_pat = 0;
+    int dev_ok = 0, buf_ok = 0, wait_ok = 0, vk_smoke_err = 0;
     uint32_t api_major = 0, api_minor = 0, api_patch = 0;
     int dyn_render = -1, sync2 = -1, geom = -1, fill_non_solid = -1, logic_op = -1, vpipe_stores = -1, i64 = -1;
+    int timeline_sem = -1, desc_idx = -1, bda = -1;
     char dev_name[256];
     strcpy(dev_name, "none");
 
@@ -253,10 +354,21 @@ static void probe_caps(void) {
         PFN_vkGetInstanceProcAddr gipa = NULL;
         FARPROC fp_gipa = GetProcAddress(vk, "vkGetInstanceProcAddr");
         memcpy(&gipa, &fp_gipa, sizeof(gipa));
+        PFN_vkEnumerateInstanceVersion enum_iv = NULL;
         PFN_vkCreateInstance create_inst = NULL;
         if (gipa) {
-            PFN_vkVoidFunction fn = gipa(NULL, "vkCreateInstance");
+            PFN_vkVoidFunction fn = gipa(NULL, "vkEnumerateInstanceVersion");
+            memcpy(&enum_iv, &fn, sizeof(enum_iv));
+            fn = gipa(NULL, "vkCreateInstance");
             memcpy(&create_inst, &fn, sizeof(create_inst));
+        }
+        if (enum_iv) {
+            uint32_t iv = 0;
+            if (enum_iv(&iv) == VK_SUCCESS) {
+                inst_maj = (iv >> 22) & 0x7fu;
+                inst_min = (iv >> 12) & 0x3ffu;
+                inst_pat = iv & 0xfffu;
+            }
         }
         if (create_inst) {
             MiniVkAppInfo app = {VK_STRUCTURE_TYPE_APPLICATION_INFO, NULL, "pe_scene_probe", 1, "pe_scene_probe", 1, VK_API_VERSION_1_2};
@@ -268,12 +380,22 @@ static void probe_caps(void) {
                 PFN_vkGetPhysicalDeviceProperties get_props = NULL;
                 PFN_vkGetPhysicalDeviceFeatures get_feat = NULL;
                 PFN_vkGetPhysicalDeviceFeatures2 get_feat2 = NULL;
+                PFN_vkCreateDevice create_dev = NULL;
+                PFN_vkDestroyDevice destroy_dev = NULL;
+                PFN_vkDeviceWaitIdle dev_wait = NULL;
+                PFN_vkCreateBuffer create_buf = NULL;
+                PFN_vkDestroyBuffer destroy_buf = NULL;
                 PFN_vkDestroyInstance destroy_inst = NULL;
                 PFN_vkVoidFunction fn;
                 fn = gipa(inst, "vkEnumeratePhysicalDevices"); memcpy(&enum_pd, &fn, sizeof(enum_pd));
                 fn = gipa(inst, "vkGetPhysicalDeviceProperties"); memcpy(&get_props, &fn, sizeof(get_props));
                 fn = gipa(inst, "vkGetPhysicalDeviceFeatures"); memcpy(&get_feat, &fn, sizeof(get_feat));
                 fn = gipa(inst, "vkGetPhysicalDeviceFeatures2"); memcpy(&get_feat2, &fn, sizeof(get_feat2));
+                fn = gipa(inst, "vkCreateDevice"); memcpy(&create_dev, &fn, sizeof(create_dev));
+                fn = gipa(inst, "vkDestroyDevice"); memcpy(&destroy_dev, &fn, sizeof(destroy_dev));
+                fn = gipa(inst, "vkDeviceWaitIdle"); memcpy(&dev_wait, &fn, sizeof(dev_wait));
+                fn = gipa(inst, "vkCreateBuffer"); memcpy(&create_buf, &fn, sizeof(create_buf));
+                fn = gipa(inst, "vkDestroyBuffer"); memcpy(&destroy_buf, &fn, sizeof(destroy_buf));
                 fn = gipa(inst, "vkDestroyInstance"); memcpy(&destroy_inst, &fn, sizeof(destroy_inst));
                 uint32_t n = 0;
                 if (enum_pd && enum_pd(inst, &n, NULL) == VK_SUCCESS && n > 0) {
@@ -297,9 +419,13 @@ static void probe_caps(void) {
                         MiniVkFeatures f;
                         memset(&f, 0, sizeof(f));
                         if (get_feat2) {
+                            MiniVkVulkan12Features v12;
+                            memset(&v12, 0, sizeof(v12));
+                            v12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
                             MiniVkVulkan13Features v13;
                             memset(&v13, 0, sizeof(v13));
                             v13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
+                            v13.pNext = &v12;
                             MiniVkSync2Feat s2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES, &v13, 0};
                             MiniVkDynRenderFeat dr = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES, &s2, 0};
                             MiniVkFeatures2 f2;
@@ -310,6 +436,9 @@ static void probe_caps(void) {
                             f = f2.features;
                             dyn_render = (dr.dynamicRendering || v13.dynamicRendering) ? 1 : 0;
                             sync2 = (s2.synchronization2 || v13.synchronization2) ? 1 : 0;
+                            desc_idx = v12.descriptorIndexing ? 1 : 0;
+                            timeline_sem = v12.timelineSemaphore ? 1 : 0;
+                            bda = v12.bufferDeviceAddress ? 1 : 0;
                         } else if (get_feat) {
                             get_feat(pd, &f);
                         }
@@ -318,6 +447,37 @@ static void probe_caps(void) {
                         logic_op = f.logicOp ? 1 : 0;
                         vpipe_stores = f.vertexPipelineStoresAndAtomics ? 1 : 0;
                         i64 = f.shaderInt64 ? 1 : 0;
+
+                        /* Minimal independent Vulkan device + buffer + waitIdle smoke check (zero spoofing). */
+                        if (create_dev && destroy_dev) {
+                            float prio = 1.0f;
+                            MiniVkDevQueueInfo qi = {2 /* QUEUE_CREATE_INFO */, NULL, 0, 0, 1, &prio};
+                            MiniVkDevCreateInfo di = {3 /* DEVICE_CREATE_INFO */, NULL, 0, 1, &qi, 0, NULL, 0, NULL, NULL};
+                            VkDevice dev = NULL;
+                            VkResult dr = create_dev(pd, &di, NULL, &dev);
+                            if (dr == VK_SUCCESS && dev) {
+                                dev_ok = 1;
+                                if (create_buf && destroy_buf) {
+                                    MiniVkBufCreateInfo bi = {12 /* BUFFER_CREATE_INFO */, NULL, 0, 256, 0x10 /* TRANSFER_DST */, 0, 0, NULL};
+                                    VkBuffer buf = 0;
+                                    VkResult br = create_buf(dev, &bi, NULL, &buf);
+                                    if (br == VK_SUCCESS && buf) {
+                                        buf_ok = 1;
+                                        destroy_buf(dev, buf, NULL);
+                                    } else {
+                                        vk_smoke_err = (int)br;
+                                    }
+                                }
+                                if (dev_wait) {
+                                    VkResult wr = dev_wait(dev);
+                                    if (wr == VK_SUCCESS) wait_ok = 1;
+                                    else if (!vk_smoke_err) vk_smoke_err = (int)wr;
+                                }
+                                destroy_dev(dev, NULL);
+                            } else {
+                                vk_smoke_err = (int)dr;
+                            }
+                        }
                     }
                 }
                 if (destroy_inst) destroy_inst(inst, NULL);
@@ -325,15 +485,89 @@ static void probe_caps(void) {
         }
     }
 
-    printf("WINE_PE_CAPS opengl=%d vulkan_loader=%d vk_devices=%d api_version=%u.%u.%u device_name=%s dyn_render=%d sync2=%d geom=%d fill_non_solid=%d logic_op=%d vpipe_stores=%d shader_int64=%d\n",
+    printf("WINE_PE_CAPS opengl=%d vulkan_loader=%d vk_devices=%d api_version=%u.%u.%u device_name=%s dyn_render=%d sync2=%d geom=%d fill_non_solid=%d logic_op=%d vpipe_stores=%d shader_int64=%d desc_idx=%d timeline_sem=%d bda=%d\n",
            gl ? 1 : 0,
            vk ? 1 : 0,
            vk_devices,
            api_major, api_minor, api_patch,
            dev_name,
-           dyn_render, sync2, geom, fill_non_solid, logic_op, vpipe_stores, i64);
+           dyn_render, sync2, geom, fill_non_solid, logic_op, vpipe_stores, i64, desc_idx, timeline_sem, bda);
+    printf("WINE_PE_VK_SMOKE inst_ver=%u.%u.%u dev_ok=%d buf_ok=%d wait_ok=%d err=%d\n",
+           inst_maj, inst_min, inst_pat, dev_ok, buf_ok, wait_ok, vk_smoke_err);
     if (vk) FreeLibrary(vk);
     if (gl) FreeLibrary(gl);
+}
+
+static void probe_audio(void) {
+    HMODULE wm = LoadLibraryA("winmm.dll");
+    UINT devs = 0;
+    int opened = 0;
+    DWORD written_frames = 0;
+    MMRESULT err = 0;
+
+    if (!wm) {
+        printf("WINE_PE_AUDIO winmm=0 devs=0 opened=0 written_frames=0 err=%lu\n", (unsigned long)GetLastError());
+        return;
+    }
+
+    PFN_waveOutGetNumDevs fn_num = NULL;
+    PFN_waveOutOpen fn_open = NULL;
+    PFN_waveOutPrepareHeader fn_prep = NULL;
+    PFN_waveOutWrite fn_write = NULL;
+    PFN_waveOutUnprepareHeader fn_unprep = NULL;
+    PFN_waveOutClose fn_close = NULL;
+    FARPROC fp;
+    fp = GetProcAddress(wm, "waveOutGetNumDevs"); memcpy(&fn_num, &fp, sizeof(fn_num));
+    fp = GetProcAddress(wm, "waveOutOpen"); memcpy(&fn_open, &fp, sizeof(fn_open));
+    fp = GetProcAddress(wm, "waveOutPrepareHeader"); memcpy(&fn_prep, &fp, sizeof(fn_prep));
+    fp = GetProcAddress(wm, "waveOutWrite"); memcpy(&fn_write, &fp, sizeof(fn_write));
+    fp = GetProcAddress(wm, "waveOutUnprepareHeader"); memcpy(&fn_unprep, &fp, sizeof(fn_unprep));
+    fp = GetProcAddress(wm, "waveOutClose"); memcpy(&fn_close, &fp, sizeof(fn_close));
+
+    if (fn_num) devs = fn_num();
+    if (devs > 0 && fn_open && fn_prep && fn_write && fn_unprep && fn_close) {
+        WAVEFORMATEX fmt;
+        memset(&fmt, 0, sizeof(fmt));
+        fmt.wFormatTag = WAVE_FORMAT_PCM;
+        fmt.nChannels = 2;
+        fmt.nSamplesPerSec = 48000;
+        fmt.wBitsPerSample = 16;
+        fmt.nBlockAlign = (WORD)(fmt.nChannels * (fmt.wBitsPerSample / 8));
+        fmt.nAvgBytesPerSec = fmt.nSamplesPerSec * fmt.nBlockAlign;
+
+        HWAVEOUT hwo = NULL;
+        err = fn_open(&hwo, WAVE_MAPPER, &fmt, 0, 0, CALLBACK_NULL);
+        if (err == MMSYSERR_NOERROR && hwo) {
+            opened = 1;
+            const DWORD frames = 4800; /* 100 ms deterministic triangle-wave tone */
+            int16_t *pcm = (int16_t *)calloc((size_t)frames * 2, sizeof(int16_t));
+            if (pcm) {
+                for (DWORD i = 0; i < frames; i++) {
+                    int16_t s = (int16_t)(((int)(i % 100) - 50) * 160);
+                    pcm[i * 2] = s;
+                    pcm[i * 2 + 1] = s;
+                }
+                WAVEHDR hdr;
+                memset(&hdr, 0, sizeof(hdr));
+                hdr.lpData = (LPSTR)pcm;
+                hdr.dwBufferLength = frames * fmt.nBlockAlign;
+                err = fn_prep(hwo, &hdr, sizeof(hdr));
+                if (err == MMSYSERR_NOERROR) {
+                    err = fn_write(hwo, &hdr, sizeof(hdr));
+                    if (err == MMSYSERR_NOERROR) {
+                        written_frames = frames;
+                        Sleep(120);
+                    }
+                    fn_unprep(hwo, &hdr, sizeof(hdr));
+                }
+                free(pcm);
+            }
+            fn_close(hwo);
+        }
+    }
+    printf("WINE_PE_AUDIO winmm=1 devs=%u opened=%d written_frames=%lu err=%u\n",
+           devs, opened, (unsigned long)written_frames, (unsigned)err);
+    FreeLibrary(wm);
 }
 
 static int rgb_diff(const unsigned char a[3], const unsigned char b[3]) {
@@ -568,6 +802,7 @@ int main(int argc, char **argv) {
     probe_init_info();
     probe_reservations();
     probe_caps();
+    probe_audio();
 
     if (headless_diag) {
         printf("WINE_PE_EXIT status=0 mode=headless-diag\n");
