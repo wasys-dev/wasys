@@ -141,10 +141,13 @@ jobs:
           git init -q "$RUNNER_TEMP/unkernel-ro"
           git -C "$RUNNER_TEMP/unkernel-ro" fetch -q --no-tags --depth=1 \
             https://github.com/wasys-dev/unkernel.git 3aa13b15fb25da369d3ce861cd1b6f6ae491624d
-          git -C "$RUNNER_TEMP/unkernel-ro" checkout -q FETCH_HEAD -- js/core/sound.ts test/vk/x86-game-page.js
+          git -C "$RUNNER_TEMP/unkernel-ro" checkout -q FETCH_HEAD -- js/core/sound.ts test/vk/x86-game-check.mjs test/vk/x86-game-page.js
           UNKERNEL_DIR="$RUNNER_TEMP/unkernel-ro" \
             node --test integration/upstream-vk-browser/test-vk-sound-tap-contract.mjs
           echo "VK_SOUND_TAP_3AA13B15_CONTRACT=PASS"
+          UNKERNEL_DIR="$RUNNER_TEMP/unkernel-ro" \
+            node --test integration/upstream-vk-browser/test-vk-shader-capture-contract.mjs
+          echo "VK_SHADER_CAPTURE_3AA13B15_CONTRACT=PASS"
           UNKERNEL_DIR="$RUNNER_TEMP/unkernel-ro" \
             node --test integration/upstream-vk-browser/test-vk-live-bundle.mjs
           echo "VK_LIVE_BUNDLE_CONTRACT=PASS"

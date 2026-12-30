@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
-import { evaluateVkBrowserRun } from "./vk-browser-oracle.mjs";
+import { countCaptureShaderRefusals, evaluateVkBrowserRun } from "./vk-browser-oracle.mjs";
 
 function makePassingReport(overrides = {}) {
   const base = {
@@ -101,10 +104,40 @@ test("rejects audio missing, silent, and underrun when requireAudio=true", () =>
   assert.ok(u.failures.includes("audio_underruns:3>0"));
 });
 
-test("rejects timeout exit, blank frame, no-click delta, empty shaders, and wayland nulls", () => {
+test("rejects timeout exit, blank frame, no-click delta, shader refusals, and wayland nulls", () => {
   assert.ok(evaluateVkBrowserRun(makePassingReport({ exit: { timedOut: true, code: 0, clean: true } })).failures.includes("exit_timed_out"));
   assert.ok(evaluateVkBrowserRun(makePassingReport({ beforeFrame: { width: 256, height: 256, colours: 1, bgRgb: [0, 0, 0], fgRgb: [0, 0, 0], black: 1.0, mean: 0.0 } })).failures.includes("before_frame_missing_or_blank"));
   assert.ok(evaluateVkBrowserRun(makePassingReport({ afterFrame: { width: 256, height: 256, colours: 2, bgRgb: [24, 32, 48], fgRgb: [24, 144, 232], black: 0.0, mean: 60.0 } })).failures.includes("click_color_delta_too_small"));
-  assert.ok(evaluateVkBrowserRun(makePassingReport({ captureShaders: { refusals: 0, shaders: [] } })).failures.includes("insufficient_captured_shaders:0<2"));
+  assert.ok(evaluateVkBrowserRun(makePassingReport({ captureShaders: { refusals: 1, refusalFiles: ["shader-fail-1.spv", "shader-fail-1.json"] } })).failures.includes("shader_refusals:1"));
+  assert.ok(evaluateVkBrowserRun(makePassingReport({ stats: { renderer: { pipelines: 0 } } })).failures.includes("no_vk_pipelines_created"));
+  const fewGuest = makePassingReport();
+  fewGuest.guestLog = fewGuest.guestLog.replace("VK_PROBE_SHADERS count=2", "VK_PROBE_SHADERS count=1");
+  assert.ok(evaluateVkBrowserRun(fewGuest).failures.includes("insufficient_guest_shaders:1<2"));
   assert.ok(evaluateVkBrowserRun(makePassingReport({ wayland: { externalCommits: 0, resolves: 1, nulls: 1, errors: ["lost"] } })).failures.includes("wayland_null_resolves:1"));
+});
+
+test("accepts empty --capture-shaders dir (refusals=0) per unkernel@3aa13b15 semantics", () => {
+  const dir = mkdtempSync(join(tmpdir(), "vk-cap-"));
+  try {
+    const empty = countCaptureShaderRefusals(dir);
+    assert.deepEqual(empty, { refusals: 0, refusalFiles: [] });
+    const passRes = evaluateVkBrowserRun(makePassingReport({
+      captureShaders: empty,
+      stats: { renderer: { pipelines: 1, draws: 4, submits: 4 } },
+    }));
+    assert.equal(passRes.ok, true);
+    assert.equal(passRes.shaderCount, 2);
+    assert.equal(passRes.shaderRefusals, 0);
+    assert.equal(passRes.rendererPipelines, 1);
+
+    writeFileSync(join(dir, "shader-fail-1.spv"), Buffer.from("spv"));
+    writeFileSync(join(dir, "shader-fail-1.json"), "{}");
+    const bad = countCaptureShaderRefusals(dir);
+    assert.equal(bad.refusals, 1);
+    const failRes = evaluateVkBrowserRun(makePassingReport({ captureShaders: bad }));
+    assert.equal(failRes.ok, false);
+    assert.ok(failRes.failures.includes("shader_refusals:1"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

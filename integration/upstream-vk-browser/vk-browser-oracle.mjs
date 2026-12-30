@@ -9,14 +9,36 @@
 //   3. Wayland externalImage integrity (externalCommits > 0, resolves > 0, nulls === 0).
 //   4. Contrasting background vs foreground indexed geometry pixels (rejects uniform
 //      solid fill) AND deterministic before->after RGB transition after --click.
-//   5. Non-empty capture-shaders / translated shader count (>= 2, refusals === 0).
+//   5. --capture-shaders refusal-only contract (matches unkernel@3aa13b15
+//      test/vk/x86-game-check.mjs:27-29 & x86-game-page.js:17-30):
+//      empty dir (shaderRefusals === 0) is PASS; any shader-fail-N dump is FAIL.
+//      Real shader execution verified via guest VK_PROBE_SHADERS count>=2 and
+//      optional stats.renderer.pipelines >= 1.
 //   6. Optional/required audio sample verification hook (non-zero PCM, underrun check).
 //   7. Structured telemetry + explicit rendererClass tagging
 //      ("swiftshader_functional_only" with perfClaimAllowed: false vs "hardware_gpu").
+import { existsSync, readdirSync } from "node:fs";
 
 export const EXPECTED_BG_RGB = [24, 32, 48];
 export const EXPECTED_BEFORE_RGB = [24, 144, 232];
 export const EXPECTED_AFTER_RGB = [232, 144, 24];
+
+const SHADER_FAIL_RE = /^(shader-fail-\d+)\.(spv|json|wgsl)$/;
+
+/**
+ * Counts unique shader refusal dumps in an unkernel@3aa13b15 --out directory.
+ * Empty directory -> { refusals: 0, refusalFiles: [] } (expected PASS case).
+ */
+export function countCaptureShaderRefusals(outDir) {
+  if (!outDir || !existsSync(outDir)) {
+    return { refusals: 0, refusalFiles: [] };
+  }
+  const refusalFiles = readdirSync(outDir)
+    .filter((name) => SHADER_FAIL_RE.test(name))
+    .sort();
+  const stems = new Set(refusalFiles.map((name) => name.match(SHADER_FAIL_RE)[1]));
+  return { refusals: stems.size, refusalFiles };
+}
 
 export function classifyRenderer(rendererInfo = "", deviceName = "") {
   const combined = `${rendererInfo} ${deviceName}`;
@@ -97,8 +119,12 @@ export function evaluateVkBrowserRun(report, opts = {}) {
   if (!/^VK_PROBE_GEOMETRY\s+mode=indexed_vertex\s+vertices=4\s+indices=6\b/m.test(guestLog)) {
     failures.push("missing_indexed_vertex_geometry_marker");
   }
-  if (!/^VK_PROBE_SHADERS\s+count=(\d+)/m.test(guestLog)) {
+  const shaderMatch = guestLog.match(/^VK_PROBE_SHADERS\s+count=(\d+)/m);
+  const guestShaderCount = shaderMatch ? Number(shaderMatch[1]) : 0;
+  if (!shaderMatch) {
     failures.push("missing_vk_probe_shaders");
+  } else if (guestShaderCount < expectedShaders) {
+    failures.push(`insufficient_guest_shaders:${guestShaderCount}<${expectedShaders}`);
   }
   if (!/^VK_PROBE_CLICK\s+state=1\b/m.test(guestLog)) {
     failures.push("missing_vk_probe_click");
@@ -148,19 +174,40 @@ export function evaluateVkBrowserRun(report, opts = {}) {
     }
   }
 
-  // 5. Non-empty capture-shaders / translated shader count with zero refusals.
-  const shaders = Array.isArray(cs.shaders) ? cs.shaders : [];
-  if (shaders.length < expectedShaders) {
-    failures.push(`insufficient_captured_shaders:${shaders.length}<${expectedShaders}`);
+  // 5. --capture-shaders refusal-only check (unkernel@3aa13b15 ONLY writes
+  // shader-fail-N.{spv,json,wgsl} on refusal; empty dir / refusals===0 is PASS!).
+  const refusalFiles = Array.isArray(cs.refusalFiles) ? cs.refusalFiles : [];
+  if (cs.refusals !== undefined && !Number.isFinite(cs.refusals)) {
+    failures.push("invalid_shader_refusals");
   }
-  for (const s of shaders) {
-    if (!s || typeof s.stage !== "string" || typeof s.wgsl !== "string" || s.wgsl.trim().length === 0) {
-      failures.push("empty_or_invalid_captured_shader");
-      break;
+  const uniqueFileStems = new Set(
+    refusalFiles.map((n) => {
+      const m = String(n).match(SHADER_FAIL_RE);
+      return m ? m[1] : String(n);
+    }),
+  );
+  const shaderRefusals = Math.max(
+    Number.isFinite(cs.refusals) ? cs.refusals : 0,
+    uniqueFileStems.size,
+  );
+  if (shaderRefusals !== 0) {
+    failures.push(`shader_refusals:${shaderRefusals}`);
+  }
+  // Defensive: if optional shaders array is supplied, reject empty/invalid entries.
+  if (Array.isArray(cs.shaders)) {
+    for (const s of cs.shaders) {
+      if (!s || typeof s.stage !== "string" || typeof s.wgsl !== "string" || s.wgsl.trim().length === 0) {
+        failures.push("empty_or_invalid_captured_shader");
+        break;
+      }
     }
   }
-  if (cs.refusals !== 0) {
-    failures.push(`shader_refusals:${cs.refusals}`);
+  // Optional renderer pipeline counter from unkernel@3aa13b15 stats.renderer.pipelines.
+  const rendererPipelines = Number.isFinite(report?.stats?.renderer?.pipelines)
+    ? report.stats.renderer.pipelines
+    : null;
+  if (rendererPipelines !== null && rendererPipelines < 1) {
+    failures.push("no_vk_pipelines_created");
   }
 
   // 6. Optional/required audio sample verification hook (coordinates with C1 libasound).
@@ -191,7 +238,9 @@ export function evaluateVkBrowserRun(report, opts = {}) {
     deviceName: deviceName || null,
     rendererClass,
     perfClaimAllowed: false,
-    shaderCount: shaders.length,
+    shaderCount: guestShaderCount,
+    shaderRefusals,
+    rendererPipelines,
     firstFrameMs,
     frameP50Ms,
     frameP95Ms,

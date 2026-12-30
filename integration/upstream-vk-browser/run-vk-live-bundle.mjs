@@ -24,6 +24,7 @@ import {
   runDualBrowserCheck,
 } from "./vk-browser-driver.mjs";
 import { patchGamePageWithAudioTap } from "./vk-game-page-audio-tap.mjs";
+import { countCaptureShaderRefusals } from "./vk-browser-oracle.mjs";
 
 function sha256File(path) {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
@@ -126,7 +127,8 @@ function defaultSpawnRun(gameCheckArgs, unkernelDir, outDir, overlay) {
           wayland: parsed?.wayland ?? null,
           beforeFrame: parsed?.beforeFrame ?? null,
           afterFrame: parsed?.afterFrame ?? null,
-          captureShaders: parsed?.captureShaders ?? null,
+          captureShaders: parsed?.captureShaders ?? countCaptureShaderRefusals(outDir),
+          ...(parsed?.stats !== undefined ? { stats: parsed.stats } : {}),
           ...(parsed?.audio !== undefined ? { audio: parsed.audio } : {}),
           stderr,
         },
