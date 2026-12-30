@@ -1,0 +1,89 @@
+# SPDX-License-Identifier: MIT
+# Isolated path-scoped CI for Z2 small open Vulkan+Wayland browser probe & oracle.
+# Zero edits to Desktop workflows or 0.1.x release files.
+name: Upstream Vulkan browser probe (Z2)
+
+on:
+  pull_request:
+    paths:
+      - 'integration/upstream-vk-browser/**'
+      - '.github/workflows/upstream-vk-browser.yml'
+  push:
+    branches:
+      - codex/z2-vk-browser-probe
+    paths:
+      - 'integration/upstream-vk-browser/**'
+      - '.github/workflows/upstream-vk-browser.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  vk-browser-probe:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install Vulkan, Wayland, and SPIR-V toolchain
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            libvulkan-dev libwayland-dev libwayland-bin wayland-protocols \
+            glslang-tools spirv-tools binutils
+      - name: Generate xdg-shell protocol and compile/validate SPIR-V shaders
+        run: |
+          set -euo pipefail
+          mkdir -p out-vk-probe
+          XDG_XML=/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml
+          test -f "$XDG_XML"
+          wayland-scanner client-header "$XDG_XML" out-vk-probe/xdg-shell-client-protocol.h
+          wayland-scanner private-code "$XDG_XML" out-vk-probe/xdg-shell-client-protocol.c
+          glslangValidator -V integration/upstream-vk-browser/probe.vert -o out-vk-probe/probe.vert.spv
+          glslangValidator -V integration/upstream-vk-browser/probe.frag -o out-vk-probe/probe.frag.spv
+          spirv-val out-vk-probe/probe.vert.spv
+          spirv-val out-vk-probe/probe.frag.spv
+          echo "SPIRV_VALIDATED=2"
+      - name: Compile and audit x86_64 vk_wayland_probe
+        run: |
+          set -euo pipefail
+          gcc -std=c11 -O2 -Wall -Wextra -Werror -Iout-vk-probe \
+            integration/upstream-vk-browser/vk_wayland_probe.c \
+            out-vk-probe/xdg-shell-client-protocol.c \
+            -o out-vk-probe/vk_wayland_probe -lvulkan -lwayland-client
+          echo "=== readelf -h ==="
+          readelf -h out-vk-probe/vk_wayland_probe | grep -E 'Class:|Machine:|Type:'
+          readelf -h out-vk-probe/vk_wayland_probe | grep -q 'ELF64'
+          readelf -h out-vk-probe/vk_wayland_probe | grep -q 'Advanced Micro Devices X86-64'
+          echo "=== DT_NEEDED ==="
+          NEEDED="$(readelf -d out-vk-probe/vk_wayland_probe | awk '/NEEDED/{print $NF}' | tr -d '[]' | sort | tr '\n' ' ')"
+          echo "DT_NEEDED=${NEEDED}"
+          echo "$NEEDED" | grep -q 'libvulkan.so.1'
+          echo "$NEEDED" | grep -q 'libwayland-client.so.0'
+          echo "$NEEDED" | grep -q 'libc.so.6'
+          if strings out-vk-probe/vk_wayland_probe | grep -qiE 'wafex|fexemu'; then
+            echo "ERROR: forbidden wafex/fex reference" >&2
+            exit 1
+          fi
+          out-vk-probe/vk_wayland_probe --self-check --vert out-vk-probe/probe.vert.spv --frag out-vk-probe/probe.frag.spv
+          (cd out-vk-probe && sha256sum vk_wayland_probe probe.vert.spv probe.frag.spv > SHA256SUMS && cat SHA256SUMS)
+      - name: Run non-screenshot browser oracle unit tests
+        run: |
+          set -euo pipefail
+          node --test integration/upstream-vk-browser/test-vk-browser-oracle.mjs
+          echo "VK_BROWSER_ORACLE_TESTS=PASS"
+      - name: Upload vk_wayland_probe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vk-wayland-probe-x86_64-${{ github.sha }}
+          path: |
+            out-vk-probe/vk_wayland_probe
+            out-vk-probe/probe.vert.spv
+            out-vk-probe/probe.frag.spv
+            out-vk-probe/SHA256SUMS
+          retention-days: 7
+          if-no-files-found: error
