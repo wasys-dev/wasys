@@ -19,6 +19,7 @@ assert.ok(Object.hasOwn(images, app));
 const hosted = process.env.PLAYGROUND_URL;
 const paired = process.env.OCI_RUNTIME_PAIRS === '1';
 const cliWorkload = process.env.H3_CLI_WORKLOAD === '1';
+const kwColdC = process.env.KW_COLD_C === '1';
 const kwColdAB = process.env.KW_COLD_AB === '1';
 if (paired) assert.ok(!hosted && app === 'python');
 if (kwColdAB) assert.ok(paired && !hosted && app === 'python' && process.env.OCI_H3 !== '1' &&
@@ -26,6 +27,7 @@ if (kwColdAB) assert.ok(paired && !hosted && app === 'python' && process.env.OCI
 if (cliWorkload) assert.ok(paired && !hosted && app === 'python' && (process.env.OCI_H3 === '1' || kwColdAB),
   'CLI workload requires the local H3 Python comparison');
 const kwColdPin=kwColdAB ? JSON.parse(await readFile('dist/kwcold-pin.json','utf8')) : null;
+if (kwColdC) assert.ok(kwColdAB && kwColdPin.hotSha);
 if (kwColdPin) {
   assert.match(kwColdPin.sha256,/^[0-9a-f]{64}$/,'Missing upstream SHA');
   assert.equal(createHash('sha256').update(await readFile('dist/upstream32.wasm')).digest('hex'),
@@ -248,7 +250,7 @@ async function run(mode) {
     await page.route('**/run/worker.mjs', async (route) =>
       route.fulfill({
         response: await route.fetch(),
-        body: paired ? worker.replace("const profile = 'release';", "const profile = '" + mode + "';")
+        body: paired ? worker.replace('pair.bind(kernel, imports.env.memory)', 'pair.bind(kernel, imports.env.memory, imports)').replace("const profile = 'release';", "const profile = '" + mode + "';")
           : mode === 'base' ? control : worker,
       }),
     );
@@ -282,7 +284,7 @@ async function run(mode) {
     await page.click('#run');
     const marker = async (needle, ms = kwColdAB ? 600000 : 150000) => {
       await page.waitForFunction(
-        (n) => window.serial.includes(n) || document.querySelector('#stage[data-mode=error]'),
+        (n) => window.serial.includes(n) || window.serial.includes('KWCOLD_PROBE_EXIT_FAIL') || document.querySelector('#stage[data-mode=error]'),
         needle,
         { timeout: ms },
       );
@@ -290,7 +292,7 @@ async function run(mode) {
         const i = window.serial.indexOf(n);
         return i < 0 ? null : window.events.find((e) => e[0] >= i + n.length)[1];
       }, needle);
-      assert.ok(time, await page.locator('#stage').innerText());
+      assert.ok(time, await page.evaluate(()=>document.querySelector('#stage').innerText+' '+window.serial.slice(-500)));
       return time;
     };
     const shellMs = Math.round((await marker('# ')) - start);
@@ -346,6 +348,12 @@ async function run(mode) {
       await marker('HOTPASS');
       assert.ok(hotMs>0);
     }
+    let loopProbe;
+    if (kwColdC) {
+      await sample('python-hot-end');
+      const {probe}=await import('../../integration/kwcold/probe.mjs');
+      loopProbe=await probe({send,marker,sample});
+    }
     await send('uname -m; exit');
     await page.waitForSelector('#stage[data-mode=off],#stage[data-mode=error]', { timeout: kwColdAB ? 600000 : 90000 });
     const serial = await page.evaluate(() => window.serial);
@@ -366,18 +374,36 @@ async function run(mode) {
     }
     if (paired) {
       assert.equal(r.profile, mode);
-      assert.equal(r.stock, mode === 'upstream' || (kwColdAB && ['upstream-jit','upstream-nojit'].includes(mode)));
-      assert.deepEqual(r.samples.map((s) => s.stage), ['shell','python0','python1','python2','exit']);
+      assert.equal(r.stock, mode === 'upstream' || (kwColdAB && ['upstream-jit','upstream-nojit','upstream-wafex'].includes(mode)));
+      assert.deepEqual(r.samples.map((s) => s.stage), ['shell','python0','python1','python2',
+        ...(kwColdC ? ['python-hot-end','kwcold-probe-ready','kwcold-probe-first','kwcold-probe-reuse','kwcold-probe-exit'] : []),'exit']);
     }
     if (mode !== 'upstream' && !kwColdAB)
       assert.ok(r.compilerClosed && !r.active && r.installed > 0 && r.installed === r.released);
     if (kwColdAB) {
       assert.equal(r.code,0,'Linux guest exit');
       assert.equal(r.stockStopped,true,'Upstream did not stop cleanly');
-      assert.equal(r.stockKernelSha,kwColdPin.sha256,'Worker kernel SHA mismatch');
+      const wafex=mode==='upstream-wafex';
+      if (kwColdC) {
+        r.loopProbe=loopProbe;
+        for (const phase of ['FIRST','REUSE']) {
+          const match=serial.match(new RegExp('KWCOLD_PROBE_'+phase+' '+loopProbe.expected+' ([0-9]+)'));
+          assert.ok(match && Number(match[1])>0,'No guest-only duration');
+          loopProbe[phase.toLowerCase()+'Ns']=Number(match[1]);
+        }
+        if (wafex) {
+          assert.ok(r.hotTier?.closed && r.hotTier.compiles>0);
+          for (const i of [6,7]) {
+            const after=r.samples[i].hotTier,before=r.samples[i-1].hotTier;
+            assert.ok(after.insns-before.insns>14000000 && after.loops>before.loops,
+              'No significant Wafex loop execution: '+JSON.stringify(r.samples));
+          }
+        }
+      }
+      assert.equal(r.stockKernelSha,wafex ? kwColdPin.hotSha : kwColdPin.sha256,'Worker kernel SHA mismatch');
       assert.equal(r.compiler,undefined,'Unexpected H3 compiler');
       const enabled=mode==='upstream-jit';
-      assert.ok(enabled || mode==='upstream-nojit','Unexpected upstream arm');
+      assert.ok(enabled || wafex || mode==='upstream-nojit','Unexpected upstream arm');
       let previous=0;
       for (const s of r.samples) {
         assert.equal(s.enabled,enabled,'Unexpected JIT mode at '+s.stage);
@@ -392,7 +418,7 @@ async function run(mode) {
         compiled:s.compiled-r.samples[i].compiled,failed:s.failed-r.samples[i].failed}));
       r.hotMs=hotMs;
       console.log('KW_COLD_ROUND',JSON.stringify({mode,workload:cliWorkload?'json-tool':'python-squares',
-        kernelSha:r.stockKernelSha,jitEnabled:enabled,shellMs,cold,hotMs,exit:r.samples.at(-1),stopped:r.stockStopped}));
+        kernelSha:r.stockKernelSha,jitEnabled:enabled,shellMs,cold,hotMs,loopProbe,hotTier:r.hotTier,pythonTier:r.samples[4]?.hotTier,exit:r.samples.at(-1),stopped:r.stockStopped}));
     }
     if (paired && mode === 'record') checkRecordGate(r);
     if (process.env.OCI_H3 === '1') {
@@ -559,7 +585,7 @@ try {
     const failures = [];
     const linkedRuns = [];
     const compilerEvidence=new Map();
-    const modes = kwColdAB ? ['upstream-jit','upstream-nojit'] : process.env.OCI_H3 === '1' ? ['upstream',h3AlignedAB ? h3OriginalAlignedMode : h3Variant,h3CandidateMode]
+    const modes = kwColdC ? ['upstream-jit','upstream-nojit','upstream-wafex'] : kwColdAB ? ['upstream-jit','upstream-nojit'] : process.env.OCI_H3 === '1' ? ['upstream',h3AlignedAB ? h3OriginalAlignedMode : h3Variant,h3CandidateMode]
       : process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'
       ? ['upstream','linked-base','linked'] : ['upstream', 'drain', 'record'];
     if (process.env.CPU_PROFILE === 'reverse') modes.reverse();

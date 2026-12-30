@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-name: Compare upstream Linux with and without JIT in Chrome
+name: Compare native kwemu, decoded-only and Wafex hot handoff in Chrome
 on:
   push:
     branches: [codex/kwcold-ab]
@@ -100,13 +100,42 @@ jobs:
           OCI_RUNTIME_PAIRS=1 npm run build
           cp "$RUNNER_TEMP/upstream32.wasm" "$RUNNER_TEMP/kwcold-pin.json" dist/
           cp runner/runtime-h3.mjs dist/run/runtime-pair.mjs
+      - uses: actions/checkout@v4
+        with:
+          repository: wasys-dev/wafex
+          ref: 7636892659152ceb92e6088cb5835d260653b926
+          path: wf-host
+          sparse-checkout: runtime
+          persist-credentials: false
+      - name: Verify and stage the independent compiler and the C kernel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 integration/kwcold/stage.py
+          node integration/kwcold/check.mjs
+          run=52704869467
+          head=dc11ce084bbb0fdbb51e2d94307763888f460c18
+          if [[ $(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq .status) != completed ]]; then
+            gh run watch "$run" --exit-status --interval 30 --compact
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" | jq -e --arg head "$head" \
+            '.head_sha==$head and .conclusion=="success" and .path==".github/workflows/kwcold-linux.yml"'
+          gh run download "$run" --repo "$GITHUB_REPOSITORY" -n "kwcold-linux-$head" -D linux-c
+          (cd linux-c && sha256sum -c SHA256SUMS)
+          cmp linux-c/kwcold-tier.patch integration/kwcold/kwcold-tier.patch
+          cp linux-c/hot32.wasm playground/dist/
+          cd playground/dist
+          hot=$(sha256sum hot32.wasm | cut -d' ' -f1)
+          jq --arg hot "$hot" '. + {hotSha:$hot}' kwcold-pin.json >pins
+          mv pins kwcold-pin.json
       - uses: actions/cache@v4
         with:
           path: playground/.oci-python
           key: oci-python-amd64-126f2210ebec7ff8255c04c07ffe01d28b3bbce1bad53db9eb07291d26515b42
-      - name: Run upstream JIT on and off in Chrome
+      - name: Run three x86 CPU modes in Chrome
         working-directory: playground
-        run: OCI_RUNTIME_PAIRS=1 KW_COLD_AB=1 node runner/exec.mjs python
+        run: OCI_RUNTIME_PAIRS=1 KW_COLD_AB=1 KW_COLD_C=1 node runner/exec.mjs python
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -115,3 +144,15 @@ jobs:
             playground/python.jsonl
             playground/dist/kwcold-pin.json
           if-no-files-found: warn
+  report:
+    needs: python
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: kwcold-${{ github.run_id }}-*
+          path: receipts
+      - run: python3 integration/kwcold/report.py receipts

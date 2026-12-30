@@ -56,6 +56,9 @@ export function makeHot(module) {
   const stats={calls:0,declined:0,compiles:0,compiledMs:0,entries:0,insns:0,
     loops:0,reused:0,evicted:0,changed:0,closed:false};
   function lower(pc,bytes,n) {
+    // A rel32 displacement may wrap across zero (canonical either way).
+    // Defer to the CPU fault path near the upper canonical boundary.
+    if (pc+0x80001000n>=(1n<<47n)) return null;
     if (n>32 || !admitted(bytes,n)) return null;
     const start=performance.now();
     if (!compiler) {

@@ -88,9 +88,10 @@ export async function runtimePair(profile) {
   if (globalThis.h3Rel32) profile = profile === 'rel32-proof' ? 'xpage256-JITproof' : 'xpage256-JITreplay';
   const trace = profile.startsWith('diag-');
   globalThis.h3Diagnostic = trace ? profile : null;
-  const stockAB = profile === 'upstream-jit' || profile === 'upstream-nojit';
+  const hybrid = profile === 'upstream-wafex';
+  const stockAB = hybrid || profile === 'upstream-jit' || profile === 'upstream-nojit';
   const stock = profile === 'upstream' || stockAB;
-  const stockJit = profile !== 'upstream-nojit';
+  const stockJit = !hybrid && profile !== 'upstream-nojit';
   const xpage = ['xpage256','xpage256-CIR-replay','xpage256-JITproof','xpage256-JITreplay'].includes(profile);
   const chainMode = xpage ? (deferred ? 3 : 2) : 0;
   globalThis.h3CirMemo = profile === 'h3-exact';
@@ -115,7 +116,7 @@ export async function runtimePair(profile) {
     if (!response.ok) throw Error('Missing upstream pin');
     const pin=await response.json();
     if (!/^[0-9a-f]{64}$/.test(pin.sha256)) throw Error('Invalid upstream pin');
-    return pin.sha256;
+    return hybrid ? pin.hotSha : pin.sha256;
   })() : null;
   const pins=stock ? null : await (async () => {
     const response=await fetch('/h3-compiler-pins.json');
@@ -139,19 +140,29 @@ export async function runtimePair(profile) {
   }
   const [{ createKernel }, kernel, compiler] = await Promise.all([
     import('/off/@wasys-dev/unkernel/dist/web.mjs'),
-    load(stock ? 'upstream32' : 'h3-kernel', stockKernelSha),
+    load(hybrid ? 'hot32' : stock ? 'upstream32' : 'h3-kernel', stockKernelSha),
     stock ? null : load(alternative ? 'h3-candidate-compiler' : 'h3-compiler', pins[variantName]),
   ]);
   if (!stock && compilerSha!==pins[variantName]) throw Error('Missing verified H3 compiler');
   if (WebAssembly.Module.imports(kernel).some(e => e.module === 'wafex') === stock)
     throw Error('Unexpected CPU backend');
+  let hotTier;
+  if (hybrid) {
+    if (!WebAssembly.Module.imports(kernel).some(i=>i.module==='unkernel' && i.name==='kw_host_wafex_hot'))
+      throw Error('Missing Wafex handoff');
+    const {makeHot}=await import('./hot.mjs');
+    // Include compiler download and validation in the boot time. Its C++
+    // instance is only constructed on the first admitted hot block.
+    hotTier=makeHot(await load('hot-compiler','90b5ac4d1b8a38857d602160da4adb0b1f0343011f2b83fa788d97f770202e6c'));
+  }
   const options = {
     cpus: 1, jit: stockJit, cmdline: 'console=hvc0 rdinit=/init',
     ...(stock ? { kernel } : { wafexRuntime: { kernel, compiler, mode } }),
   };
   const samples = [];
   let readBackend;
-  function bind(instance, memory) {
+  function bind(instance, memory, imports) {
+    if (hybrid) imports.unkernel.kw_host_wafex_hot=(...args)=>hotTier.hot(memory,...args);
     if (stock) return;
     readBackend = () => {
       const e = instance.exports;
@@ -197,7 +208,7 @@ export async function runtimePair(profile) {
   function sample(vm, stage) {
     if (stock) {
       const { compiled, failed, enabled } = vm.stats().jit;
-      samples.push({ stage, compiled, failed, enabled });
+      samples.push({ stage, compiled, failed, enabled, ...(hybrid ? {hotTier:{...hotTier.stats}} : {}) });
       return;
     }
     const { calls, preRA, stats, cold, coldMemo, h3, portable } = vm.executionStats;
@@ -240,6 +251,7 @@ export async function runtimePair(profile) {
       const last = samples.at(-1);
       const stopped=await vm.stop();
       stockStopped=stopped.code===0;
+      hotTier?.close();
       const validJit=stockJit ? last.enabled===true && last.compiled>0 :
         last.enabled===false && last.compiled===0;
       if (stopped.code || (stockAB && !stockStopped) || !validJit || last.failed !== 0)
@@ -402,7 +414,7 @@ export async function runtimePair(profile) {
       throw Error('Missing aligned origin replay or resident entry evidence '+JSON.stringify({alignedProof,stageFixed}));
     const loopShape=globalThis.h3LoopShape ? globalThis.readH3Stats().loopShape : undefined;
     return { profile:requestedProfile, samples, stock, h3:true, stockKernelSha:stockKernelSha ?? undefined,
-      stockStopped:stockAB ? stockStopped : undefined,
+      hotTier:hotTier?.stats, stockStopped:stockAB ? stockStopped : undefined,
       normalJit, regionCoverage, stageFixed, alignedProof, loopShape,
       compiler:stock ? undefined : {variant:variantName, sha:compilerSha} };
   }
