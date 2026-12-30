@@ -242,13 +242,13 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   // Count distinct 64-byte slices feeding the normal JIT, never a speculative
   // promotion itself. Collisions replace the hint; no guest data is consulted.
   const threshold=globalThis.h3HelperMode==='warm2' ? 2 : globalThis.h3HelperMode==='warm4' ? 4 : 0;
-  const recent=threshold ? new Array(512) : null;
+  const regionSeeds=threshold ? new Array(512) : null;
   function warmPage(pc,seed) {
     const page=pc>>12n, slot=Number(page & 511n);
-    let row=recent[slot];
+    let row=regionSeeds[slot];
     if (!row || row.page!==page) {
       if (!seed) return false;
-      row=recent[slot]={page,seen:0n,n:0};
+      row=regionSeeds[slot]={page,seen:0n,n:0};
     }
     const bit=1n<<((pc>>6n)&63n);
     if (seed && !(row.seen&bit)) {
@@ -528,7 +528,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         // Check all CIR and normal JIT reuse paths first. Demand-compile
         // this exact entry only, and preserve all kernel limits, authorization,
         // slot installation and retry paths. No speculative next page.
-        if (recent && phase==='verify' && !candidate && !fromMemo && !coldGlobalHit &&
+        if (regionSeeds && phase==='verify' && !candidate && !fromMemo && !coldGlobalHit &&
             !warmCandidate && limit===64 && isPfnJitRequest(pc,bytes,limit,pages) && warmPage(pc,false)) {
           ++region.neighbors;
           return jit(mem,pc,bytes,limit,countPtr,output,capacity);
@@ -634,7 +634,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         ++m.fallbacks;
       } else {
         ++m.gateRejected;
-        if (recent && limit===64 && isPfnJitRequest(pc,bytes,limit,pages)) warmPage(pc,true);
+        if (regionSeeds && limit===64 && isPfnJitRequest(pc,bytes,limit,pages)) warmPage(pc,true);
       }
     }
     // A rejected draft never publishes its provisional output. Recompile
