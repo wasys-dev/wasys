@@ -101,6 +101,7 @@ const workloads = [
     ],
     segments: [
       ['runner_command_begin', 'runner_command_complete', 'inclusive full SQLite command', true],
+      ['runner_command_begin', 'sqlite3_startup_begin', 'outer shell setup before SQLite'],
       ['sqlite3_startup_begin', 'sqlite3_startup_complete', 'SQLite CLI startup'],
       ['sqlite3_schema_begin', 'sqlite3_schema_complete', 'SQLite schema creation'],
       ['sqlite3_insert_begin', 'sqlite3_insert_complete', 'SQLite recursive bulk insert'],
@@ -112,6 +113,7 @@ const workloads = [
       ['sqlite3_recursive_sum_begin', 'sqlite3_recursive_sum_complete', 'SQLite recursive sum'],
       ['sqlite3_final_verification_begin', 'sqlite3_final_verification_complete', 'SQLite final exact-output verification'],
       ['sqlite3_shutdown_begin', 'sqlite3_shutdown_complete', 'SQLite CLI shutdown'],
+      ['sqlite3_shutdown_complete', 'runner_command_complete', 'outer shell cleanup after SQLite'],
     ],
   },
   {
@@ -129,6 +131,7 @@ const workloads = [
     diagnosticTrace: true,
     segments: [
       ['runner_command_begin', 'runner_command_complete', 'inclusive full SQLite command', true],
+      ['runner_command_begin', 'sqlite3_startup_begin', 'outer shell setup before SQLite'],
       ['sqlite3_startup_begin', 'sqlite3_startup_complete', 'SQLite CLI startup'],
       ['sqlite3_schema_begin', 'sqlite3_schema_complete', 'SQLite schema creation'],
       ['sqlite3_insert_begin', 'sqlite3_insert_complete', 'SQLite recursive bulk insert'],
@@ -140,6 +143,7 @@ const workloads = [
       ['sqlite3_recursive_sum_begin', 'sqlite3_recursive_sum_complete', 'SQLite recursive sum'],
       ['sqlite3_final_verification_begin', 'sqlite3_final_verification_complete', 'SQLite final exact-output verification'],
       ['sqlite3_shutdown_begin', 'sqlite3_shutdown_complete', 'SQLite CLI shutdown'],
+      ['sqlite3_shutdown_complete', 'runner_command_complete', 'outer shell cleanup after SQLite'],
     ],
   },
   {
@@ -150,10 +154,12 @@ const workloads = [
     expectedGccVersion: /^15\.2(?:\.|$)/,
     segments: [
       ['runner_command_begin', 'runner_command_complete', 'inclusive full GCC command', true],
+      ['runner_command_begin', 'gcc15_startup_begin', 'outer shell setup before GCC'],
       ['gcc15_startup_begin', 'gcc15_startup_complete', 'GCC guest startup'],
       ['gcc15_driver_discovery_begin', 'gcc15_driver_discovery_complete', 'GCC target and driver discovery'],
       ['gcc15_compile_begin', 'gcc15_compile_complete', 'GCC compile, assembler and linker process chain'],
       ['gcc15_compute_begin', 'gcc15_compute_complete', 'compiled pthread, atomic, signal, mmap and SSE2 workload'],
+      ['gcc15_run_complete', 'runner_command_complete', 'outer shell cleanup after GCC'],
     ],
   },
   {
@@ -165,10 +171,12 @@ const workloads = [
     diagnosticTrace: true,
     segments: [
       ['runner_command_begin', 'runner_command_complete', 'inclusive full GCC command', true],
+      ['runner_command_begin', 'gcc15_startup_begin', 'outer shell setup before GCC'],
       ['gcc15_startup_begin', 'gcc15_startup_complete', 'GCC guest startup'],
       ['gcc15_driver_discovery_begin', 'gcc15_driver_discovery_complete', 'GCC target and driver discovery'],
       ['gcc15_compile_begin', 'gcc15_compile_complete', 'GCC compile, assembler and linker process chain'],
       ['gcc15_compute_begin', 'gcc15_compute_complete', 'compiled pthread, atomic, signal, mmap and SSE2 workload'],
+      ['gcc15_run_complete', 'runner_command_complete', 'outer shell cleanup after GCC'],
     ],
   },
   {
