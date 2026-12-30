@@ -165,16 +165,18 @@ export async function stageX8664Alpine({
     ...(manifest.requiredEntries ?? DEFAULT_REQUIRED_ENTRIES),
     ...requiredEntries,
   ];
+  const defaultAlpineRel = manifest.distro?.name === "alpine" ? manifest.distro?.version ?? null : null;
   const proof = verifyX8664Archive(
     { entries, links, format: gzip ? "newc.gz" : "newc" },
     {
       allowedInterpreters: policy.allowedInterpreters ?? DEFAULT_ALLOWED_INTERPRETERS,
       defaultLibrarySearchPaths: policy.defaultLibrarySearchPaths ?? DEFAULT_LIB_SEARCH_PATHS,
       requiredEntries: [...new Set(allRequired)],
-      expectedAlpineRelease: expectedAlpineRelease ?? manifest.distro?.version ?? null,
+      expectedAlpineRelease: expectedAlpineRelease ?? defaultAlpineRel,
       expectedLibzSoname: policy.expectedLibzSoname ?? "libz.so.1",
       expectedLibcSoname: policy.expectedLibcSoname ?? "libc.musl-x86_64.so.1",
       requiredLibzSymbols: policy.requiredLibzSymbols ?? DEFAULT_REQUIRED_LIBZ_SYMBOLS,
+      useLdSoConf: policy.useLdSoConf ?? false,
       requireLibz,
       scanAllElfs: policy.scanAllElfs ?? true,
       strictSymlinks: policy.strictSymlinks ?? true,

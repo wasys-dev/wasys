@@ -1,0 +1,98 @@
+# SPDX-License-Identifier: MIT
+name: Upstream glibc distro proof (Z3)
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - integration/upstream-distro/**
+      - .github/workflows/upstream-distro-glibc-proof.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: upstream-distro-glibc-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  glibc-bookworm-proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Run synthetic upstream-distro unit tests (Alpine + glibc multiarch)
+        run: node --test integration/upstream-distro/upstream-distro.test.mjs
+      - name: Export real Debian bookworm-slim amd64 image with python3 and zlib1g
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/out"
+          docker pull --platform linux/amd64 debian:bookworm-slim
+          docker run --rm --platform linux/amd64 -v "$RUNNER_TEMP/out:/out" debian:bookworm-slim sh -eu -c '
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq
+            apt-get install -y -qq --no-install-recommends python3 zlib1g > /dev/null
+            rm -rf /var/lib/apt/lists/*
+            dpkg-query -W -f="${Package}=${Version} (${Architecture})\n" libc6 zlib1g python3 coreutils dash | sort > /out/installed-packages.txt
+            cat /out/installed-packages.txt
+            tar -cf /out/debian-bookworm-amd64-python.tar \
+              --exclude=./proc --exclude=./sys --exclude=./dev --exclude=./.dockerenv \
+              --exclude=./out \
+              -C / .
+          '
+      - name: Stage and verify shared glibc x86_64 cpio with loader/ISA and libz export proof
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/out"
+          node integration/upstream-distro/stage-x86_64-alpine.mjs \
+            --manifest integration/upstream-distro/manifest-glibc.json \
+            --base "$OUT/debian-bookworm-amd64-python.tar" \
+            --require /bin/sh \
+            --require /usr/bin/python3 \
+            --require-libz \
+            --add-dev-console \
+            --out "$OUT/shared-debian-bookworm-x86_64.cpio" \
+            --provenance "$OUT/shared-debian-bookworm-x86_64.provenance.json" \
+            > /dev/null
+          node integration/upstream-distro/verify-x86_64-loader.mjs \
+            "$OUT/shared-debian-bookworm-x86_64.cpio" \
+            --manifest integration/upstream-distro/manifest-glibc.json \
+            --require /bin/sh \
+            --require /usr/bin/python3 \
+            --require-libz \
+            --out "$OUT/loader-proof.json" \
+            > /dev/null
+          jq -e '
+            .ok == true and
+            .arch == "x86_64" and
+            .emX8664Count > 0 and
+            (.wrongArchEntries | length) == 0 and
+            (.rejectedEntries | length) == 0 and
+            (.missingNeeded | length) == 0 and
+            (.missingRequired | length) == 0 and
+            (.symlinkErrors | length) == 0 and
+            .interpreters == ["/lib64/ld-linux-x86-64.so.2"] and
+            .libcPresent == true and
+            .libz.present == true and
+            .libz.soname == "libz.so.1" and
+            .libz.verifiedSymbols == ["crc32", "adler32", "crc32_z", "adler32_z"]
+          ' "$OUT/loader-proof.json"
+          (
+            cd "$OUT"
+            sha256sum shared-debian-bookworm-x86_64.cpio shared-debian-bookworm-x86_64.provenance.json loader-proof.json installed-packages.txt > SHA256SUMS
+            cat SHA256SUMS
+          )
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: upstream-debian-bookworm-x86_64-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/out/shared-debian-bookworm-x86_64.cpio
+            ${{ runner.temp }}/out/shared-debian-bookworm-x86_64.provenance.json
+            ${{ runner.temp }}/out/loader-proof.json
+            ${{ runner.temp }}/out/installed-packages.txt
+            ${{ runner.temp }}/out/SHA256SUMS
+          retention-days: 7
+          if-no-files-found: warn

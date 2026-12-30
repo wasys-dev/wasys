@@ -745,23 +745,120 @@ function isVirtualFsTarget(resolvedTarget) {
 }
 
 function followSymlinkChain(entries, links, inputPath, maxDepth = 40) {
-  let current = normalizeArchivePath(inputPath, true);
-  const visited = new Set();
-  for (let depth = 0; depth <= maxDepth; depth++) {
-    if (!entries.has(current)) return { entry: null, finalPath: current };
-    const entry = entries.get(current);
-    if ((entry.mode & S_IFMT) !== S_IFLNK) {
-      return { entry, finalPath: current };
-    }
-    if (visited.has(current)) {
-      throw new Error(`Cyclic symlink: ${inputPath} (loop at ${current})`);
-    }
-    visited.add(current);
-    const link = links.get(current);
-    if (!link) throw new Error(`Missing symlink metadata for ${current}`);
-    current = link.resolvedTarget;
+  const norm = normalizeArchivePath(inputPath, true);
+  if (norm === ".") {
+    return { entry: entries.get(".") ?? null, finalPath: "." };
   }
-  throw new Error(`Too many symlink levels resolving ${inputPath}`);
+  const remaining = norm.split("/");
+  const resolved = [];
+  let symlinkHops = 0;
+
+  while (remaining.length > 0) {
+    const part = remaining.shift();
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (resolved.length > 0) resolved.pop();
+      continue;
+    }
+    const candidate = resolved.length ? `${resolved.join("/")}/${part}` : part;
+    if (!entries.has(candidate)) {
+      const rest = [part];
+      for (const rem of remaining) {
+        if (!rem || rem === ".") continue;
+        if (rem === "..") {
+          if (rest.length > 0) rest.pop();
+          else if (resolved.length > 0) resolved.pop();
+        } else {
+          rest.push(rem);
+        }
+      }
+      const tailParts = [...resolved, ...rest];
+      return { entry: null, finalPath: tailParts.length ? tailParts.join("/") : "." };
+    }
+    const entry = entries.get(candidate);
+    if ((entry.mode & S_IFMT) === S_IFLNK) {
+      if (++symlinkHops > maxDepth) {
+        throw new Error(`Too many symlink levels resolving ${inputPath}`);
+      }
+      const link = links.get(candidate);
+      if (!link) throw new Error(`Missing symlink metadata for ${candidate}`);
+      const rawTarget = link.rawTarget;
+      if (rawTarget.startsWith("/")) {
+        resolved.length = 0;
+      }
+      const targetParts = rawTarget.split("/").filter((p) => p.length > 0);
+      remaining.unshift(...targetParts);
+      continue;
+    }
+    resolved.push(part);
+  }
+
+  const finalPath = resolved.length ? resolved.join("/") : ".";
+  return { entry: entries.get(finalPath) ?? null, finalPath };
+}
+
+export function readLdSoConfSearchPaths(entries, links, confPath = "etc/ld.so.conf") {
+  const dirs = [];
+  const seenDirs = new Set();
+  const seenFiles = new Set();
+
+  const addDir = (rawDir) => {
+    const trimmed = rawDir.trim();
+    if (!trimmed) return;
+    let cleaned = trimmed;
+    while (cleaned.startsWith("/")) cleaned = cleaned.slice(1);
+    cleaned = cleaned.replace(/\/+/g, "/").replace(/\/$/, "");
+    if (!cleaned || cleaned === "." || cleaned.split("/").some((p) => p === "..")) return;
+    if (!seenDirs.has(cleaned)) {
+      seenDirs.add(cleaned);
+      dirs.push(cleaned);
+    }
+  };
+
+  const parseFile = (relPath) => {
+    if (seenFiles.has(relPath)) return;
+    seenFiles.add(relPath);
+    let entry = null;
+    try {
+      entry = resolveVfsPath(entries, links, relPath);
+    } catch {
+      return;
+    }
+    if (!entry || (entry.mode & S_IFMT) !== S_IFREG) return;
+    const text = entry.data.toString("utf8");
+    for (const rawLine of text.split(/\r?\n/)) {
+      const line = rawLine.replace(/#.*$/, "").trim();
+      if (!line) continue;
+      if (/^include\s+/.test(line)) {
+        const patternRaw = line.replace(/^include\s+/, "").trim();
+        let pattern = patternRaw;
+        while (pattern.startsWith("/")) pattern = pattern.slice(1);
+        const slash = pattern.lastIndexOf("/");
+        const dirPrefix = slash < 0 ? "" : pattern.slice(0, slash + 1);
+        const fileGlob = slash < 0 ? pattern : pattern.slice(slash + 1);
+        if (fileGlob.includes("*")) {
+          const regex = new RegExp(
+            `^${fileGlob.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", "[^/]*")}$`,
+          );
+          const matched = [...entries.keys()]
+            .filter((k) => {
+              if (!k.startsWith(dirPrefix)) return false;
+              const rest = k.slice(dirPrefix.length);
+              return !rest.includes("/") && regex.test(rest);
+            })
+            .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+          for (const m of matched) parseFile(m);
+        } else {
+          parseFile(pattern);
+        }
+      } else {
+        addDir(line);
+      }
+    }
+  };
+
+  parseFile(confPath);
+  return dirs;
 }
 
 export function resolveVfsPath(entries, links, inputPath, maxDepth = 40) {
@@ -821,6 +918,7 @@ export function verifyX8664Archive(parsed, options = {}) {
     expectedLibzSoname = "libz.so.1",
     expectedLibcSoname = "libc.musl-x86_64.so.1",
     requiredLibzSymbols = DEFAULT_REQUIRED_LIBZ_SYMBOLS,
+    useLdSoConf = false,
     requireLibz = false,
     scanAllElfs = true,
     strictSymlinks = true,
@@ -829,6 +927,11 @@ export function verifyX8664Archive(parsed, options = {}) {
   } = options;
 
   const { entries, links } = parsed;
+  const effectiveSearchPaths = [...defaultLibrarySearchPaths];
+  const ldSoConfPaths = useLdSoConf ? readLdSoConfSearchPaths(entries, links) : [];
+  for (const dir of ldSoConfPaths) {
+    if (!effectiveSearchPaths.includes(dir)) effectiveSearchPaths.push(dir);
+  }
   const allowedInterpSet = new Set(allowedInterpreters);
   const errors = [];
   const rejectedEntries = [];
@@ -847,6 +950,7 @@ export function verifyX8664Archive(parsed, options = {}) {
   let libzPath = null;
   let libcPath = null;
   let alpineRelease = null;
+  let debianVersion = null;
 
   const releaseEntry = entries.get("etc/alpine-release");
   if (releaseEntry && (releaseEntry.mode & S_IFMT) === S_IFREG) {
@@ -856,6 +960,11 @@ export function verifyX8664Archive(parsed, options = {}) {
     }
   } else if (expectedAlpineRelease) {
     errors.push(`Missing /etc/alpine-release (expected '${expectedAlpineRelease}')`);
+  }
+
+  const debianEntry = entries.get("etc/debian_version");
+  if (debianEntry && (debianEntry.mode & S_IFMT) === S_IFREG) {
+    debianVersion = debianEntry.data.toString("utf8").trim();
   }
 
   for (const name of entries.keys()) {
@@ -938,7 +1047,7 @@ export function verifyX8664Archive(parsed, options = {}) {
     }
 
     const originDir = entry.name.includes("/") ? entry.name.slice(0, entry.name.lastIndexOf("/")) : ".";
-    const searchPaths = expandSearchPaths(info.runpath || info.rpath, originDir, defaultLibrarySearchPaths);
+    const searchPaths = expandSearchPaths(info.runpath || info.rpath, originDir, effectiveSearchPaths);
     for (const soname of info.needed) {
       let resolved = null;
       for (const dir of searchPaths) {
@@ -966,7 +1075,7 @@ export function verifyX8664Archive(parsed, options = {}) {
   }
 
   let libzEntry = null;
-  for (const libDir of defaultLibrarySearchPaths) {
+  for (const libDir of effectiveSearchPaths) {
     if (!libzEntry && expectedLibzSoname) {
       try {
         const z = resolveVfsPath(entries, links, `${libDir}/${expectedLibzSoname}`);
@@ -1108,6 +1217,8 @@ export function verifyX8664Archive(parsed, options = {}) {
     arch: "x86_64",
     format: parsed.format ?? "unknown",
     alpineRelease,
+    debianVersion,
+    ldSoConfSearchPaths: ldSoConfPaths,
     entryCount: entries.size,
     symlinkCount: links.size,
     emX8664Count,

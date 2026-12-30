@@ -75,14 +75,16 @@ export async function runVerify(argv) {
     requiredOs: manifest.distro?.requiredOciOs ?? "linux",
     requiredArch: manifest.distro?.requiredOciArchitecture ?? "amd64",
   });
+  const defaultAlpineRel = manifest.distro?.name === "alpine" ? manifest.distro?.version ?? null : null;
   const report = verifyX8664Archive(parsed, {
     allowedInterpreters: policy.allowedInterpreters ?? DEFAULT_ALLOWED_INTERPRETERS,
     defaultLibrarySearchPaths: policy.defaultLibrarySearchPaths ?? DEFAULT_LIB_SEARCH_PATHS,
     requiredEntries: [...new Set(requiredEntries)],
-    expectedAlpineRelease: opts.alpineRelease ?? manifest.distro?.version ?? null,
+    expectedAlpineRelease: opts.alpineRelease ?? defaultAlpineRel,
     expectedLibzSoname: policy.expectedLibzSoname ?? "libz.so.1",
     expectedLibcSoname: policy.expectedLibcSoname ?? "libc.musl-x86_64.so.1",
     requiredLibzSymbols: policy.requiredLibzSymbols ?? DEFAULT_REQUIRED_LIBZ_SYMBOLS,
+    useLdSoConf: policy.useLdSoConf ?? false,
     requireLibz: opts.requireLibz,
     scanAllElfs: opts.scanAllElfs && (policy.scanAllElfs ?? true),
     strictSymlinks: policy.strictSymlinks ?? true,

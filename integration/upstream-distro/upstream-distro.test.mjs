@@ -927,3 +927,76 @@ test("python zlib acceptance oracle enforces halt exit, parity, and real thunk h
   const leakDisabled = [passing[0], passing[1], makeLeg("thunk-disabled", 1, 100), passing[3]];
   assert.equal(evaluatePythonZlibRuns(leakDisabled).ok, false);
 });
+
+test("glibc multiarch merged-/usr layout, ld.so.conf.d, and libz exports verify cleanly", () => {
+  const manifest = loadDefaultManifest(path.join(__dirname, "manifest-glibc.json"));
+  assert.equal(manifest.distro.name, "debian");
+  assert.deepEqual(manifest.loaderPolicy.allowedInterpreters, ["/lib64/ld-linux-x86-64.so.2"]);
+  assert.equal(manifest.loaderPolicy.useLdSoConf, true);
+
+  const entries = new Map();
+  const dir = (name) => entries.set(name, { name, mode: 0o040755, nlink: 2, data: Buffer.alloc(0) });
+  const file = (name, data, mode = 0o100755) => entries.set(name, { name, mode, nlink: 1, data: Buffer.from(data) });
+  const link = (name, target) => entries.set(name, { name, mode: 0o120777, nlink: 1, data: Buffer.from(target, "utf8") });
+
+  dir(".");
+  dir("etc");
+  dir("etc/ld.so.conf.d");
+  dir("usr");
+  dir("usr/bin");
+  dir("usr/lib");
+  dir("usr/lib/x86_64-linux-gnu");
+  dir("usr/lib64");
+  dir("opt");
+  dir("opt/custom-lib");
+  // Debian merged-/usr top-level symlinks.
+  link("bin", "usr/bin");
+  link("lib", "usr/lib");
+  link("lib64", "usr/lib64");
+
+  file("etc/debian_version", "12.9\n", 0o100644);
+  file("etc/ld.so.conf", "include /etc/ld.so.conf.d/*.conf\n", 0o100644);
+  file("etc/ld.so.conf.d/custom.conf", "/opt/custom-lib\n", 0o100644);
+
+  file("usr/bin/sh", makeElf64({ interp: "/lib64/ld-linux-x86-64.so.2", needed: ["libc.so.6"] }), 0o100755);
+  file(
+    "usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
+    makeElf64({ soname: "ld-linux-x86-64.so.2" }),
+    0o100755,
+  );
+  link("usr/lib64/ld-linux-x86-64.so.2", "../lib/x86_64-linux-gnu/ld-linux-x86-64.so.2");
+  file("usr/lib/x86_64-linux-gnu/libc.so.6", makeElf64({ soname: "libc.so.6" }), 0o100755);
+  file(
+    "usr/lib/x86_64-linux-gnu/libz.so.1.2.13",
+    makeElf64({ soname: "libz.so.1", exports: DEFAULT_REQUIRED_LIBZ_SYMBOLS }),
+    0o100755,
+  );
+  link("usr/lib/x86_64-linux-gnu/libz.so.1", "libz.so.1.2.13");
+  file("opt/custom-lib/libextra.so.1", makeElf64({ soname: "libextra.so.1" }), 0o100755);
+  file(
+    "usr/bin/python3",
+    makeElf64({
+      interp: "/lib64/ld-linux-x86-64.so.2",
+      needed: ["libc.so.6", "libz.so.1", "libextra.so.1"],
+    }),
+    0o100755,
+  );
+
+  const report = verifyX8664Archive(parseNewcCpio(writeReproducibleNewcCpio(entries)), {
+    allowedInterpreters: manifest.loaderPolicy.allowedInterpreters,
+    defaultLibrarySearchPaths: manifest.loaderPolicy.defaultLibrarySearchPaths,
+    requiredEntries: manifest.requiredEntries,
+    expectedLibcSoname: manifest.loaderPolicy.expectedLibcSoname,
+    expectedLibzSoname: manifest.loaderPolicy.expectedLibzSoname,
+    requiredLibzSymbols: manifest.loaderPolicy.requiredLibzSymbols,
+    useLdSoConf: true,
+    requireLibz: true,
+  });
+  assert.equal(report.ok, true, report.errors.join("; "));
+  assert.equal(report.debianVersion, "12.9");
+  assert.equal(report.libcPresent, true);
+  assert.equal(report.libz.present, true);
+  assert.deepEqual(report.ldSoConfSearchPaths, ["opt/custom-lib"]);
+  assert.deepEqual(report.interpreters, ["/lib64/ld-linux-x86-64.so.2"]);
+  assert.deepEqual(report.libz.verifiedSymbols, DEFAULT_REQUIRED_LIBZ_SYMBOLS);
+});
