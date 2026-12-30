@@ -2,7 +2,7 @@
 name: Compare H3 reuse on the Python json.tool CLI in Chrome
 on:
   push:
-    branches: [codex/h3-frame-mixed]
+    branches: [codex/h3-ab-pair-flags]
   workflow_dispatch:
 permissions:
   contents: read

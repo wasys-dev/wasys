@@ -1,0 +1,15 @@
+{
+  "repo": "wasys-dev/wafex",
+  "repo_id": 1457269669,
+  "workflow": ".github/workflows/ci.yml",
+  "event": "workflow_dispatch",
+  "prefix": "experimental-cir",
+  "branch": "codex/h3-pair-flags",
+  "head": "9c7cbcbb5fb09fec4f3c4fac52140ed79a2d4568",
+  "build": "9c7cbcbb5fb09fec4f3c4fac52140ed79a2d4568",
+  "run": 52647115356,
+  "artifact": 18198049657,
+  "archive_bytes": 1950889,
+  "archive_sha": "b2e08ed7416d3297d4e508e3594dbae953fbd1ecf88329d06a6f4b6da17bebf8",
+  "wasm_sha": "54570bc63d78e10719b29697fd27bcb335b67c66cdd2332c4faeeca4f394737e"
+}
