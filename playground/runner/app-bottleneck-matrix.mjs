@@ -381,9 +381,11 @@ try {
         await sendLine("printf '%s' '" + chunk + "' >> " + scriptPath);
       const outputOffset = await page.evaluate(() => window.serial.length);
       const doneMarker = 'C3_APP_DONE_' + workload.name + '_';
-      const runCommand = "printf 'C3_PHASE|runner|command_begin\\n'; base64 -d '" + scriptPath +
+      // Avoid embedding a complete phase marker in the terminal-echoed command.
+      // Otherwise a wrapped input line can be mistaken for guest output by the observer.
+      const runCommand = "printf 'C3_PHASE|runner|command_%s\\n' begin; base64 -d '" + scriptPath +
         "' >/tmp/c3-app-bottleneck.sh && /bin/sh /tmp/c3-app-bottleneck.sh; rc=$?; printf '\\n" +
-        doneMarker + "%s\\n' \"$rc\"; printf 'C3_PHASE|runner|command_complete\\n'";
+        doneMarker + "%s\\n' \"$rc\"; printf 'C3_PHASE|runner|command_%s\\n' complete";
       const startedAt = await page.evaluate(() => performance.now());
       await page.locator('.xterm-helper-textarea').focus();
       await page.keyboard.insertText(runCommand);
