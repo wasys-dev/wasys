@@ -273,7 +273,7 @@ async function run(mode) {
             modules:diff(end.pc,prev.pc,['hits','moved','misses','plain','evictions','admissionRejects','instances','compiles','reused','movedReuse','stateful','retained'])} : {}),
           ...diff(end.preRA,prev.preRA,['totalFrontendDecodes','totalRARuns','exportHits','lowerCalls']),
           ...(end.warm ? {early:end.early-prev.early,warm:diff(end.warm,prev.warm,['hits','verified','replayed','different'])} : {}),
-          region:diff(end.region,prev.region,['built','blocks','multi','insns','bytes','wide','staged']),
+          region:diff(end.region,prev.region,['built','blocks','multi','insns','bytes','wide','staged','neighbors','seeds']),
           nr:end.backend.nr,
           cirEvictions:end.portable ? end.portable.evictions-prev.portable.evictions : 0,
           retireCount:end.backend.retireCount-prev.backend.retireCount,
@@ -354,7 +354,7 @@ try {
     const failures = [];
     const linkedRuns = [];
     const variant = 'pfn-batch-edge-online-joint-defer-hot-exact-shared-sets-rolling-prefix-32';
-    const modes = process.env.OCI_H3 === '1' ? ['upstream','single-'+variant,'short-'+variant,'inline-'+variant]
+    const modes = process.env.OCI_H3 === '1' ? ['upstream','inline-'+variant,'warm2-'+variant,'warm4-'+variant]
       : process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'
       ? ['upstream','linked-base','linked'] : ['upstream', 'drain', 'record'];
     if (process.env.CPU_PROFILE === 'reverse') modes.reverse();

@@ -21,7 +21,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   // One policy per worker and module memo. Keep the CIR fallback ABI unchanged.
   const normalOptions=Object.freeze({...defaultOptions,
     hoistFastMem:globalThis.h3HelperMode!=='internal',
-    inlineTlb:['single','short','inline'].includes(globalThis.h3HelperMode),
+    inlineTlb:['warm2','warm4','inline'].includes(globalThis.h3HelperMode),
     multiblock:globalThis.h3HelperMode!=='single'});
   const enabled=requested!==null;
   if (enabled ? mode!=='hybrid' : mode!=='jit') throw Error('Invalid H3 execution mode');
@@ -235,7 +235,29 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     return Number(e.kwfex_abi10_cir_stage_draft(
       pc,candidate.consumed,output,candidate.cir.length))===1;
   }
-  const region={built:0, blocks:0, multi:0, insns:0, bytes:0, wide:0, staged:0};
+  const region={built:0, blocks:0, multi:0, insns:0, bytes:0, wide:0, staged:0, neighbors:0, seeds:0};
+  // Only a tier-selection hint. No module, address translation, instruction
+  // bytes or permissions are kept here. A stale hint across exec/AS switches
+  // can choose a different compiler tier, never a previously authorized block.
+  // Count distinct 64-byte slices feeding the normal JIT, never a speculative
+  // promotion itself. Collisions replace the hint; no guest data is consulted.
+  const threshold=globalThis.h3HelperMode==='warm2' ? 2 : globalThis.h3HelperMode==='warm4' ? 4 : 0;
+  const recent=threshold ? new Array(512) : null;
+  function warmPage(pc,seed) {
+    const page=pc>>12n, slot=Number(page & 511n);
+    let row=recent[slot];
+    if (!row || row.page!==page) {
+      if (!seed) return false;
+      row=recent[slot]={page,seen:0n,n:0};
+    }
+    const bit=1n<<((pc>>6n)&63n);
+    if (seed && !(row.seen&bit)) {
+      ++row.n;
+      row.seen|=bit;
+      ++region.seeds;
+    }
+    return row.n>=threshold;
+  }
   function jit(mem, pc, bytes, limit, countPtr, output, capacity, branchPage, prior, normalPfn=true) {
     if (!m.jitCalls) console.log('H3_NORMAL_HELPERS',JSON.stringify(normalOptions));
     ++m.jitCalls;
@@ -503,6 +525,14 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
             }
           }
         }
+        // Check all CIR and normal JIT reuse paths first. Demand-compile
+        // this exact entry only, and preserve all kernel limits, authorization,
+        // slot installation and retry paths. No speculative next page.
+        if (recent && phase==='verify' && !candidate && !fromMemo && !coldGlobalHit &&
+            !warmCandidate && limit===64 && isPfnJitRequest(pc,bytes,limit,pages) && warmPage(pc,false)) {
+          ++region.neighbors;
+          return jit(mem,pc,bytes,limit,countPtr,output,capacity);
+        }
         ++m.coldCalls;
         // SB3 retains the normal tail/hoist options in its single-block
         // trial. SB2 emits a provisional unchained block and retries on decline.
@@ -602,7 +632,10 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
           return size;
         }
         ++m.fallbacks;
-      } else ++m.gateRejected;
+      } else {
+        ++m.gateRejected;
+        if (recent && limit===64 && isPfnJitRequest(pc,bytes,limit,pages)) warmPage(pc,true);
+      }
     }
     // A rejected draft never publishes its provisional output. Recompile
     // using the original, owned input and full normal options.

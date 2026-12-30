@@ -2,7 +2,7 @@
 name: Compare H3 reuse on the Python json.tool CLI in Chrome
 on:
   push:
-    branches: [codex/h3-region-control]
+    branches: [codex/h3-neighbor-region]
   workflow_dispatch:
 permissions:
   contents: read
