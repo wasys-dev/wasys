@@ -266,7 +266,7 @@ async function run(mode) {
           ...(end.fallback ? {coldJit:diff(end.fallback,prev.fallback,['hits','moved','eligible','exact','replayed','recorded','rejected','bytes']),
             postRA:Object.entries(end.reasons).map(([k,v])=>[k,v-(prev.reasons[k]??0)])
               .sort((a,b)=>b[1]-a[1]).slice(0,16)} : {}),
-          ...(end.pc ? {jit:diff(end.jitProof,prev.jitProof,['evictions','stored','hotEntries','hotBytes','inherited','inheritedMoved','hits','eligible','exact','replayed','moved']),
+          ...(end.pc ? {jit:diff(end.jitProof,prev.jitProof,['priorMissReused','certifyDirect','certifySearch','lookups','evictions','stored','hotEntries','hotBytes','inherited','inheritedMoved','hits','eligible','exact','replayed','moved']),
             exact:end.pc.plainExact ? diff(end.pc.plainExact,prev.pc.plainExact,['hits','installedHits','misses','admissionRejects','entries','held','reused','busyFallbacks','ineligible']) : null,
             resident:end.pc.residentPolicy ? diff(end.pc.residentPolicy,prev.pc.residentPolicy,
               ['hits','admissions','evictions','rejects','promotions','hot','idleCold']) : null,
@@ -353,7 +353,7 @@ try {
     const failures = [];
     const linkedRuns = [];
     const variant = 'pfn-batch-edge-online-joint-defer-hot-exact-shared-sets-rolling-prefix-32';
-    const modes = process.env.OCI_H3 === '1' ? ['upstream',variant,'internal-'+variant,'inline-'+variant]
+    const modes = process.env.OCI_H3 === '1' ? ['upstream','inline-'+variant,'reuse-inline-'+variant]
       : process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'
       ? ['upstream','linked-base','linked'] : ['upstream', 'drain', 'record'];
     if (process.env.CPU_PROFILE === 'reverse') modes.reverse();

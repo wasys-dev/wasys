@@ -2,6 +2,8 @@
 // Browser-only experiment. Compare revalidation policies in the same Linux CPU image.
 export async function runtimePair(profile) {
   const requestedProfile = profile;
+  globalThis.reuseRequest=profile.startsWith('reuse-');
+  if (globalThis.reuseRequest) profile=profile.slice(6);
   const helpers=/^(inline|internal)-/.exec(profile);
   globalThis.h3HelperMode=helpers?.[1] ?? 'standard';
   if (helpers) profile=profile.slice(helpers[0].length);

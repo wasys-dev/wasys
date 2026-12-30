@@ -167,9 +167,15 @@ export function createJitMemo({frame=false,protect=false,room=false,small=false,
     return true;
   }
   let held=0, blocked=0;
+  const receiptKey=Symbol('request receipt');
   const counts={lookups:0,hits:0,samePC:0,moved:0,misses:0,blockedMisses:0,
     remembers:0,stored:0,duplicates:0,rejected:0,conflicts:0,evictions:0,
-    bucketEvictions:0,clears:0};
+    bucketEvictions:0,clears:0,certifyDirect:0,certifySearch:0};
+  // Receipts live only on the caller's stack. Cache entries never retain
+  // the request view or receipt. Certification rechecks bytes and residency.
+  function issue(receipt,entry,bits,bytes,limit,pages) {
+    if (receipt) receipt[receiptKey]={entry,bits,bytes,limit,pages};
+  }
   function remove(entry) {
     if (!detach(entry)) return;
     held-=entry.size;
@@ -195,7 +201,7 @@ export function createJitMemo({frame=false,protect=false,room=false,small=false,
     if (bucket) for (const entry of bucket) if (sameBytes(entry.code,bytes)) return entry;
     return null;
   }
-  function remember(pc,bytes,limit,pages,result,consumed) {
+  function remember(pc,bytes,limit,pages,result,consumed,receipt) {
     ++counts.remembers;
     const reject=()=>{ ++counts.rejected; return false; };
     if (!request(pc,bytes,limit,pages,boundary) || (frame && (pc<=0n || pc>=(1n<<47n))) ||
@@ -231,6 +237,7 @@ export function createJitMemo({frame=false,protect=false,room=false,small=false,
       }
       ++counts.duplicates;
       touch(entry);
+      issue(receipt,entry,bits,bytes,limit,pages);
       return true;
     }
     const size=bytes.length+result.block.length+meta.length;
@@ -247,6 +254,7 @@ export function createJitMemo({frame=false,protect=false,room=false,small=false,
     entry={key,pc:bits,field,consumed,decoded:result.telemetry.decoded,size,
       code:new Uint8Array(bytes),block:new Uint8Array(result.block),meta,blocked:false};
     bucket.push(entry); lru.set(entry,true); held+=size; ++counts.stored;
+    issue(receipt,entry,bits,bytes,limit,pages);
     return true;
   }
   function lookup(pc,bytes,limit,pages) {
@@ -273,12 +281,21 @@ export function createJitMemo({frame=false,protect=false,room=false,small=false,
   // Called only after a fresh normal JIT result passed the compiler proof and
   // was successfully copied. true certifies a resident entry, null means no
   // resident entry, false rejects a conflict or invalid result.
-  function certify(pc,bytes,limit,pages,result,consumed) {
+  function certify(pc,bytes,limit,pages,result,consumed,receipt) {
     if (!pfn || !isPfnJitRequest(pc,bytes,limit,pages) ||
         !isPfnFrameBlock(result?.block,pc) || result.coldDeclined!==undefined ||
         result.coldIR!==undefined || result.needPage!==undefined || result.needBranchPage!==undefined)
       return false;
-    const bits=pcBits(pc), entry=find(buckets.get(bucketKey(bits,bytes,limit,pages)),bytes);
+    const bits=pcBits(pc), proof=receipt?.[receiptKey];
+    let entry;
+    if (proof && proof.bits===bits && proof.bytes===bytes && proof.limit===limit &&
+        proof.pages===pages && (lru.has(proof.entry) || hot.has(proof.entry)) &&
+        sameBytes(proof.entry.code,bytes)) {
+      entry=proof.entry; ++counts.certifyDirect;
+    } else {
+      entry=find(buckets.get(bucketKey(bits,bytes,limit,pages)),bytes);
+      ++counts.certifySearch;
+    }
     if (!entry) return null;
     if (entry.blocked || entry.consumed!==consumed ||
         entry.decoded!==result.telemetry?.decoded || entry.block.length!==result.block.length ||

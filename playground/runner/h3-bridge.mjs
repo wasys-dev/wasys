@@ -114,7 +114,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       (!portable && !coldGlobalMemo && !jitMemo) || (jitMemo && !portable))))
     throw Error('Invalid H3 rolling mode');
   const rolling=rollingFlag ? {cirWrites:0,jitWrites:0,coldWrites:0,released:false} : null;
-  const jitProof={inherited:0,inheritedMoved:0,eligible:0,exact:0,moved:0,replayed:0,released:false};
+  const jitProof={inherited:0,inheritedMoved:0,priorMissReused:0,eligible:0,exact:0,moved:0,replayed:0,released:false};
   const online=globalThis.h3Online===true;
   if (online && (!rolling || !portable || !coldGlobalMemo || !jitMemo || warm))
     throw Error('Online reuse requires a complete rolling policy');
@@ -245,7 +245,11 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     const crossing=boundary && cacheable && isBoundaryJitRequest(pc,bytes,limit);
     const pfnRequest=framePfn && normalPfn && branchPage===undefined &&
       isPfnJitRequest(pc,bytes,limit,pages);
-    const hit=prior ?? (cacheable && (phase==='verify' || globalThis.h3FirstUse) && jitMemo.lookup(pc,bytes,limit,pages));
+    // null is a completed lookup miss; undefined means this request has not
+    // been looked up. The memo cannot change during the synchronous cold trial.
+    if (prior===null) ++jitProof.priorMissReused;
+    const hit=prior!==undefined ? prior :
+      (cacheable && (phase==='verify' || globalThis.h3FirstUse) && jitMemo.lookup(pc,bytes,limit,pages));
     if (crossing && (phase==='verify' || globalThis.h3FirstUse)) {
       ++boundaryProof.lookups;
       if (hit) ++boundaryProof.hits;
@@ -276,7 +280,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       return copyResult(mem,output,capacity,countPtr,priorFixed.result);
     }
     const result=compiler.compile(pc,bytes,limit,pages,options);
-    let pfnFresh=null;
+    let pfnFresh=null, pfnReceipt;
     if (branchPage!==undefined) ++m[branchPage ? 'withBranch' : 'secondPage'];
     if (cacheable) {
       let eligible=!!result.block && result.block.length<=u32(capacity) &&
@@ -323,15 +327,16 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         ++m.fixedProof;
       }
       if (eligible && (phase==='record' || rollingWrite)) {
+        if (globalThis.reuseRequest && pfnFresh!==null) pfnReceipt={};
         const stored=jitMemo.remember(pc,bytes,limit,pages,{
-          block:result.block,telemetry:{decoded:result.telemetry.decoded}},consumed);
+          block:result.block,telemetry:{decoded:result.telemetry.decoded}},consumed,pfnReceipt);
         if (rollingWrite && stored) ++rolling.jitWrites;
         if (crossing && stored) ++boundaryProof.stored;
       }
     }
     const size=copyResult(mem,output,capacity,countPtr,result);
     if (size>0 && pfnFresh!==null) {
-      const certified=jitMemo.certify(pc,bytes,limit,pages,result,pfnFresh);
+      const certified=jitMemo.certify(pc,bytes,limit,pages,result,pfnFresh,pfnReceipt);
       if (certified===false) ++pfnProof.rejected;
       else {
         if (certified) ++pfnProof.memoCertified;
@@ -354,7 +359,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   }
   function compileSnapshot(pcArg, ptr, length, countPtr, output, capacity, maxInstructions) {
     resetRequest();
-    let normalPfn=true;
+    let normalPfn=true, priorJit;
     const mem=memory();
     if (!mem) return 0;
     const pc=asPC(pcArg), bytes=new Uint8Array(mem.buffer,u32(ptr),u32(length)).slice();
@@ -400,11 +405,11 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
         // The kernel still installs and authorizes the returned block afresh.
         if (globalThis.h3InheritHot && jitMemo &&
             (phase==='verify' || (phase==='record' && globalThis.h3FirstUse))) {
-          const prior=jitMemo.lookup(pc,bytes,limit,pages);
-          if (prior) {
+          priorJit=jitMemo.lookup(pc,bytes,limit,pages);
+          if (priorJit) {
             ++jitProof.inherited;
-            if (prior.moved) ++jitProof.inheritedMoved;
-            return jit(mem,pc,bytes,limit,countPtr,output,capacity,undefined,prior);
+            if (priorJit.moved) ++jitProof.inheritedMoved;
+            return jit(mem,pc,bytes,limit,countPtr,output,capacity,undefined,priorJit);
           }
         }
         ++m.attempts;
@@ -593,7 +598,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     }
     // A rejected draft never publishes its provisional output. Recompile
     // using the original, owned input and full normal options.
-    return jit(mem,pc,bytes,limit,countPtr,output,capacity,undefined,undefined,normalPfn);
+    return jit(mem,pc,bytes,limit,countPtr,output,capacity,undefined,globalThis.reuseRequest ? priorJit : undefined,normalPfn);
   }
   function compileSnapshot2Page(pcArg,p1Ptr,p1Len,p2BaseArg,p2Ptr,p2Len,
       countPtr,output,capacity,maxInstructions,flags) {
