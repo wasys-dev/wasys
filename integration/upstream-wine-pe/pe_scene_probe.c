@@ -261,6 +261,7 @@ typedef MMRESULT (WINAPI *PFN_waveOutOpen)(LPHWAVEOUT, UINT, LPCWAVEFORMATEX, DW
 typedef MMRESULT (WINAPI *PFN_waveOutPrepareHeader)(HWAVEOUT, LPWAVEHDR, UINT);
 typedef MMRESULT (WINAPI *PFN_waveOutWrite)(HWAVEOUT, LPWAVEHDR, UINT);
 typedef MMRESULT (WINAPI *PFN_waveOutUnprepareHeader)(HWAVEOUT, LPWAVEHDR, UINT);
+typedef MMRESULT (WINAPI *PFN_waveOutReset)(HWAVEOUT);
 typedef MMRESULT (WINAPI *PFN_waveOutClose)(HWAVEOUT);
 
 typedef struct {
@@ -571,6 +572,102 @@ static void probe_audio(void) {
     FreeLibrary(wm);
 }
 
+static int run_audio_stream(void) {
+    HMODULE wm = LoadLibraryA("winmm.dll");
+    if (!wm) {
+        printf("WINE_PE_AUDIO_STREAM buffers=8 completed=0 frames=0 expected_frames=9600 err=%lu\n", (unsigned long)GetLastError());
+        return 50;
+    }
+    PFN_waveOutGetNumDevs fn_num = NULL;
+    PFN_waveOutOpen fn_open = NULL;
+    PFN_waveOutPrepareHeader fn_prep = NULL;
+    PFN_waveOutWrite fn_write = NULL;
+    PFN_waveOutUnprepareHeader fn_unprep = NULL;
+    PFN_waveOutReset fn_reset = NULL;
+    PFN_waveOutClose fn_close = NULL;
+    FARPROC fp;
+    fp = GetProcAddress(wm, "waveOutGetNumDevs"); memcpy(&fn_num, &fp, sizeof(fn_num));
+    fp = GetProcAddress(wm, "waveOutOpen"); memcpy(&fn_open, &fp, sizeof(fn_open));
+    fp = GetProcAddress(wm, "waveOutPrepareHeader"); memcpy(&fn_prep, &fp, sizeof(fn_prep));
+    fp = GetProcAddress(wm, "waveOutWrite"); memcpy(&fn_write, &fp, sizeof(fn_write));
+    fp = GetProcAddress(wm, "waveOutUnprepareHeader"); memcpy(&fn_unprep, &fp, sizeof(fn_unprep));
+    fp = GetProcAddress(wm, "waveOutReset"); memcpy(&fn_reset, &fp, sizeof(fn_reset));
+    fp = GetProcAddress(wm, "waveOutClose"); memcpy(&fn_close, &fp, sizeof(fn_close));
+
+    UINT devs = fn_num ? fn_num() : 0;
+    if (devs == 0 || !fn_open || !fn_prep || !fn_write || !fn_unprep || !fn_reset || !fn_close) {
+        printf("WINE_PE_AUDIO_STREAM devs=%u buffers=8 completed=0 frames=0 expected_frames=9600 err=2\n", devs);
+        FreeLibrary(wm);
+        return 51;
+    }
+
+    WAVEFORMATEX fmt;
+    memset(&fmt, 0, sizeof(fmt));
+    fmt.wFormatTag = WAVE_FORMAT_PCM;
+    fmt.nChannels = 2;
+    fmt.nSamplesPerSec = 48000;
+    fmt.wBitsPerSample = 16;
+    fmt.nBlockAlign = (WORD)(fmt.nChannels * (fmt.wBitsPerSample / 8));
+    fmt.nAvgBytesPerSec = fmt.nSamplesPerSec * fmt.nBlockAlign;
+
+    HWAVEOUT hwo = NULL;
+    MMRESULT err = fn_open(&hwo, WAVE_MAPPER, &fmt, 0, 0, CALLBACK_NULL);
+    if (err != MMSYSERR_NOERROR || !hwo) {
+        printf("WINE_PE_AUDIO_STREAM devs=%u buffers=8 completed=0 frames=0 expected_frames=9600 err=%u\n", devs, (unsigned)err);
+        FreeLibrary(wm);
+        return 52;
+    }
+
+    enum { NBUF = 8, BFRAMES = 1200 };
+    WAVEHDR hdrs[NBUF];
+    int16_t *bufs[NBUF];
+    memset(hdrs, 0, sizeof(hdrs));
+    memset(bufs, 0, sizeof(bufs));
+
+    DWORD submitted = 0, completed = 0;
+    for (int b = 0; b < NBUF; b++) {
+        bufs[b] = (int16_t *)calloc((size_t)BFRAMES * 2, sizeof(int16_t));
+        if (!bufs[b]) { err = MMSYSERR_NOMEM; break; }
+        for (int i = 0; i < BFRAMES; i++) {
+            DWORD g = (DWORD)b * BFRAMES + (DWORD)i;
+            int16_t s = (int16_t)(((int)(g % 100) - 50) * 160);
+            bufs[b][i * 2] = s;
+            bufs[b][i * 2 + 1] = s;
+        }
+        hdrs[b].lpData = (LPSTR)bufs[b];
+        hdrs[b].dwBufferLength = BFRAMES * fmt.nBlockAlign;
+        err = fn_prep(hwo, &hdrs[b], sizeof(hdrs[b]));
+        if (err != MMSYSERR_NOERROR) break;
+        err = fn_write(hwo, &hdrs[b], sizeof(hdrs[b]));
+        if (err != MMSYSERR_NOERROR) break;
+        submitted++;
+    }
+
+    DWORD deadline = GetTickCount() + 2500;
+    while (completed < submitted && GetTickCount() < deadline) {
+        completed = 0;
+        for (DWORD b = 0; b < submitted; b++) {
+            if (hdrs[b].dwFlags & WHDR_DONE) completed++;
+        }
+        if (completed < submitted) Sleep(5);
+    }
+
+    MMRESULT r_err = fn_reset(hwo);
+    if (err == MMSYSERR_NOERROR && r_err != MMSYSERR_NOERROR) err = r_err;
+    for (int b = 0; b < NBUF; b++) {
+        if (hdrs[b].dwFlags & WHDR_PREPARED) fn_unprep(hwo, &hdrs[b], sizeof(hdrs[b]));
+        free(bufs[b]);
+    }
+    fn_close(hwo);
+    FreeLibrary(wm);
+
+    DWORD frames = completed * BFRAMES;
+    int ok = (err == MMSYSERR_NOERROR && completed == NBUF);
+    printf("WINE_PE_AUDIO_STREAM devs=%u buffers=%d completed=%lu frames=%lu expected_frames=%d err=%u\n",
+           devs, NBUF, (unsigned long)completed, (unsigned long)frames, NBUF * BFRAMES, (unsigned)err);
+    return ok ? 0 : 53;
+}
+
 static int rgb_diff(const unsigned char a[3], const unsigned char b[3]) {
     return (a[0] != b[0]) || (a[1] != b[1]) || (a[2] != b[2]);
 }
@@ -787,12 +884,14 @@ int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     int headless_diag = 0;
     int renderer_vk = 0;
+    int audio_stream = 0;
     DWORD auto_click_ms = 150;
     DWORD auto_exit_ms = 400;
 
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--headless-diag")) headless_diag = 1;
         else if (!strcmp(argv[i], "--gui")) headless_diag = 0;
+        else if (!strcmp(argv[i], "--audio-stream")) audio_stream = 1;
         else if (!strcmp(argv[i], "--renderer") && i + 1 < argc) {
             const char *ren = argv[++i];
             if (!strcmp(ren, "vulkan")) renderer_vk = 1;
@@ -811,6 +910,12 @@ int main(int argc, char **argv) {
     probe_reservations();
     probe_caps();
     probe_audio();
+
+    if (audio_stream) {
+        int rc = run_audio_stream();
+        printf("WINE_PE_EXIT status=%d mode=audio-stream\n", rc);
+        return rc;
+    }
 
     if (headless_diag) {
         printf("WINE_PE_EXIT status=0 mode=headless-diag\n");
