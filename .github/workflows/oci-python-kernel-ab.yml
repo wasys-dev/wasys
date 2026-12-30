@@ -13,9 +13,10 @@ jobs:
       fail-fast: false
       matrix:
         order: [forward, reverse]
+        cli: ['0', '1']
     env:
       CPU_PROFILE: ${{ matrix.order }}
-      H3_CLI_WORKLOAD: '1'
+      H3_CLI_WORKLOAD: ${{ matrix.cli }}
       H3_KERNEL_AB: '1'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -100,7 +101,7 @@ jobs:
         with:
           path: playground/.oci-python
           key: oci-python-amd64-126f2210ebec7ff8255c04c07ffe01d28b3bbce1bad53db9eb07291d26515b42
-      - name: Run the same json.tool input three times, then close Linux
+      - name: Run the same Python workload three times, then close Linux
         working-directory: playground
         run: |
           node --test runner/h3-jit-memo.test.mjs
@@ -108,7 +109,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: chrome-python-kernel-ab-${{ github.run_id }}-${{ matrix.order }}
+          name: chrome-python-kernel-ab-${{ github.run_id }}-${{ matrix.order }}-${{ matrix.cli }}
           path: |
             playground/python.jsonl
             baseline/development/build.json
