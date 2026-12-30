@@ -142,7 +142,9 @@ jobs:
         run: |
           set -euo pipefail
           jq -r '.runs[] |
-            ["C3_APP_ROW", .workload, .diagnosticTrace, .rc, .wallMs, .pcreJitObserved, .gccVersion,
+            ["C3_APP_ROW", .workload, .diagnosticTrace, .rc, .wallMs,
+             .phaseAccounting.detailedPhaseWallMs, .phaseAccounting.unassignedWallMs,
+             .pcreJitObserved, .gccVersion,
              .workloadCounters.compileCalls, .workloadCounters.successfulRegions,
              .workloadCounters.uniqueCompilePcCount, .workloadCounters.totalFrontendDecodes,
              .workloadCounters.averageDecodedInstructionsPerRegion,
@@ -155,7 +157,8 @@ jobs:
              .slotClosure.installed, .slotClosure.released, .slotClosure.active, .slotClosure.compilerClosed]
              | map(tostring) | join("|")' app-bottleneck-results/results.json
           jq -r '.runs[] | .workload as $workload | .segments[] | ["C3_APP_PHASE", $workload, .startPhase, .endPhase, .wallMs,
-             .compile.compileCalls, .compile.successfulRegions, .compile.decodedX86Instructions,
+             .compile.compileCalls, .compile.successfulRegions, .compile.uniqueCompilePcCount,
+             .compile.decodedX86Instructions,
              .compile.limitOneCompileCalls, .backend.backendCompiles, .backend.dispatcherEntries,
              .backend.directTailHits, .backend.tailResolveHits, .backend.tailResolveMisses,
              .backend.invalidations, .backend.evictions, .backend.guestFaultStops,

@@ -45,10 +45,12 @@ WITH RECURSIVE spin(n, total) AS (
 )
 SELECT 'SQLITE_SPIN total=' || total FROM spin WHERE n = 100000;
 SELECT 'C3_PHASE|sqlite3|recursive_sum_complete';
+SELECT 'C3_PHASE|sqlite3|final_verification_begin';
 SELECT 'SQLITE_OK version=' || sqlite_version() ||
   ' rows=' || (SELECT count(*) FROM items) ||
   ' sum=' || (SELECT sum(value) FROM items) ||
   ' groups=' || (SELECT count(*) FROM (SELECT group_id FROM items GROUP BY group_id)) ||
   ' rollback=' || CASE WHEN (SELECT count(*) FROM items) = 1000 THEN 'ok' ELSE 'bad' END ||
   ' integrity=' || (SELECT integrity_check FROM pragma_integrity_check);
+SELECT 'C3_PHASE|sqlite3|final_verification_complete';
 SELECT 'C3_PHASE|sqlite3|shutdown_begin';

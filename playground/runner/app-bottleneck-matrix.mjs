@@ -100,6 +100,7 @@ const workloads = [
       /^SQLITE_SPIN total=5000050000$/m,
     ],
     segments: [
+      ['runner_command_begin', 'runner_command_complete', 'inclusive full SQLite command', true],
       ['sqlite3_startup_begin', 'sqlite3_startup_complete', 'SQLite CLI startup'],
       ['sqlite3_schema_begin', 'sqlite3_schema_complete', 'SQLite schema creation'],
       ['sqlite3_insert_begin', 'sqlite3_insert_complete', 'SQLite recursive bulk insert'],
@@ -109,6 +110,7 @@ const workloads = [
       ['sqlite3_integrity_begin', 'sqlite3_integrity_complete', 'SQLite integrity check'],
       ['sqlite3_aggregate_begin', 'sqlite3_aggregate_complete', 'SQLite aggregate and group query'],
       ['sqlite3_recursive_sum_begin', 'sqlite3_recursive_sum_complete', 'SQLite recursive sum'],
+      ['sqlite3_final_verification_begin', 'sqlite3_final_verification_complete', 'SQLite final exact-output verification'],
       ['sqlite3_shutdown_begin', 'sqlite3_shutdown_complete', 'SQLite CLI shutdown'],
     ],
   },
@@ -126,6 +128,7 @@ const workloads = [
     ],
     diagnosticTrace: true,
     segments: [
+      ['runner_command_begin', 'runner_command_complete', 'inclusive full SQLite command', true],
       ['sqlite3_startup_begin', 'sqlite3_startup_complete', 'SQLite CLI startup'],
       ['sqlite3_schema_begin', 'sqlite3_schema_complete', 'SQLite schema creation'],
       ['sqlite3_insert_begin', 'sqlite3_insert_complete', 'SQLite recursive bulk insert'],
@@ -135,6 +138,7 @@ const workloads = [
       ['sqlite3_integrity_begin', 'sqlite3_integrity_complete', 'SQLite integrity check'],
       ['sqlite3_aggregate_begin', 'sqlite3_aggregate_complete', 'SQLite aggregate and group query'],
       ['sqlite3_recursive_sum_begin', 'sqlite3_recursive_sum_complete', 'SQLite recursive sum'],
+      ['sqlite3_final_verification_begin', 'sqlite3_final_verification_complete', 'SQLite final exact-output verification'],
       ['sqlite3_shutdown_begin', 'sqlite3_shutdown_complete', 'SQLite CLI shutdown'],
     ],
   },
@@ -145,6 +149,7 @@ const workloads = [
     expected: /^GCC_OK threads=40000 cas=40000 signals=1 mmap=verified qsort=5050 matrix=2080\.0$/m,
     expectedGccVersion: /^15\.2(?:\.|$)/,
     segments: [
+      ['runner_command_begin', 'runner_command_complete', 'inclusive full GCC command', true],
       ['gcc15_startup_begin', 'gcc15_startup_complete', 'GCC guest startup'],
       ['gcc15_driver_discovery_begin', 'gcc15_driver_discovery_complete', 'GCC target and driver discovery'],
       ['gcc15_compile_begin', 'gcc15_compile_complete', 'GCC compile, assembler and linker process chain'],
@@ -159,6 +164,7 @@ const workloads = [
     expectedGccVersion: /^15\.2(?:\.|$)/,
     diagnosticTrace: true,
     segments: [
+      ['runner_command_begin', 'runner_command_complete', 'inclusive full GCC command', true],
       ['gcc15_startup_begin', 'gcc15_startup_complete', 'GCC guest startup'],
       ['gcc15_driver_discovery_begin', 'gcc15_driver_discovery_complete', 'GCC target and driver discovery'],
       ['gcc15_compile_begin', 'gcc15_compile_complete', 'GCC compile, assembler and linker process chain'],
@@ -262,7 +268,7 @@ function rawStatsDelta(before, after) {
 
 function summarizeSegments(workload, telemetry) {
   const result = [];
-  for (const [startName, endName, shape] of workload.segments) {
+  for (const [startName, endName, shape, inclusive = false] of workload.segments) {
     const startIndex = telemetry.phases.findIndex((phase) => phase.phase === startName);
     const endIndex = telemetry.phases.findIndex((phase, index) => index > startIndex && phase.phase === endName);
     if (startIndex < 0 || endIndex <= startIndex) {
@@ -277,7 +283,9 @@ function summarizeSegments(workload, telemetry) {
       'tailResolveMisses', 'backendCompiles', 'evictions', 'invalidations', 'guestFaultStops',
     ];
     const compileDelta = delta(before, after, compileKeys);
-    compileDelta.cumulativeUniqueCompilePcCount = after.uniqueCompilePcCount;
+    compileDelta.uniqueCompilePcCount = inclusive
+      ? after.workloadUniqueCompilePcCount
+      : after.phaseUniqueCompilePcCount;
     compileDelta.backendStatsWordDeltas = rawStatsDelta(before.backend, after.backend);
     compileDelta.averageDecodedInstructionsPerRegion = compileDelta.successfulRegions > 0
       ? compileDelta.decodedX86Instructions / compileDelta.successfulRegions
@@ -286,6 +294,7 @@ function summarizeSegments(workload, telemetry) {
       startPhase: startName,
       endPhase: endName,
       shape,
+      inclusive,
       available: true,
       wallMs: Math.round(after.atMs - before.atMs),
       compile: compileDelta,
@@ -516,6 +525,18 @@ try {
       if (row.diagnosticTrace) assert.ok(telemetry?.syscallTraceRows?.length > 0, 'syscall traces captured');
       row.telemetry = telemetry;
       row.segments = summarizeSegments(workload, telemetry);
+      const inclusivePhase = row.segments.find((segment) => segment.inclusive);
+      if (inclusivePhase) {
+        const detailedWallMs = row.segments.filter((segment) => !segment.inclusive)
+          .reduce((sum, segment) => sum + segment.wallMs, 0);
+        row.phaseAccounting = {
+          workloadWallMs: row.wallMs,
+          inclusiveCounterWallMs: inclusivePhase.wallMs,
+          detailedPhaseWallMs: detailedWallMs,
+          unassignedWallMs: row.wallMs - detailedWallMs,
+          note: 'Detailed intervals are non-overlapping; inclusive interval covers the full worker command and overlaps them.',
+        };
+      }
       row.anonymousWritableExecutableMappings = anonymousWritableExecutableMappings(telemetry.maps);
       const begin = phaseByName(telemetry, 'runner_command_begin');
       const complete = phaseByName(telemetry, 'runner_command_complete');
