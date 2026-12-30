@@ -1,0 +1,15 @@
+{
+  "repo": "wasys-dev/wafex",
+  "repo_id": 1457269669,
+  "workflow": ".github/workflows/ci.yml",
+  "event": "workflow_dispatch",
+  "prefix": "experimental-cir",
+  "branch": "codex/h3-nearby-inline",
+  "head": "5c613aa3b184810ebcb10b8eff39931db9653b43",
+  "build": "5c613aa3b184810ebcb10b8eff39931db9653b43",
+  "run": 52659535006,
+  "artifact": 18202219838,
+  "archive_bytes": 1950523,
+  "archive_sha": "aca95ce04dbb36867b5ea4849c6e880077e4c67f6ec8bfc40fbca9f7250c67bd",
+  "wasm_sha": "b6168b6233141df99fd98c17521c78abf5f0c07bfd0c868936972cdc730e212a"
+}
