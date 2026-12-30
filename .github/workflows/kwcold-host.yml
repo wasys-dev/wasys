@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: MIT
+name: Verify Wafex hot handoff against the actual snapshot compiler
+on:
+  push:
+    branches: [codex/kwcold-ab]
+    paths: ['integration/kwcold/*.mjs', 'integration/kwcold/stage.py', '.github/workflows/kwcold-host.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  hot:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: wasys-dev/wafex
+          ref: 7636892659152ceb92e6088cb5835d260653b926
+          path: wf-host
+          sparse-checkout: runtime
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '25.9.0'
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 integration/kwcold/stage.py
+      - run: node integration/kwcold/check.mjs
