@@ -61,6 +61,11 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
   }
   function collectSpan() {
     const count=spanWord(23), dropped=spanWord(26);
+    if (spanWord(24,(64n<<8n)|255n)!==0x48534601) throw Error('Expected resolver diagnostic');
+    const reasons=span.resolveFailures??={};
+    for (const [i,name] of ['other','baseOperand','baseClass','dependent','overwrite','untracked',
+        'offsetType','offsetOperand','offsetScale','indexClass','composite','range'].entries())
+      reasons[name]=(reasons[name]??0)+spanWord(24,(64n<<8n)|BigInt(i));
     if (count>64) throw Error('Invalid H3 span trace count');
     span.records+=count; span.dropped+=dropped;
     if (!count) ++span.emptySamples;
@@ -104,7 +109,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     return result;
   }
   function spanSnapshot() {
-    return span ? {...span,loadStops:{...span.loadStops},shapes:Array.from(span.shapes.values(),s=>({...s}))} : null;
+    return span ? {...span,resolveFailures:{...span.resolveFailures},loadStops:{...span.loadStops},shapes:Array.from(span.shapes.values(),s=>({...s}))} : null;
   }
 
   const base=createImports(compiler, memory);
