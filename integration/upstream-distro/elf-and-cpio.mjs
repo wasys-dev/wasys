@@ -735,14 +735,23 @@ export async function loadArchiveOrDirectory(inputPath) {
   return parseNewcCpio(bytes, { allowGzip: true });
 }
 
-export function resolveVfsPath(entries, links, inputPath, maxDepth = 40) {
+function isVirtualFsTarget(resolvedTarget) {
+  return (
+    resolvedTarget === "proc" ||
+    resolvedTarget.startsWith("proc/") ||
+    resolvedTarget === "sys" ||
+    resolvedTarget.startsWith("sys/")
+  );
+}
+
+function followSymlinkChain(entries, links, inputPath, maxDepth = 40) {
   let current = normalizeArchivePath(inputPath, true);
   const visited = new Set();
   for (let depth = 0; depth <= maxDepth; depth++) {
-    if (!entries.has(current)) return null;
+    if (!entries.has(current)) return { entry: null, finalPath: current };
     const entry = entries.get(current);
     if ((entry.mode & S_IFMT) !== S_IFLNK) {
-      return entry;
+      return { entry, finalPath: current };
     }
     if (visited.has(current)) {
       throw new Error(`Cyclic symlink: ${inputPath} (loop at ${current})`);
@@ -753,6 +762,10 @@ export function resolveVfsPath(entries, links, inputPath, maxDepth = 40) {
     current = link.resolvedTarget;
   }
   throw new Error(`Too many symlink levels resolving ${inputPath}`);
+}
+
+export function resolveVfsPath(entries, links, inputPath, maxDepth = 40) {
+  return followSymlinkChain(entries, links, inputPath, maxDepth).entry;
 }
 
 function expandSearchPaths(rawList, originDir, defaultPaths) {
@@ -823,6 +836,7 @@ export function verifyX8664Archive(parsed, options = {}) {
   const missingRequired = [];
   const missingNeeded = [];
   const symlinkErrors = [];
+  const virtualSymlinks = [];
   const interpreters = new Set();
   const parsedElfs = new Map();
 
@@ -858,10 +872,14 @@ export function verifyX8664Archive(parsed, options = {}) {
   if (strictSymlinks) {
     for (const [name] of links) {
       try {
-        const target = resolveVfsPath(entries, links, name);
+        const { entry: target, finalPath } = followSymlinkChain(entries, links, name);
         if (!target) {
-          symlinkErrors.push({ path: name, reason: "dangling symlink" });
-          errors.push(`Dangling symlink: /${name}`);
+          if (isVirtualFsTarget(finalPath)) {
+            virtualSymlinks.push({ path: `/${name}`, target: `/${finalPath}` });
+          } else {
+            symlinkErrors.push({ path: name, reason: "dangling symlink" });
+            errors.push(`Dangling symlink: /${name}`);
+          }
         }
       } catch (err) {
         symlinkErrors.push({ path: name, reason: err.message });
@@ -1107,6 +1125,7 @@ export function verifyX8664Archive(parsed, options = {}) {
     wrongArchEntries,
     rejectedEntries,
     symlinkErrors,
+    virtualSymlinks,
     errors,
   };
 }

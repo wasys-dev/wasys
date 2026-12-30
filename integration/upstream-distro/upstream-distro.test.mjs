@@ -580,6 +580,17 @@ test("rejects duplicate, bad-checksum, trailing-garbage, and cyclic-symlink newc
   assert.throws(() => parseNewcCpio(trailing), /trailing/);
 
   const entries = buildBaseEntries({ includeDynamicApp: false });
+  entries.set("etc/mtab", { name: "etc/mtab", mode: 0o120777, nlink: 1, data: Buffer.from("/proc/mounts") });
+  const mtabOk = verifyX8664Archive(parseNewcCpio(writeReproducibleNewcCpio(entries)));
+  assert.equal(mtabOk.ok, true, mtabOk.errors.join("; "));
+  assert.deepEqual(mtabOk.virtualSymlinks, [{ path: "/etc/mtab", target: "/proc/mounts" }]);
+
+  entries.set("etc/broken", { name: "etc/broken", mode: 0o120777, nlink: 1, data: Buffer.from("/etc/nope") });
+  const brokenReport = verifyX8664Archive(parseNewcCpio(writeReproducibleNewcCpio(entries)));
+  assert.equal(brokenReport.ok, false);
+  assert.ok(brokenReport.symlinkErrors.some((s) => s.path === "etc/broken"));
+
+  entries.delete("etc/broken");
   entries.set("bin/loop-a", { name: "bin/loop-a", mode: 0o120777, nlink: 1, data: Buffer.from("loop-b") });
   entries.set("bin/loop-b", { name: "bin/loop-b", mode: 0o120777, nlink: 1, data: Buffer.from("loop-a") });
   const loopReport = verifyX8664Archive(parseNewcCpio(writeReproducibleNewcCpio(entries)));
