@@ -50,10 +50,11 @@ export async function runtimePair(profile) {
   if (globalThis.h3AlignedOrigin) {
     if (!globalThis.h3FrameBinding || !globalThis.h3Share || globalThis.h3Fixed)
       throw Error('Aligned origin requires shared frame binding');
-    // Keep normal fp PFN and boundary paths. An ap has its own
-    // offset-checked binding and never receives a PFN receipt. Plain module
-    // sharing is disabled until the host distinguishes ap from plain bytes.
-    globalThis.h3Plain=false;
+    // The pinned host compares every byte including the ap trailer. A hit
+    // only reuses WebAssembly.Module, never the live instance or a binding.
+    // The bridge independently checks the source, offset and execute grant.
+    if (!globalThis.h3Plain || globalThis.h3Lease)
+      throw Error('Aligned exact module comparison requires no plain instance leasing');
     // This diagnostic excludes batched rebinding until AP keys are checked there.
     globalThis.h3Batch=false;
   }
