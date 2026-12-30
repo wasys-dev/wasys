@@ -153,6 +153,11 @@ env -u DISPLAY XDG_RUNTIME_DIR=/tmp/wl-rt WAYLAND_DISPLAY=kw-wl-ci \
   "$WINE_BIN" "$probe_exe" --renderer vulkan > "$out_dir/trixie-wayland-vk.log" 2> "$out_dir/trixie-wayland-debug.log" || true
 cat "$out_dir/trixie-wayland-vk.log"
 
+env -u DISPLAY XDG_RUNTIME_DIR=/tmp/wl-rt WAYLAND_DISPLAY=kw-wl-ci \
+  WINEDEBUG=+waylanddrv \
+  "$WINE_BIN" "$probe_exe" --gui --auto-click-ms 150 --auto-exit-ms 450 > "$out_dir/trixie-wayland-gui.log" 2>> "$out_dir/trixie-wayland-debug.log" || true
+cat "$out_dir/trixie-wayland-gui.log"
+
 kill "$WESTON_PID" 2>/dev/null || true
 wait "$WESTON_PID" 2>/dev/null || true
 
@@ -202,4 +207,5 @@ PY
 
 WINESERVER=$(command -v wineserver || { [ -x /usr/lib/wine/wineserver64 ] && echo /usr/lib/wine/wineserver64; } || true)
 if [ -n "$WINESERVER" ]; then "$WINESERVER" -k || true; "$WINESERVER" -w || true; fi
+chmod -R a+rX "$out_dir" || true
 rm -rf "$WINEPREFIX" /tmp/wl-rt /root/.asoundrc || true
