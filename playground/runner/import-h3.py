@@ -54,7 +54,7 @@ COMPILER = {
 }
 
 
-def open_pinned(pin):
+def open_pinned(pin, parent):
     # Reuse the bounded GitHub API reader from import-drain.py.
     drain.REPOSITORY = pin["repo"]
     info = json.loads(drain.api(f"runs/{pin['run']}", drain.MAX_METADATA))
@@ -68,16 +68,13 @@ def open_pinned(pin):
             and (info.get("head_repository") or {}).get("id") == pin["repo_id"]):
         raise ValueError(f"unexpected CI run metadata for {pin['repo']}")
 
-    # Check both dispatch heads and their exact parents.
+    # Every artifact must come from the exact pinned commit and expected parent.
     commit = json.loads(subprocess.check_output(
         ["gh", "api", f"repos/{pin['repo']}/git/commits/{pin['build']}",
          "--jq", "{sha, parents: [.parents[].sha]}"], stderr=subprocess.DEVNULL))
-    parents = commit.get("parents", [])
-    if pin is KERNEL:
-        if commit.get("sha") != pin["head"] or parents != ["7d3b89437a2bc5effc2d3763ab7a8cd87027f9d7"]:
-            raise ValueError("unexpected kernel revision")
-    elif pin is not COMPILER or commit.get("sha") != pin["head"] or parents != ["c899e364e5cffd8345d21d785bc48e699c751f3c"]:
-        raise ValueError("unexpected compiler revision")
+    if (commit.get("sha") != pin["head"] or pin["head"] != pin["build"]
+            or commit.get("parents") != [parent]):
+        raise ValueError(f"unexpected revision for {pin['repo']}")
 
     pages = json.loads(drain.api(f"runs/{pin['run']}/artifacts?per_page=100",
                                  drain.MAX_METADATA, paginate=True))
@@ -123,16 +120,59 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def candidate_pin():
+    path = Path(__file__).with_name("h3-candidate.json")
+    pin = json.loads(path.read_text())
+    if not isinstance(pin, dict):
+        raise ValueError("invalid candidate pin")
+    # The candidate must use the same producer and artifact format as the
+    # original, and be a direct child of that exact compiler revision.
+    for key in ("repo", "repo_id", "workflow", "prefix", "event"):
+        if pin.get(key) != COMPILER[key]:
+            raise ValueError(f"unexpected candidate {key}")
+    for key in ("head", "build"):
+        if not isinstance(pin.get(key), str) or not re.fullmatch(r"[0-9a-f]{40}", pin[key]):
+            raise ValueError(f"invalid candidate {key}")
+    for key in ("wasm_sha", "archive_sha"):
+        if not isinstance(pin.get(key), str) or not re.fullmatch(r"[0-9a-f]{64}", pin[key]):
+            raise ValueError(f"invalid candidate {key}")
+    for key in ("run", "artifact", "archive_bytes"):
+        if type(pin.get(key)) is not int or pin[key] <= 0:
+            raise ValueError(f"invalid candidate {key}")
+    if not (isinstance(pin.get("branch"), str) and pin["branch"]
+            and pin["head"] == pin["build"] != COMPILER["build"]
+            and pin["run"] != COMPILER["run"] and pin["artifact"] != COMPILER["artifact"]
+            and pin["wasm_sha"] != COMPILER["wasm_sha"]):
+        raise ValueError("candidate must be a distinct compiler artifact")
+    return pin
+
+
+def load_compiler(pin, parent):
+    with open_pinned(pin, parent) as bundle:
+        compiler = wasm(bundle, "cir-compiler.wasm")
+        cap = member(bundle, "cir-linux/sidecar_cap.txt", 32)
+        revision = member(bundle, "cir-linux/revision.txt", 64)
+    if cap.strip() != b"32768" or revision.strip() != pin["build"].encode():
+        raise ValueError("unexpected compiler sidecar capacity or revision")
+    if sha(compiler) != pin["wasm_sha"]:
+        raise ValueError("compiler SHA-256 mismatch")
+    return compiler
+
+
 def import_h3():
     out = Path("playground/dist")
-    kernel_out, compiler_out = out / "h3-kernel.wasm", out / "h3-compiler.wasm"
+    kernel_out = out / "h3-kernel.wasm"
+    compiler_out = out / "h3-compiler.wasm"
+    candidate_out = out / "h3-candidate-compiler.wasm"
+    pins_out = out / "h3-compiler-pins.json"
     # A failed import must not leave a stale pair looking current.
-    kernel_out.unlink(missing_ok=True)
-    compiler_out.unlink(missing_ok=True)
+    for path in (kernel_out, compiler_out, candidate_out, pins_out):
+        path.unlink(missing_ok=True)
     if not os.environ.get("GH_TOKEN"):
         raise ValueError("GH_TOKEN is required")
+    candidate_pin_data = candidate_pin()
 
-    with open_pinned(KERNEL) as bundle:
+    with open_pinned(KERNEL, "7d3b89437a2bc5effc2d3763ab7a8cd87027f9d7") as bundle:
         manifest = json.loads(member(bundle, "result/manifest.json", drain.MAX_METADATA))
         kernel = wasm(bundle, "result/kernel32.wasm")
     if not (manifest.get("schema") == "track-b-abi10-formal-bundle-v1"
@@ -142,22 +182,25 @@ def import_h3():
             and manifest["artifacts"]["kernel32.wasm"]["sha256"] == sha(kernel) == KERNEL["wasm_sha"]):
         raise ValueError("kernel manifest does not match the pinned compiler pair")
 
-    with open_pinned(COMPILER) as bundle:
-        compiler = wasm(bundle, "cir-compiler.wasm")
-        cap = member(bundle, "cir-linux/sidecar_cap.txt", 32)
-        revision = member(bundle, "cir-linux/revision.txt", 64)
-    if cap.strip() != b"32768" or revision.strip() != COMPILER["build"].encode():
-        raise ValueError("unexpected paired sidecar capacity or revision")
-    if sha(compiler) != COMPILER["wasm_sha"]:
-        raise ValueError("paired compiler SHA-256 mismatch")
+    compiler = load_compiler(COMPILER, "c899e364e5cffd8345d21d785bc48e699c751f3c")
+    candidate = load_compiler(candidate_pin_data, COMPILER["build"])
+    pins = {"original": sha(compiler), "candidate": sha(candidate)}
+    if pins["original"] == pins["candidate"]:
+        raise ValueError("compiler artifacts are identical")
 
     out.mkdir(parents=True, exist_ok=True)
     kernel_out.write_bytes(kernel)
     compiler_out.write_bytes(compiler)
+    candidate_out.write_bytes(candidate)
+    pins_out.write_text(json.dumps(pins, sort_keys=True) + chr(10))
     print(json.dumps({"kernel_run": KERNEL["run"], "kernel_build": KERNEL["build"],
                       "compiler_run": COMPILER["run"], "compiler_build": COMPILER["build"],
-                      "kernel_sha256": sha(kernel), "original_compiler_sha256": sha(compiler), "compiler_sha256": sha(compiler),
-                      "kernel": str(kernel_out), "compiler": str(compiler_out)}, sort_keys=True))
+                      "candidate_run": candidate_pin_data["run"],
+                      "candidate_build": candidate_pin_data["build"],
+                      "kernel_sha256": sha(kernel), "original_compiler_sha256": pins["original"],
+                      "compiler_sha256": pins["original"],
+                      "candidate_sha256": pins["candidate"], "kernel": str(kernel_out),
+                      "compiler": str(compiler_out), "candidate": str(candidate_out)}, sort_keys=True))
 
 
 if __name__ == "__main__":

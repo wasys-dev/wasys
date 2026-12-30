@@ -2,9 +2,11 @@
 // Browser-only experiment. Compare revalidation policies in the same Linux CPU image.
 export async function runtimePair(profile) {
   const requestedProfile = profile;
-  const helpers=/^(inline|internal)-/.exec(profile);
-  globalThis.h3HelperMode=helpers?.[1] ?? 'standard';
-  if (helpers) profile=profile.slice(helpers[0].length);
+  const variant='pfn-batch-edge-online-joint-defer-hot-exact-shared-sets-rolling-prefix-32';
+  const alternative=profile.startsWith('alt-');
+  if (alternative) profile=profile.slice(4);
+  globalThis.h3CompilerAB=profile===variant;
+  if (alternative && !globalThis.h3CompilerAB) throw Error('Invalid alternate compiler profile');
   globalThis.h3FramePfn=profile.startsWith('pfn-');
   if (globalThis.h3FramePfn) profile=profile.slice(4);
   globalThis.h3Batch=profile.startsWith('batch-');
@@ -72,16 +74,34 @@ export async function runtimePair(profile) {
   const mode = experiment ? 'hybrid' : 'jit';
   globalThis.h3Config = experiment ?
     Object.freeze({ coldSB: Number(experiment[1]), threshold: combined?.[2]==='proof' ? 64 : Number(heat?.[1] ?? experiment[2]), ac: 0, chainMode }) : null;
-  async function load(file) {
+  const variantName=alternative ? 'candidate' : 'original';
+  let compilerSha=null;
+  const pins=stock ? null : await (async () => {
+    const response=await fetch('/h3-compiler-pins.json');
+    if (!response.ok) throw Error('Missing H3 compiler pins');
+    const value=await response.json();
+    if (!/^[0-9a-f]{64}$/.test(value.original) || !/^[0-9a-f]{64}$/.test(value.candidate) ||
+        value.original===value.candidate) throw Error('Invalid H3 compiler pins');
+    return value;
+  })();
+  async function load(file, expectedSha) {
     const response = await fetch('/' + file + '.wasm');
     if (!response.ok) throw Error('Missing ' + file);
-    return WebAssembly.compile(await response.arrayBuffer());
+    const bytes=await response.arrayBuffer();
+    if (expectedSha) {
+      const hash=await crypto.subtle.digest('SHA-256', bytes);
+      const actual=Array.from(new Uint8Array(hash), b=>b.toString(16).padStart(2,'0')).join('');
+      if (actual!==expectedSha) throw Error('H3 compiler SHA-256 mismatch: '+file);
+      compilerSha=actual;
+    }
+    return WebAssembly.compile(bytes);
   }
   const [{ createKernel }, kernel, compiler] = await Promise.all([
     import('/off/@wasys-dev/unkernel/dist/web.mjs'),
     load(stock ? 'upstream32' : 'h3-kernel'),
-    stock ? null : load('h3-compiler'),
+    stock ? null : load(alternative ? 'h3-candidate-compiler' : 'h3-compiler', pins[variantName]),
   ]);
+  if (!stock && compilerSha!==pins[variantName]) throw Error('Missing verified H3 compiler');
   if (WebAssembly.Module.imports(kernel).some(e => e.module === 'wafex') === stock)
     throw Error('Unexpected CPU backend');
   const options = {
@@ -127,6 +147,11 @@ export async function runtimePair(profile) {
         nr:Array.from(new BigUint64Array(memory.buffer, Number(e.kwfex_abi10_flush_nr_diag()),51).slice(17,34),Number),
       };
     };
+    // CI reads these cumulative counters only while the guest is blocked at
+    // the hot-loop handshakes. No generated memory access is instrumented.
+    if (globalThis.h3CompilerAB) {
+      globalThis.readH3HotBackend=()=>({backend:readBackend(),stats:globalThis.readH3Stats().stats});
+    }
   }
   function sample(vm, stage) {
     if (stock) {
@@ -139,7 +164,7 @@ export async function runtimePair(profile) {
     if (backend && (backend.activeSlots + backend.released !== backend.installed ||
         !backend.multiblock || backend.directMode !== 3 || backend.pollOverflows !== 0))
       throw Error('Unexpected runtime configuration or slots ' + JSON.stringify(backend));
-    samples.push({ stage, backend, calls, preRA, stats, cold, coldMemo, bridge:h3, portable,
+    samples.push({ stage, region:globalThis.readH3Stats().region, backend, calls, preRA, stats, cold, coldMemo, bridge:h3, portable,
       pc:globalThis.readPcModules?.(), jitProof:globalThis.readH3Stats().jitProof });
     if (globalThis.h3ColdGlobal) {
       const snap = globalThis.readH3Stats();
@@ -162,6 +187,7 @@ export async function runtimePair(profile) {
         throw Error('Upstream execution failed');
     } else {
       await vm.close();
+      delete globalThis.readH3HotBackend;
       const exec = vm.executionStats;
       if (globalThis.h3ColdGlobal) {
         const s=globalThis.readH3Stats();
@@ -279,7 +305,9 @@ export async function runtimePair(profile) {
             : s.insnsExecuted !== 0))
         throw Error('Invalid execution evidence: ' + JSON.stringify(samples.at(-1)));
     }
-    return { profile:requestedProfile, samples, stock, h3:true };
+    const normalJit=stock ? undefined : globalThis.readH3Stats().normalJit;
+    return { profile:requestedProfile, samples, stock, h3:true, normalJit,
+      compiler:stock ? undefined : {variant:variantName, sha:compilerSha} };
   }
   return { createKernel, options, sample, finish, bind };
 }

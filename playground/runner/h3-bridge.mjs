@@ -19,9 +19,8 @@ const kernelNames = [
 
 export function createH3Execution(mode, compiler, createImports, memory, kernelExports, requested) {
   // One policy per worker and module memo. Keep the CIR fallback ABI unchanged.
-  const normalOptions=Object.freeze({...defaultOptions,
-    hoistFastMem:globalThis.h3HelperMode!=='internal',
-    inlineTlb:globalThis.h3HelperMode==='inline'});
+  const normalOptions=Object.freeze({...defaultOptions, hoistFastMem:true,
+    inlineTlb:globalThis.h3CompilerAB===true});
   const enabled=requested!==null;
   if (enabled ? mode!=='hybrid' : mode!=='jit') throw Error('Invalid H3 execution mode');
   if (enabled && (!requested || ![2,3].includes(requested.coldSB) ||
@@ -234,6 +233,7 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     return Number(e.kwfex_abi10_cir_stage_draft(
       pc,candidate.consumed,output,candidate.cir.length))===1;
   }
+  const region={built:0, blocks:0, multi:0, insns:0, bytes:0, wide:0, staged:0};
   function jit(mem, pc, bytes, limit, countPtr, output, capacity, branchPage, prior, normalPfn=true) {
     if (!m.jitCalls) console.log('H3_NORMAL_HELPERS',JSON.stringify(normalOptions));
     ++m.jitCalls;
@@ -276,6 +276,15 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
       return copyResult(mem,output,capacity,countPtr,priorFixed.result);
     }
     const result=compiler.compile(pc,bytes,limit,pages,options);
+    if (result.block) {
+      ++region.built;
+      region.insns+=result.telemetry.decoded;
+      region.blocks+=result.telemetry.blocks;
+      region.bytes+=result.block.byteLength;
+      if (result.telemetry.blocks>1) ++region.multi;
+      if (result.telemetry.decoded>16) ++region.wide;
+      if (branchPage) ++region.staged;
+    }
     let pfnFresh=null;
     if (branchPage!==undefined) ++m[branchPage ? 'withBranch' : 'secondPage'];
     if (cacheable) {
@@ -625,7 +634,8 @@ export function createH3Execution(mode, compiler, createImports, memory, kernelE
     const memoStats=memo ? memo.snapshot() : null;
     const coldMemo=memoStats ? {...memoStats,...memoEvents,
       invalidations:memoStats.replacements} : null;
-    return {mode, config, calls:m.coldCalls+m.jitCalls-jitProof.replayed-m.fixedReplay, preRA, stats, linked:null, coldMemo,
+    return {mode, region:{...region}, config, normalJit:{inlineTlb:normalOptions.inlineTlb,hoistFastMem:normalOptions.hoistFastMem},
+      calls:m.coldCalls+m.jitCalls-jitProof.replayed-m.fixedReplay, preRA, stats, linked:null, coldMemo,
       rolling:rolling ? {...rolling,phase,coldGlobalPhase} : null,
       jitProof:jitMemo ? {...jitMemo.snapshot(),...jitProof} : null,
       ...(boundaryProof ? {boundary:{...boundaryProof}} : {}),

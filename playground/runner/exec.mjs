@@ -26,7 +26,31 @@ if (cliWorkload) assert.ok(paired && !hosted && app === 'python' && process.env.
 // supplies stdin without a file, network access, or an extra Python helper.
 const cliTask=String.raw`printf '%s\n' '{"z":3,"a":[true,null,{"b":2,"a":"x"}]}' | NO_COLOR=1 python3 -m json.tool --compact --sort-keys`;
 const cliExpected='{"a":[true,null,{"a":"x","b":2}],"z":3}';
+// Existing cumulative counters only; no per-access instrumentation.
+const hotBackendFields=['dispatches','tailHits','resolves','resolved','chainHits','chainHintHits',
+  'crossPageHits','hits','misses','compiles','retired','flushAll','rebind','kernelWrites',
+  'installed','released'];
+function h3CounterDelta(start,end) {
+  assert.ok(start?.backend && end?.backend && start?.stats && end?.stats,'Missing H3 counter snapshots');
+  const diff=(a,b,name)=>{
+    assert.ok(Number.isSafeInteger(a) && Number.isSafeInteger(b) && a>=0 && b>=a,
+      'Invalid cumulative counter '+name);
+    return b-a;
+  };
+  const out=Object.fromEntries(hotBackendFields.map(k=>[k,diff(start.backend[k],end.backend[k],k)]));
+  for (const k of ['blocksExecuted','insnsExecuted','promotedEntries'])
+    out['cir'+k[0].toUpperCase()+k.slice(1)]=diff(start.stats[k],end.stats[k],k);
+  return out;
+}
 const compareSingleStep = !hosted && process.env.COMPARE_SINGLE_STEP === '1';
+const h3Variant='pfn-batch-edge-online-joint-defer-hot-exact-shared-sets-rolling-prefix-32';
+const h3Pins=process.env.OCI_H3==='1' && paired
+  ? JSON.parse(await readFile('dist/h3-compiler-pins.json','utf8')) : null;
+if (h3Pins) {
+  assert.match(h3Pins.original,/^[0-9a-f]{64}$/,'Missing original compiler pin');
+  assert.match(h3Pins.candidate,/^[0-9a-f]{64}$/,'Missing candidate compiler pin');
+  assert.notEqual(h3Pins.original,h3Pins.candidate,'Compiler pins must differ');
+}
 // Record-only evidence. The first Python launch records, the next two reuse
 // frozen entries, and shutdown must retain the same recording and free slots.
 function checkRecordGate(r) {
@@ -214,16 +238,29 @@ async function run(mode) {
       }
       if (paired) await sample('python' + i);
     }
-    let hotMs;
+    let hotMs, hotStart, hotEnd;
     if (process.env.OCI_H3 === '1' && !cliWorkload) {
-      // One more process, with a warm-up outside the interval. Serial timestamps
-      // come from the browser. Split markers so terminal echo cannot match.
-      const hot = "f=lambda:sum(i*i for i in range(100000)); f(); print(\"HOT\"+\"BEGIN\",flush=True); print(\"HOT\"+\"END\",sum(f() for _ in range(12)),flush=True)";
+      // The second input holds Python after HOTEND until the end snapshot.
+      // Both reads occur outside the serial-timestamped interval.
+      const hot = "f=lambda:sum(i*i for i in range(100000)); f(); print(\"HOT\"+\"BEGIN\",flush=True); input(); print(\"HOT\"+\"END\",sum(f() for _ in range(12)),flush=True); input()";
+      async function hotSnapshot() {
+        if (mode==='upstream') return null;
+        const workers=page.workers().filter(w=>new URL(w.url()).pathname==='/run/worker.mjs');
+        assert.equal(workers.length,1,'Expected one Linux runtime Worker');
+        return workers[0].evaluate(()=>{
+          if (typeof globalThis.readH3HotBackend!=='function') throw Error('Missing H3 hot counter hook');
+          return globalThis.readH3HotBackend();
+        });
+      }
       await send("python3 -c '" + hot + "' && echo HOT''PASS");
-      const startHot = await marker('HOTBEGIN');
-      hotMs = Math.round((await marker('HOTEND 3999940000200000')) - startHot);
+      await marker('HOTBEGIN');
+      hotStart=await hotSnapshot();
+      const startHot=await send('1');
+      hotMs=Math.round((await marker('HOTEND 3999940000200000'))-startHot);
+      hotEnd=await hotSnapshot();
+      await send('1');
       await marker('HOTPASS');
-      assert.ok(hotMs > 0);
+      assert.ok(hotMs>0);
     }
     await send('uname -m; exit');
     await page.waitForSelector('#stage[data-mode=off],#stage[data-mode=error]', { timeout: 90000 });
@@ -254,7 +291,26 @@ async function run(mode) {
     if (process.env.OCI_H3 === '1') {
       assert.equal(r.h3, true);
       assert.equal(r.code, 0, 'Linux guest exit');
+      if (h3Pins && !r.stock) {
+        const variant=mode===h3Variant ? 'original' : mode==='alt-'+h3Variant ? 'candidate' : null;
+        assert.ok(variant, 'Unexpected H3 compiler comparison mode');
+        assert.equal(r.compiler?.variant,variant,'Worker compiler variant');
+        assert.equal(r.compiler?.sha,h3Pins[variant],'Worker compiler bytes');
+        assert.deepEqual(r.normalJit,{inlineTlb:true,hoistFastMem:true},'Normal JIT options');
+      }
       r.hotMs = hotMs;
+      const coldCounters=r.samples.slice(1,4).map((end,i)=>{
+        const prev=r.samples[i];
+        return {stage:end.stage,counters:r.stock
+          ? {compiled:end.compiled-prev.compiled,failed:end.failed-prev.failed}
+          : h3CounterDelta(prev,end)};
+      });
+      r.hotDelta={mode,workload:cliWorkload ? 'json-tool' : 'python-squares',hotMs,cold:coldCounters,
+        hot:r.stock || cliWorkload ? null : h3CounterDelta(hotStart,hotEnd),
+        guestMemoryCalls:null,
+        guestMemoryCallsReason:'No per-access counter is exposed; kernelWrites counts kernel write events only',
+        ...(r.stock ? {hotUnavailable:'Upstream does not expose Wafex backend counters'} : {})};
+      console.log('H3_HOT_DELTA',JSON.stringify(r.hotDelta));
       const delta = r.samples.slice(1,4).map((end,i) => {
         const prev = r.samples[i];
         if (r.stock) return {compiled:end.compiled-prev.compiled};
@@ -273,6 +329,7 @@ async function run(mode) {
             modules:diff(end.pc,prev.pc,['hits','moved','misses','plain','evictions','admissionRejects','instances','compiles','reused','movedReuse','stateful','retained'])} : {}),
           ...diff(end.preRA,prev.preRA,['totalFrontendDecodes','totalRARuns','exportHits','lowerCalls']),
           ...(end.warm ? {early:end.early-prev.early,warm:diff(end.warm,prev.warm,['hits','verified','replayed','different'])} : {}),
+          region:diff(end.region,prev.region,['built','blocks','multi','insns','bytes','wide','staged']),
           nr:end.backend.nr,
           cirEvictions:end.portable ? end.portable.evictions-prev.portable.evictions : 0,
           retireCount:end.backend.retireCount-prev.backend.retireCount,
@@ -285,7 +342,8 @@ async function run(mode) {
         };
       });
       console.log('H3_ROUND', JSON.stringify({mode,...(cliWorkload ? {workload:'json-tool'} : {}),
-        shellMs,times,hotMs,delta,installed:r.installed,released:r.released}));
+        shellMs,times,hotMs,delta,compiler:r.compiler,normalJit:r.normalJit,
+        installed:r.installed,released:r.released}));
     }
     if (paired && !r.stock && !r.h3) {
       for (const key of ['emitted','calls','hits','hints','evicted']) {
@@ -352,14 +410,18 @@ try {
   if (paired) {
     const failures = [];
     const linkedRuns = [];
-    const variant = 'pfn-batch-edge-online-joint-defer-hot-exact-shared-sets-rolling-prefix-32';
-    const modes = process.env.OCI_H3 === '1' ? ['upstream',variant,'internal-'+variant,'inline-'+variant]
+    const compilerEvidence=new Map();
+    const modes = process.env.OCI_H3 === '1' ? ['upstream',h3Variant,'alt-'+h3Variant]
       : process.env.OCI_INSTALL === '1' ? ['upstream','linked-base','install'] : process.env.OCI_LINKED === '1'
       ? ['upstream','linked-base','linked'] : ['upstream', 'drain', 'record'];
     if (process.env.CPU_PROFILE === 'reverse') modes.reverse();
     for (const mode of modes) {
       try {
         const record = await run(mode);
+        if (h3Pins && mode !== 'upstream') {
+          assert.ok(record.compiler && !compilerEvidence.has(record.compiler.variant), 'Duplicate compiler result');
+          compilerEvidence.set(record.compiler.variant,record.compiler.sha);
+        }
         if (record.linkedSummary) linkedRuns.push(record.linkedSummary);
       } catch (e) {
         console.error('FAILED', mode, e.message);
@@ -367,6 +429,12 @@ try {
       }
     }
     if (failures.length) throw new AggregateError(failures, 'Incomplete comparison');
+    if (h3Pins) {
+      assert.equal(compilerEvidence.size,2,'Missing compiler comparison arm');
+      assert.equal(compilerEvidence.get('original'),h3Pins.original);
+      assert.equal(compilerEvidence.get('candidate'),h3Pins.candidate);
+      assert.notEqual(compilerEvidence.get('original'),compilerEvidence.get('candidate'));
+    }
     if (process.env.OCI_LINKED === '1')
       console.log('LINKED_BLOCK_COMPARISON', JSON.stringify(summarizeLinkedRuns(linkedRuns)));
   } else if (hosted) {
