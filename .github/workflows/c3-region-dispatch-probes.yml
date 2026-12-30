@@ -176,6 +176,27 @@ jobs:
           ' region-dispatch-results/results.json
           echo "CI_RUN_ID=$GITHUB_RUN_ID"
           echo "CI_COMMIT=$GITHUB_SHA"
+      - name: Emit compact PHP and Lua phase and top-PC evidence
+        run: |
+          set -euo pipefail
+          jq -r '
+            .runs[] as $run |
+            ($run.segments[] |
+              ["C3_PHASE_REPORT", $run.workload, $run.repetition, .startPhase, .endPhase, .durationMs,
+               .compileCalls, .compiledRegions, .decodedInstructions, .uniqueCompilePcCount,
+               .backendCounters.dispatcherEntries, .backendCounters.directTailHits,
+               .backendCounters.tailResolveMisses, .backendCounters.guestFaults] | map(tostring) | join("|")),
+            ($run.topRecompiledPcs[] |
+              ["C3_PC_REPORT", $run.workload, $run.repetition, .pc, .compileCalls, .compiledRegions,
+               .averageDecodedInstructions, .minDecodedInstructions, .maxDecodedInstructions,
+               .identicalInputRepeats, .changedInputRepeats, .inputUnavailable,
+               (.instructionLimits | tojson), (.compileFlags | tojson),
+               (.mapping.process // "unmapped"), (.mapping.permissions // "-"), (.mapping.path // "unmapped")]
+               | map(tostring) | join("|")),
+            (["C3_FAULT_REPORT", $run.workload, $run.repetition,
+              $run.faultAttribution.totalSinceWasysReady, $run.faultAttribution.coveredByNamedPhases,
+              $run.faultAttribution.betweenMarkersOrOutsideNamedPhases] | map(tostring) | join("|"))
+          ' region-dispatch-results/results.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
