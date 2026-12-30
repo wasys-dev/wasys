@@ -1,0 +1,62 @@
+# SPDX-License-Identifier: MIT
+name: Upstream Wine64 PE64 baseline (Z3)
+on:
+  pull_request:
+    paths:
+      - integration/upstream-wine-pe/**
+      - .github/workflows/upstream-wine-pe.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  wine64-pe-baseline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+      - name: Validate manifest, syntax, and report generator unit tests
+        run: |
+          set -euo pipefail
+          bash -n integration/upstream-wine-pe/run-wine-baseline.sh
+          bash -n integration/upstream-wine-pe/trixie-wine64-audit.sh
+          python3 -c 'import json; json.load(open("integration/upstream-wine-pe/wine64-debian-manifest.json"))'
+          node --test integration/upstream-wine-pe/test-generate-report.mjs
+      - name: Install MinGW-w64, Wine64 (no-Steam, no-i386), Xvfb, and Mesa OpenGL
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            mingw-w64 glslang-tools wine wine64 xvfb xauth libgl1 libgl1-mesa-dri libvulkan1 mesa-vulkan-drivers jq binutils file > /dev/null
+      - name: Build PE32+ scene probe and execute Wine64 CI control baseline
+        run: bash integration/upstream-wine-pe/run-wine-baseline.sh out/wine-pe-baseline
+      - name: Audit minimal Debian trixie amd64 Wine64 layer (winewayland/winealsa/winevulkan)
+        run: |
+          set -euo pipefail
+          docker pull --platform linux/amd64 debian:trixie-slim
+          docker run --rm --platform linux/amd64 \
+            -v "$PWD/integration/upstream-wine-pe:/src:ro" \
+            -v "$PWD/out/wine-pe-baseline:/out" \
+            debian:trixie-slim \
+            bash /src/trixie-wine64-audit.sh /out/pe_scene_probe.exe /out/trixie
+          cat out/wine-pe-baseline/trixie/wine-trixie-layer-report.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wine64-pe-baseline-${{ github.sha }}
+          path: |
+            out/wine-pe-baseline/pe_scene_probe.exe
+            out/wine-pe-baseline/wine-pe-baseline-report.json
+            out/wine-pe-baseline/wine-headless.log
+            out/wine-pe-baseline/wine-gui.log
+            out/wine-pe-baseline/wine-vk-draw.log
+            out/wine-pe-baseline/winedebug-virtual-summary.txt
+            out/wine-pe-baseline/pe-metadata.txt
+            out/wine-pe-baseline/SHA256SUMS
+            out/wine-pe-baseline/trixie/**
+          if-no-files-found: error
+          retention-days: 7
