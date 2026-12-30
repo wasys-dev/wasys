@@ -60,6 +60,8 @@ function alignedCompilerCosts(samples) {
   return samples.slice(1,4).map((s,i)=>{
     const p=samples[i];
     return {stage:s.stage,
+      ...(s.stageFixed.emittedDependent!==undefined ?
+        {emittedDependent:cumulative(p.stageFixed.emittedDependent,s.stageFixed.emittedDependent,'emittedDependent')} : {}),
       lowerCalls:cumulative(p.preRA.lowerCalls,s.preRA.lowerCalls,'lowerCalls'),
       totalFrontendDecodes:cumulative(p.preRA.totalFrontendDecodes,s.preRA.totalFrontendDecodes,'totalFrontendDecodes'),
       compiles:cumulative(p.backend.compiles,s.backend.compiles,'compiles'),
