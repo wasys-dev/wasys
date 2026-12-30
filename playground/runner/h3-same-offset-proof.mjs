@@ -200,7 +200,9 @@ try {
             assert.equal(got.state.remaining,offset===0n?58:offset===LEAF?60:62);
             const expected=offset===0n ? origin+17n : offset===LEAF ? 0x7781n : 0x777en;
             assert.equal(got.state.regs[0],expected,'RIP-relative LEA and relative call/return');
-            assert.equal(got.state.regs[4],BigInt(STACK+8),'committed stack');
+            // Direct leaf entry starts with both the continuation and STOP on
+            // the stack. Root entry first pushes the continuation itself.
+            assert.equal(got.state.regs[4],BigInt(STACK+(offset===LEAF ? 16 : 8)),'committed stack');
             if (offset===0n) assert.equal(got.state.pushed,origin+CONT,'pushed return PC');
           }
           sameInstanceRuns++;
