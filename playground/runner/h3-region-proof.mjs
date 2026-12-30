@@ -10,7 +10,7 @@ import {createFixedPcMemo} from './h3-fixed-pc.mjs';
 
 const options={multiblock:true,tailChaining:true,mem32Table32:true,branchPage:false};
 const code=Buffer.from(
-  '8d0500000000' +       // lea eax,[rip+0]: deliberately not frame relocatable
+  '8d0500000000' +       // lea eax,[rip+0]: FEX can emit frame-relative arithmetic
   'e80d000000' +         // call entry+24
   '4883c007c3' +         // continuation: add rax,7; ret
   '90'.repeat(8) +       // unexecuted gap, still part of the byte dependency
@@ -19,12 +19,12 @@ const PC=0x400000n, MOVED=0x500000n, LEAF=24n, CONT=11n;
 const FRAME=0x1000, EPOCH=0x8000, TAIL=0x9000, STACK=0x7000;
 const SENTINEL=0x600000n;
 const compilers=[];
-function open(name, markers=false) {
+function open(name, markers=false,frame=false) {
   const wasm=new WebAssembly.Module(readFileSync('dist/'+name+'.wasm'));
   const c=createSnapshotCompiler(wasm,{dispatch:true,memoryProvider:'external',
     externalProfile:'general',collectMarkers:markers,mem32Table32:true});
   compilers.push(c);
-  assert.equal(c.preRAColdControl(8,1n),1n,'frame entry mode');
+  if(frame) assert.equal(c.preRAColdControl(8,1n),1n,'frame entry mode');
   return c;
 }
 function compile(c,pc,bytes,limit=64) {
@@ -108,6 +108,15 @@ function state(r) {
 }
 
 try {
+  const portable=open('h3-compiler',false,true);
+  const preserved=open('h3-candidate-compiler',false,true);
+  for (const pc of [PC,MOVED]) {
+    const a=compile(portable,pc,code), b=compile(preserved,pc,code);
+    console.log('H3_PORTABLE',pc,a.portable,b.portable,a.outcome,b.outcome,a.span,b.span);
+    assert.equal(a.portable,1n);
+    assert.equal(b.portable,1n);
+    assert.deepEqual(a.block,b.block,'keep the portable caller byte-exact');
+  }
   const base=open('h3-compiler');
   const candidate=open('h3-candidate-compiler');
   const marked=open('h3-candidate-compiler',true);
@@ -116,6 +125,7 @@ try {
     const a=compile(base,pc,code);
     const b=compile(candidate,pc,code);
     const m=compile(marked,pc,code);
+    console.log('H3_FIXED',pc,a.portable,b.portable,a.outcome,b.outcome,a.span,b.span,a.decoded,b.decoded,m.markers);
     assert.equal(a.portable,0n,'baseline is not relocatable');
     assert.notEqual(a.outcome,30n);
     assert.equal(a.decoded,2);

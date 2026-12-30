@@ -2,7 +2,7 @@
 name: Check code dependency, budget, markers and invalidation on same-page call regions
 on:
   push:
-    branches: [codex/h3-ab-region-leaf]
+    branches: [codex/h3-fixed-only]
 permissions:
   actions: read
   contents: read
