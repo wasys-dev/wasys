@@ -100,6 +100,26 @@ jobs:
       - name: Assert exact output, phase telemetry, normal settings and clean closure
         run: |
           set -euo pipefail
+          jq -c --arg source '238650c98fd7164105713b97abe85d1e538e54f2' --arg compiler 'b9f0f991b6a9afc40d501ee7cff23e7980fab3d00df484cec9b8dd2e3a257a7c' '
+            {
+              pinOk: (.wafexSource == $source and .compilerSha256 == $compiler),
+              settings: .settings,
+              images: [.images | to_entries[] | {name: .key, layerBytes: .value.compressedLayerBytes, digest: .value.manifestDigest}],
+              runs: [.runs[] | {
+                workload, pass, rc, guestStage, guestCleanExit, wallMs, outputMarker,
+                slots: .slotClosure,
+                backendAvailable: .telemetry.backendAvailable,
+                statsWords: (.telemetry.backend.rawStatsWords | length),
+                maps: [.telemetry.maps[]? | {process, pid, mappings: (.mappings | length)}],
+                unavailableSegments: [.segments[] | select(.available != true) | .startPhase],
+                probeWarmupDirectHits: ([.segments[]? | select(.startPhase == "probe_warmup_begin") | .backend.directTailHits][0] // null),
+                probeControlInvalidations: [.segments[]? | select(.startPhase == "probe_control20_begin" or .startPhase == "probe_control100_begin") | .backend.invalidations],
+                probeArmMarkers: ([.guestEvidenceLines[]? | select(startswith("PROBE_ARM|"))] | length),
+                matchedAdditionalOutputs: ([.additionalOutputMatches[]? | select(.matched == true)] | length),
+                expectedAdditionalOutputs: (.additionalOutputMatches | length)
+              }]
+            }
+          ' app-bottleneck-results/results.json
           jq -e --arg source '238650c98fd7164105713b97abe85d1e538e54f2' --arg compiler 'b9f0f991b6a9afc40d501ee7cff23e7980fab3d00df484cec9b8dd2e3a257a7c' '
             .wafexSource == $source and .compilerSha256 == $compiler and
             .settings.instructionLimit == 64 and .settings.tailChaining == true and
@@ -132,6 +152,7 @@ jobs:
           echo "C3_INVALIDATION_CAUSAL_CI_RUN=$GITHUB_RUN_ID"
           echo "C3_INVALIDATION_CAUSAL_COMMIT=$GITHUB_SHA"
       - name: Emit exact per-arm and SQLite A-B rows
+        if: always()
         run: |
           set -euo pipefail
           jq -r '.runs[] | ["C3_CAUSAL_RUN", .workload, .rc, .wallMs, .outputMarker,
