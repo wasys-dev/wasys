@@ -1,0 +1,169 @@
+# SPDX-License-Identifier: MIT
+name: C3 region dispatch attribution probes
+on:
+  push:
+    branches: [codex/c3-region-dispatch-probes]
+    paths:
+      - .github/workflows/c3-region-dispatch-probes.yml
+      - playground/public/run/region-probe-instrument.mjs
+      - playground/runner/region-branch-dense.c
+      - playground/runner/region-dispatch-probes.mjs
+      - playground/runner/region-dual-read-stream.c
+      - playground/runner/region-lua54.Dockerfile
+      - playground/runner/region-lua54.lua
+      - playground/runner/region-php84.Dockerfile
+      - playground/runner/region-php84.php
+      - playground/runner/region-probes.Dockerfile
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+jobs:
+  region-dispatch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    defaults:
+      run:
+        working-directory: playground
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '25.9.0'
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - uses: docker/setup-buildx-action@v3
+        with:
+          driver: docker-container
+      - name: Compile standalone ELF probes inside Actions and retain disassembly
+        env:
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p runner/c3-probe-build region-dispatch-results/oci
+          docker run --rm --platform linux/amd64 -e SOURCE_SHA="$SOURCE_SHA" -v "$PWD/runner:/work" -w /work alpine:3.23 sh -euc '
+            apk add --no-cache build-base binutils
+            gcc -O2 -static-pie -fno-omit-frame-pointer -Wl,--build-id=sha1 -o c3-probe-build/branch_dense region-branch-dense.c
+            gcc -O2 -static-pie -fno-omit-frame-pointer -Wl,--build-id=sha1 -o c3-probe-build/dual_read_stream region-dual-read-stream.c
+            {
+              echo "source_sha=$SOURCE_SHA"
+              sha256sum region-branch-dense.c region-dual-read-stream.c c3-probe-build/branch_dense c3-probe-build/dual_read_stream
+              readelf -h c3-probe-build/branch_dense | sed -n "1,24p"
+              readelf -h c3-probe-build/dual_read_stream | sed -n "1,24p"
+            } > c3-probe-build/probe-manifest.txt
+            readelf -h c3-probe-build/branch_dense | grep -q "Type:.*DYN"
+            readelf -h c3-probe-build/dual_read_stream | grep -q "Type:.*DYN"
+            {
+              echo "===== branch_dense symbols ====="
+              nm -n c3-probe-build/branch_dense
+              echo "===== dual_read_stream symbols ====="
+              nm -n c3-probe-build/dual_read_stream
+            } > c3-probe-build/probe-symbols.txt
+            {
+              echo "===== branch_dense ====="
+              objdump -drwC -Mintel c3-probe-build/branch_dense
+              echo "===== dual_read_stream ====="
+              objdump -drwC -Mintel c3-probe-build/dual_read_stream
+            } > c3-probe-build/probe-disassembly.txt
+          '
+          cp runner/c3-probe-build/probe-manifest.txt region-dispatch-results/
+          cp runner/c3-probe-build/probe-symbols.txt region-dispatch-results/
+          cp runner/c3-probe-build/probe-disassembly.txt region-dispatch-results/
+          cat runner/c3-probe-build/probe-manifest.txt
+      - name: Build compact OCI images and record manifest and archive digests
+        run: |
+          set -euo pipefail
+          image_map='{}'
+          for spec in 'probes:region-probes.Dockerfile' 'lua54:region-lua54.Dockerfile' 'php84:region-php84.Dockerfile'; do
+            name=${spec%%:*}
+            dockerfile=${spec#*:}
+            image_ref="c3-region-$name:latest"
+            image_tar="$RUNNER_TEMP/$image_ref.oci.tar"
+            image_dir="$RUNNER_TEMP/$image_ref-oci"
+            docker buildx build --platform linux/amd64 --file "$PWD/runner/$dockerfile" --tag "$image_ref" --output "type=oci,dest=$image_tar" "$PWD/runner"
+            mkdir "$image_dir"
+            tar -xf "$image_tar" -C "$image_dir"
+            test -s "$image_dir/index.json"
+            image_manifest=$(jq -er '.manifests[] | select(.platform.os == "linux" and .platform.architecture == "amd64") | .digest' "$image_dir/index.json")
+            [[ "$image_manifest" =~ ^sha256:[a-f0-9]{64}$ ]]
+            image_manifest_file="$image_dir/blobs/sha256/${image_manifest#sha256:}"
+            layer_bytes=$(jq -er '[.layers[].size] | add' "$image_manifest_file")
+            test "$layer_bytes" -gt 0
+            test "$layer_bytes" -lt 104857600
+            image_archive_sha=$(sha256sum "$image_tar" | cut -d' ' -f1)
+            cp "$image_tar" "region-dispatch-results/oci/$image_ref"
+            image_map=$(jq -cn --argjson old "$image_map" --arg name "c3-region-$name" --arg dir "$image_dir" --arg manifest "$image_manifest" --arg archive "$image_archive_sha" --argjson layers "$layer_bytes" '$old + {($name): {dir: $dir, manifestDigest: $manifest, archiveSha256: $archive, compressedLayerBytes: $layers}}')
+            echo "Built $image_ref manifest=$image_manifest compressed_layers=$layer_bytes archive_sha256=$image_archive_sha"
+          done
+          image_map_path="$RUNNER_TEMP/c3-region-image-map.json"
+          printf '%s\n' "$image_map" > "$image_map_path"
+          echo "C3_IMAGE_MAP_PATH=$image_map_path" >> "$GITHUB_ENV"
+          cat "$image_map_path"
+      - name: Verify and stage frozen Wafex PR 169 snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: '52600153672'
+          SOURCE: '238650c98fd7164105713b97abe85d1e538e54f2'
+          ARTIFACT_ID: '18177014279'
+          EXPECTED_ARCHIVE_SHA256: '9ecb2d1326a3bbdd566d599231d5d3b088106bd8597ed0f706a41c36134c5b53'
+          EXPECTED_COMPILER_SHA256: 'b9f0f991b6a9afc40d501ee7cff23e7980fab3d00df484cec9b8dd2e3a257a7c'
+        run: |
+          set -euo pipefail
+          gh api "repos/wasys-dev/wafex/actions/runs/$RUN_ID" > "$RUNNER_TEMP/wafex-run.json"
+          jq -e --arg source "$SOURCE" '.head_sha == $source and .status == "completed" and .conclusion == "success"' "$RUNNER_TEMP/wafex-run.json" >/dev/null
+          gh api "repos/wasys-dev/wafex/actions/artifacts/$ARTIFACT_ID" > "$RUNNER_TEMP/wafex-artifact.json"
+          jq -e --arg name "snapshot-$SOURCE" '.id == 18177014279 and .name == $name and .expired == false and .digest == ("sha256:" + env.EXPECTED_ARCHIVE_SHA256)' "$RUNNER_TEMP/wafex-artifact.json" >/dev/null
+          gh api "repos/wasys-dev/wafex/actions/artifacts/$ARTIFACT_ID/zip" > "$RUNNER_TEMP/compiler.zip"
+          echo "$EXPECTED_ARCHIVE_SHA256  $RUNNER_TEMP/compiler.zip" | sha256sum -c -
+          test "$(unzip -p "$RUNNER_TEMP/compiler.zip" revisions.txt | sed -n '1p')" = "$SOURCE"
+          unzip -p "$RUNNER_TEMP/compiler.zip" compiler.wasm > "$RUNNER_TEMP/compiler.wasm"
+          compiler_sha=$(sha256sum "$RUNNER_TEMP/compiler.wasm" | cut -d' ' -f1)
+          test "$compiler_sha" = "$EXPECTED_COMPILER_SHA256"
+          {
+            echo "PREVIEW_SOURCE=$SOURCE"
+            echo "PREVIEW_DIGEST=$compiler_sha"
+            echo "WAFEX_RUN_ID=$RUN_ID"
+            echo "WAFEX_SOURCE=$SOURCE"
+            echo "WAFEX_ARTIFACT_ID=$ARTIFACT_ID"
+            echo "WAFEX_ARTIFACT_DIGEST=$EXPECTED_ARCHIVE_SHA256"
+          } >> "$GITHUB_ENV"
+          echo "Verified frozen Wafex source=$SOURCE run=$RUN_ID artifact=$ARTIFACT_ID compiler=$compiler_sha"
+      - name: Install the exact compiler into the ephemeral preview
+        run: node runner/preview.mjs "$RUNNER_TEMP/compiler.wasm"
+      - name: Run matched standalone, Lua 5.4, and PHP 8.4 workloads
+        env:
+          WAFEX_RUN_ID: '52600153672'
+          WAFEX_SOURCE: '238650c98fd7164105713b97abe85d1e538e54f2'
+          WAFEX_ARTIFACT_ID: '18177014279'
+          WAFEX_ARTIFACT_DIGEST: '9ecb2d1326a3bbdd566d599231d5d3b088106bd8597ed0f706a41c36134c5b53'
+        run: node runner/region-dispatch-probes.mjs
+      - name: Assert telemetry, exact outputs, and fail-closed shutdowns
+        run: |
+          set -euo pipefail
+          jq -e --arg source '238650c98fd7164105713b97abe85d1e538e54f2' --arg compiler 'b9f0f991b6a9afc40d501ee7cff23e7980fab3d00df484cec9b8dd2e3a257a7c' '
+            .wafexSource == $source and .compilerSha256 == $compiler and
+            .settings.instructionLimit == 64 and .settings.tailChaining == true and
+            .settings.linkedMemo == "enabled" and .settings.aslr == "unchanged" and .settings.featureOverrides == [] and
+            .comparison.x86ExpRuntimeAvailable == false and
+            (.images | keys | length) == 3 and all(.images[]; .compressedLayerBytes > 0 and .compressedLayerBytes < 104857600 and (.manifestDigest | test("^sha256:[a-f0-9]{64}$")) and (.archiveSha256 | test("^[a-f0-9]{64}$"))) and
+            (.runs | length) == 8 and all(.runs[];
+              .pass == true and .rc == 0 and .arch == "x86_64" and .wallMs > 0 and .guestCleanExit == true and
+              .shutdown.compilerClosed == true and .shutdown.active == 0 and .shutdown.installed > 0 and .shutdown.installed == .shutdown.released and
+              (.compilerResponses | length) > 0 and all(.compilerResponses[]; . == $compiler) and
+              (.telemetry.backendAvailable == true) and (.telemetry.memoryFallbackObserverInstalled == true) and (.segments | length) > 0 and
+              all(.segments[]; .backendCounters.dispatcherEntries >= 0 and .backendCounters.directTailHits >= 0 and
+                .backendCounters.tailResolveHits >= 0 and .backendCounters.tailResolveMisses >= 0 and
+                .compileCalls >= 0 and .emittedBlocks >= 0 and .uniqueCompilePcCount >= 0 and .slowMemoryFallbacks >= 0)) and
+            all(.runs[] | select(.workload == "dual_read_stream") | .segments[]; .explicitGuestLoads == 1200000 and (.internalReads | type) == "number")
+          ' region-dispatch-results/results.json
+          echo "CI_RUN_ID=$GITHUB_RUN_ID"
+          echo "CI_COMMIT=$GITHUB_SHA"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: c3-region-dispatch-${{ github.run_id }}
+          path: playground/region-dispatch-results/
+          if-no-files-found: warn
+          retention-days: 14
