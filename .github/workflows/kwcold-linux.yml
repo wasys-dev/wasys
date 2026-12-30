@@ -1,0 +1,78 @@
+# SPDX-License-Identifier: MIT
+name: Prepare isolated kwemu hot handoff kernel
+on:
+  push:
+    branches: [codex/kwcold-ab]
+    paths: ['.github/workflows/kwcold-linux.yml', 'integration/kwcold/kwcold-tier.patch', 'integration/kwcold/kwcold-relink.sh']
+permissions:
+  contents: read
+jobs:
+  kernel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      UNKERNEL: ${{ github.workspace }}/upstream
+      JOBS: '3'
+      BINARYEN_CORES: '2'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: pithings/unkernel
+          ref: 81da182fb05da2259df2f1fc886f75b24cbddd40
+          persist-credentials: false
+          path: upstream
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '25.9.0'
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
+        with:
+          version: '0.16.0'
+      - name: Configure build directories and LLVM 22
+        run: |
+          set -euo pipefail
+          {
+            echo "STATE_ROOT=$RUNNER_TEMP"
+            echo "TOOLCHAIN=$RUNNER_TEMP/toolchain"
+            echo "OUT=$RUNNER_TEMP/result"
+            echo "WAFEX_CPU=$RUNNER_TEMP/wafex-ci-external"
+            echo "LINUX_SRC=$RUNNER_TEMP/linux"
+            echo "ZIG=$(command -v zig)"
+          } >> "$GITHUB_ENV"
+          curl -fsSL --retry 3 https://apt.llvm.org/llvm-snapshot.gpg.key -o "$RUNNER_TEMP/llvm.asc"
+          gpg --show-keys --with-colons "$RUNNER_TEMP/llvm.asc" | grep '^fpr:::::::::6084F3CF814B57C1CF12EFD515CF4D18AF4F7421:'
+          sudo install -m644 "$RUNNER_TEMP/llvm.asc" /etc/apt/keyrings/llvm.asc
+          echo 'deb [signed-by=/etc/apt/keyrings/llvm.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-22 main' |
+            sudo tee /etc/apt/sources.list.d/llvm22.list
+          sudo apt-get update -qq
+          # The standalone lld executable also links its Mach-O driver.
+          sudo apt-get install -y --no-install-recommends clang-22 lld-22 llvm-22-dev libunwind-22-dev \
+            cmake ninja-build flex bison bc m4 libelf-dev libssl-dev libxml2-dev libzstd-dev
+          echo /usr/lib/llvm-22/bin >> "$GITHUB_PATH"
+      - uses: actions/checkout@v4
+        with:
+          repository: wasys-dev/kwfex
+          ref: f356e2e665360b3b86539b7242e14e83052d80d7
+          path: glue
+          sparse-checkout: scripts/hybrid
+          persist-credentials: false
+      - uses: actions/cache/restore@v4
+        id: linker
+        with:
+          path: |
+            ${{ runner.temp }}/toolchain/lld22/bin/lld
+            ${{ runner.temp }}/toolchain/lld22/bin/.llvm-patches
+          key: lld22-noble-${{ hashFiles('upstream/kernel/patches/llvm/*.patch', 'glue/scripts/hybrid/prepare-lld.sh') }}
+      - name: Build standalone patched linker
+        run: bash glue/scripts/hybrid/prepare-lld.sh
+      - uses: actions/cache/save@v4
+        if: steps.linker.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ${{ runner.temp }}/toolchain/lld22/bin/lld
+            ${{ runner.temp }}/toolchain/lld22/bin/.llvm-patches
+          key: ${{ steps.linker.outputs.cache-primary-key }}
+      - name: Prepare the same kernel source as the public comparison
+        run: bash glue/scripts/hybrid/prepare-linux.sh
